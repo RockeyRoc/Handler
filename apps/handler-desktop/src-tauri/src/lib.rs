@@ -2181,7 +2181,7 @@ mod tests {
     #[test]
     fn v061_cyberstrike_host_cli_and_evidence_summary_hygiene() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let cfg_path = temp.path().join("handler.toml");
+        let cfg_path = crate::state::bootstrap_default_config_in_dir(temp.path()).expect("bootstrap cfg");
         let state = DesktopState::initialize(Some(cfg_path)).expect("init desktop state");
 
         // 1. CyberStrike defaults to host env (not hardcoded wsl_kali) and swarm/mw tools build cleanly
@@ -2203,5 +2203,172 @@ mod tests {
         let clean = crate::agent_modes::extract_concise_evidence_summary(raw_mcp, 120);
         assert!(clean.contains("HTTP/1.1 200 OK"), "clean summary={clean}");
         assert!(!clean.contains("\"mcp_server\""), "should unwrap JSON envelope: {clean}");
+    }
+
+    #[tokio::test]
+    async fn v061_parallel_master_worker_and_swarm_16_branches() {
+        use axum::{http::header::CONTENT_TYPE, response::IntoResponse, routing::post, Json, Router};
+        use serde_json::{json, Value};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::net::TcpListener;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = crate::state::bootstrap_default_config_in_dir(temp.path()).expect("bootstrap cfg");
+        let brain_db = temp.path().join("brain.db");
+        let user_skills = temp.path().join("user_skills");
+        let state = DesktopState::initialize(Some(cfg_path.clone()))
+            .expect("init")
+            .with_brain_paths(brain_db.clone(), user_skills.clone());
+
+        // 1. GeneralSettings max_concurrency clamps to 1..=16 & persists in handler.toml
+        let mut gen = state.bootstrap_state().expect("boot").general_settings;
+        gen.default_work_dir = temp.path().join("work").display().to_string();
+        gen.max_concurrency = 99;
+        let saved = state.update_general_settings(gen).expect("update general");
+        assert_eq!(saved.max_concurrency, 16);
+        let reloaded = DesktopState::initialize(Some(cfg_path))
+            .expect("reload")
+            .with_brain_paths(brain_db, user_skills);
+        assert_eq!(reloaded.bootstrap_state().expect("reload boot").general_settings.max_concurrency, 16);
+
+        let active_workers = Arc::new(AtomicUsize::new(0));
+        let peak_workers = Arc::new(AtomicUsize::new(0));
+        let aw = Arc::clone(&active_workers);
+        let pw = Arc::clone(&peak_workers);
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let aw_c = Arc::clone(&aw);
+                let pw_c = Arc::clone(&pw);
+                async move {
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    let sys = msgs
+                        .first()
+                        .and_then(|m| m["content"].as_str())
+                        .unwrap_or("");
+                    let last_role = msgs.last().and_then(|m| m["role"].as_str()).unwrap_or("");
+
+                    let sse = if sys.contains("Specialist Subagent") {
+                        let cur = aw_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        pw_c.fetch_max(cur, Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        aw_c.fetch_sub(1, Ordering::SeqCst);
+                        let msg = json!({"choices":[{"delta":{"content":"Parallel worker finished check."}}]});
+                        format!("data: {msg}\n\ndata: [DONE]\n\n")
+                    } else if sys.contains("Execution Mode: MasterWorker") && last_role == "user" {
+                        let tc = json!({"choices":[{"delta":{"tool_calls":[
+                            {"index":0,"id":"mw_p1","type":"function","function":{"name":"delegate_to_worker","arguments":r#"{"specialist":"recon_scout","objective":"Probe endpoint A"}"#}},
+                            {"index":1,"id":"mw_p2","type":"function","function":{"name":"delegate_to_worker","arguments":r#"{"specialist":"web_auditor","objective":"Probe endpoint B"}"#}},
+                            {"index":2,"id":"mw_p3","type":"function","function":{"name":"delegate_to_worker","arguments":r#"{"specialist":"exploit_builder","objective":"Probe endpoint C"}"#}}
+                        ]}}]});
+                        format!("data: {tc}\n\ndata: [DONE]\n\n")
+                    } else if sys.contains("Execution Mode: Swarm") && last_role == "user" {
+                        let branches: Vec<Value> = (1..=6)
+                            .map(|i| json!({"role": "recon_scout", "objective": format!("Surface {i}")}))
+                            .collect();
+                        let args_str = serde_json::to_string(&json!({ "branches": branches })).unwrap();
+                        let tc = json!({"choices":[{"delta":{"tool_calls":[
+                            {"index":0,"id":"sw_16","type":"function","function":{"name":"dispatch_swarm_legion","arguments": args_str}}
+                        ]}}]});
+                        format!("data: {tc}\n\ndata: [DONE]\n\n")
+                    } else {
+                        let msg = json!({"choices":[{"delta":{"content":"All parallel workers synthesized."}}]});
+                        format!("data: {msg}\n\ndata: [DONE]\n\n")
+                    };
+                    ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_par".to_string(),
+                display_name: "Mock Par".to_string(),
+                base_url: format!("http://{addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["par-m".to_string()],
+            })
+            .expect("upsert");
+
+        // 2. MasterWorker same-turn 3x delegate_to_worker MUST execute concurrently (peak >= 2)
+        let mw_res = state
+            .execute_interactive_task_with_result(
+                LaunchTaskRequest {
+                    workspace_path: String::new(),
+                    run_id: None,
+                    target: String::new(),
+                    goal: String::new(),
+                    prompt: "Run parallel master_worker audit".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier2".to_string(),
+                    simulate: false,
+                    execution_mode: Some("master_worker".to_string()),
+                    reasoning_effort: Some("low".to_string()),
+                    model_label: Some("mock_par/par-m".to_string()),
+                    host_env: Some("host_local".to_string()),
+                    is_standalone: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("master_worker parallel run");
+        assert!(
+            peak_workers.load(Ordering::SeqCst) >= 2,
+            "expected true parallel subagent execution (peak >= 2), got {}",
+            peak_workers.load(Ordering::SeqCst)
+        );
+        let mw_subs = state.list_subagents(Some(&mw_res.run_id)).expect("list mw subs");
+        assert_eq!(mw_subs.len(), 3);
+        assert!(mw_subs.iter().all(|s| s.status == "completed"));
+
+        // 3. Swarm dispatch_swarm_legion supports >4 branches (e.g. 6, up to 16) concurrently
+        peak_workers.store(0, Ordering::SeqCst);
+        let sw_res = state
+            .execute_interactive_task_with_result(
+                LaunchTaskRequest {
+                    workspace_path: String::new(),
+                    run_id: None,
+                    target: String::new(),
+                    goal: String::new(),
+                    prompt: "Run parallel swarm 6-branch legion".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier2".to_string(),
+                    simulate: false,
+                    execution_mode: Some("swarm".to_string()),
+                    reasoning_effort: Some("low".to_string()),
+                    model_label: Some("mock_par/par-m".to_string()),
+                    host_env: Some("host_local".to_string()),
+                    is_standalone: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("swarm 6-branch run");
+        assert!(
+            peak_workers.load(Ordering::SeqCst) >= 4,
+            "expected >4 concurrent Swarm branches, peak was {}",
+            peak_workers.load(Ordering::SeqCst)
+        );
+        let sw_subs = state.list_subagents(Some(&sw_res.run_id)).expect("list sw subs");
+        assert_eq!(sw_subs.len(), 6, "all 6 swarm branches must run (cap=16)");
     }
 }

@@ -1047,10 +1047,10 @@ fn build_agent_system_prompt(
         };
         let mode_orchestration_rule = match exec_mode {
             ExecutionMode::MasterWorker => {
-                "  10. **MasterWorker Delegation Discipline (MANDATORY)**: You are the Coordinator. Perform at most 1–2 quick initial read/probe calls to inspect the target, then **actively delegate** multi-step testing, scripting, parameter/filter testing, and deep analysis to specialist subagents (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) and installed external CLI agents via `delegate_to_worker` (you may issue multiple `delegate_to_worker` calls in one turn). NEVER grind through 5+ repetitive single-request `kali_http_request` calls yourself.\n"
+                "  10. **MasterWorker Delegation Discipline (MANDATORY)**: You are the Coordinator. Perform at most 1–2 quick initial read/probe calls to inspect the target, then **actively delegate** multi-step testing, scripting, parameter/filter testing, and deep analysis to specialist subagents (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) and installed external CLI agents via `delegate_to_worker` (you may emit up to 16 `delegate_to_worker` calls in ONE turn—Handler executes them concurrently in parallel!). NEVER grind through 5+ repetitive single-request `kali_http_request` calls yourself.\n"
             }
             ExecutionMode::Swarm => {
-                "  10. **Swarm Parallel Orchestration Discipline (MANDATORY)**: You are the Cluster Orchestrator. After at most 1 initial reconnaissance call, **immediately call `dispatch_swarm_legion`** with 2–3 non-overlapping parallel branches (combining built-in specialists and installed external CLI agents such as `cyberstrike` when available). Do NOT stay single-threaded calling `kali_http_request` repeatedly.\n"
+                "  10. **Swarm Parallel Orchestration Discipline (MANDATORY)**: You are the Cluster Orchestrator. After at most 1 initial reconnaissance call, **immediately call `dispatch_swarm_legion`** with 2–16 non-overlapping parallel branches (up to 16 concurrent workers per wave, combining built-in specialists and installed external CLI agents such as `cyberstrike` when available). Do NOT stay single-threaded calling `kali_http_request` repeatedly.\n"
             }
             _ => "",
         };
@@ -4342,16 +4342,223 @@ where
                 items_state.clone(),
             ));
 
+            // Execute same-turn `delegate_to_worker` / `spawn_observer` batches concurrently in parallel (up to configured concurrency, max 16).
+            let mut parallel_slots: Option<Vec<Option<(Value, String, StepStreamItem)>>> = if cat == "subagent"
+                && run_calls.len() > 1
+                && run_calls
+                    .iter()
+                    .all(|c| matches!(c.name.as_str(), "delegate_to_worker" | "spawn_observer"))
+            {
+                delegation_count += run_calls.len();
+                http_probe_streak = 0;
+
+                enum ParallelDelegationUiEvent {
+                    Swarm(SwarmEvent),
+                    Stream(TaskStreamEvent),
+                }
+
+                let max_conc = crate::state::lock_or_recover(&state.general_settings)
+                    .max_concurrency
+                    .clamp(1, 16);
+                let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
+                let (ev_tx, mut ev_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<ParallelDelegationUiEvent>();
+                let mut join_set: tokio::task::JoinSet<(usize, Value, String, StepStreamItem)> =
+                    tokio::task::JoinSet::new();
+                let mut batch_args: Vec<Value> = Vec::with_capacity(run_calls.len());
+
+                for (idx, call) in run_calls.iter().enumerate() {
+                    let args_val: Value =
+                        serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+                    record_script_tracking(&mut core_state, &call.name, &args_val);
+                    batch_args.push(args_val.clone());
+
+                    let permit_sem = Arc::clone(&sem);
+                    let tx_w = ev_tx.clone();
+                    let st_c = state.clone_lightweight_for_swarm();
+                    let ws_c = ws.clone();
+                    let store_c = Arc::clone(store);
+                    let run_c = run_id.to_string();
+                    let cfg_c = cfg.clone();
+                    let tgt_c = target.clone();
+                    let host_c = host_env.to_string();
+                    let selected_sub_c = req.subagent.clone();
+                    let core_c = core_state.clone();
+                    let cancel_c = cancel.clone();
+                    let call_name_c = call.name.clone();
+                    let call_id_c = call.id.clone();
+                    let fallback_prompt_c = trimmed_prompt.to_string();
+
+                    join_set.spawn(async move {
+                        let _permit = permit_sem.acquire_owned().await.ok();
+                        if cancel_c.is_cancelled() {
+                            return (
+                                idx,
+                                args_val,
+                                "子智能体委派已被用户中断。".to_string(),
+                                StepStreamItem {
+                                    id: call_id_c,
+                                    kind: format!("subagent:{call_name_c}"),
+                                    title: "子智能体委派 (已中断)".to_string(),
+                                    detail: "stopped".to_string(),
+                                    status: Some("error".to_string()),
+                                    output_preview: Some("任务已中断".to_string()),
+                                    exit_code: None,
+                                    verdict_status: None,
+                                    evidence_path: None,
+                                    elapsed_ms: Some(0),
+                                },
+                            );
+                        }
+
+                        let mut swarm_tx = {
+                            let tx = tx_w.clone();
+                            move |ev: SwarmEvent| {
+                                let _ = tx.send(ParallelDelegationUiEvent::Swarm(ev));
+                            }
+                        };
+                        let mut stream_tx = {
+                            let tx = tx_w.clone();
+                            move |ev: TaskStreamEvent| {
+                                let _ = tx.send(ParallelDelegationUiEvent::Stream(ev));
+                            }
+                        };
+
+                        let (out_str, item) = if call_name_c == "spawn_observer" {
+                            let claim = args_val
+                                .get("target_claim")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&fallback_prompt_c);
+                            let ev = args_val.get("evidence_path").and_then(Value::as_str);
+                            execute_observer_audit(
+                                &st_c,
+                                &ws_c,
+                                &store_c,
+                                &run_c,
+                                &cfg_c,
+                                &tgt_c,
+                                &host_c,
+                                &core_c,
+                                claim,
+                                ev,
+                                &cancel_c,
+                                task_started,
+                                &mut swarm_tx,
+                                &mut stream_tx,
+                            )
+                            .await
+                        } else {
+                            let objective = args_val
+                                .get("objective")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&fallback_prompt_c);
+                            let cmd_hint = args_val.get("command_hint").and_then(Value::as_str);
+                            let req_specialist = args_val
+                                .get("specialist")
+                                .or_else(|| args_val.get("subagent"))
+                                .and_then(Value::as_str);
+                            execute_master_worker_delegation(
+                                &st_c,
+                                &ws_c,
+                                &store_c,
+                                &run_c,
+                                &cfg_c,
+                                &tgt_c,
+                                &host_c,
+                                selected_sub_c.as_deref(),
+                                req_specialist,
+                                &core_c,
+                                objective,
+                                cmd_hint,
+                                &cancel_c,
+                                task_started,
+                                &mut swarm_tx,
+                                &mut stream_tx,
+                            )
+                            .await
+                        };
+                        (idx, args_val, out_str, item)
+                    });
+                }
+                drop(ev_tx);
+
+                let mut slots: Vec<Option<(Value, String, StepStreamItem)>> =
+                    (0..run_calls.len()).map(|_| None).collect();
+                let mut rx_open = true;
+                loop {
+                    if !rx_open && join_set.is_empty() {
+                        break;
+                    }
+                    tokio::select! {
+                        maybe_ev = ev_rx.recv(), if rx_open => {
+                            match maybe_ev {
+                                Some(ParallelDelegationUiEvent::Swarm(ev)) => on_swarm_event(ev),
+                                Some(ParallelDelegationUiEvent::Stream(ev)) => on_stream_event(ev),
+                                None => { rx_open = false; }
+                            }
+                        }
+                        maybe_res = join_set.join_next(), if !join_set.is_empty() => {
+                            if let Some(Ok((idx, args_val, out_str, mut step_item))) = maybe_res {
+                                step_item.id = run_calls[idx].id.clone();
+                                items_state[idx] = step_item.clone();
+                                slots[idx] = Some((args_val, out_str, step_item));
+                                on_stream_event(TaskStreamEvent::step_group_updated(
+                                    run_id,
+                                    grp_id.clone(),
+                                    cat_label,
+                                    items_state.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                while let Ok(ev) = ev_rx.try_recv() {
+                    match ev {
+                        ParallelDelegationUiEvent::Swarm(e) => on_swarm_event(e),
+                        ParallelDelegationUiEvent::Stream(e) => on_stream_event(e),
+                    }
+                }
+                // Fill any panic fallback slot cleanly so tool_call_id parity holds
+                for idx in 0..run_calls.len() {
+                    if slots[idx].is_none() {
+                        let c = run_calls[idx];
+                        slots[idx] = Some((
+                            batch_args[idx].clone(),
+                            "子智能体并发执行异常退出。".to_string(),
+                            StepStreamItem {
+                                id: c.id.clone(),
+                                kind: format!("subagent:{}", c.name),
+                                title: "子智能体异常退出".to_string(),
+                                detail: "error".to_string(),
+                                status: Some("error".to_string()),
+                                output_preview: Some("worker join error".to_string()),
+                                exit_code: Some(1),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(0),
+                            },
+                        ));
+                    }
+                }
+                Some(slots)
+            } else {
+                None
+            };
+
             let mut completed_in_group = 0usize;
             for (idx, call) in run_calls.iter().enumerate() {
-                if cancel.is_cancelled() {
+                if cancel.is_cancelled() && parallel_slots.is_none() {
                     break;
                 }
-                let args_val: Value =
-                    serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
-                record_script_tracking(&mut core_state, &call.name, &args_val);
+                let (args_val, tool_output, mut step_item) =
+                    if let Some(precomputed) = parallel_slots.as_mut().and_then(|s| s[idx].take()) {
+                        precomputed
+                    } else {
+                        let args_val: Value =
+                            serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+                        record_script_tracking(&mut core_state, &call.name, &args_val);
 
-                let (tool_output, mut step_item) = match call.name.as_str() {
+                        let (tool_output, step_item) = match call.name.as_str() {
                     "delegate_to_worker" => {
                         delegation_count += 1;
                         http_probe_streak = 0;
@@ -4882,6 +5089,8 @@ where
                         .await
                     }
                 };
+                    (args_val, tool_output, step_item)
+                };
 
                 // Always preserve the placeholder `call.id` so RightDrawer updates the running row in-place!
                 step_item.id = call.id.clone();
@@ -5267,10 +5476,10 @@ where
             };
             let efficiency_nudge = match exec_mode {
                 ExecutionMode::MasterWorker => format!(
-                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【主从模式】，请立即停止逐条手工 HTTP 探测，改用 `delegate_to_worker` 将批量字符/规则探测、脚本编写或深入验证委派给专家子智能体（如 `web_auditor`、`exploit_builder`）或外部 CLI{cli_hint}（可并行委派多个子任务）！"
+                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【主从模式】，请立即停止逐条手工 HTTP 探测，改用 `delegate_to_worker` 将批量字符/规则探测、脚本编写或深入验证委派给专家子智能体（如 `web_auditor`、`exploit_builder`）或外部 CLI{cli_hint}（支持同轮并发最多 16 个子任务）！"
                 ),
                 ExecutionMode::Swarm => format!(
-                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-3 个专家/外部 CLI 分支{cli_hint}，让子智能体用批量 Python 脚本并发推进，不要继续单线程逐条发包！"
+                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-16 个专家/外部 CLI 分支{cli_hint}，让子智能体用批量 Python 脚本并发推进，不要继续单线程逐条发包！"
                 ),
                 _ => "效率守卫触发：你已连续发起多次单条 `kali_http_request`。请停止逐条发包，立即在 `scratch/` 编写一个简短的 Python (`urllib.request`) 批量探测脚本并用 `run_shell` 一次性测完所有候选字符/参数！".to_string(),
             };

@@ -1598,7 +1598,7 @@ impl DesktopState {
         probe_gateway_port("127.0.0.1", port).await
     }
 
-    pub fn update_general_settings(&self, settings: GeneralSettingsDto) -> anyhow::Result<GeneralSettingsDto> {
+    pub fn update_general_settings(&self, mut settings: GeneralSettingsDto) -> anyhow::Result<GeneralSettingsDto> {
         let mut next_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !settings.workspace_root.trim().is_empty() {
             next_cfg.runtime.workspace_root = settings.workspace_root.trim().to_string();
@@ -1609,6 +1609,8 @@ impl DesktopState {
         if settings.default_timeout_secs > 0 {
             next_cfg.runtime.default_timeout_secs = settings.default_timeout_secs;
         }
+        settings.max_concurrency = settings.max_concurrency.clamp(1, 16);
+        next_cfg.runtime.max_concurrency = settings.max_concurrency;
         if settings.gateway_port > 0 {
             let host = next_cfg
                 .gateway

@@ -754,7 +754,7 @@ fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String
             "type": "function",
             "function": {
                 "name": "delegate_to_worker",
-                "description": format!("Delegate a concrete execution/forensics/decoding/exploitation/code-audit micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) {cli_hint}. Returns verified output summary and evidence_path."),
+                "description": format!("Delegate a concrete execution/forensics/decoding/exploitation/code-audit micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) {cli_hint}. You can emit multiple `delegate_to_worker` calls in the SAME turn—Handler executes them concurrently in parallel (up to configured concurrency, max 16). Returns verified output summary and evidence_path."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -836,7 +836,7 @@ fn swarm_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> V
             "type": "function",
             "function": {
                 "name": "dispatch_swarm_legion",
-                "description": format!("Spawn 2-4 parallel Specialist & External CLI Swarm Workers concurrently via L3 AgentMailbox and Watchdog supervision to investigate non-overlapping attack surfaces simultaneously. Available worker roles: {role_hint}."),
+                "description": format!("Spawn 2-16 parallel Specialist & External CLI Swarm Workers concurrently via L3 AgentMailbox and Watchdog supervision (max 16 branches per wave) to investigate non-overlapping attack surfaces simultaneously. Available worker roles: {role_hint}."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1059,6 +1059,11 @@ fn start_subagent_dispatch_record(
     model_id: Option<&str>,
     objective: &str,
 ) -> Option<String> {
+    static ORCH_RUN_INIT_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _init_guard = ORCH_RUN_INIT_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let orch_store = GraphStore::open(&state.orchestration_db_path()).ok()?;
     let orch_run_id = match orch_store.list_orchestration_runs(40) {
         Ok(runs) if runs.iter().any(|r| r.session_id == run_id) => runs
@@ -2015,9 +2020,13 @@ where
                 let elapsed = started.elapsed().as_millis() as u64;
 
                 if succeeded_with_conclusion {
+                    let unique_tag = cli_disp_id
+                        .as_deref()
+                        .and_then(|s| s.rsplit('_').next())
+                        .unwrap_or("run");
                     let ev_path = ws
                         .run_artifacts_dir(run_id)
-                        .join(format!("worker_{}.log", cli.id));
+                        .join(format!("worker_{}_{}.log", cli.id, unique_tag));
                     let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
                     let _ = fs::write(&ev_path, trimmed_out);
                     let ev_str = ev_path.display().to_string();
@@ -2242,37 +2251,38 @@ where
     FS: FnMut(SwarmEvent) + Send,
     FT: FnMut(TaskStreamEvent) + Send,
 {
+    const MAX_SWARM_BATCH: usize = 16;
     let max_conc = state
         .general_settings
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .max_concurrency
-        .clamp(1, 4);
-    let active_branches: Vec<(String, String)> = branches.into_iter().take(max_conc).collect();
+        .clamp(1, MAX_SWARM_BATCH);
+    let active_branches: Vec<(String, String)> =
+        branches.into_iter().take(MAX_SWARM_BATCH).collect();
+    let branch_total = active_branches.len();
     on_stream_event(TaskStreamEvent::narration(
         run_id,
         format!(
-            "Swarm 集群模式已拉起 {} 个并行专家 Worker 认领分支任务（Watchdog 看门狗已挂载）...",
-            active_branches.len()
+            "Swarm 集群模式已拉起 {branch_total} 个并行专家 Worker 分支（并发窗口 {max_conc}，上限 16，Watchdog 看门狗已挂载）..."
         ),
     ));
 
+    enum LegionUiEvent {
+        Swarm(SwarmEvent),
+        Stream(TaskStreamEvent),
+    }
+
     let state_clone = state.clone_lightweight_for_swarm();
+    let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<LegionUiEvent>();
     let mut set = JoinSet::new();
     let core_md = core_state.render_prompt_markdown();
 
     for (idx, (role, obj)) in active_branches.into_iter().enumerate() {
         let worker_id = format!("swarm-{}-{}", role.to_ascii_lowercase(), idx + 1);
-        on_swarm_event(SwarmEvent::WorkerStarted {
-            worker_id: worker_id.clone(),
-            task_id: run_id.to_string(),
-            adapter: format!("{}/{}", target.provider_id, target.model),
-            exec_env: if host_env == "wsl_kali" {
-                handler_swarm::ExecEnv::WslKali
-            } else {
-                handler_swarm::ExecEnv::NativeApi
-            },
-        });
+        let permit_sem = Arc::clone(&sem);
+        let tx_branch = ev_tx.clone();
         let st = state_clone.clone_lightweight_for_swarm();
         let ws_c = ws.clone();
         let store_c = Arc::clone(store);
@@ -2282,10 +2292,51 @@ where
         let host_c = host_env.to_string();
         let core_c = core_md.clone();
         let cancel_c = cancel.clone();
-
         let core_block_c = core_state.clone();
+
         set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await.ok();
             let started = Instant::now();
+            if cancel_c.is_cancelled() {
+                return (
+                    idx,
+                    worker_id,
+                    "recon_scout".to_string(),
+                    role,
+                    obj,
+                    "任务已被用户中断。".to_string(),
+                    0usize,
+                    None,
+                    "error".to_string(),
+                    None,
+                    0u64,
+                );
+            }
+
+            let mut swarm_tx = {
+                let t = tx_branch.clone();
+                move |ev: SwarmEvent| {
+                    let _ = t.send(LegionUiEvent::Swarm(ev));
+                }
+            };
+            let mut stream_tx = {
+                let t = tx_branch.clone();
+                move |ev: TaskStreamEvent| {
+                    let _ = t.send(LegionUiEvent::Stream(ev));
+                }
+            };
+
+            swarm_tx(SwarmEvent::WorkerStarted {
+                worker_id: worker_id.clone(),
+                task_id: run_c.clone(),
+                adapter: format!("{}/{}", tgt_c.provider_id, tgt_c.model),
+                exec_env: if host_c == "wsl_kali" {
+                    handler_swarm::ExecEnv::WslKali
+                } else {
+                    handler_swarm::ExecEnv::NativeApi
+                },
+            });
+
             // If this Swarm branch requests an installed external CLI (e.g. `cyberstrike`), execute via external CLI with automatic specialist fallback!
             let matched_cli = list_available_external_cli_agents(&st)
                 .into_iter()
@@ -2293,8 +2344,6 @@ where
                     cid.eq_ignore_ascii_case(role.trim()) || clabel.eq_ignore_ascii_case(role.trim())
                 });
             if let Some((cid, clabel, _)) = matched_cli {
-                let mut noop_swarm = |_ev: SwarmEvent| {};
-                let mut noop_stream = |_ev: TaskStreamEvent| {};
                 let (summary, item) = execute_master_worker_delegation(
                     &st,
                     &ws_c,
@@ -2310,11 +2359,13 @@ where
                     None,
                     &cancel_c,
                     task_started,
-                    &mut noop_swarm,
-                    &mut noop_stream,
+                    &mut swarm_tx,
+                    &mut stream_tx,
                 )
                 .await;
+                let st_str = item.status.unwrap_or_else(|| "done".to_string());
                 return (
+                    idx,
                     worker_id,
                     cid,
                     clabel,
@@ -2322,13 +2373,14 @@ where
                     summary,
                     1usize,
                     item.evidence_path,
+                    st_str,
+                    item.exit_code,
                     started.elapsed().as_millis() as u64,
                 );
             }
 
             let (preset_id, preset_label, preset_guidance) =
                 resolve_preset_specialist(Some(&role), &obj);
-            let mut noop_swarm = |_ev: SwarmEvent| {};
             let (mut summary, mut steps, mut ev) = run_scoped_worker_subloop(
                 &st,
                 &ws_c,
@@ -2344,7 +2396,7 @@ where
                 &core_c,
                 &cancel_c,
                 task_started,
-                &mut noop_swarm,
+                &mut swarm_tx,
             )
             .await;
 
@@ -2377,7 +2429,7 @@ where
                     &core_c,
                     &cancel_c,
                     task_started,
-                    &mut noop_swarm,
+                    &mut swarm_tx,
                 )
                 .await;
                 summary = retry.0;
@@ -2388,6 +2440,7 @@ where
             }
 
             (
+                idx,
                 worker_id,
                 preset_id.to_string(),
                 preset_label.to_string(),
@@ -2395,37 +2448,72 @@ where
                 summary,
                 steps.len(),
                 ev,
+                if cancel_c.is_cancelled() {
+                    "error".to_string()
+                } else {
+                    "done".to_string()
+                },
+                Some(if cancel_c.is_cancelled() { 1 } else { 0 }),
                 started.elapsed().as_millis() as u64,
             )
         });
     }
+    drop(ev_tx);
 
-    let mut aggregated = Vec::new();
-    let mut items = Vec::new();
-    while let Some(res) = set.join_next().await {
-        if let Ok((wid, preset_id, role, obj, summary, step_cnt, ev, ms)) = res {
-            on_swarm_event(SwarmEvent::WorkerOutput {
-                worker_id: wid.clone(),
-                task_id: run_id.to_string(),
-                chunk: format!("[Swarm {role}] {}\n{}", truncate_preview(&obj, 80), truncate_preview(&summary, 1200)),
-            });
-            items.push(StepStreamItem {
-                id: wid.clone(),
-                kind: format!("subagent:{preset_id}"),
-                title: format!("[{role}] {}", truncate_preview(&obj, 46)),
-                detail: format!("{step_cnt} 步 · {ms}ms"),
-                status: Some("done".to_string()),
-                output_preview: Some(truncate_preview(&summary, 1800)),
-                exit_code: Some(0),
-                verdict_status: None,
-                evidence_path: ev.clone(),
-                elapsed_ms: Some(ms),
-            });
-            aggregated.push(format!(
-                "### Worker `{wid}` ({role})\n- Objective: {obj}\n- Evidence: {}\n- Summary:\n{summary}\n",
-                ev.as_deref().unwrap_or("none")
-            ));
+    let mut ordered_results = Vec::with_capacity(branch_total);
+    let mut rx_open = true;
+    loop {
+        if !rx_open && set.is_empty() {
+            break;
         }
+        tokio::select! {
+            maybe_ev = ev_rx.recv(), if rx_open => {
+                match maybe_ev {
+                    Some(LegionUiEvent::Swarm(ev)) => on_swarm_event(ev),
+                    Some(LegionUiEvent::Stream(ev)) => on_stream_event(ev),
+                    None => { rx_open = false; }
+                }
+            }
+            maybe_res = set.join_next(), if !set.is_empty() => {
+                if let Some(Ok(res)) = maybe_res {
+                    let (_, ref wid, _, ref role, ref obj, ref summary, _, _, _, _, _) = res;
+                    on_swarm_event(SwarmEvent::WorkerOutput {
+                        worker_id: wid.clone(),
+                        task_id: run_id.to_string(),
+                        chunk: format!("[Swarm {role}] {}\n{}", truncate_preview(obj, 80), truncate_preview(summary, 1200)),
+                    });
+                    ordered_results.push(res);
+                }
+            }
+        }
+    }
+    while let Ok(ev) = ev_rx.try_recv() {
+        match ev {
+            LegionUiEvent::Swarm(e) => on_swarm_event(e),
+            LegionUiEvent::Stream(e) => on_stream_event(e),
+        }
+    }
+    ordered_results.sort_by_key(|r| r.0);
+
+    let mut aggregated = Vec::with_capacity(ordered_results.len());
+    let mut items = Vec::with_capacity(ordered_results.len());
+    for (_, wid, preset_id, role, obj, summary, step_cnt, ev, st_str, exit_code, ms) in ordered_results {
+        items.push(StepStreamItem {
+            id: wid.clone(),
+            kind: format!("subagent:{preset_id}"),
+            title: format!("[{role}] {}", truncate_preview(&obj, 46)),
+            detail: format!("{step_cnt} 步 · {ms}ms"),
+            status: Some(st_str),
+            output_preview: Some(truncate_preview(&summary, 1800)),
+            exit_code,
+            verdict_status: None,
+            evidence_path: ev.clone(),
+            elapsed_ms: Some(ms),
+        });
+        aggregated.push(format!(
+            "### Worker `{wid}` ({role})\n- Objective: {obj}\n- Evidence: {}\n- Summary:\n{summary}\n",
+            ev.as_deref().unwrap_or("none")
+        ));
     }
 
     (aggregated.join("\n"), items)

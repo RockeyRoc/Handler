@@ -118,6 +118,10 @@ fn default_work_dir_path() -> String {
     "~/.handler/workspaces".to_string()
 }
 
+fn default_max_concurrency() -> usize {
+    16
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeConfig {
     pub mode: RunMode,
@@ -126,6 +130,8 @@ pub struct RuntimeConfig {
     pub default_work_dir: String,
     pub default_timeout_secs: u64,
     pub max_inline_output_bytes: usize,
+    #[serde(default = "default_max_concurrency")]
+    pub max_concurrency: usize,
 }
 
 fn default_brain_db_path() -> String {

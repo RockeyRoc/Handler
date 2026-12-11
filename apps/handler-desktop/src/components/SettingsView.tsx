@@ -1140,16 +1140,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <label className="space-y-1">
-                  <span className="text-[var(--text-secondary)]">默认并发数</span>
+                  <span className="text-[var(--text-secondary)]">默认并发数（主从 / 集群上限 1–16）</span>
                   <input
                     type="number"
+                    min={1}
+                    max={16}
                     value={settings.max_concurrency}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const v = Math.max(1, Math.min(16, Number(e.target.value) || 16));
                       setSettings({
                         ...settings,
-                        max_concurrency: Number(e.target.value) || 4,
-                      })
-                    }
+                        max_concurrency: v,
+                      });
+                    }}
                     className="w-full px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[var(--text-primary)] outline-none"
                   />
                 </label>

@@ -187,6 +187,7 @@ fn base_test_config() -> GlobalConfig {
             default_work_dir: "/home/alice/handler-work".to_string(),
             default_timeout_secs: 15,
             max_inline_output_bytes: 4096,
+            max_concurrency: 16,
         },
         gateway: GatewayConfig {
             listen: "127.0.0.1:0".to_string(),

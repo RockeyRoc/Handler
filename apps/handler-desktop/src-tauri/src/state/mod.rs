@@ -308,7 +308,7 @@ impl DesktopState {
             .unwrap_or(handler_core::DEFAULT_GATEWAY_PORT);
         let general_settings = GeneralSettingsDto {
             gateway_port: initial_port,
-            max_concurrency: 4,
+            max_concurrency: cfg.runtime.max_concurrency.clamp(1, 16),
             default_timeout_secs: cfg.runtime.default_timeout_secs,
             workspace_root: cfg.workspace_root_path().display().to_string(),
             default_work_dir: cfg.runtime.default_work_dir.clone(),
@@ -406,7 +406,7 @@ impl DesktopState {
             shared_http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(8))
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
-                .pool_max_idle_per_host(8)
+                .pool_max_idle_per_host(16)
                 .timeout(std::time::Duration::from_secs(180))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),

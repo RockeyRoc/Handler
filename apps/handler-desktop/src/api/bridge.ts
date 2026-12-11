@@ -598,7 +598,7 @@ let demoState: DesktopBootstrapState = {
   ],
   general_settings: {
     gateway_port: 6520,
-    max_concurrency: 4,
+    max_concurrency: 16,
     default_timeout_secs: 90,
     workspace_root: "~/.handler/workspaces",
     default_work_dir: "~/.handler/workspaces",
