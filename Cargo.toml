@@ -1,0 +1,57 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/handler-core",
+    "crates/handler-store",
+    "crates/handler-llm",
+    "crates/handler-runner",
+    "crates/handler-mcp",
+    "crates/handler-judge",
+    "crates/handler-gateway",
+    "crates/handler-collab",
+    "crates/handler-swarm",
+    "crates/handler-brain",
+    "crates/handler-cli",
+]
+exclude = ["apps/handler-desktop/src-tauri"]
+
+[workspace.package]
+version = "0.6.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json"] }
+async-trait = "0.1"
+regex = "1"
+tempfile = "3"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+dashmap = "6"
+http = "1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+portable-pty = "0.8"
+tokio-util = { version = "0.7", features = ["rt"] }
+zstd = "0.13"
+url = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

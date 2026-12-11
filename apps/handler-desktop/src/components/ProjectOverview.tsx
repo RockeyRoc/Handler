@@ -1,0 +1,687 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { AnimatePresence } from "motion/react";
+import {
+  Bot,
+  Box,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Play,
+  Plug,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+  Wand2,
+  X,
+} from "lucide-react";
+import {
+  createWorkspaceEntry,
+  getProjectMeta,
+  memoryList,
+  openLocalPath,
+} from "../api/bridge";
+import type {
+  CapabilityCheckpoint,
+  ProjectMetaDto,
+  RunRecord,
+  SharedMemoryRecord,
+  WorkspaceFileDto,
+  WorkspaceSummaryDto,
+} from "../types/handler";
+import type { ProjectSettingsTab } from "./ProjectSettingsModal";
+import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
+
+interface ProjectOverviewProps {
+  workspace: WorkspaceSummaryDto;
+  runs: RunRecord[];
+  workspaceFiles: WorkspaceFileDto[];
+  checkpoint: CapabilityCheckpoint | null;
+  skillsCount?: number;
+  mcpCount?: number;
+  metaRefreshNonce?: number;
+  onSelectRun: (runId: string) => void;
+  onOpenProjectGraph: () => void;
+  onOpenProjectSettings: (tab?: ProjectSettingsTab, memorySlug?: string | null) => void;
+  onRefreshWorkspaceFiles?: () => Promise<void> | void;
+  onStatusToast: (msg: string) => void;
+  composerElement: React.ReactNode;
+}
+
+interface FileTreeNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  children: FileTreeNode[];
+}
+
+const FOLDER_COLORS = [
+  "text-amber-400",
+  "text-sky-400",
+  "text-emerald-400",
+  "text-rose-400",
+  "text-indigo-400",
+  "text-teal-400",
+];
+
+const MEMORY_KIND_LABELS: Record<string, string> = {
+  project: "项目事实",
+  reference: "参考资料",
+  feedback: "经验反馈",
+  user: "用户偏好",
+  finding: "验证发现",
+};
+
+function buildFileTree(files: WorkspaceFileDto[]): FileTreeNode[] {
+  const root: FileTreeNode[] = [];
+  const map = new Map<string, FileTreeNode>();
+
+  const sorted = [...files].sort((a, b) => {
+    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+    return a.relative_path.localeCompare(b.relative_path);
+  });
+
+  for (const f of sorted) {
+    const clean = f.relative_path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean) continue;
+    const parts = clean.split("/");
+    let curPath = "";
+    let curList = root;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      curPath = curPath ? `${curPath}/${part}` : part;
+      const isLast = i === parts.length - 1;
+      let existing = map.get(curPath);
+      if (!existing) {
+        existing = {
+          name: part,
+          path: curPath,
+          isDir: isLast ? f.is_dir : true,
+          children: [],
+        };
+        map.set(curPath, existing);
+        curList.push(existing);
+      }
+      curList = existing.children;
+    }
+  }
+
+  const sortNodes = (nodes: FileTreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    for (const n of nodes) {
+      if (n.children.length > 0) sortNodes(n.children);
+    }
+  };
+  sortNodes(root);
+  return root;
+}
+
+export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
+  workspace,
+  runs,
+  workspaceFiles,
+  skillsCount = 0,
+  mcpCount = 0,
+  metaRefreshNonce = 0,
+  onSelectRun,
+  onOpenProjectGraph,
+  onOpenProjectSettings,
+  onRefreshWorkspaceFiles,
+  onStatusToast,
+  composerElement,
+}) => {
+  const [meta, setMeta] = useState<ProjectMetaDto>({
+    scope: "",
+    custom_prompt: "",
+    memory_summary: "",
+    goal_url: "",
+    goal_prompt: "",
+  });
+  const [taskFilter, setTaskFilter] = useState("");
+  const [taskStatusTab, setTaskStatusTab] = useState<"all" | "running" | "done">("all");
+  const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
+  const [creatingEntry, setCreatingEntry] = useState<"file" | "dir" | null>(null);
+  const [newEntryPath, setNewEntryPath] = useState("");
+
+  const loadOverviewMeta = useCallback(async () => {
+    try {
+      const m = await getProjectMeta(workspace.path);
+      setMeta({
+        scope: m.scope || "",
+        custom_prompt: m.custom_prompt || "",
+        memory_summary: m.memory_summary || "",
+        goal_url: m.goal_url || "",
+        goal_prompt: m.goal_prompt || "",
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      const list = await memoryList(null, workspace.slug, 40);
+      setMemories(list);
+    } catch {
+      setMemories([]);
+    }
+  }, [workspace.path, workspace.slug]);
+
+  useEffect(() => {
+    setActiveEditorFile(null);
+    setCreatingEntry(null);
+    void loadOverviewMeta();
+  }, [loadOverviewMeta, metaRefreshNonce]);
+
+  const safeRuns = Array.isArray(runs) ? runs : [];
+  const safeFiles = Array.isArray(workspaceFiles) ? workspaceFiles : [];
+  const fileTree = useMemo(() => buildFileTree(safeFiles), [safeFiles]);
+
+  const filteredRuns = useMemo(() => {
+    const q = taskFilter.trim().toLowerCase();
+    return safeRuns.filter((r) => {
+      if (taskStatusTab === "running" && r.status !== "running") return false;
+      if (taskStatusTab === "done" && r.status === "running") return false;
+      if (!q) return true;
+      return `${r.title || ""} ${r.goal} ${r.target} ${r.id}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [safeRuns, taskFilter, taskStatusTab]);
+
+  const handleCreateEntry = async () => {
+    if (!creatingEntry || !newEntryPath.trim()) return;
+    const rel = newEntryPath.trim().replace(/^\/+/, "");
+    try {
+      await createWorkspaceEntry(workspace.path, rel, creatingEntry === "dir");
+      setCreatingEntry(null);
+      setNewEntryPath("");
+      await onRefreshWorkspaceFiles?.();
+      if (creatingEntry === "file") {
+        setActiveEditorFile(rel);
+      }
+      onStatusToast(`已创建${creatingEntry === "dir" ? "文件夹" : "文件"} ${rel}`);
+    } catch (e) {
+      onStatusToast(`创建失败: ${String(e)}`);
+    }
+  };
+
+  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode =>
+    nodes.map((node, idx) => {
+      if (node.isDir) {
+        const expanded = Boolean(expandedDirs[node.path]);
+        const colorCls = FOLDER_COLORS[(idx + depth) % FOLDER_COLORS.length];
+        return (
+          <div key={node.path}>
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedDirs((prev) => ({
+                  ...prev,
+                  [node.path]: !prev[node.path],
+                }))
+              }
+              className="w-full flex items-center gap-1.5 pl-2 pr-2 py-1 rounded-full text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition text-left"
+            >
+              {expanded ? (
+                <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              )}
+              {expanded ? (
+                <FolderOpen className={`w-3.5 h-3.5 shrink-0 ${colorCls}`} />
+              ) : (
+                <Folder className={`w-3.5 h-3.5 shrink-0 ${colorCls}`} />
+              )}
+              <span className="truncate font-medium">{node.name}</span>
+            </button>
+            {expanded && node.children.length > 0 && (
+              <div className="space-y-0.5 ml-3 pl-1 border-l border-[var(--border-subtle)]/70">
+                {renderTreeNodes(node.children, depth + 1)}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const isCode = /\.(json|py|rs|ts|tsx|js|jsx|sh|c|h|cpp|go|yaml|yml|toml)$/i.test(
+        node.name,
+      );
+      const active = activeEditorFile === node.path;
+      return (
+        <button
+          key={node.path}
+          type="button"
+          onClick={() => setActiveEditorFile(node.path)}
+          style={{ paddingLeft: `${depth === 0 ? 18 : 10}px` }}
+          className={`w-full flex items-center gap-2 pr-2.5 py-1.5 rounded-full text-[12px] transition text-left ${
+            active
+              ? "bg-[var(--bg-popover)] text-[var(--text-primary)] font-medium border border-[var(--border-strong)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]/75 border border-transparent"
+          }`}
+        >
+          {isCode ? (
+            <FileCode2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          ) : (
+            <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          )}
+          <span className="truncate font-mono text-[11px]">{node.name}</span>
+        </button>
+      );
+    });
+
+  const hasInstructions = Boolean(
+    meta.custom_prompt.trim() || meta.goal_prompt?.trim() || meta.goal_url?.trim(),
+  );
+
+  return (
+    <div className="h-full flex gap-4 px-5 py-5 min-h-0 overflow-hidden">
+      {/* Col 1 (Left): Project Main Area (Title, Composer, Tasks) */}
+      <div className="flex-1 min-w-[290px] h-full overflow-y-auto pr-1">
+        <div
+          className={`${
+            activeEditorFile ? "max-w-none" : "max-w-3xl mx-auto"
+          } space-y-5`}
+        >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5">
+                  <h1 className="text-xl font-semibold text-[var(--text-primary)] tracking-tight truncate">
+                    {workspace.display_name || workspace.slug}
+                  </h1>
+                </div>
+                <div className="text-xs font-mono text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 text-emerald-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    {workspace.default_host || "local"}
+                  </span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openLocalPath(workspace.path).catch((e) =>
+                        onStatusToast(`打开项目目录失败: ${String(e)}`),
+                      )
+                    }
+                    className="hover:text-sky-400 underline-offset-2 hover:underline text-left truncate max-w-md"
+                    title="点击在资源管理器中打开项目工作目录"
+                  >
+                    {workspace.path}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenProjectGraph}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                  title="打开项目全局动机图"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>动机图</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("basics")}
+                  className="p-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                  title="项目设置"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Embedded Composer */}
+            {composerElement}
+
+            {/* Project Tasks Section (ClawsGO filter pills + search) */}
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    任务
+                  </h2>
+                  <div className="inline-flex items-center p-0.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px]">
+                    {(
+                      [
+                        { id: "all", label: "全部" },
+                        { id: "running", label: "进行中" },
+                        { id: "done", label: "已完成" },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setTaskStatusTab(t.id)}
+                        className={`px-3 py-1 rounded-full transition ${
+                          taskStatusTab === t.id
+                            ? "bg-[var(--bg-popover)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <input
+                    value={taskFilter}
+                    onChange={(e) => setTaskFilter(e.target.value)}
+                    placeholder="搜索任务"
+                    className="bg-transparent text-xs text-[var(--text-primary)] outline-none w-36"
+                  />
+                </div>
+              </div>
+
+              {filteredRuns.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                  没有符合条件的任务
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {filteredRuns.map((run) => (
+                    <button
+                      key={run.id}
+                      type="button"
+                      onClick={() => onSelectRun(run.id)}
+                      className="w-full px-4 py-3 rounded-2xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left flex items-center justify-between gap-3 transition"
+                    >
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            run.status === "running"
+                              ? "bg-amber-400 animate-pulse"
+                              : run.status === "completed"
+                                ? "bg-emerald-400"
+                                : "bg-zinc-500"
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-[var(--text-primary)] truncate">
+                            {(run.title && run.title.trim()) || run.goal || run.target}
+                          </div>
+                          <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate">
+                            {run.target} · {run.model_profile}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] text-[10px] font-mono text-[var(--text-secondary)] shrink-0">
+                        <Play className="w-2.5 h-2.5 text-emerald-400" />
+                        {run.status}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+      </div>
+
+      {/* Col 2 (Middle): ClawsGO Floating File Editor Card between Main Area & Right Cards */}
+      <AnimatePresence initial={false}>
+        {activeEditorFile && (
+          <WorkspaceFileEditorPane
+            workspacePath={workspace.path}
+            relPath={activeEditorFile}
+            variant="card"
+            onClose={() => setActiveEditorFile(null)}
+            onSaved={() => {
+              void onRefreshWorkspaceFiles?.();
+              onStatusToast(`已保存 ${activeEditorFile}`);
+            }}
+            onStatusToast={onStatusToast}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Col 3 (Right): Fixed-edge Scrollable Cards (人格与指令 / 文件 / 记忆 / 能力) */}
+      <div className="w-[300px] xl:w-[330px] shrink-0 h-full overflow-y-auto space-y-3.5 pr-0.5">
+            {/* Card 1: 人格与指令 Prompt */}
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>人格与指令</span>
+                  <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                    Prompt
+                  </span>
+                </span>
+              </div>
+
+              {hasInstructions ? (
+                <div className="space-y-1.5 text-xs">
+                  {meta.goal_url?.trim() && (
+                    <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10px] text-sky-300 truncate">
+                      Goal: {meta.goal_url.trim()}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-[var(--text-secondary)] line-clamp-3 leading-relaxed whitespace-pre-wrap">
+                    {meta.custom_prompt.trim() || meta.goal_prompt?.trim()}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  写下课题背景、术语和工作约定。这个项目里的每个任务开始前，智能体都会先读一遍。
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onOpenProjectSettings("persona")}
+                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] hover:bg-[var(--bg-popover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-primary)] transition"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{hasInstructions ? "编辑指令" : "写指令"}</span>
+              </button>
+            </div>
+
+            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit!) */}
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Folder className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>文件</span>
+                </span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingEntry((v) => (v === "file" ? null : "file"));
+                      setNewEntryPath("");
+                    }}
+                    className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    title="新建文件"
+                  >
+                    <FilePlus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingEntry((v) => (v === "dir" ? null : "dir"));
+                      setNewEntryPath("");
+                    }}
+                    className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    title="新建文件夹"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshWorkspaceFiles?.()}
+                    className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    title="刷新文件树"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-[10px] font-mono text-[var(--text-muted)] truncate flex items-center gap-1.5">
+                <span className="text-emerald-400">●</span>
+                <span className="truncate">
+                  {workspace.default_host || "local"} · {workspace.source_dir || workspace.path}
+                </span>
+              </div>
+
+              {creatingEntry && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    value={newEntryPath}
+                    onChange={(e) => setNewEntryPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleCreateEntry();
+                      if (e.key === "Escape") setCreatingEntry(null);
+                    }}
+                    placeholder={
+                      creatingEntry === "dir" ? "目录名，如 notes" : "文件名，如 poc.py"
+                    }
+                    className="flex-1 min-w-0 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-strong)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCreateEntry()}
+                    className="px-2.5 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[10px] font-medium shrink-0"
+                  >
+                    创建
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreatingEntry(null)}
+                    className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-0.5 max-h-[340px] overflow-y-auto pr-0.5">
+                {fileTree.length === 0 ? (
+                  <div className="py-4 text-center text-[11px] text-[var(--text-muted)]">
+                    暂无文件，点击右上角图标可新建文件或上传产物。
+                  </div>
+                ) : (
+                  renderTreeNodes(fileTree, 0)
+                )}
+              </div>
+            </div>
+
+            {/* Card 3: 记忆 (ClawsGO style + click to view & edit!) */}
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Brain className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>记忆</span>
+                  <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
+                    {memories.length}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("memory")}
+                  className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                >
+                  <span>查看</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {memories.length === 0 ? (
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  暂无项目记忆，点击「查看」可新增或编辑跨智能体共享记忆。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {memories.slice(0, 5).map((m) => (
+                    <button
+                      key={m.slug}
+                      type="button"
+                      onClick={() => onOpenProjectSettings("memory", m.slug)}
+                      className="w-full text-left flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-canvas)] transition"
+                    >
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] shrink-0 mt-0.5">
+                        {MEMORY_KIND_LABELS[m.kind] || m.kind}
+                      </span>
+                      <span className="text-[12px] text-[var(--text-primary)] leading-snug line-clamp-2">
+                        {m.title}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Card 4: 能力 (Skills / MCP / Docker / Agent Gateway) */}
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>能力</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("mcp")}
+                  className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                  title="配置项目能力"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="text-[11px] text-[var(--text-muted)]">
+                工具、内置技能、内置 MCP 与 Agent 网关默认全部开启。
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("skills")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Wand2 className="w-3 h-3 text-amber-400" />
+                  <span>技能 {skillsCount > 0 ? `(${skillsCount})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("mcp")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Plug className="w-3 h-3 text-sky-400" />
+                  <span>MCP {mcpCount > 0 ? `(+${mcpCount})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("docker")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Box className="w-3 h-3 text-emerald-400" />
+                  <span>容器</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("gateway")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Bot className="w-3 h-3 text-indigo-400" />
+                  <span>网关</span>
+                </button>
+              </div>
+            </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,2143 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+use base64::Engine;
+use handler_brain::{
+    cyberstrike_mcp_templates, export_card_to_skill, BrainStore, ExperienceCard,
+    ExportedSkillResult, PostMortemDistiller, RecalledExperience, SkillExportOptions,
+    SkillLibraryManager, SkillLibraryState, SkillOptEngine, SkillOptProposal, SkillSearchResult,
+    SkillSyncReport, SkillsIndexStore, SyncPackSummary,
+};
+use handler_core::{
+    expand_tilde, handler_home_dir, hidden_std_command, resolve_host_path_for_os,
+    AgentGroupConfig, AgentMemberConfig, CapabilityCheckpoint, ChatMessageRecord, CompactionAnchor,
+    ContextBudget, EdgeRelation, ExecutionMode, GlobalConfig, GraphEdge, GraphNode,
+    JudgeBackendConfig, JudgeChainEntry, JudgeSource, LoadedSkill, LocalJudgeProtocol,
+    McpServerConfig, NodeType, ProviderConfig, ReasoningEffort, ResearchGraph, RoutingStrategy,
+    RunContextUsage, RunMode, RunRecord, RunStatus, SkillIndexEntry, SkillRegistry, Verdict,
+    VerdictStatus, Workspace,
+};
+use handler_gateway::{
+    bind_gateway_with_probe, build_secret_store, probe_gateway_port, resolve_secret_ref,
+    serve_on, GatewayState, GroupTelemetry, MaskingConfig, PortProbeResult,
+};
+use handler_judge::{
+    CommandEvidence, HardGateOutcome, HardGateValidator, HttpDiffEvidence, HttpObservation,
+    JudgeRequest,
+};
+use handler_llm::{run_preflight_checks, split_think_and_content, PreflightReport};
+use handler_mcp::{McpHub, NamespacedTool};
+use handler_runner::{
+    hidden_command, select_backend, ExecutionRequest, PersistentShellPool, SecurityToolSpec,
+    SecurityToolStatus, SshShellPool, ToolRegistry,
+};
+use handler_collab::{
+    CollabPeerClient, NodeClaimLock, RoomHostInfo, TeamRoomStatus,
+};
+use handler_store::{GraphEvent, GraphStore, MissingSkillRecord};
+use handler_swarm::{ExecEnv, StepStreamItem, SwarmEvent, TaskStreamEvent};
+use serde::{Deserialize, Serialize};
+use tauri::Emitter;
+use super::lock_or_recover;
+use tokio::sync::{broadcast, Mutex};
+use tokio_util::sync::CancellationToken;
+
+
+use super::dto::*;
+use super::DesktopState;
+
+impl DesktopState {
+    pub(super) fn collect_skill_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.skills_dir.clone(),
+            self.user_skills_dir.clone(),
+            self.handler_home().join("skills"),
+        ];
+        {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            for d in cfg.skill_dir_paths() {
+                dirs.push(d);
+            }
+        }
+        let mut deduped: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            let already = deduped
+                .iter()
+                .any(|existing| fs::canonicalize(existing).unwrap_or_else(|_| existing.clone()) == canon);
+            if !already {
+                deduped.push(dir);
+            }
+        }
+        deduped
+    }
+
+    /// Returns the 38 Apache-2.0 built-in skills catalog with dual-env (`Windows` + `WSL`) `requires_bins` missing-tool badges.
+    pub fn list_builtin_skill_catalog(&self) -> Vec<BuiltinSkillCatalogItem> {
+        #[derive(Deserialize)]
+        struct RegFile {
+            skills: Vec<RegRow>,
+        }
+        #[derive(Deserialize)]
+        struct RegRow {
+            slug: String,
+            name: String,
+            category: String,
+            #[serde(default)]
+            requires_bins: Vec<String>,
+            #[serde(default)]
+            triggers: Vec<String>,
+            description: String,
+        }
+
+        let parsed: RegFile =
+            serde_json::from_str(crate::state::builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON)
+                .unwrap_or(RegFile { skills: Vec::new() });
+        let cached_bins: HashSet<String> = crate::state::lock_or_recover(&self.cached_security_tools)
+            .iter()
+            .filter(|t| t.installed)
+            .map(|t| t.binary.to_ascii_lowercase())
+            .collect();
+        let builtin_dir = self.handler_home().join("skills").join("builtin");
+
+        parsed
+            .skills
+            .into_iter()
+            .map(|row| {
+                let mut missing = Vec::new();
+                for bin in &row.requires_bins {
+                    let low = bin.trim().to_ascii_lowercase();
+                    if low.is_empty() {
+                        continue;
+                    }
+                    let available = cached_bins.contains(&low)
+                        || binary_in_path(bin)
+                        || matches!(low.as_str(), "curl" | "python3" | "powershell");
+                    if !available {
+                        missing.push(bin.clone());
+                    }
+                }
+                let installed = builtin_dir.join(&row.slug).join("SKILL.md").is_file();
+                BuiltinSkillCatalogItem {
+                    slug: row.slug,
+                    name: row.name,
+                    category: row.category,
+                    description: row.description,
+                    requires_bins: row.requires_bins,
+                    missing_bins: missing,
+                    triggers: row.triggers,
+                    installed,
+                    enabled: installed,
+                }
+            })
+            .collect()
+    }
+
+    pub fn list_skills(&self, offline_only: bool) -> anyhow::Result<Vec<SkillIndexEntry>> {
+        let dirs = self.collect_skill_dirs();
+        let reg = SkillRegistry::scan_dirs_deduped(&dirs)?;
+        let entries = if offline_only {
+            reg.list_offline_ready().into_iter().cloned().collect()
+        } else {
+            reg.list().to_vec()
+        };
+        Ok(entries)
+    }
+
+    pub fn show_skill(&self, name: &str) -> anyhow::Result<LoadedSkill> {
+        let dirs = self.collect_skill_dirs();
+        let reg = SkillRegistry::scan_dirs_deduped(&dirs)?;
+        let clean_name = handler_core::normalize_skill_slug(name);
+        if let Ok(loaded) = reg.load_body(&clean_name).or_else(|_| reg.load_body(name)) {
+            return Ok(loaded);
+        }
+        let idx = SkillsIndexStore::open(&self.skills_index_path)?;
+        let rec = idx
+            .get_by_name(name)?
+            .ok_or_else(|| anyhow::anyhow!("skill '{name}' not found"))?;
+        let one = SkillRegistry::from_entries(vec![rec.to_skill_index_entry()]);
+        Ok(one.load_body(name)?)
+    }
+
+    pub fn distill_run(
+        &self,
+        workspace_path: &Path,
+        run_id: &str,
+        graph_tx: Option<&broadcast::Sender<GraphEvent>>,
+    ) -> anyhow::Result<DistillRunResultDto> {
+        let ws = Workspace::open(workspace_path)?;
+        let mut graph_store = GraphStore::open(&ws.graph_db_path())?;
+        if let Some(tx) = graph_tx {
+            graph_store = graph_store.with_event_sender(tx.clone());
+        }
+        let graph = graph_store.load_graph(run_id)?;
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        let ws_label = ws.root().display().to_string();
+        let summary = PostMortemDistiller::distill_graph_deterministic(&brain, &graph, &ws_label)?;
+        let lesson_node_ids = if summary.cards_distilled.is_empty() {
+            Vec::new()
+        } else {
+            PostMortemDistiller::record_lesson_nodes(
+                &graph_store,
+                run_id,
+                &summary.cards_distilled,
+            )?
+        };
+        Ok(DistillRunResultDto {
+            run_id: summary.run_id,
+            confirmed_chains_found: summary.confirmed_chains_found,
+            skipped_without_evidence: summary.skipped_without_evidence,
+            cards: summary.cards_distilled,
+            lesson_node_ids,
+        })
+    }
+
+    pub fn search_brain(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<RecalledExperience>> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            let cards = brain.list_cards(None, limit.max(1))?;
+            Ok(cards
+                .into_iter()
+                .map(|card| {
+                    let score = f64::from(card.confidence);
+                    RecalledExperience {
+                        card,
+                        score,
+                        matched_via: "recent".to_string(),
+                    }
+                })
+                .collect())
+        } else {
+            Ok(brain.search(trimmed, limit.max(1), false)?)
+        }
+    }
+
+    pub fn export_brain_card_to_skill(
+        &self,
+        card_id: &str,
+        skill_name: Option<String>,
+        overwrite: bool,
+    ) -> anyhow::Result<ExportedSkillResult> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        let offline_ready = {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.runtime.mode == RunMode::OfflineSolo
+        };
+        let exported = export_card_to_skill(
+            &brain,
+            card_id,
+            &SkillExportOptions {
+                skill_name,
+                category: None,
+                offline_ready,
+                overwrite,
+                output_root: self.user_skills_dir.clone(),
+            },
+        )?;
+        Ok(exported)
+    }
+
+
+    // ---- v0.3 Brain Lifecycle & External Agent Arsenal ----
+
+    pub fn list_brain_cards(
+        &self,
+        include_retracted: bool,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ExperienceCard>> {
+        if !self.brain_db_path.is_file() {
+            return Ok(Vec::new());
+        }
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(brain.list_all_cards(include_retracted, limit)?)
+    }
+
+    pub fn retract_brain_experience(
+        &self,
+        card_id: &str,
+        reason: &str,
+    ) -> anyhow::Result<ExperienceCard> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(brain.retract_card(card_id, reason)?)
+    }
+
+    pub fn restore_brain_experience(&self, card_id: &str) -> anyhow::Result<ExperienceCard> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(brain.restore_card(card_id)?)
+    }
+
+    pub fn detect_external_agents(&self) -> Vec<ExternalAgentStatusDto> {
+        let disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+        let bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+        let custom = self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+        let versions = self.cached_agent_versions.lock().unwrap_or_else(|e| e.into_inner());
+        let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let endpoint = format!("http://{gw_listen}/v1");
+
+        let mut specs: Vec<(&str, &str, &str, &str, Vec<&str>, &str, bool)> = vec![
+            ("claude", "Claude Code CLI", "claude", "host", vec!["code_audit", "web"], "full_gateway", false),
+            ("claude_desktop", "Claude Desktop", "claude", "host", vec!["ide", "mcp"], "full_gateway", false),
+            ("codex", "Codex CLI", "codex", "host", vec!["code_audit", "pwn"], "full_gateway", false),
+            ("antigravity_cli", "Antigravity CLI", "agy", "host", vec!["agent", "ide"], "account_only", false),
+            ("antigravity", "Antigravity", "antigravity", "host", vec!["ide"], "account_only", false),
+            ("opencode", "OpenCode", "opencode", "wsl_kali", vec!["recon", "exploit"], "full_gateway", false),
+            ("cursor", "Cursor CLI", "cursor", "host", vec!["ide"], "unsupported", false),
+            ("vscode", "VS Code", "code", "host", vec!["editor"], "account_only", false),
+            ("jetbrains_air", "JetBrains Air", "air", "host", vec!["ide"], "account_only", false),
+            ("cyberstrike", "CyberStrike", "cyberstrike", "wsl_kali", vec!["recon", "web", "100_skills"], "full_gateway", false),
+            ("openclaw", "OpenClaw", "openclaw", "host", vec!["automation"], "full_gateway", false),
+            ("grok", "Grok Build", "grok", "host", vec!["code_audit"], "full_gateway", false),
+            ("gemini", "Gemini CLI", "gemini", "host", vec!["long_context", "audit"], "full_gateway", false),
+        ];
+
+        let mut query_bins: Vec<&str> = specs.iter().map(|s| s.2).collect();
+        for ca in custom.iter() {
+            query_bins.push(ca.binary.as_str());
+        }
+        let installed_set = scan_binaries_in_path(&query_bins);
+
+        let handler_home = self.handler_home();
+        let user_home = &self.user_home_dir;
+        let stash = crate::agent_wiring::load_agent_stash(&handler_home);
+        let mut out = Vec::with_capacity(specs.len() + custom.len());
+        for (id, label, binary, env, tags, cap, is_custom) in specs.drain(..) {
+            let installed = installed_set.contains(binary);
+            let enabled = !disabled.contains(id);
+            let binding = bindings.get(id);
+            let gateway_bound = binding
+                .map(|b| b.bound)
+                .unwrap_or_else(|| installed && cap == "full_gateway");
+            let wiring_mode = binding
+                .and_then(|b| b.wiring_mode.clone())
+                .unwrap_or_else(|| "env_isolated".to_string());
+            let bound_model = binding.and_then(|b| b.model.clone());
+            let snippet = build_agent_gateway_snippet(id, &endpoint, bound_model.as_deref());
+            let drift = crate::agent_wiring::probe_agent_drift_with_stash(
+                id,
+                installed,
+                &wiring_mode,
+                gateway_bound,
+                &endpoint,
+                &stash,
+                user_home,
+            );
+            out.push(ExternalAgentStatusDto {
+                id: id.to_string(),
+                label: label.to_string(),
+                binary: binary.to_string(),
+                installed,
+                enabled,
+                exec_env: env.to_string(),
+                specialties: tags.into_iter().map(ToString::to_string).collect(),
+                gateway_capability: cap.to_string(),
+                gateway_bound,
+                bound_model,
+                gateway_endpoint: endpoint.clone(),
+                config_snippet: snippet,
+                version: versions.get(id).cloned(),
+                is_custom,
+                wiring_mode,
+                drift_status: drift.drift_status,
+                has_stash: drift.has_stash,
+                magpie_detected: drift.magpie_detected,
+                config_path: drift.config_path,
+                install_command: drift.install_command,
+            });
+        }
+
+        for ca in custom.iter() {
+            let installed = installed_set.contains(ca.binary.as_str());
+            let enabled = !disabled.contains(&ca.id);
+            let binding = bindings.get(&ca.id);
+            let gateway_bound = binding.map(|b| b.bound).unwrap_or(true);
+            let wiring_mode = binding
+                .and_then(|b| b.wiring_mode.clone())
+                .unwrap_or_else(|| "env_isolated".to_string());
+            let bound_model = binding.and_then(|b| b.model.clone());
+            let snippet = build_agent_gateway_snippet(&ca.id, &endpoint, bound_model.as_deref());
+            let drift = crate::agent_wiring::probe_agent_drift_with_stash(
+                &ca.id,
+                installed,
+                &wiring_mode,
+                gateway_bound,
+                &endpoint,
+                &stash,
+                user_home,
+            );
+            out.push(ExternalAgentStatusDto {
+                id: ca.id.clone(),
+                label: ca.label.clone(),
+                binary: ca.binary.clone(),
+                installed,
+                enabled,
+                exec_env: ca.exec_env.clone(),
+                specialties: ca.specialties.clone(),
+                gateway_capability: "full_gateway".to_string(),
+                gateway_bound,
+                bound_model,
+                gateway_endpoint: endpoint.clone(),
+                config_snippet: snippet,
+                version: versions.get(&ca.id).cloned(),
+                is_custom: true,
+                wiring_mode,
+                drift_status: drift.drift_status,
+                has_stash: drift.has_stash,
+                magpie_detected: drift.magpie_detected,
+                config_path: drift.config_path,
+                install_command: drift.install_command,
+            });
+        }
+        out
+    }
+
+    pub fn toggle_external_agent(&self, agent_id: &str, enabled: bool) -> Vec<ExternalAgentStatusDto> {
+        {
+            let mut disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+            if enabled {
+                disabled.remove(agent_id);
+            } else {
+                disabled.insert(agent_id.to_string());
+            }
+        }
+        {
+            let mut bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = bindings.entry(agent_id.to_string()).or_default();
+            entry.enabled = Some(enabled);
+        }
+        self.save_arsenal_disk_state();
+        self.detect_external_agents()
+    }
+
+    pub fn configure_agent_gateway(
+        &self,
+        req: ConfigureAgentGatewayRequest,
+    ) -> anyhow::Result<Vec<ExternalAgentStatusDto>> {
+        let id = req.agent_id.trim();
+        if id.is_empty() {
+            anyhow::bail!("agent_id cannot be empty");
+        }
+        if let Some(en) = req.enabled {
+            let mut disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+            if en {
+                disabled.remove(id);
+            } else {
+                disabled.insert(id.to_string());
+            }
+        }
+        let prev_mode = {
+            let bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+            bindings
+                .get(id)
+                .and_then(|b| b.wiring_mode.clone())
+                .unwrap_or_else(|| "env_isolated".to_string())
+        };
+        let next_mode = req
+            .wiring_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or(prev_mode);
+        let clean_model = req
+            .bound_model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty());
+
+        let handler_home = self.handler_home();
+        let endpoint = format!("http://{}/v1", self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()));
+        if req.gateway_bound && next_mode == "global_takeover" {
+            crate::agent_wiring::apply_global_takeover(
+                id,
+                &endpoint,
+                clean_model.as_deref(),
+                &handler_home,
+                &self.user_home_dir,
+            )?;
+        } else if !req.gateway_bound || next_mode == "env_isolated" {
+            let _ = crate::agent_wiring::disconnect_and_restore_agent(
+                id,
+                &handler_home,
+                &self.user_home_dir,
+            );
+        }
+
+        {
+            let mut bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+            bindings.insert(
+                id.to_string(),
+                AgentGatewayBindingDisk {
+                    bound: req.gateway_bound,
+                    model: clean_model,
+                    enabled: req.enabled,
+                    wiring_mode: Some(next_mode),
+                },
+            );
+        }
+        self.save_arsenal_disk_state();
+        Ok(self.detect_external_agents())
+    }
+
+    pub fn disconnect_agent_gateway(
+        &self,
+        agent_id: &str,
+    ) -> anyhow::Result<Vec<ExternalAgentStatusDto>> {
+        let id = agent_id.trim();
+        if id.is_empty() {
+            anyhow::bail!("agent_id cannot be empty");
+        }
+        let handler_home = self.handler_home();
+        let _ = crate::agent_wiring::disconnect_and_restore_agent(
+            id,
+            &handler_home,
+            &self.user_home_dir,
+        )?;
+        {
+            let mut bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = bindings.entry(id.to_string()).or_default();
+            entry.bound = false;
+            entry.wiring_mode = Some("env_isolated".to_string());
+        }
+        self.save_arsenal_disk_state();
+        Ok(self.detect_external_agents())
+    }
+
+
+    /// Magpie + Sapper-v2 unified multi-agent dispatcher: injects gateway endpoint env vars
+    /// and invokes non-interactive CLI (`claude -p --output-format json`, `codex exec`, etc.)
+    /// when installed, or returns exact Magpie/Sapper invocation preview when uninstalled.
+    pub async fn dispatch_to_agent(
+        &self,
+        agent_id: &str,
+        prompt: &str,
+        workspace_path: Option<&Path>,
+        model_override: Option<&str>,
+    ) -> anyhow::Result<AgentDispatchResultDto> {
+        let id = agent_id.trim();
+        if id.is_empty() {
+            anyhow::bail!("agent_id cannot be empty");
+        }
+        let clean_prompt = prompt.trim();
+        if clean_prompt.is_empty() {
+            anyhow::bail!("prompt cannot be empty");
+        }
+
+        let agents = self.detect_external_agents();
+        let target_agent = agents
+            .iter()
+            .find(|a| a.id.eq_ignore_ascii_case(id))
+            .cloned();
+
+        let binary = target_agent
+            .as_ref()
+            .map(|a| a.binary.clone())
+            .unwrap_or_else(|| id.to_string());
+        let bound_model = model_override
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| target_agent.as_ref().and_then(|a| a.bound_model.clone()));
+
+        let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let endpoint = format!("http://{gw_listen}/v1");
+        let env_map = handler_swarm::unified_gateway_env(id, &endpoint, bound_model.as_deref());
+        let mut env_preview = BTreeMap::new();
+        for (k, v) in &env_map {
+            env_preview.insert(k.clone(), v.clone());
+        }
+
+        let lower = id.to_ascii_lowercase();
+        let args: Vec<String> = match lower.as_str() {
+            "claude" | "claude_code" | "claude_desktop" => {
+                let mut a = vec![
+                    "-p".to_string(),
+                    clean_prompt.to_string(),
+                    "--output-format".to_string(),
+                    "json".to_string(),
+                ];
+                if let Some(ref m) = bound_model {
+                    a.push("--model".to_string());
+                    a.push(m.clone());
+                }
+                a
+            }
+            "codex" => {
+                let mut a = vec!["exec".to_string()];
+                if let Some(ref m) = bound_model {
+                    a.push("--model".to_string());
+                    a.push(m.clone());
+                }
+                a.push(clean_prompt.to_string());
+                a
+            }
+            "opencode" => vec!["run".to_string(), clean_prompt.to_string()],
+            "gemini" | "gemini_cli" => {
+                let mut a = vec!["-p".to_string(), clean_prompt.to_string()];
+                if let Some(ref m) = bound_model {
+                    a.push("-m".to_string());
+                    a.push(m.clone());
+                }
+                a
+            }
+            "openclaw" => vec![
+                "agent".to_string(),
+                "--message".to_string(),
+                clean_prompt.to_string(),
+            ],
+            _ => vec!["-p".to_string(), clean_prompt.to_string()],
+        };
+
+        let preview_args: Vec<String> = args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{}\"", a.replace('"', "\\\""))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        let command_preview = format!("{binary} {}", preview_args.join(" "));
+
+        let resolved_host_bin = resolve_cli_binary_path(&binary);
+        let installed = resolved_host_bin.is_some()
+            || target_agent.as_ref().map(|a| a.installed).unwrap_or(false);
+        if !installed {
+            return Ok(AgentDispatchResultDto {
+                agent_id: id.to_string(),
+                command_preview,
+                gateway_endpoint: endpoint.clone(),
+                env_preview,
+                exit_code: None,
+                output: format!(
+                    "未在本机 PATH 检测到 `{binary}` 可执行文件。\n已按 Sapper-v2 协议生成启动参数与本地网关环境变量（{endpoint}）；安装 `{binary}` 后即可一键拉起协同推理。"
+                ),
+                used_live_cli: false,
+            });
+        }
+
+        let mut cmd = if let Some(ref resolved) = resolved_host_bin {
+            let ext = resolved
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if cfg!(windows) && (ext == "cmd" || ext == "bat") {
+                let mut c = hidden_command("cmd.exe");
+                c.arg("/C").arg(resolved).args(&args);
+                c
+            } else {
+                let mut c = hidden_command(resolved);
+                c.args(&args);
+                c
+            }
+        } else {
+            let mut c = hidden_command(&binary);
+            c.args(&args);
+            c
+        };
+        cmd.stdin(std::process::Stdio::null());
+        if let Some(ws_dir) = workspace_path.filter(|p| p.is_dir()) {
+            // Avoid UNC \\wsl.localhost cwd crash in cmd.exe; pass normal local dir when possible
+            let ws_str = ws_dir.to_string_lossy();
+            if !(cfg!(windows) && ws_str.starts_with("\\\\")) {
+                cmd.current_dir(ws_dir);
+            }
+        }
+        for (k, v) in &env_map {
+            cmd.env(k, v);
+        }
+
+        match tokio::time::timeout(Duration::from_secs(180), cmd.output()).await {
+            Ok(Ok(out)) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                let combined = if stdout.trim().is_empty() {
+                    stderr
+                } else if stderr.trim().is_empty() {
+                    stdout
+                } else {
+                    format!("{stdout}\n{stderr}")
+                };
+                let parsed = handler_swarm::parse_sapper_envelope(&combined);
+                Ok(AgentDispatchResultDto {
+                    agent_id: id.to_string(),
+                    command_preview,
+                    gateway_endpoint: endpoint,
+                    env_preview,
+                    exit_code: out.status.code(),
+                    output: parsed,
+                    used_live_cli: true,
+                })
+            }
+            Ok(Err(err)) => Ok(AgentDispatchResultDto {
+                agent_id: id.to_string(),
+                command_preview,
+                gateway_endpoint: endpoint,
+                env_preview,
+                exit_code: None,
+                output: format!("调用 `{binary}` 失败: {err}"),
+                used_live_cli: true,
+            }),
+            Err(_) => Ok(AgentDispatchResultDto {
+                agent_id: id.to_string(),
+                command_preview,
+                gateway_endpoint: endpoint,
+                env_preview,
+                exit_code: None,
+                output: format!("调用 `{binary}` 超时（180s），可在终端通过统一网关命令单独运行。"),
+                used_live_cli: true,
+            }),
+        }
+    }
+
+    pub fn upsert_custom_external_agent(
+        &self,
+        req: UpsertCustomExternalAgentRequest,
+    ) -> anyhow::Result<Vec<ExternalAgentStatusDto>> {
+        let id = req.id.trim().to_ascii_lowercase().replace(' ', "-");
+        if id.is_empty() || req.binary.trim().is_empty() {
+            anyhow::bail!("custom agent id and binary cannot be empty");
+        }
+        {
+            let mut custom = self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+            custom.retain(|a| a.id != id);
+            custom.push(CustomExternalAgentSpec {
+                id: id.clone(),
+                label: if req.label.trim().is_empty() {
+                    id.clone()
+                } else {
+                    req.label.trim().to_string()
+                },
+                binary: req.binary.trim().to_string(),
+                exec_env: if req.exec_env.trim().is_empty() {
+                    "host".to_string()
+                } else {
+                    req.exec_env.trim().to_string()
+                },
+                specialties: req.specialties,
+            });
+        }
+        {
+            let mut bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
+            bindings.entry(id).or_insert(AgentGatewayBindingDisk {
+                bound: true,
+                model: None,
+                enabled: Some(true),
+                wiring_mode: Some("env_isolated".to_string()),
+            });
+        }
+        self.save_arsenal_disk_state();
+        Ok(self.detect_external_agents())
+    }
+
+    fn save_arsenal_disk_state(&self) {
+        let state = AgentGatewayStateDisk {
+            bindings: self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            custom_agents: self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            custom_tools: self.custom_tools.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        };
+        let path = arsenal_state_path(&self.brain_db_path);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&state) {
+            let _ = fs::write(path, raw);
+        }
+    }
+
+
+    pub fn search_skills_fts(
+        &self,
+        query: &str,
+        category: Option<&str>,
+        offline_only: bool,
+        limit: usize,
+    ) -> anyhow::Result<SkillSearchResult> {
+        let started = Instant::now();
+        let all_skills = self.list_skills(offline_only)?;
+        let total_indexed = all_skills.len();
+        let q = query.trim().to_ascii_lowercase();
+        let cat_filter = category
+            .map(str::trim)
+            .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("all"));
+
+        let hits: Vec<handler_brain::IndexedSkillRecord> = all_skills
+            .into_iter()
+            .filter(|s| {
+                if let Some(cat) = cat_filter {
+                    if !s.meta.category.eq_ignore_ascii_case(cat)
+                        && !s.source_group.as_deref().unwrap_or("").eq_ignore_ascii_case(cat)
+                    {
+                        return false;
+                    }
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    s.meta.name,
+                    s.meta.category,
+                    s.source_group.as_deref().unwrap_or(""),
+                    s.meta.summary,
+                    s.meta.triggers.join(" ")
+                )
+                .to_ascii_lowercase();
+                q.split_whitespace().all(|tok| hay.contains(tok))
+            })
+            .take(limit.max(1))
+            .map(|s| handler_brain::IndexedSkillRecord {
+                name: s.meta.name,
+                category: s.meta.category,
+                source_group: s.source_group.unwrap_or_else(|| "builtin".to_string()),
+                summary: s.meta.summary,
+                triggers: s.meta.triggers,
+                required_mcp_tools: s.meta.required_mcp_tools,
+                offline_ready: s.meta.offline_ready,
+                skill_dir: s.skill_dir.display().to_string(),
+                skill_md_path: s.skill_md_path.display().to_string(),
+                scripts: s.scripts.iter().map(|p| p.display().to_string()).collect(),
+                updated_at: String::new(),
+            })
+            .collect();
+
+        Ok(SkillSearchResult {
+            query: query.to_string(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            total_indexed,
+            hits,
+        })
+    }
+
+    pub async fn search_online_skills(&self, query: &str) -> Vec<OnlineSkillCandidateDto> {
+        let q = query.trim();
+        let mut fallback = curated_online_skill_candidates();
+        // Append offline embedded registry snapshot entries so offline search always returns rich results
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(
+            crate::state::builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON,
+        ) {
+            if let Some(arr) = parsed.get("skills").and_then(|v| v.as_array()) {
+                for row in arr.iter().take(24) {
+                    let slug = row["slug"].as_str().unwrap_or("").trim();
+                    let name = row["name"].as_str().unwrap_or(slug).trim();
+                    let desc = row["description"].as_str().unwrap_or("").trim();
+                    let cat = row["category"].as_str().unwrap_or("builtin").trim();
+                    if !slug.is_empty() && !fallback.iter().any(|c| c.name == slug) {
+                        fallback.push(OnlineSkillCandidateDto {
+                            name: slug.to_string(),
+                            full_name: format!("RockeyRoc/Handler/{slug}"),
+                            description: if desc.is_empty() { name.to_string() } else { desc.to_string() },
+                            url: format!("https://github.com/RockeyRoc/Handler/tree/main/skills/builtin/{slug}"),
+                            stars: 0,
+                            category: cat.to_string(),
+                            source: "离线索引快照".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if q.len() < 2 {
+            return fallback;
+        }
+
+        // Respect air-gap / egress lock: never stall trying network when offline
+        if !self.gateway.is_egress_blocked() {
+            if let Ok(client) = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(15))
+                .user_agent("Handler-Desktop/0.6.1")
+                .build()
+            {
+                // 1. Prefer single-file registry.json first (avoids 60 req/h GitHub Contents API rate limit)
+                let mirror_prefix = lock_or_recover(&self.config)
+                    .skills
+                    .github_mirror_prefix
+                    .clone()
+                    .unwrap_or_default();
+                let mut reg_urls = vec![
+                    "https://raw.githubusercontent.com/RockeyRoc/Handler/main/skills/registry.json".to_string(),
+                ];
+                if !mirror_prefix.trim().is_empty() {
+                    let mp = mirror_prefix.trim().trim_end_matches('/');
+                    reg_urls.insert(
+                        0,
+                        format!("{mp}/https://raw.githubusercontent.com/RockeyRoc/Handler/main/skills/registry.json"),
+                    );
+                } else {
+                    reg_urls.push(
+                        "https://ghfast.top/https://raw.githubusercontent.com/RockeyRoc/Handler/main/skills/registry.json".to_string(),
+                    );
+                }
+                let ql = q.to_ascii_lowercase();
+                for reg_url in reg_urls {
+                    if let Ok(resp) = client.get(&reg_url).send().await {
+                        if resp.status().is_success() {
+                            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                                if let Some(arr) = json.get("skills").and_then(|v| v.as_array()) {
+                                    let mut reg_hits = Vec::new();
+                                    for row in arr {
+                                        let slug = row["slug"].as_str().unwrap_or("");
+                                        let name = row["name"].as_str().unwrap_or(slug);
+                                        let desc = row["description"].as_str().unwrap_or("");
+                                        let cat = row["category"].as_str().unwrap_or("registry");
+                                        if format!("{slug} {name} {desc} {cat}")
+                                            .to_ascii_lowercase()
+                                            .contains(&ql)
+                                        {
+                                            reg_hits.push(OnlineSkillCandidateDto {
+                                                name: slug.to_string(),
+                                                full_name: format!("RockeyRoc/Handler/{slug}"),
+                                                description: desc.to_string(),
+                                                url: format!("https://github.com/RockeyRoc/Handler/tree/main/skills/builtin/{slug}"),
+                                                stars: 0,
+                                                category: cat.to_string(),
+                                                source: "单文件 Registry 索引".to_string(),
+                                            });
+                                        }
+                                    }
+                                    if !reg_hits.is_empty() {
+                                        return reg_hits;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Fallback to GitHub repository search (single API request, strict 8s connect / 15s total timeout)
+                let search_url = format!(
+                    "https://api.github.com/search/repositories?q={}+skill+OR+security+OR+pentest&sort=stars&per_page=10",
+                    urlencoding_simple(q)
+                );
+                if let Ok(resp) = client.get(&search_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(json) = resp.json::<serde_json::Value>().await {
+                            if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                                let mut live = Vec::new();
+                                for item in items {
+                                    let name = item["name"].as_str().unwrap_or("").to_string();
+                                    let full_name = item["full_name"].as_str().unwrap_or("").to_string();
+                                    let description = item["description"]
+                                        .as_str()
+                                        .unwrap_or("GitHub community security / agent skill repository")
+                                        .to_string();
+                                    let url = item["html_url"].as_str().unwrap_or("").to_string();
+                                    let stars = item["stargazers_count"].as_u64().unwrap_or(0);
+                                    if !name.is_empty() && !url.is_empty() {
+                                        live.push(OnlineSkillCandidateDto {
+                                            name,
+                                            full_name,
+                                            description,
+                                            url,
+                                            stars,
+                                            category: "github".to_string(),
+                                            source: "GitHub 实时检索".to_string(),
+                                        });
+                                    }
+                                }
+                                if !live.is_empty() {
+                                    return live;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let ql = q.to_ascii_lowercase();
+        let matched: Vec<OnlineSkillCandidateDto> = fallback
+            .iter()
+            .filter(|c| {
+                c.name.to_ascii_lowercase().contains(&ql)
+                    || c.full_name.to_ascii_lowercase().contains(&ql)
+                    || c.description.to_ascii_lowercase().contains(&ql)
+                    || c.category.to_ascii_lowercase().contains(&ql)
+            })
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            fallback
+        } else {
+            matched
+        }
+    }
+
+    pub fn upload_skill_archive(
+        &self,
+        file_name: &str,
+        content_base64: &str,
+    ) -> anyhow::Result<SyncPackSummary> {
+        let started = Instant::now();
+        let bytes = B64_STANDARD.decode(content_base64.trim())?;
+        let clean_name = Path::new(file_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("无效的技能包文件名"))?;
+
+        fs::create_dir_all(&self.user_skills_dir)?;
+        let lower = clean_name.to_ascii_lowercase();
+        let idx = SkillsIndexStore::open(&self.skills_index_path)?;
+        let mut imported_count = 0usize;
+
+        if lower.ends_with(".md") {
+            let stem = clean_name.trim_end_matches(".md").trim_end_matches(".MD");
+            let slug: String = stem
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+            let slug = if slug.is_empty() {
+                "uploaded-skill".to_string()
+            } else {
+                slug
+            };
+            let dest_dir = self.user_skills_dir.join(&slug);
+            fs::create_dir_all(&dest_dir)?;
+            let raw_text = String::from_utf8_lossy(&bytes).to_string();
+            let content = if raw_text.trim_start().starts_with("---") {
+                raw_text
+            } else {
+                format!(
+                    "---\nname: {slug}\ncategory: custom\ntriggers:\n  - {slug}\nsummary: \"Uploaded custom skill ({clean_name})\"\noffline_ready: true\n---\n\n{raw_text}"
+                )
+            };
+            fs::write(dest_dir.join("SKILL.md"), content)?;
+            imported_count = 1;
+        } else if lower.ends_with(".zip") {
+            let tmp_root = self
+                .user_skills_dir
+                .join(format!(".tmp_upload_{}", std::process::id()));
+            let _ = fs::remove_dir_all(&tmp_root);
+            fs::create_dir_all(&tmp_root)?;
+            let zip_path = tmp_root.join(clean_name);
+            fs::write(&zip_path, &bytes)?;
+            let extract_dir = tmp_root.join("extracted");
+            fs::create_dir_all(&extract_dir)?;
+
+            #[cfg(windows)]
+            let extract_status = hidden_std_command("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                        zip_path.display().to_string().replace('\'', "''"),
+                        extract_dir.display().to_string().replace('\'', "''")
+                    ),
+                ])
+                .status()?;
+            #[cfg(not(windows))]
+            let extract_status = std::process::Command::new("unzip")
+                .args([
+                    "-oq",
+                    &zip_path.display().to_string(),
+                    "-d",
+                    &extract_dir.display().to_string(),
+                ])
+                .status()?;
+
+            if !extract_status.success() {
+                let _ = fs::remove_dir_all(&tmp_root);
+                anyhow::bail!("解压 .zip 技能包失败（请确认压缩包格式合法）");
+            }
+
+            let reg = SkillRegistry::scan_dirs_merged(&[extract_dir.clone()])?;
+            for entry in reg.list() {
+                let dest = self.user_skills_dir.join(&entry.meta.name);
+                copy_dir_all(&entry.skill_dir, &dest)?;
+                imported_count += 1;
+            }
+            if imported_count == 0 {
+                // Fallback: copy top-level .md files as standalone skills
+                for item in fs::read_dir(&extract_dir)?.flatten() {
+                    let p = item.path();
+                    if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("md") {
+                        let stem = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("uploaded-skill");
+                        let dest = self.user_skills_dir.join(stem);
+                        fs::create_dir_all(&dest)?;
+                        fs::copy(&p, dest.join("SKILL.md"))?;
+                        imported_count += 1;
+                    }
+                }
+            }
+            let _ = fs::remove_dir_all(&tmp_root);
+        } else {
+            anyhow::bail!("仅支持上传 .zip 技能包或 .md Skill 文件");
+        }
+
+        if let Ok(reg) = SkillRegistry::scan_dirs_merged(&self.collect_skill_dirs()) {
+            let _ = idx.index_registry(&reg, Some("library"));
+        }
+
+        let total_skills = self.list_skills(false).map(|v| v.len()).unwrap_or(imported_count);
+        Ok(SyncPackSummary {
+            source_dir: clean_name.to_string(),
+            indexed_count: imported_count,
+            total_in_db: total_skills,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            linked_dest: Some(self.user_skills_dir.display().to_string()),
+        })
+    }
+
+    pub fn get_skill_library_state(&self) -> SkillLibraryState {
+        SkillLibraryManager::new(self.user_skills_dir.clone()).load_state()
+    }
+
+    pub fn update_skill_library_config(
+        &self,
+        req: UpdateSkillLibraryConfigRequest,
+    ) -> anyhow::Result<SkillSyncReport> {
+        let mgr = SkillLibraryManager::new(self.user_skills_dir.clone());
+        let mut st = mgr.load_state();
+        st.enable_mode = req.enable_mode;
+        st.router_enabled = req.router_enabled;
+        if let Some(map) = req.per_skill_agents {
+            st.per_skill_agents = map;
+        }
+        mgr.save_state(&st)?;
+        let idx = SkillsIndexStore::open(&self.skills_index_path)?;
+        let targets = default_external_agent_skill_dirs();
+        Ok(mgr.sync_to_agent_dirs(&targets, &idx)?)
+    }
+
+    pub fn create_custom_skill(
+        &self,
+        req: CreateCustomSkillRequest,
+    ) -> anyhow::Result<handler_brain::IndexedSkillRecord> {
+        let mgr = SkillLibraryManager::new(self.user_skills_dir.clone());
+        let idx = SkillsIndexStore::open(&self.skills_index_path)?;
+        let rec = mgr.create_custom_skill(
+            &req.name,
+            &req.category,
+            &req.summary,
+            req.triggers,
+            &req.body,
+            req.offline_ready,
+            &idx,
+        )?;
+        Ok(rec)
+    }
+
+    pub fn cancel_skill_import(&self) -> bool {
+        let mut guard = lock_or_recover(&self.skill_import_cancel);
+        if let Some(tok) = guard.take() {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn emit_skill_import_progress(&self, source: &str, stage: &str, message: &str, percent: u8) {
+        if let Some(app) = lock_or_recover(&self.app_handle).as_ref() {
+            let _ = tauri::Emitter::emit(
+                app,
+                "handler://skill-import-progress",
+                SkillImportProgressEvent {
+                    source: source.to_string(),
+                    stage: stage.to_string(),
+                    message: message.to_string(),
+                    percent,
+                },
+            );
+        }
+    }
+
+    /// Fully asynchronous, cancellable, timeout-guarded GitHub/local skill importer (`design-v0-6-1.md` §6.1).
+    /// Never blocks the Tokio runtime or UI thread: prefers single-file raw `registry.json` / `SKILL.md`
+    /// with mirror fallback (`connect_timeout = 8s`, `timeout = 25s`, concurrency <= 4) before shallow `git`.
+    pub async fn import_skill_source_async(
+        &self,
+        source_spec: &str,
+        mirror_prefix_override: Option<&str>,
+    ) -> anyhow::Result<SyncPackSummary> {
+        let started = Instant::now();
+        let trimmed = source_spec.trim().to_string();
+        if trimmed.is_empty() {
+            anyhow::bail!("导入来源不能为空");
+        }
+
+        // Register a fresh cancellation token (cancelling any stale previous import)
+        let cancel = tokio_util::sync::CancellationToken::new();
+        {
+            let mut guard = lock_or_recover(&self.skill_import_cancel);
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+            *guard = Some(cancel.clone());
+        }
+
+        // Local directory path -> offload to blocking pool cleanly
+        let local_cand = expand_tilde(&trimmed);
+        if local_cand.is_dir() {
+            self.emit_skill_import_progress(&trimmed, "local", "正在导入本地技能目录...", 35);
+            let user_dir = self.user_skills_dir.clone();
+            let idx_path = self.skills_index_path.clone();
+            let spec_clone = trimmed.clone();
+            let res = tokio::task::spawn_blocking(move || -> anyhow::Result<SyncPackSummary> {
+                let mgr = SkillLibraryManager::new(user_dir);
+                let idx = SkillsIndexStore::open(&idx_path)?;
+                Ok(mgr.import_source(&spec_clone, &idx)?)
+            })
+            .await??;
+            self.emit_skill_import_progress(&trimmed, "done", "本地技能导入完成", 100);
+            *lock_or_recover(&self.skill_import_cancel) = None;
+            return Ok(res);
+        }
+
+        if self.gateway.is_egress_blocked() {
+            *lock_or_recover(&self.skill_import_cancel) = None;
+            anyhow::bail!("当前处于离线/外联锁定模式，已阻止远程 GitHub Skill 拉取。请先在设置中解锁外联或使用本地 .zip / 文件夹导入。");
+        }
+
+        let mirror_prefix = mirror_prefix_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                lock_or_recover(&self.config)
+                    .skills
+                    .github_mirror_prefix
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_default();
+
+        // Parse GitHub owner/repo (supports `owner/repo`, `https://github.com/owner/repo`, `https://github.com/owner/repo/tree/main/...`)
+        let github_owner_repo = parse_github_owner_repo(&trimmed);
+
+        // Step 1: Fast single-file raw fetch (`skills/registry.json` or direct `SKILL.md`) with 8s connect / 25s timeout & mirror fallback
+        if let Some((ref owner, ref repo, ref subpath)) = github_owner_repo {
+            self.emit_skill_import_progress(
+                &trimmed,
+                "registry",
+                &format!("正在通过单文件索引加速拉取 {owner}/{repo}..."),
+                20,
+            );
+            let client = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(25))
+                .user_agent("Handler-Desktop/0.6.1")
+                .build()?;
+
+            // 1a. If URL points to a specific skill subpath (e.g. skills/builtin/sqli-boolean-time-gate), fetch its SKILL.md directly
+            if let Some(sub) = subpath {
+                let raw_path = format!(
+                    "https://raw.githubusercontent.com/{owner}/{repo}/main/{}/SKILL.md",
+                    sub.trim_matches('/')
+                );
+                if let Some(body) =
+                    fetch_url_with_mirrors_cancellable(&client, &raw_path, &mirror_prefix, &cancel)
+                        .await?
+                {
+                    let slug = sub
+                        .trim_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(repo)
+                        .to_ascii_lowercase();
+                    let dest_dir = self.user_skills_dir.join(&slug);
+                    fs::create_dir_all(&dest_dir)?;
+                    fs::write(dest_dir.join("SKILL.md"), body)?;
+                    self.emit_skill_import_progress(&trimmed, "index", "正在重建本地技能索引...", 85);
+                    let idx_path = self.skills_index_path.clone();
+                    let dirs = self.collect_skill_dirs();
+                    let total_in_db = tokio::task::spawn_blocking(move || -> usize {
+                        if let (Ok(idx), Ok(reg)) =
+                            (SkillsIndexStore::open(&idx_path), SkillRegistry::scan_dirs_merged(&dirs))
+                        {
+                            let _ = idx.index_registry(&reg, Some("library"));
+                            reg.len()
+                        } else {
+                            1
+                        }
+                    })
+                    .await
+                    .unwrap_or(1);
+                    self.emit_skill_import_progress(&trimmed, "done", "单技能拉取完成", 100);
+                    *lock_or_recover(&self.skill_import_cancel) = None;
+                    return Ok(SyncPackSummary {
+                        source_dir: trimmed,
+                        indexed_count: 1,
+                        total_in_db,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        linked_dest: Some(dest_dir.display().to_string()),
+                    });
+                }
+            }
+
+            // 1b. Try single-file `skills/registry.json` or `registry.json` (concurrency capped at 4 via Semaphore)
+            for reg_rel in ["skills/registry.json", "registry.json"] {
+                if cancel.is_cancelled() {
+                    *lock_or_recover(&self.skill_import_cancel) = None;
+                    anyhow::bail!("已取消 GitHub Skill 拉取");
+                }
+                let reg_url = format!(
+                    "https://raw.githubusercontent.com/{owner}/{repo}/main/{reg_rel}"
+                );
+                if let Some(reg_text) =
+                    fetch_url_with_mirrors_cancellable(&client, &reg_url, &mirror_prefix, &cancel)
+                        .await?
+                {
+                    if let Ok(reg_json) = serde_json::from_str::<serde_json::Value>(&reg_text) {
+                        if let Some(arr) = reg_json.get("skills").and_then(|v| v.as_array()) {
+                            let sem = Arc::new(tokio::sync::Semaphore::new(4));
+                            let mut join_set = tokio::task::JoinSet::new();
+                            let total_items = arr.len().min(60);
+                            self.emit_skill_import_progress(
+                                &trimmed,
+                                "download",
+                                &format!("命中单文件索引 ({total_items} 项)，并发限流 (≤4) 拉取中..."),
+                                40,
+                            );
+                            for row in arr.iter().take(total_items) {
+                                let slug = row["slug"]
+                                    .as_str()
+                                    .or_else(|| row["name"].as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                if slug.is_empty() {
+                                    continue;
+                                }
+                                let rel_md = row["path"]
+                                    .as_str()
+                                    .map(|p| p.trim_start_matches('/').to_string())
+                                    .unwrap_or_else(|| format!("skills/builtin/{slug}/SKILL.md"));
+                                let raw_url = format!(
+                                    "https://raw.githubusercontent.com/{owner}/{repo}/main/{rel_md}"
+                                );
+                                let sem_c = Arc::clone(&sem);
+                                let client_c = client.clone();
+                                let mp_c = mirror_prefix.clone();
+                                let cancel_c = cancel.clone();
+                                let dest_root = self.user_skills_dir.join(format!("{repo}-{slug}"));
+                                join_set.spawn(async move {
+                                    let _permit = sem_c.acquire().await.ok()?;
+                                    if cancel_c.is_cancelled() {
+                                        return None;
+                                    }
+                                    let content = fetch_url_with_mirrors_cancellable(
+                                        &client_c, &raw_url, &mp_c, &cancel_c,
+                                    )
+                                    .await
+                                    .ok()??;
+                                    if fs::create_dir_all(&dest_root).is_ok()
+                                        && fs::write(dest_root.join("SKILL.md"), content).is_ok()
+                                    {
+                                        Some(slug)
+                                    } else {
+                                        None
+                                    }
+                                });
+                            }
+                            let mut downloaded = 0usize;
+                            while let Some(res) = join_set.join_next().await {
+                                if cancel.is_cancelled() {
+                                    join_set.abort_all();
+                                    *lock_or_recover(&self.skill_import_cancel) = None;
+                                    anyhow::bail!("已取消 GitHub Skill 拉取");
+                                }
+                                if let Ok(Some(_)) = res {
+                                    downloaded += 1;
+                                    let pct = 40 + ((downloaded * 45) / total_items.max(1)).min(45) as u8;
+                                    self.emit_skill_import_progress(
+                                        &trimmed,
+                                        "download",
+                                        &format!("已下载 {downloaded}/{total_items} 个技能..."),
+                                        pct,
+                                    );
+                                }
+                            }
+                            if downloaded > 0 {
+                                self.emit_skill_import_progress(
+                                    &trimmed,
+                                    "index",
+                                    "正在写入本地 FTS5 技能索引...",
+                                    90,
+                                );
+                                let idx_path = self.skills_index_path.clone();
+                                let dirs = self.collect_skill_dirs();
+                                let total_in_db = tokio::task::spawn_blocking(move || -> usize {
+                                    if let (Ok(idx), Ok(reg)) = (
+                                        SkillsIndexStore::open(&idx_path),
+                                        SkillRegistry::scan_dirs_merged(&dirs),
+                                    ) {
+                                        let _ = idx.index_registry(&reg, Some("library"));
+                                        reg.len()
+                                    } else {
+                                        downloaded
+                                    }
+                                })
+                                .await
+                                .unwrap_or(downloaded);
+                                self.emit_skill_import_progress(&trimmed, "done", "拉取完成", 100);
+                                *lock_or_recover(&self.skill_import_cancel) = None;
+                                return Ok(SyncPackSummary {
+                                    source_dir: trimmed,
+                                    indexed_count: downloaded,
+                                    total_in_db,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
+                                    linked_dest: Some(self.user_skills_dir.display().to_string()),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 2: Async shallow `git clone --depth 1` with 25s hard timeout, GIT_TERMINAL_PROMPT=0, mirror fallback & CancellationToken
+        let base_git_url = if let Some((ref owner, ref repo, _)) = github_owner_repo {
+            format!("https://github.com/{owner}/{repo}.git")
+        } else if !trimmed.contains("://")
+            && !trimmed.starts_with("git@")
+            && trimmed.split('/').count() == 2
+        {
+            format!("https://github.com/{trimmed}.git")
+        } else {
+            trimmed.clone()
+        };
+
+        let mut git_candidates = Vec::new();
+        if !mirror_prefix.is_empty() && base_git_url.starts_with("https://github.com/") {
+            git_candidates.push(format!("{}/{}", mirror_prefix.trim_end_matches('/'), base_git_url));
+        }
+        git_candidates.push(base_git_url.clone());
+        if mirror_prefix.is_empty() && base_git_url.starts_with("https://github.com/") {
+            git_candidates.push(format!("https://ghfast.top/{base_git_url}"));
+        }
+
+        let repo_slug: String = base_git_url
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .rsplit('/')
+            .next()
+            .unwrap_or("repo")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+            .collect();
+        let repos_dir = self.user_skills_dir.join("_repos");
+        fs::create_dir_all(&repos_dir)?;
+        let target_dir = repos_dir.join(if repo_slug.is_empty() { "repo" } else { &repo_slug });
+
+        let mut last_err = String::new();
+        let mut cloned_ok = false;
+        for (idx_cand, cand_url) in git_candidates.iter().enumerate() {
+            if cancel.is_cancelled() {
+                *lock_or_recover(&self.skill_import_cancel) = None;
+                anyhow::bail!("已取消 GitHub Skill 拉取");
+            }
+            self.emit_skill_import_progress(
+                &trimmed,
+                "git",
+                &format!(
+                    "正在浅克隆仓库 ({}/{})...",
+                    idx_cand + 1,
+                    git_candidates.len()
+                ),
+                45 + (idx_cand as u8 * 15).min(30),
+            );
+            let mut cmd = hidden_command("git");
+            cmd.env("GIT_TERMINAL_PROMPT", "0");
+            if target_dir.join(".git").is_dir() {
+                cmd.arg("-C")
+                    .arg(&target_dir)
+                    .args(["pull", "--ff-only"]);
+            } else {
+                let _ = fs::remove_dir_all(&target_dir);
+                cmd.args(["clone", "--depth", "1", "--single-branch", cand_url])
+                    .arg(&target_dir);
+            }
+            cmd.kill_on_drop(true)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+
+            let child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = format!("无法启动 git: {e}");
+                    break;
+                }
+            };
+
+            let outcome = tokio::select! {
+                _ = cancel.cancelled() => {
+                    *lock_or_recover(&self.skill_import_cancel) = None;
+                    anyhow::bail!("已取消 GitHub Skill 拉取");
+                }
+                res = tokio::time::timeout(Duration::from_secs(25), child.wait_with_output()) => res
+            };
+
+            match outcome {
+                Ok(Ok(out)) if out.status.success() => {
+                    cloned_ok = true;
+                    break;
+                }
+                Ok(Ok(out)) => {
+                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                }
+                Ok(Err(e)) => {
+                    last_err = e.to_string();
+                }
+                Err(_) => {
+                    // Timeout after 25s -> try next mirror candidate
+                    last_err = format!("拉取超时（25s）: {cand_url}");
+                }
+            }
+        }
+
+        if !cloned_ok {
+            *lock_or_recover(&self.skill_import_cancel) = None;
+            anyhow::bail!(
+                "拉取 GitHub Skill 失败（已尝试直连与镜像回退）: {}。建议在设置中配置镜像前缀或使用本地 .zip 导入。",
+                if last_err.is_empty() { "网络不可达" } else { &last_err }
+            );
+        }
+
+        self.emit_skill_import_progress(&trimmed, "index", "正在解析并索引 Skill 文件...", 88);
+        let idx_path = self.skills_index_path.clone();
+        let target_clone = target_dir.clone();
+        let summary = tokio::task::spawn_blocking(move || -> anyhow::Result<SyncPackSummary> {
+            let idx = SkillsIndexStore::open(&idx_path)?;
+            Ok(idx.sync_cyberstrike_pack(&target_clone, None)?)
+        })
+        .await??;
+
+        self.emit_skill_import_progress(&trimmed, "done", "技能包导入并索引完成", 100);
+        *lock_or_recover(&self.skill_import_cancel) = None;
+        Ok(summary)
+    }
+
+    pub fn import_skill_source(&self, source_spec: &str) -> anyhow::Result<SyncPackSummary> {
+        let mgr = SkillLibraryManager::new(self.user_skills_dir.clone());
+        let idx = SkillsIndexStore::open(&self.skills_index_path)?;
+        Ok(mgr.import_source(source_spec, &idx)?)
+    }
+
+    pub fn sync_cyberstrike_pack(
+        &self,
+        source_dir: &str,
+        link_into_library: bool,
+    ) -> anyhow::Result<SyncPackSummary> {
+        let started = Instant::now();
+        let src = expand_tilde(source_dir.trim());
+        if !src.exists() {
+            anyhow::bail!("Skill source path does not exist: {}", src.display());
+        }
+        let reg = SkillRegistry::scan_dirs_merged(&[src.clone()])?;
+        let mut copied = 0usize;
+        let dest_root = self.user_skills_dir.join("cyberstrike");
+        if link_into_library {
+            fs::create_dir_all(&dest_root)?;
+            for entry in reg.list() {
+                let dest = dest_root.join(&entry.meta.name);
+                copy_dir_all(&entry.skill_dir, &dest)?;
+                copied += 1;
+            }
+        } else {
+            copied = reg.len();
+        }
+        let total = self.list_skills(false).map(|v| v.len()).unwrap_or(copied);
+        Ok(SyncPackSummary {
+            source_dir: src.display().to_string(),
+            indexed_count: copied,
+            total_in_db: total,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            linked_dest: if link_into_library {
+                Some(dest_root.display().to_string())
+            } else {
+                None
+            },
+        })
+    }
+
+    pub fn list_security_tools(&self) -> Vec<SecurityToolStatus> {
+        self.cached_security_tools.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub async fn refresh_security_tools(&self) -> Vec<SecurityToolStatus> {
+        let shell_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.clone();
+        let custom = self.custom_tools.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let weapons_dir = if self.skills_dir.is_dir() {
+            Some(self.skills_dir.clone())
+        } else {
+            None
+        };
+        let probed = ToolRegistry::probe_all(&shell_cfg, weapons_dir.as_deref(), &custom)
+            .await
+            .unwrap_or_else(|_| self.cached_security_tools.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        *self.cached_security_tools.lock().unwrap_or_else(|e| e.into_inner()) = probed.clone();
+        probed
+    }
+
+    pub async fn upsert_custom_tool(
+        &self,
+        mut spec: SecurityToolSpec,
+    ) -> anyhow::Result<Vec<SecurityToolStatus>> {
+        if spec.id.trim().is_empty() || spec.binary.trim().is_empty() {
+            anyhow::bail!("tool id and binary cannot be empty");
+        }
+        spec.is_custom = true;
+        {
+            let mut guard = self.custom_tools.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|t| t.id != spec.id);
+            guard.push(spec);
+        }
+        self.save_arsenal_disk_state();
+        Ok(self.refresh_security_tools().await)
+    }
+
+    pub fn list_mcp_templates(&self) -> Vec<McpServerConfig> {
+        cyberstrike_mcp_templates()
+    }
+
+    pub async fn probe_mcp_server(&self, server: McpServerConfig) -> McpProbeResultDto {
+        let started = Instant::now();
+        let server_name = server.name.clone();
+        let transport = server.transport.clone();
+        if transport == "builtin_rust" || server_name == "cyberchef" || server_name == "kali_mcp" {
+            let mut hub = McpHub::empty();
+            if server_name == "cyberchef" {
+                hub.register_builtin(
+                    Arc::clone(&self.cyberchef_server) as Arc<dyn handler_mcp::BuiltinMcpServer>
+                );
+            } else if server_name == "kali_mcp" {
+                hub.register_builtin(
+                    Arc::clone(&self.kali_server) as Arc<dyn handler_mcp::BuiltinMcpServer>
+                );
+            }
+            let tools: Vec<NamespacedTool> = hub.list_tools().into_iter().cloned().collect();
+            if !tools.is_empty() {
+                return McpProbeResultDto {
+                    server_name,
+                    transport: "builtin_rust".to_string(),
+                    reachable: true,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    tools,
+                    error: None,
+                };
+            }
+        }
+        let mode = self.config.lock().unwrap_or_else(|e| e.into_inner()).runtime.mode;
+        let timeout = self.config.lock().unwrap_or_else(|e| e.into_inner()).runtime.default_timeout_secs.min(8);
+        let wd = self
+            .config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        match McpHub::connect_from_configs(std::slice::from_ref(&server), mode, timeout, wd.as_deref()).await {
+            Ok(hub) => {
+                let tools: Vec<NamespacedTool> =
+                    hub.list_tools().into_iter().cloned().collect();
+                let _ = hub.shutdown_all().await;
+                McpProbeResultDto {
+                    server_name,
+                    transport,
+                    reachable: true,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    tools,
+                    error: None,
+                }
+            }
+            Err(err) => McpProbeResultDto {
+                server_name,
+                transport,
+                reachable: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                tools: Vec::new(),
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    pub fn upsert_mcp_server(
+        &self,
+        server: McpServerConfig,
+    ) -> anyhow::Result<Vec<McpServerConfig>> {
+        if server.name.trim().is_empty() {
+            anyhow::bail!("MCP server name cannot be empty");
+        }
+        let mut next_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(pos) = next_cfg.mcp_servers.iter().position(|m| m.name == server.name) {
+            next_cfg.mcp_servers[pos] = server;
+        } else {
+            next_cfg.mcp_servers.push(server);
+        }
+        self.persist_config_snapshot(&next_cfg)?;
+        let out = next_cfg.mcp_servers.clone();
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = next_cfg;
+        Ok(out)
+    }
+
+    pub fn delete_mcp_server(&self, name: &str) -> anyhow::Result<Vec<McpServerConfig>> {
+        let mut next_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let before = next_cfg.mcp_servers.len();
+        next_cfg.mcp_servers.retain(|m| m.name != name);
+        if next_cfg.mcp_servers.len() == before {
+            anyhow::bail!("MCP server '{name}' not found");
+        }
+        self.persist_config_snapshot(&next_cfg)?;
+        let out = next_cfg.mcp_servers.clone();
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = next_cfg;
+        Ok(out)
+    }
+
+    pub fn propose_skill_opt(
+        &self,
+        workspace_path: &Path,
+        run_id: Option<&str>,
+        skill_name: &str,
+        skill_md_path: Option<&str>,
+    ) -> anyhow::Result<SkillOptProposal> {
+        let ws = Workspace::open(workspace_path)?;
+        let gstore = GraphStore::open(&ws.graph_db_path())?;
+        let target_run = match run_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => gstore
+                .list_runs()?
+                .into_iter()
+                .next()
+                .map(|r| r.id)
+                .ok_or_else(|| anyhow::anyhow!("no runs found in workspace"))?,
+        };
+        let graph = gstore.load_graph(&target_run)?;
+        let resolved_md = skill_md_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let lib_cand = self.user_skills_dir.join(skill_name).join("SKILL.md");
+                if lib_cand.is_file() {
+                    lib_cand
+                } else {
+                    self.skills_dir.join(skill_name).join("SKILL.md")
+                }
+            });
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(SkillOptEngine::propose_deterministic(
+            &brain,
+            skill_name,
+            &resolved_md,
+            &graph,
+        )?)
+    }
+
+    pub fn list_skill_opt_proposals(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<SkillOptProposal>> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(SkillOptEngine::list_proposals(&brain, status, limit)?)
+    }
+
+    pub fn approve_skill_opt(&self, proposal_id: &str) -> anyhow::Result<SkillOptProposal> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        let prop = SkillOptEngine::approve_proposal(&brain, proposal_id)?;
+        if let Some(parent) = Path::new(&prop.skill_md_path).parent() {
+            if let Ok(reg) = SkillRegistry::scan_dirs_merged(&[parent.to_path_buf()]) {
+                if let Ok(idx) = SkillsIndexStore::open(&self.skills_index_path) {
+                    let _ = idx.index_registry(&reg, Some("library"));
+                }
+            }
+        }
+        Ok(prop)
+    }
+
+    pub fn reject_skill_opt(
+        &self,
+        proposal_id: &str,
+        reason: &str,
+    ) -> anyhow::Result<SkillOptProposal> {
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        Ok(SkillOptEngine::reject_proposal(&brain, proposal_id, reason)?)
+    }
+}
+
+pub(super) fn collect_weapons_scripts(skills: &[SkillIndexEntry]) -> Vec<WeaponScriptDto> {
+    let mut out = Vec::new();
+    for s in skills {
+        for script in &s.scripts {
+            let name = script
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("script")
+                .to_string();
+            out.push(WeaponScriptDto {
+                name,
+                skill_name: s.meta.name.clone(),
+                category: s.meta.category.clone(),
+                path: script.display().to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn extra_cli_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(path_var) = std::env::var("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        dirs.push(PathBuf::from(&appdata).join("npm"));
+        dirs.push(PathBuf::from(&appdata).join("Claude Code Router").join("bin"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        dirs.push(PathBuf::from(&home).join(".local").join("bin"));
+        dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
+        dirs.push(PathBuf::from(&home).join(".npm-global").join("bin"));
+    }
+    if let Ok(npm_prefix) = std::env::var("npm_config_prefix") {
+        let p = PathBuf::from(npm_prefix);
+        dirs.push(p.join("bin"));
+        dirs.push(p);
+    }
+    dirs
+}
+
+pub(super) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
+    let target = binary.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    let dirs = extra_cli_search_dirs();
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    for dir in &dirs {
+        for ext in exts {
+            let cand = dir.join(format!("{target}{ext}"));
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    // Check Claude Code Router wrapper fallbacks for claude / codex on Windows
+    if cfg!(windows) {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let ccr_bin = PathBuf::from(appdata).join("Claude Code Router").join("bin");
+            if target == "claude" {
+                let p = ccr_bin.join("ccr-claude-code-wrapper-default-claude-code.cmd");
+                if p.is_file() {
+                    return Some(p);
+                }
+            } else if target == "codex" {
+                let p = ccr_bin.join("ccr-codex-cli-stdio-default-codex.cmd");
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn binary_in_path(binary: &str) -> bool {
+    scan_binaries_in_path(&[binary]).contains(&binary.to_ascii_lowercase())
+}
+
+fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    let mut keys: Vec<String> = binaries
+        .iter()
+        .map(|b| b.to_ascii_lowercase())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let cache_key = format!("{path_var}|{}", keys.join(","));
+
+    static PATH_CACHE: std::sync::OnceLock<
+        StdMutex<Option<(std::time::Instant, String, HashSet<String>)>>,
+    > = std::sync::OnceLock::new();
+    let cache = PATH_CACHE.get_or_init(|| StdMutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ts, ref cached_key, ref found_cached)) = *guard {
+        if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(15) {
+            return found_cached.clone();
+        }
+    }
+
+    let wanted: HashSet<String> = keys.into_iter().collect();
+    let mut found = HashSet::new();
+    for dir in extra_cli_search_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let lower = file_name.to_string_lossy().to_ascii_lowercase();
+            let stem = if cfg!(windows) {
+                lower
+                    .strip_suffix(".exe")
+                    .or_else(|| lower.strip_suffix(".cmd"))
+                    .or_else(|| lower.strip_suffix(".bat"))
+                    .unwrap_or(&lower)
+            } else {
+                lower.as_str()
+            };
+            if wanted.contains(stem) {
+                found.insert(stem.to_string());
+            }
+        }
+        if found.len() == wanted.len() {
+            break;
+        }
+    }
+    // Check CCR wrapper fallbacks if claude / codex requested
+    for b in ["claude", "codex"] {
+        if wanted.contains(b) && !found.contains(b) && resolve_cli_binary_path(b).is_some() {
+            found.insert(b.to_string());
+        }
+    }
+    *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
+    found
+}
+
+fn arsenal_state_path(brain_db_path: &Path) -> PathBuf {
+    brain_db_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| expand_tilde("~/.handler"))
+        .join("agent_gateway_state.json")
+}
+
+pub(super) fn load_agent_gateway_state(brain_db_path: &Path) -> AgentGatewayStateDisk {
+    let path = arsenal_state_path(brain_db_path);
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(parsed) = serde_json::from_str::<AgentGatewayStateDisk>(&raw) {
+            return parsed;
+        }
+    }
+    AgentGatewayStateDisk::default()
+}
+
+fn default_external_agent_skill_dirs() -> BTreeMap<String, PathBuf> {
+    let mut dirs = BTreeMap::new();
+    dirs.insert("claude".to_string(), expand_tilde("~/.claude/skills"));
+    dirs.insert("codex".to_string(), expand_tilde("~/.codex/skills"));
+    dirs.insert("opencode".to_string(), expand_tilde("~/.config/opencode/skills"));
+    dirs.insert("cyberstrike".to_string(), expand_tilde("~/.cyberstrike/skill"));
+    dirs.insert("agents".to_string(), expand_tilde("~/.agents/skills"));
+    dirs
+}
+
+fn build_agent_gateway_snippet(agent_id: &str, endpoint: &str, model: Option<&str>) -> String {
+    let m = model.unwrap_or("group/fast-triage");
+    match agent_id {
+        "claude" | "claude_desktop" => format!(
+            "export ANTHROPIC_BASE_URL=\"{endpoint}\"\nexport ANTHROPIC_AUTH_TOKEN=\"handler-local-gateway\"\nclaude -p \"<task>\" --output-format json --model {m}"
+        ),
+        "codex" => format!(
+            "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\ncodex exec --model {m} \"<task>\""
+        ),
+        "opencode" => format!(
+            "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\nopencode run \"<task>\""
+        ),
+        "gemini" => format!(
+            "export GEMINI_API_BASE=\"{endpoint}\"\nexport OPENAI_BASE_URL=\"{endpoint}\"\ngemini -p \"<task>\""
+        ),
+        _ => format!(
+            "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\n# Target Model / Group: {m}"
+        ),
+    }
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+fn urlencoding_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn curated_online_skill_candidates() -> Vec<OnlineSkillCandidateDto> {
+    vec![
+        OnlineSkillCandidateDto {
+            name: "skills".to_string(),
+            full_name: "anthropics/skills".to_string(),
+            description: "Official Claude Agent Skills library (coding, security review, tooling, MCP integration).".to_string(),
+            url: "https://github.com/anthropics/skills".to_string(),
+            stars: 14200,
+            category: "official".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+        OnlineSkillCandidateDto {
+            name: "nuclei-templates".to_string(),
+            full_name: "projectdiscovery/nuclei-templates".to_string(),
+            description: "Community-curated vulnerability scanning & verification templates for Nuclei & web targets.".to_string(),
+            url: "https://github.com/projectdiscovery/nuclei-templates".to_string(),
+            stars: 9800,
+            category: "web".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+        OnlineSkillCandidateDto {
+            name: "wstg".to_string(),
+            full_name: "OWASP/wstg".to_string(),
+            description: "OWASP Web Security Testing Guide v4.2 playbooks for Web, API, Auth, SSRF, and Business Logic audits.".to_string(),
+            url: "https://github.com/OWASP/wstg".to_string(),
+            stars: 5600,
+            category: "web".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+        OnlineSkillCandidateDto {
+            name: "PEASS-ng".to_string(),
+            full_name: "peass-ng/PEASS-ng".to_string(),
+            description: "Privilege Escalation Awesome Scripts SUITE (LinPEAS / WinPEAS) for host & kernel enumeration.".to_string(),
+            url: "https://github.com/peass-ng/PEASS-ng".to_string(),
+            stars: 16400,
+            category: "privesc".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+        OnlineSkillCandidateDto {
+            name: "SecLists".to_string(),
+            full_name: "danielmiessler/SecLists".to_string(),
+            description: "Standard security tester companion containing fuzzing wordlists, payloads, and discovery lists.".to_string(),
+            url: "https://github.com/danielmiessler/SecLists".to_string(),
+            stars: 61500,
+            category: "recon".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+        OnlineSkillCandidateDto {
+            name: "PayloadsAllTheThings".to_string(),
+            full_name: "swisskyrepo/PayloadsAllTheThings".to_string(),
+            description: "Comprehensive offensive payload cheat sheets for SQLi, XSS, SSTI, Deserialization, AD & Cloud.".to_string(),
+            url: "https://github.com/swisskyrepo/PayloadsAllTheThings".to_string(),
+            stars: 64200,
+            category: "exploit".to_string(),
+            source: "精选技能市场".to_string(),
+        },
+    ]
+}
+
+pub(super) async fn probe_binary_version_fast(binary: &str) -> Option<String> {
+    let mut cmd = hidden_command(binary);
+    cmd.arg("--version");
+    let out = tokio::time::timeout(Duration::from_millis(900), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    let fallback = String::from_utf8_lossy(&out.stderr);
+    let line = txt
+        .lines()
+        .chain(fallback.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    Some(line.chars().take(48).collect())
+}
+
+fn parse_github_owner_repo(spec: &str) -> Option<(String, String, Option<String>)> {
+    let trimmed = spec.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+    {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() >= 2 {
+            let owner = parts[0].to_string();
+            let repo = parts[1].trim_end_matches(".git").to_string();
+            let subpath = if parts.len() >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
+                Some(parts[4..].join("/"))
+            } else {
+                None
+            };
+            return Some((owner, repo, subpath.filter(|s| !s.is_empty())));
+        }
+    } else if !trimmed.contains("://") && !trimmed.starts_with("git@") {
+        let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 {
+            return Some((
+                parts[0].to_string(),
+                parts[1].trim_end_matches(".git").to_string(),
+                None,
+            ));
+        }
+    }
+    None
+}
+
+async fn fetch_url_with_mirrors_cancellable(
+    client: &reqwest::Client,
+    raw_url: &str,
+    mirror_prefix: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<Option<String>> {
+    let mut urls = Vec::new();
+    let mp = mirror_prefix.trim().trim_end_matches('/');
+    if !mp.is_empty() {
+        urls.push(format!("{mp}/{raw_url}"));
+    }
+    urls.push(raw_url.to_string());
+    if mp.is_empty() {
+        urls.push(format!("https://ghfast.top/{raw_url}"));
+    }
+    for url in urls {
+        if cancel.is_cancelled() {
+            anyhow::bail!("已取消 GitHub Skill 拉取");
+        }
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => anyhow::bail!("已取消 GitHub Skill 拉取"),
+            r = client.get(&url).send() => r
+        };
+        if let Ok(r) = resp {
+            if r.status().is_success() {
+                let text = tokio::select! {
+                    _ = cancel.cancelled() => anyhow::bail!("已取消 GitHub Skill 拉取"),
+                    t = r.text() => t
+                };
+                if let Ok(body) = text {
+                    if !body.trim().is_empty() {
+                        return Ok(Some(body));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+

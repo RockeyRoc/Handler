@@ -1,0 +1,876 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use handler_collab::{collab_routes, CollabHub};
+use handler_core::{
+    is_loopback_url, GlobalConfig, RunMode, DEFAULT_GATEWAY_PORT, GATEWAY_PORT_PROBE_MAX,
+};
+use handler_llm::{run_preflight_checks, PreflightEndpoint};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use crate::error::{GatewayError, GatewayResult};
+use crate::masking::{MaskingConfig, PrivacyMasker};
+use crate::router::{GatewayRouter, GroupTelemetry};
+use crate::secrets::{build_secret_store, resolve_secret_ref, SecretStore};
+
+/// Result returned by `GatewayState::forward_chat_completion`.
+#[derive(Debug, Clone)]
+pub struct GatewayChatResult {
+    pub response: Value,
+    pub group: String,
+    pub member_id: String,
+    pub model: String,
+    pub masked_replacements: usize,
+    pub failovers: usize,
+}
+
+/// Shared state for the local `axum` gateway (`127.0.0.1:6520`).
+pub struct GatewayState {
+    pub config: GlobalConfig,
+    pub router: GatewayRouter,
+    pub secrets: Arc<dyn SecretStore>,
+    pub masker: RwLock<PrivacyMasker>,
+    pub http: reqwest::Client,
+    pub collab: Arc<CollabHub>,
+    pub block_all_egress: AtomicBool,
+    pub privacy_masking_enabled: AtomicBool,
+    pub kb_root: RwLock<Option<PathBuf>>,
+}
+
+impl GatewayState {
+    pub fn from_config(config: GlobalConfig, secrets: Option<Arc<dyn SecretStore>>) -> GatewayResult<Self> {
+        let store = secrets.unwrap_or_else(|| build_secret_store(&config.gateway.secret_store));
+        let router = GatewayRouter::from_global_config(&config);
+        let masker = PrivacyMasker::new(MaskingConfig {
+            enabled: config.gateway.privacy_masking,
+            mask_private_ips: config.gateway.mask_private_ips,
+            mask_cookies: config.gateway.mask_cookies,
+            mask_auth_tokens: config.gateway.mask_auth_tokens,
+            mask_private_keys: config.gateway.mask_private_keys,
+            mask_internal_domains: config.gateway.mask_internal_domains,
+            custom_domains: config.gateway.custom_mask_domains.clone(),
+            custom_terms: config.gateway.custom_mask_terms.clone(),
+        });
+        let timeout_secs = config.runtime.default_timeout_secs.max(120);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .build()?;
+
+        let initial_block = config.runtime.mode == RunMode::OfflineSolo
+            && config.gateway.block_all_egress_in_offline;
+
+        Ok(Self {
+            privacy_masking_enabled: AtomicBool::new(config.gateway.privacy_masking),
+            block_all_egress: AtomicBool::new(initial_block),
+            config,
+            router,
+            secrets: store,
+            masker: RwLock::new(masker),
+            http,
+            collab: Arc::new(CollabHub::new()),
+            kb_root: RwLock::new(None),
+        })
+    }
+
+    pub fn set_kb_root(&self, root: PathBuf) {
+        let mut guard = self.kb_root.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(root);
+    }
+
+    pub fn get_kb_root(&self) -> Option<PathBuf> {
+        self.kb_root
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn masker_snapshot(&self) -> PrivacyMasker {
+        self.masker.read().unwrap().clone()
+    }
+
+    pub fn update_masking_config(&self, cfg: MaskingConfig) {
+        self.privacy_masking_enabled
+            .store(cfg.enabled, Ordering::Relaxed);
+        let mut guard = self.masker.write().unwrap();
+        *guard = PrivacyMasker::new(cfg);
+    }
+
+    pub fn is_egress_blocked(&self) -> bool {
+        self.block_all_egress.load(Ordering::Relaxed)
+    }
+
+    pub fn set_egress_blocked(&self, blocked: bool) {
+        self.block_all_egress.store(blocked, Ordering::Relaxed);
+    }
+
+    pub fn set_privacy_masking(&self, enabled: bool) {
+        self.privacy_masking_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Routes an OpenAI-compatible `/v1/chat/completions` request across a routing group with
+    /// DPAPI key resolution, 429/5xx automatic failover, and reversible local privacy masking.
+    pub async fn forward_chat_completion(
+        &self,
+        group_or_model: &str,
+        specialty: Option<&str>,
+        payload: Value,
+    ) -> GatewayResult<GatewayChatResult> {
+        let group_name = self
+            .router
+            .resolve_group_name(group_or_model)
+            .ok_or_else(|| GatewayError::GroupNotFound(group_or_model.to_string()))?;
+
+        let block_egress = self.is_egress_blocked();
+        let candidates = self
+            .router
+            .select_candidates(&group_name, specialty, block_egress)?;
+
+        let mut failovers = 0usize;
+        let mut last_err: Option<GatewayError> = None;
+
+        for candidate in candidates {
+            if block_egress && !candidate.is_local {
+                continue;
+            }
+
+            let api_key = match resolve_secret_ref(&candidate.api_key_ref, self.secrets.as_ref()) {
+                Ok(key) => key,
+                Err(err) => {
+                    tracing::warn!(
+                        group = %group_name,
+                        member = %candidate.id,
+                        error = %err,
+                        "failed to resolve secret for member; failing over"
+                    );
+                    self.router.record_failure(&group_name, &candidate.id, 15);
+                    last_err = Some(err);
+                    failovers += 1;
+                    continue;
+                }
+            };
+
+            let mut upstream_body = payload.clone();
+            if let Some(obj) = upstream_body.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(candidate.model.clone()));
+            }
+
+            let mask_outbound =
+                !candidate.is_local && self.privacy_masking_enabled.load(Ordering::Relaxed);
+            let masker_snap = self.masker_snapshot();
+            let mut session = masker_snap.new_session();
+            let masked_replacements = if mask_outbound {
+                session.mask_json_value(&mut upstream_body)
+            } else {
+                0
+            };
+
+            let url = format!("{}/chat/completions", candidate.base_url.trim_end_matches('/'));
+            let mut req_builder = self.http.post(&url).json(&upstream_body);
+            if !api_key.trim().is_empty() && api_key.trim() != "local-no-key" {
+                req_builder = req_builder.bearer_auth(api_key.trim());
+            }
+
+            let start = Instant::now();
+            match req_builder.send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok());
+                    let body_text = resp.text().await.unwrap_or_default();
+                    let latency_ms = start.elapsed().as_millis() as u64;
+
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let cooldown = retry_after
+                            .unwrap_or(self.config.gateway.cooldown_429_secs)
+                            .max(1);
+                        tracing::warn!(
+                            group = %group_name,
+                            member = %candidate.id,
+                            cooldown_secs = cooldown,
+                            "upstream returned 429; cooling down member and failing over"
+                        );
+                        self.router
+                            .record_rate_limited(&group_name, &candidate.id, cooldown);
+                        last_err = Some(GatewayError::UpstreamError {
+                            status: 429,
+                            body: body_text,
+                        });
+                        failovers += 1;
+                        continue;
+                    }
+
+                    if status.as_u16() == 502 || status.as_u16() == 503 || status.as_u16() == 504 {
+                        tracing::warn!(
+                            group = %group_name,
+                            member = %candidate.id,
+                            status = status.as_u16(),
+                            "upstream transient 5xx; failing over"
+                        );
+                        self.router.record_failure(&group_name, &candidate.id, 15);
+                        last_err = Some(GatewayError::UpstreamError {
+                            status: status.as_u16(),
+                            body: body_text,
+                        });
+                        failovers += 1;
+                        continue;
+                    }
+
+                    if !status.is_success() {
+                        self.router.record_failure(&group_name, &candidate.id, 0);
+                        return Err(GatewayError::UpstreamError {
+                            status: status.as_u16(),
+                            body: body_text,
+                        });
+                    }
+
+                    let mut parsed_resp: Value = serde_json::from_str(&body_text)?;
+                    let quota_units = parsed_resp
+                        .get("usage")
+                        .and_then(|u| u.get("total_tokens"))
+                        .and_then(|t| t.as_u64())
+                        .unwrap_or(1);
+
+                    if mask_outbound && session.has_mappings() {
+                        session.unmask_json_value(&mut parsed_resp);
+                    }
+
+                    self.router
+                        .record_success(&group_name, &candidate.id, latency_ms, quota_units);
+
+                    return Ok(GatewayChatResult {
+                        response: parsed_resp,
+                        group: group_name,
+                        member_id: candidate.id,
+                        model: candidate.model,
+                        masked_replacements,
+                        failovers,
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        group = %group_name,
+                        member = %candidate.id,
+                        error = %err,
+                        "upstream request transport failed; failing over"
+                    );
+                    self.router.record_failure(&group_name, &candidate.id, 15);
+                    last_err = Some(GatewayError::Http(err));
+                    failovers += 1;
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or(GatewayError::NoHealthyMember(group_name)))
+    }
+
+    /// Forwards a TypeSafe System One request with egress guard, DPAPI key resolution, and state masking.
+    pub async fn forward_system_one(
+        &self,
+        api_url: &str,
+        api_key_ref: &str,
+        mut payload: Value,
+    ) -> GatewayResult<(Value, usize)> {
+        let is_local = is_loopback_url(api_url);
+        if self.is_egress_blocked() && !is_local {
+            return Err(GatewayError::EgressBlocked(format!(
+                "TypeSafe SystemOne endpoint '{api_url}' blocked while egress lock is active"
+            )));
+        }
+
+        let api_key = resolve_secret_ref(api_key_ref, self.secrets.as_ref())?;
+        let masker_snap = self.masker_snapshot();
+        let mut session = masker_snap.new_session();
+        let masked_count = if !is_local && self.privacy_masking_enabled.load(Ordering::Relaxed) {
+            if let Some(state_val) = payload.get_mut("state") {
+                session.mask_json_value(state_val)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+
+        let mut req_builder = self.http.post(api_url).json(&payload);
+        if !api_key.trim().is_empty() && api_key.trim() != "local-no-key" {
+            req_builder = req_builder.bearer_auth(api_key.trim());
+        }
+        let resp = req_builder.send().await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            return Err(GatewayError::UpstreamError {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        let mut parsed: Value = serde_json::from_str(&body)?;
+        if !is_local && session.has_mappings() {
+            session.unmask_json_value(&mut parsed);
+        }
+        Ok((parsed, masked_count))
+    }
+
+    /// Builds `/v1/models` preflight probes for every configured HTTP provider.
+    pub fn build_preflight_endpoints(&self) -> Vec<PreflightEndpoint> {
+        let mut out = Vec::new();
+        for (name, provider) in &self.config.providers {
+            let is_local = provider.is_loopback();
+            let required = is_local || !self.is_egress_blocked();
+            let api_key = resolve_secret_ref(provider.effective_key_ref(), self.secrets.as_ref())
+                .unwrap_or_default();
+            let expected_model = self
+                .config
+                .agent_groups
+                .values()
+                .flat_map(|g| g.members.iter())
+                .find(|m| m.kind == "native_llm" && m.provider == *name && !m.model.is_empty())
+                .map(|m| m.model.clone());
+
+            out.push(PreflightEndpoint {
+                name: name.clone(),
+                base_url: provider.base_url.clone(),
+                api_key,
+                expected_model,
+                required,
+            });
+        }
+        out
+    }
+}
+
+/// Async Axum middleware injecting gateway headers and recording request telemetry.
+async fn request_telemetry_middleware(
+    State(state): State<Arc<GatewayState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let start = Instant::now();
+    let mut response = next.run(req).await;
+    let duration_ms = start.elapsed().as_millis() as u64;
+
+    let headers = response.headers_mut();
+    headers.insert("x-handler-gateway", HeaderValue::from_static("v0.3"));
+    let lock_val = if state.is_egress_blocked() {
+        HeaderValue::from_static("true")
+    } else {
+        HeaderValue::from_static("false")
+    };
+    headers.insert("x-handler-egress-locked", lock_val);
+
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status = response.status().as_u16(),
+        duration_ms,
+        "gateway handled request"
+    );
+    response
+}
+
+/// Result of binding the gateway listener with automatic conflict probing (`6520..=6530`).
+pub struct BoundGateway {
+    pub listener: TcpListener,
+    pub actual_addr: String,
+    pub port_shifted: bool,
+}
+
+/// Port availability & conflict probe result exposed to Tauri Settings UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortProbeResult {
+    pub host: String,
+    pub port: u16,
+    pub status: String,
+    pub suggested_port: u16,
+    pub detail: String,
+}
+
+/// Builds the Axum router for the Handler local gateway (`127.0.0.1:6520`) + `/ws/team`.
+pub fn build_router(state: Arc<GatewayState>) -> Router {
+    let collab_router = collab_routes(Arc::clone(&state.collab));
+    Router::new()
+        .route("/health", get(handle_health))
+        .route("/v1/models", get(handle_models))
+        .route("/v1/preflight", get(handle_preflight))
+        .route("/v1/groups", get(handle_groups))
+        .route("/v1/port-probe", get(handle_port_probe))
+        .route("/v1/privacy/lock", post(handle_privacy_lock))
+        .route("/v1/privacy/preview", post(handle_privacy_preview))
+        .route("/v1/chat/completions", post(handle_chat_completions))
+        .route(
+            "/v1/messages",
+            post(crate::anthropic_bridge::handle_anthropic_messages),
+        )
+        .route("/v1/systemone", post(handle_system_one))
+        .route("/api/kb/asset", get(handle_kb_asset))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            request_telemetry_middleware,
+        ))
+        .with_state(state)
+        .merge(collab_router)
+}
+
+/// Binds `preferred_addr` (e.g. `127.0.0.1:6520`); on `AddrInUse`, probes `port+1..=port+10` (capped at `6530` when starting from `6520`).
+pub async fn bind_gateway_with_probe(preferred_addr: &str) -> GatewayResult<BoundGateway> {
+    match TcpListener::bind(preferred_addr).await {
+        Ok(listener) => {
+            let actual = listener
+                .local_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_else(|_| preferred_addr.to_string());
+            Ok(BoundGateway {
+                listener,
+                actual_addr: actual,
+                port_shifted: false,
+            })
+        }
+        Err(first_err) if first_err.kind() == std::io::ErrorKind::AddrInUse => {
+            if let Some((host, port)) = split_host_port(preferred_addr) {
+                let end_port = if port == DEFAULT_GATEWAY_PORT {
+                    GATEWAY_PORT_PROBE_MAX
+                } else {
+                    port.saturating_add(10)
+                };
+                for candidate_port in port.saturating_add(1)..=end_port {
+                    let candidate_addr = format!("{host}:{candidate_port}");
+                    if let Ok(listener) = TcpListener::bind(&candidate_addr).await {
+                        let actual = listener
+                            .local_addr()
+                            .map(|a| a.to_string())
+                            .unwrap_or(candidate_addr);
+                        return Ok(BoundGateway {
+                            listener,
+                            actual_addr: actual,
+                            port_shifted: true,
+                        });
+                    }
+                }
+            }
+            Err(GatewayError::Io(first_err))
+        }
+        Err(err) => Err(GatewayError::Io(err)),
+    }
+}
+
+/// Probes whether `host:port` is free, already running Handler Gateway, or occupied by another process.
+pub async fn probe_gateway_port(host: &str, port: u16) -> PortProbeResult {
+    let addr = format!("{host}:{port}");
+    if TcpListener::bind(&addr).await.is_ok() {
+        return PortProbeResult {
+            host: host.to_string(),
+            port,
+            status: "free".to_string(),
+            suggested_port: port,
+            detail: format!("端口 {port} 可用"),
+        };
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(450))
+        .build();
+    if let Ok(http) = client {
+        if let Ok(resp) = http.get(format!("http://{addr}/health")).send().await {
+            if let Ok(val) = resp.json::<Value>().await {
+                if val.get("service").and_then(|s| s.as_str()) == Some("handler-gateway") {
+                    return PortProbeResult {
+                        host: host.to_string(),
+                        port,
+                        status: "handler_gateway".to_string(),
+                        suggested_port: port,
+                        detail: format!("端口 {port} 已被运行中的 Handler Gateway 占用，可直接复用"),
+                    };
+                }
+            }
+        }
+    }
+
+    let mut suggested = port;
+    let end_port = if port == DEFAULT_GATEWAY_PORT {
+        GATEWAY_PORT_PROBE_MAX
+    } else {
+        port.saturating_add(10)
+    };
+    for p in port.saturating_add(1)..=end_port {
+        if TcpListener::bind(format!("{host}:{p}")).await.is_ok() {
+            suggested = p;
+            break;
+        }
+    }
+
+    PortProbeResult {
+        host: host.to_string(),
+        port,
+        status: "conflict".to_string(),
+        suggested_port: suggested,
+        detail: format!("端口 {port} 已被其他进程占用，建议切换至 {suggested}"),
+    }
+}
+
+fn split_host_port(addr: &str) -> Option<(&str, u16)> {
+    let (host, port_str) = addr.rsplit_once(':')?;
+    let port = port_str.trim().parse::<u16>().ok()?;
+    Some((host.trim(), port))
+}
+
+/// Serves the gateway on a pre-bound `TcpListener` (ideal for tests and embedded desktop control planes).
+pub async fn serve_on(listener: TcpListener, state: Arc<GatewayState>) -> GatewayResult<()> {
+    let app = build_router(state);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Binds `state.config.gateway.listen` (or an override address) with port conflict auto-probe and serves until Ctrl+C.
+pub async fn serve(state: Arc<GatewayState>, listen_override: Option<&str>) -> GatewayResult<()> {
+    let addr = listen_override.unwrap_or(&state.config.gateway.listen);
+    let bound = bind_gateway_with_probe(addr).await?;
+    tracing::info!(listen = %bound.actual_addr, port_shifted = bound.port_shifted, "Handler gateway listening");
+    let app = build_router(state);
+    axum::serve(bound.listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+async fn handle_health(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    Json(json!({
+        "status": "ok",
+        "service": "handler-gateway",
+        "version": env!("CARGO_PKG_VERSION"),
+        "secret_store": state.secrets.backend_name(),
+        "privacy_masking": state.privacy_masking_enabled.load(Ordering::Relaxed),
+        "block_all_egress": state.is_egress_blocked(),
+        "team_room_open": state.collab.is_room_open()
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct PortProbeQuery {
+    #[serde(default = "default_probe_host")]
+    host: String,
+    #[serde(default = "default_probe_port")]
+    port: u16,
+}
+
+fn default_probe_host() -> String {
+    "127.0.0.1".to_string()
+}
+
+fn default_probe_port() -> u16 {
+    DEFAULT_GATEWAY_PORT
+}
+
+async fn handle_port_probe(Query(q): Query<PortProbeQuery>) -> impl IntoResponse {
+    Json(probe_gateway_port(&q.host, q.port).await)
+}
+
+async fn handle_models(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    let mut data = Vec::new();
+    for group in state.router.list_group_telemetry() {
+        data.push(json!({
+            "id": format!("group/{}", group.name),
+            "object": "model",
+            "owned_by": "handler-gateway",
+            "strategy": group.strategy,
+        }));
+    }
+    Json(json!({
+        "object": "list",
+        "data": data
+    }))
+}
+
+async fn handle_preflight(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    let endpoints = state.build_preflight_endpoints();
+    let report = run_preflight_checks(endpoints, 3).await;
+    let status = if report.all_required_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(report))
+}
+
+async fn handle_groups(State(state): State<Arc<GatewayState>>) -> Json<Vec<GroupTelemetry>> {
+    Json(state.router.list_group_telemetry())
+}
+
+#[derive(Debug, Deserialize)]
+struct PrivacyLockRequest {
+    block_all_egress: bool,
+    #[serde(default)]
+    privacy_masking: Option<bool>,
+}
+
+async fn handle_privacy_lock(
+    State(state): State<Arc<GatewayState>>,
+    Json(body): Json<PrivacyLockRequest>,
+) -> impl IntoResponse {
+    state.set_egress_blocked(body.block_all_egress);
+    if let Some(masking) = body.privacy_masking {
+        state.set_privacy_masking(masking);
+    }
+    Json(json!({
+        "block_all_egress": state.is_egress_blocked(),
+        "privacy_masking": state.privacy_masking_enabled.load(Ordering::Relaxed),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct PrivacyPreviewRequest {
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PrivacyPreviewResponse {
+    masked: String,
+    restored: String,
+    replacements: usize,
+}
+
+async fn handle_privacy_preview(
+    State(state): State<Arc<GatewayState>>,
+    Json(body): Json<PrivacyPreviewRequest>,
+) -> Json<PrivacyPreviewResponse> {
+    let masker_snap = state.masker_snapshot();
+    let mut session = masker_snap.new_session();
+    let masked = session.mask_str(&body.text).into_owned();
+    let restored = session.unmask_str(&masked).into_owned();
+    Json(PrivacyPreviewResponse {
+        masked,
+        restored,
+        replacements: session.replacements(),
+    })
+}
+
+async fn handle_chat_completions(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> GatewayResult<Response> {
+    let group_or_model = headers
+        .get("x-handler-group")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            payload
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
+        .ok_or_else(|| {
+            GatewayError::InvalidConfig("request missing 'model' or 'X-Handler-Group' header".into())
+        })?;
+
+    let specialty = headers
+        .get("x-handler-specialty")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let res = state
+        .forward_chat_completion(&group_or_model, specialty, payload)
+        .await?;
+
+    let mut resp = Json(res.response).into_response();
+    let hdrs = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&res.group) {
+        hdrs.insert("x-handler-group", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&res.member_id) {
+        hdrs.insert("x-handler-member", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&res.failovers.to_string()) {
+        hdrs.insert("x-handler-failovers", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&res.masked_replacements.to_string()) {
+        hdrs.insert("x-handler-masked-count", v);
+    }
+    Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+struct SystemOneGatewayRequest {
+    #[serde(default)]
+    api_url: Option<String>,
+    #[serde(default)]
+    api_key_ref: Option<String>,
+    #[serde(flatten)]
+    payload: Value,
+}
+
+async fn handle_system_one(
+    State(state): State<Arc<GatewayState>>,
+    Json(body): Json<SystemOneGatewayRequest>,
+) -> GatewayResult<Response> {
+    let api_url = body
+        .api_url
+        .unwrap_or_else(|| state.config.judge.jev_api_url.clone());
+    let api_key_ref = body
+        .api_key_ref
+        .unwrap_or_else(|| "secret://typesafe_api_key".to_string());
+    let (resp_json, masked) = state
+        .forward_system_one(&api_url, &api_key_ref, body.payload)
+        .await?;
+    let mut resp = Json(resp_json).into_response();
+    if let Ok(v) = HeaderValue::from_str(&masked.to_string()) {
+        resp.headers_mut().insert("x-handler-masked-count", v);
+    }
+    Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+struct KbAssetQuery {
+    #[serde(default)]
+    doc: String,
+    src: String,
+}
+
+fn is_kb_secret_blacklisted(rel_norm: &str) -> bool {
+    let low = rel_norm.replace('\\', "/").to_ascii_lowercase();
+    for seg in low.split('/') {
+        if matches!(
+            seg,
+            ".handler" | ".env" | ".git" | "mcp" | ".ssh" | ".aws" | "secrets"
+        ) || seg.starts_with(".env.")
+            || seg.ends_with(".pem")
+            || seg.ends_with(".key")
+            || seg.ends_with(".p12")
+            || seg.ends_with(".pfx")
+            || seg == "id_rsa"
+            || seg == "id_ed25519"
+            || seg == "secrets.json"
+            || seg == "handler.toml"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn mime_for_asset(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        Some("pdf") => "application/pdf",
+        Some("txt") | Some("md") | Some("log") => "text/plain; charset=utf-8",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Serves local Knowledge Base images & attachments (`GET /api/kb/asset?doc=...&src=...`)
+/// with strict canonicalization + root containment + ARTEX `CVE-2026-145661` secret blacklist.
+async fn handle_kb_asset(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<KbAssetQuery>,
+) -> Response {
+    let Some(kb_root) = state.get_kb_root() else {
+        return (StatusCode::NOT_FOUND, "KB root not mounted").into_response();
+    };
+    let Ok(canon_root) = kb_root.canonicalize() else {
+        return (StatusCode::NOT_FOUND, "KB root invalid").into_response();
+    };
+    let clean_src = q
+        .src
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .replace('\\', "/");
+    if clean_src.is_empty()
+        || clean_src.starts_with("http://")
+        || clean_src.starts_with("https://")
+        || clean_src.starts_with("data:")
+    {
+        return (StatusCode::BAD_REQUEST, "Invalid local asset src").into_response();
+    }
+
+    let doc_clean = q.doc.trim().replace('\\', "/");
+    let doc_dir = if doc_clean.is_empty() {
+        canon_root.clone()
+    } else {
+        canon_root
+            .join(&doc_clean)
+            .parent()
+            .unwrap_or(&canon_root)
+            .to_path_buf()
+    };
+
+    let candidates = [
+        doc_dir.join(&clean_src),
+        doc_dir.join("assets").join(&clean_src),
+        canon_root.join(&clean_src),
+        canon_root.join("assets").join(&clean_src),
+    ];
+
+    for cand in candidates {
+        let Ok(canon) = cand.canonicalize() else {
+            continue;
+        };
+        if !canon.starts_with(&canon_root) || !canon.is_file() {
+            continue;
+        }
+        let rel_norm = canon
+            .strip_prefix(&canon_root)
+            .unwrap_or(&canon)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_kb_secret_blacklisted(&rel_norm) {
+            return (
+                StatusCode::FORBIDDEN,
+                "Blocked by ARTEX CVE-2026-145661 secret path guard",
+            )
+                .into_response();
+        }
+        match tokio::fs::read(&canon).await {
+            Ok(bytes) => {
+                let mut resp = (StatusCode::OK, bytes).into_response();
+                let headers = resp.headers_mut();
+                headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    HeaderValue::from_static(mime_for_asset(&canon)),
+                );
+                headers.insert(
+                    axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    HeaderValue::from_static("*"),
+                );
+                headers.insert(
+                    axum::http::header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=300"),
+                );
+                return resp;
+            }
+            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Read asset failed").into_response(),
+        }
+    }
+
+    (StatusCode::NOT_FOUND, "KB asset not found").into_response()
+}

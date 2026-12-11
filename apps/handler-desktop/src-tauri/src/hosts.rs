@@ -1,0 +1,1091 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use base64::Engine;
+use chrono::Utc;
+use handler_core::{hidden_std_command, WindowsShellKind};
+use handler_gateway::SecretStore;
+use handler_runner::{
+    detect_windows_shells, is_wsl_distro_usable, probe_wsl_distros, resolve_cmd_binary,
+    resolve_git_bash_binary, resolve_powershell_binary, should_connect_on_launch,
+    PersistentShellPool, SshConnectionSpec, SshShellPool, WindowsShellAvailability, WslProbeReport,
+};
+use handler_store::{GraphStore, WslHostRecord};
+use serde::{Deserialize, Serialize};
+
+fn decode_windows_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    let (decoded, _, _) = encoding_rs::GBK.decode(bytes);
+    decoded.into_owned()
+}
+
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshHostConfig {
+    pub id: String,
+    pub alias: String,
+    pub username: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub private_key_secret_ref: Option<String>,
+    #[serde(default)]
+    pub sync_ssh_config: bool,
+    #[serde(default)]
+    pub notes: String,
+    pub created_at: String,
+}
+
+fn default_true_host() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostsDiskState {
+    pub default_host_id: String,
+    #[serde(default)]
+    pub windows_shell: WindowsShellKind,
+    #[serde(default = "default_true_host")]
+    pub wsl_as_host_enabled: bool,
+    #[serde(default)]
+    pub ssh_hosts: Vec<SshHostConfig>,
+    #[serde(default)]
+    pub wsl_hosts: Vec<WslHostRecord>,
+}
+
+impl Default for HostsDiskState {
+    fn default() -> Self {
+        Self {
+            default_host_id: "host_local".to_string(),
+            windows_shell: WindowsShellKind::PowerShell,
+            wsl_as_host_enabled: true,
+            ssh_hosts: Vec::new(),
+            wsl_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertWslHostRequest {
+    pub distro_name: String,
+    #[serde(default)]
+    pub default_user: Option<String>,
+    #[serde(default)]
+    pub default_workdir: Option<String>,
+    #[serde(default)]
+    pub connect_on_launch: bool,
+    #[serde(default = "default_true_host")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostOverviewDto {
+    pub id: String,
+    pub alias: String,
+    pub label: String,
+    pub kind: String, // "wsl_kali" | "windows_host" | "ssh"
+    pub is_default: bool,
+    pub username: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub notes: String,
+    pub sync_ssh_config: bool,
+    pub has_private_key: bool,
+    pub status: String,
+    pub latency_ms: Option<u64>,
+    pub os_info: String,
+    #[serde(default)]
+    pub distro_name: Option<String>,
+    #[serde(default)]
+    pub connect_on_launch: bool,
+    #[serde(default)]
+    pub is_running: bool,
+    #[serde(default = "default_true_host")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostTelemetryDto {
+    pub host_id: String,
+    pub connected: bool,
+    pub latency_ms: u64,
+    pub cpu_percent: f32,
+    pub mem_used_mb: u64,
+    pub mem_total_mb: u64,
+    pub disk_used_gb: f32,
+    pub disk_total_gb: f32,
+    pub uptime: String,
+    pub os_info: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertSshHostRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub alias: String,
+    pub username: String,
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub private_key: Option<String>,
+    #[serde(default)]
+    pub sync_ssh_config: bool,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostTerminalExecResultDto {
+    pub host_id: String,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub duration_ms: u64,
+    pub persistent_session: bool,
+}
+
+pub fn hosts_json_path(handler_home: &Path) -> PathBuf {
+    handler_home.join("hosts.json")
+}
+
+pub fn load_hosts_disk_state(handler_home: &Path) -> HostsDiskState {
+    let path = hosts_json_path(handler_home);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<HostsDiskState>(&raw) {
+            return parsed;
+        }
+    }
+    HostsDiskState::default()
+}
+
+pub fn save_hosts_disk_state(handler_home: &Path, state: &HostsDiskState) -> anyhow::Result<()> {
+    let path = hosts_json_path(handler_home);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, serde_json::to_string_pretty(state)?)?;
+    Ok(())
+}
+
+pub fn sanitize_alias(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+            out.push(ch);
+        } else if ch == ' ' {
+            out.push('-');
+        }
+    }
+    out
+}
+
+pub fn ssh_key_secret_name(alias: &str) -> String {
+    format!("ssh_key_{}", sanitize_alias(alias))
+}
+
+pub fn hosts_db_path(handler_home: &Path) -> PathBuf {
+    handler_home.join("hosts.db")
+}
+
+pub fn wsl_host_id_for_distro(distro_name: &str) -> String {
+    let trimmed = distro_name.trim();
+    if trimmed.eq_ignore_ascii_case("kali-linux") {
+        "wsl_kali".to_string()
+    } else {
+        format!("wsl:{}", trimmed)
+    }
+}
+
+pub fn resolve_wsl_distro_for_host<'a>(
+    disk: &'a HostsDiskState,
+    host_id: &str,
+    fallback_distro: &'a str,
+) -> Option<String> {
+    if let Some(found) = disk.wsl_hosts.iter().find(|w| w.id == host_id || w.distro_name == host_id) {
+        return Some(found.distro_name.clone());
+    }
+    if host_id == "wsl_kali" {
+        return Some(fallback_distro.to_string());
+    }
+    if let Some(rest) = host_id.strip_prefix("wsl:") {
+        if !rest.trim().is_empty() {
+            return Some(rest.trim().to_string());
+        }
+    }
+    None
+}
+
+fn sync_wsl_hosts_db(handler_home: &Path, wsl_hosts: &[WslHostRecord]) {
+    if let Ok(store) = GraphStore::open(&hosts_db_path(handler_home)) {
+        for rec in wsl_hosts {
+            let _ = store.upsert_wsl_host(rec);
+        }
+    }
+}
+
+pub fn load_wsl_hosts_with_db(handler_home: &Path) -> Vec<WslHostRecord> {
+    let disk = load_hosts_disk_state(handler_home);
+    let mut merged = disk.wsl_hosts.clone();
+    if let Ok(store) = GraphStore::open(&hosts_db_path(handler_home)) {
+        if let Ok(db_rows) = store.list_wsl_hosts() {
+            for row in db_rows {
+                if !merged.iter().any(|m| m.distro_name.eq_ignore_ascii_case(&row.distro_name)) {
+                    merged.push(row);
+                }
+            }
+        }
+    }
+    merged
+}
+
+pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOverviewDto> {
+    let disk = load_hosts_disk_state(handler_home);
+    let wsl_records = load_wsl_hosts_with_db(handler_home);
+    let wsl_probe = if cfg!(windows) && disk.wsl_as_host_enabled {
+        Some(probe_wsl_distros())
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+
+    if cfg!(windows) {
+        let shell_label = match disk.windows_shell {
+            WindowsShellKind::PowerShell => "PowerShell",
+            WindowsShellKind::Cmd => "命令提示符 (CMD)",
+            WindowsShellKind::GitBash => "Git Bash",
+        };
+        let is_local_default = disk.default_host_id == "host_local" || disk.default_host_id.is_empty();
+        out.push(HostOverviewDto {
+            id: "host_local".to_string(),
+            alias: "此电脑 (Local Windows)".to_string(),
+            label: "Windows Host".to_string(),
+            kind: "windows_host".to_string(),
+            is_default: is_local_default,
+            username: std::env::var("USERNAME").ok(),
+            host: Some("localhost".to_string()),
+            port: None,
+            notes: format!("Windows 本机宿主环境（当前默认：{shell_label}）"),
+            sync_ssh_config: false,
+            has_private_key: false,
+            status: "ready".to_string(),
+            latency_ms: None,
+            os_info: format!("Windows 11 / {shell_label}"),
+            distro_name: None,
+            connect_on_launch: true,
+            is_running: true,
+            enabled: true,
+        });
+
+        let mut seen_distros = Vec::new();
+        for rec in &wsl_records {
+            seen_distros.push(rec.distro_name.to_ascii_lowercase());
+            let running = wsl_probe
+                .as_ref()
+                .and_then(|p| p.distros.iter().find(|d| d.name.eq_ignore_ascii_case(&rec.distro_name)))
+                .is_some_and(|d| d.is_running);
+            out.push(HostOverviewDto {
+                id: rec.id.clone(),
+                alias: format!("{} (WSL)", rec.distro_name),
+                label: format!("{} (WSL)", rec.distro_name),
+                kind: "wsl_kali".to_string(),
+                is_default: disk.default_host_id == rec.id,
+                username: rec.default_user.clone().or_else(|| Some("root".to_string())),
+                host: Some("127.0.0.1".to_string()),
+                port: None,
+                notes: if rec.connect_on_launch {
+                    "WSL2 主机（启动时仅连接已运行实例）".to_string()
+                } else {
+                    "WSL2 Linux 主机".to_string()
+                },
+                sync_ssh_config: false,
+                has_private_key: false,
+                status: if running { "running" } else { "stopped" }.to_string(),
+                latency_ms: None,
+                os_info: format!("WSL2 Linux ({})", rec.distro_name),
+                distro_name: Some(rec.distro_name.clone()),
+                connect_on_launch: rec.connect_on_launch,
+                is_running: running,
+                enabled: rec.enabled,
+            });
+        }
+
+        // Backward-compatible fallback: if configured wsl_distro exists on host and wasn't explicitly removed,
+        // only show it automatically when wsl_records is empty and distro is usable.
+        if wsl_records.is_empty() && !wsl_distro.trim().is_empty() && is_wsl_distro_usable(wsl_distro) {
+            let running = wsl_probe
+                .as_ref()
+                .and_then(|p| p.distros.iter().find(|d| d.name.eq_ignore_ascii_case(wsl_distro)))
+                .is_some_and(|d| d.is_running);
+            out.push(HostOverviewDto {
+                id: "wsl_kali".to_string(),
+                alias: format!("{wsl_distro} (WSL)"),
+                label: format!("{wsl_distro} (WSL)"),
+                kind: "wsl_kali".to_string(),
+                is_default: disk.default_host_id == "wsl_kali",
+                username: Some("kali".to_string()),
+                host: Some("127.0.0.1".to_string()),
+                port: None,
+                notes: "WSL2 Linux 默认渗透执行环境".to_string(),
+                sync_ssh_config: false,
+                has_private_key: false,
+                status: if running { "running" } else { "stopped" }.to_string(),
+                latency_ms: None,
+                os_info: format!("WSL2 Linux ({wsl_distro})"),
+                distro_name: Some(wsl_distro.to_string()),
+                connect_on_launch: false,
+                is_running: running,
+                enabled: true,
+            });
+        }
+    } else {
+        out.push(HostOverviewDto {
+            id: "host_local".to_string(),
+            alias: "Linux Host".to_string(),
+            label: "Linux Host".to_string(),
+            kind: "wsl_kali".to_string(),
+            is_default: disk.default_host_id == "host_local" || disk.default_host_id == "wsl_kali" || disk.default_host_id.is_empty(),
+            username: std::env::var("USER").ok(),
+            host: Some("127.0.0.1".to_string()),
+            port: None,
+            notes: "本机 Linux 默认执行环境（持久 Bash 会话池）".to_string(),
+            sync_ssh_config: false,
+            has_private_key: false,
+            status: "ready".to_string(),
+            latency_ms: None,
+            os_info: "Linux Native Bash".to_string(),
+            distro_name: None,
+            connect_on_launch: true,
+            is_running: true,
+            enabled: true,
+        });
+    }
+
+    for ssh in &disk.ssh_hosts {
+        out.push(HostOverviewDto {
+            id: ssh.id.clone(),
+            alias: ssh.alias.clone(),
+            label: ssh.alias.clone(),
+            kind: "ssh".to_string(),
+            is_default: disk.default_host_id == ssh.id,
+            username: Some(ssh.username.clone()),
+            host: Some(ssh.host.clone()),
+            port: Some(ssh.port),
+            notes: ssh.notes.clone(),
+            sync_ssh_config: ssh.sync_ssh_config,
+            has_private_key: ssh.private_key_secret_ref.is_some(),
+            status: "configured".to_string(),
+            latency_ms: None,
+            os_info: format!("SSH {}@{}:{}", ssh.username, ssh.host, ssh.port),
+            distro_name: None,
+            connect_on_launch: false,
+            is_running: false,
+            enabled: true,
+        });
+    }
+
+    out
+}
+
+pub fn list_windows_shells_status() -> Vec<WindowsShellAvailability> {
+    detect_windows_shells()
+}
+
+pub fn probe_wsl_host_pool() -> WslProbeReport {
+    probe_wsl_distros()
+}
+
+pub fn upsert_wsl_host_in_dir(
+    handler_home: &Path,
+    req: UpsertWslHostRequest,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let distro = req.distro_name.trim().to_string();
+    if distro.is_empty() {
+        anyhow::bail!("WSL 发行版名称不能为空");
+    }
+    let id = wsl_host_id_for_distro(&distro);
+    let rec = WslHostRecord {
+        id: id.clone(),
+        distro_name: distro.clone(),
+        default_user: req.default_user.filter(|s| !s.trim().is_empty()),
+        default_workdir: req.default_workdir.filter(|s| !s.trim().is_empty()),
+        connect_on_launch: req.connect_on_launch,
+        enabled: req.enabled,
+        last_seen_at: Some(Utc::now().timestamp()),
+    };
+
+    let mut disk = load_hosts_disk_state(handler_home);
+    if let Some(existing) = disk
+        .wsl_hosts
+        .iter_mut()
+        .find(|w| w.distro_name.eq_ignore_ascii_case(&distro) || w.id == id)
+    {
+        *existing = rec.clone();
+    } else {
+        disk.wsl_hosts.push(rec.clone());
+    }
+    save_hosts_disk_state(handler_home, &disk)?;
+    sync_wsl_hosts_db(handler_home, &disk.wsl_hosts);
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn delete_wsl_host_in_dir(
+    handler_home: &Path,
+    host_id: &str,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let mut disk = load_hosts_disk_state(handler_home);
+    disk.wsl_hosts
+        .retain(|w| w.id != host_id && !w.distro_name.eq_ignore_ascii_case(host_id));
+    if disk.default_host_id == host_id {
+        disk.default_host_id = "host_local".to_string();
+    }
+    save_hosts_disk_state(handler_home, &disk)?;
+    if let Ok(store) = GraphStore::open(&hosts_db_path(handler_home)) {
+        let _ = store.delete_wsl_host(host_id);
+    }
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub async fn connect_on_launch_wsl_hosts(
+    handler_home: &Path,
+    shell_pool: &PersistentShellPool,
+) -> Vec<String> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let disk = load_hosts_disk_state(handler_home);
+    if !disk.wsl_as_host_enabled {
+        return Vec::new();
+    }
+    let probe = probe_wsl_distros();
+    if !probe.wsl_available {
+        return Vec::new();
+    }
+    let wsl_records = load_wsl_hosts_with_db(handler_home);
+    let mut connected = Vec::new();
+    for rec in wsl_records {
+        let is_running = probe
+            .distros
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(&rec.distro_name))
+            .is_some_and(|d| d.is_running);
+        if rec.enabled && should_connect_on_launch(rec.connect_on_launch, is_running) {
+            let shell = shell_pool.get_or_create(&rec.distro_name, false).await;
+            if shell.execute_raw(None, "echo HANDLER_WSL_WARM", 5).await.is_ok() {
+                connected.push(rec.distro_name);
+            }
+        }
+    }
+    connected
+}
+
+pub async fn start_wsl_host_in_dir(
+    handler_home: &Path,
+    host_id: &str,
+    shell_pool: &PersistentShellPool,
+    fallback_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let disk = load_hosts_disk_state(handler_home);
+    let distro = resolve_wsl_distro_for_host(&disk, host_id, fallback_distro)
+        .ok_or_else(|| anyhow::anyhow!("未找到 WSL 主机 `{host_id}`"))?;
+    let shell = shell_pool.get_or_create(&distro, false).await;
+    let _ = shell.execute_raw(None, "uname -a", 15).await?;
+    Ok(list_hosts_overview(handler_home, fallback_distro))
+}
+
+pub fn upsert_ssh_host_in_dir(
+    handler_home: &Path,
+    user_home: &Path,
+    secrets: &dyn SecretStore,
+    req: UpsertSshHostRequest,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let alias = sanitize_alias(&req.alias);
+    if alias.is_empty() {
+        anyhow::bail!("SSH 主机别名不能为空");
+    }
+    let host = req.host.trim().to_string();
+    if host.is_empty() {
+        anyhow::bail!("SSH 主机地址不能为空");
+    }
+    let username = req.username.trim().to_string();
+    if username.is_empty() {
+        anyhow::bail!("SSH 用户名不能为空");
+    }
+    let port = if req.port == 0 { 22 } else { req.port };
+    let host_id = req
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("ssh_{alias}"));
+
+    let mut disk = load_hosts_disk_state(handler_home);
+    let prev_ref = disk
+        .ssh_hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .and_then(|h| h.private_key_secret_ref.clone());
+
+    let secret_ref = if let Some(raw_key) = req.private_key.as_deref().map(str::trim) {
+        if !raw_key.is_empty() {
+            let key_name = ssh_key_secret_name(&alias);
+            let mut normalized_key = raw_key.replace("\r\n", "\n");
+            if !normalized_key.ends_with('\n') {
+                normalized_key.push('\n');
+            }
+            secrets.set_secret(&key_name, &normalized_key)?;
+            Some(format!("secret://{key_name}"))
+        } else {
+            prev_ref
+        }
+    } else {
+        prev_ref
+    };
+
+    let item = SshHostConfig {
+        id: host_id.clone(),
+        alias: alias.clone(),
+        username: username.clone(),
+        host: host.clone(),
+        port,
+        private_key_secret_ref: secret_ref,
+        sync_ssh_config: req.sync_ssh_config,
+        notes: req.notes.trim().to_string(),
+        created_at: Utc::now().to_rfc3339(),
+    };
+
+    if let Some(existing) = disk.ssh_hosts.iter_mut().find(|h| h.id == host_id) {
+        *existing = item.clone();
+    } else {
+        disk.ssh_hosts.push(item.clone());
+    }
+    save_hosts_disk_state(handler_home, &disk)?;
+
+    if req.sync_ssh_config {
+        sync_ssh_config_block(user_home, &item)?;
+    } else {
+        remove_ssh_config_block(user_home, &alias)?;
+    }
+
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn delete_ssh_host_in_dir(
+    handler_home: &Path,
+    user_home: &Path,
+    secrets: &dyn SecretStore,
+    host_id: &str,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let mut disk = load_hosts_disk_state(handler_home);
+    if let Some(removed) = disk.ssh_hosts.iter().find(|h| h.id == host_id).cloned() {
+        let key_name = ssh_key_secret_name(&removed.alias);
+        let _ = secrets.delete_secret(&key_name);
+        let _ = remove_ssh_config_block(user_home, &removed.alias);
+    }
+    disk.ssh_hosts.retain(|h| h.id != host_id);
+    if disk.default_host_id == host_id {
+        disk.default_host_id = if cfg!(windows) {
+            "wsl_kali".to_string()
+        } else {
+            "host_local".to_string()
+        };
+    }
+    save_hosts_disk_state(handler_home, &disk)?;
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn set_default_host_in_dir(
+    handler_home: &Path,
+    host_id: &str,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let mut disk = load_hosts_disk_state(handler_home);
+    let known = host_id == "wsl_kali"
+        || host_id == "host_local"
+        || host_id.starts_with("wsl:")
+        || disk.wsl_hosts.iter().any(|w| w.id == host_id)
+        || disk.ssh_hosts.iter().any(|h| h.id == host_id);
+    if !known {
+        anyhow::bail!("未找到主机 `{host_id}`");
+    }
+    disk.default_host_id = host_id.to_string();
+    save_hosts_disk_state(handler_home, &disk)?;
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn sync_ssh_config_block(user_home: &Path, cfg: &SshHostConfig) -> anyhow::Result<()> {
+    let ssh_dir = user_home.join(".ssh");
+    fs::create_dir_all(&ssh_dir)?;
+    let config_path = ssh_dir.join("config");
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let stripped = strip_ssh_config_block(&existing, &cfg.alias);
+    let begin = format!("# handler-ssh-begin:{}", cfg.alias);
+    let end = format!("# handler-ssh-end:{}", cfg.alias);
+    let mut block = format!(
+        "{begin}\nHost {}\n  HostName {}\n  User {}\n  Port {}\n",
+        cfg.alias, cfg.host, cfg.username, cfg.port
+    );
+    if !cfg.notes.trim().is_empty() {
+        block.push_str(&format!("  # Notes: {}\n", cfg.notes.replace('\n', " ")));
+    }
+    block.push_str(&format!("{end}\n"));
+
+    let mut next = stripped.trim_end().to_string();
+    if !next.is_empty() {
+        next.push_str("\n\n");
+    }
+    next.push_str(&block);
+    fs::write(&config_path, next)?;
+    Ok(())
+}
+
+pub fn remove_ssh_config_block(user_home: &Path, alias: &str) -> anyhow::Result<()> {
+    let config_path = user_home.join(".ssh").join("config");
+    if !config_path.is_file() {
+        return Ok(());
+    }
+    let existing = fs::read_to_string(&config_path)?;
+    let stripped = strip_ssh_config_block(&existing, alias);
+    fs::write(&config_path, stripped)?;
+    Ok(())
+}
+
+fn strip_ssh_config_block(raw: &str, alias: &str) -> String {
+    let begin = format!("# handler-ssh-begin:{alias}");
+    let end = format!("# handler-ssh-end:{alias}");
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == begin {
+            skipping = true;
+            continue;
+        }
+        if skipping && trimmed == end {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    let joined = out.join("\n");
+    if joined.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", joined.trim_end())
+    }
+}
+
+pub fn materialize_ssh_spec(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    cfg: &SshHostConfig,
+) -> anyhow::Result<SshConnectionSpec> {
+    let key_file = if let Some(ref sref) = cfg.private_key_secret_ref {
+        if let Some(secret_name) = sref.strip_prefix("secret://") {
+            if let Ok(Some(key_pem)) = secrets.get_secret(secret_name) {
+                let keys_dir = handler_home.join("ssh_keys_ephemeral");
+                fs::create_dir_all(&keys_dir)?;
+                let key_path = keys_dir.join(format!("{}.pem", sanitize_alias(&cfg.alias)));
+                fs::write(&key_path, key_pem.as_bytes())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+                }
+                Some(key_path)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(SshConnectionSpec {
+        id: cfg.id.clone(),
+        alias: cfg.alias.clone(),
+        username: cfg.username.clone(),
+        host: cfg.host.clone(),
+        port: cfg.port,
+        key_file,
+    })
+}
+
+const LINUX_TELEMETRY_CMD: &str = r#"uname -sr; uptime -p 2>/dev/null || uptime; awk '/cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU:%.1f\n", u*100/t}' /proc/stat 2>/dev/null; free -m 2>/dev/null | awk '/Mem:/{printf "MEM:%s:%s\n", $3, $2}'; df -BG / 2>/dev/null | awk 'NR==2{gsub(/G/,"",$3); gsub(/G/,"",$2); printf "DISK:%s:%s\n", $3, $2}'"#;
+
+pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostTelemetryDto {
+    let mut os_info = String::new();
+    let mut uptime = String::new();
+    let mut cpu_percent = 0.0f32;
+    let mut mem_used_mb = 0u64;
+    let mut mem_total_mb = 0u64;
+    let mut disk_used_gb = 0.0f32;
+    let mut disk_total_gb = 0.0f32;
+
+    for (idx, line) in raw.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if idx == 0 {
+            os_info = t.to_string();
+        } else if let Some(rest) = t.strip_prefix("CPU:") {
+            cpu_percent = rest.trim().parse::<f32>().unwrap_or(0.0);
+        } else if let Some(rest) = t.strip_prefix("MEM:") {
+            let mut parts = rest.split(':');
+            mem_used_mb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            mem_total_mb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        } else if let Some(rest) = t.strip_prefix("DISK:") {
+            let mut parts = rest.split(':');
+            disk_used_gb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            disk_total_gb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        } else if uptime.is_empty() {
+            uptime = t.to_string();
+        }
+    }
+
+    HostTelemetryDto {
+        host_id: host_id.to_string(),
+        connected: !os_info.is_empty(),
+        latency_ms,
+        cpu_percent,
+        mem_used_mb,
+        mem_total_mb,
+        disk_used_gb,
+        disk_total_gb,
+        uptime,
+        os_info: if os_info.is_empty() {
+            "Linux".to_string()
+        } else {
+            os_info
+        },
+        error: None,
+    }
+}
+
+pub async fn probe_host_telemetry(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    shell_pool: &PersistentShellPool,
+    ssh_pool: &SshShellPool,
+    wsl_distro: &str,
+    host_id: &str,
+) -> HostTelemetryDto {
+    let disk = load_hosts_disk_state(handler_home);
+    if let Some(target_distro) = if !cfg!(windows) && host_id == "host_local" {
+        Some(wsl_distro.to_string())
+    } else {
+        resolve_wsl_distro_for_host(&disk, host_id, wsl_distro)
+    } {
+        let shell = shell_pool.get_or_create(&target_distro, false).await;
+        match shell.execute_raw(None, LINUX_TELEMETRY_CMD, 10).await {
+            Ok((_, false, out, ms)) => return parse_linux_telemetry(host_id, ms, &out),
+            Ok((_, true, _, ms)) => {
+                return HostTelemetryDto {
+                    host_id: host_id.to_string(),
+                    connected: false,
+                    latency_ms: ms,
+                    cpu_percent: 0.0,
+                    mem_used_mb: 0,
+                    mem_total_mb: 0,
+                    disk_used_gb: 0.0,
+                    disk_total_gb: 0.0,
+                    uptime: String::new(),
+                    os_info: format!("WSL2 {target_distro}"),
+                    error: Some("探活超时".to_string()),
+                };
+            }
+            Err(e) => {
+                return HostTelemetryDto {
+                    host_id: host_id.to_string(),
+                    connected: false,
+                    latency_ms: 0,
+                    cpu_percent: 0.0,
+                    mem_used_mb: 0,
+                    mem_total_mb: 0,
+                    disk_used_gb: 0.0,
+                    disk_total_gb: 0.0,
+                    uptime: String::new(),
+                    os_info: format!("WSL2 {target_distro}"),
+                    error: Some(e.to_string()),
+                };
+            }
+        }
+    }
+
+    if host_id == "host_local" && cfg!(windows) {
+        let started = Instant::now();
+        let ps_script = concat!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n",
+            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n",
+            "$os = Get-CimInstance Win32_OperatingSystem\n",
+            "$cpuAvg = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average\n",
+            "if ($null -eq $cpuAvg) { $cpuAvg = 0 }\n",
+            "$d = Get-PSDrive C\n",
+            "$mu = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024)\n",
+            "$mt = [math]::Round($os.TotalVisibleMemorySize / 1024)\n",
+            "$du = [math]::Round($d.Used / 1GB, 1)\n",
+            "$dt = [math]::Round(($d.Used + $d.Free) / 1GB, 1)\n",
+            "$up = (Get-Date) - $os.LastBootUpTime\n",
+            "Write-Output ($os.Caption)\n",
+            "Write-Output ('up ' + $up.Days + 'd ' + $up.Hours + 'h ' + $up.Minutes + 'm')\n",
+            "Write-Output ('CPU:' + [math]::Round($cpuAvg, 1))\n",
+            "Write-Output ('MEM:' + $mu + ':' + $mt)\n",
+            "Write-Output ('DISK:' + $du + ':' + $dt)\n"
+        );
+        let encoded = encode_powershell_utf16le_base64(ps_script);
+        let out = hidden_std_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+            .output();
+        let ms = started.elapsed().as_millis() as u64;
+        return match out {
+            Ok(o) if o.status.success() => {
+                parse_linux_telemetry(host_id, ms, &decode_windows_output(&o.stdout))
+            }
+            Ok(o) => HostTelemetryDto {
+                host_id: host_id.to_string(),
+                connected: false,
+                latency_ms: ms,
+                cpu_percent: 0.0,
+                mem_used_mb: 0,
+                mem_total_mb: 0,
+                disk_used_gb: 0.0,
+                disk_total_gb: 0.0,
+                uptime: String::new(),
+                os_info: "Windows Host".to_string(),
+                error: Some(decode_windows_output(&o.stderr).trim().to_string()),
+            },
+            Err(e) => HostTelemetryDto {
+                host_id: host_id.to_string(),
+                connected: false,
+                latency_ms: ms,
+                cpu_percent: 0.0,
+                mem_used_mb: 0,
+                mem_total_mb: 0,
+                disk_used_gb: 0.0,
+                disk_total_gb: 0.0,
+                uptime: String::new(),
+                os_info: "Windows Host".to_string(),
+                error: Some(e.to_string()),
+            },
+        };
+    }
+
+    let disk = load_hosts_disk_state(handler_home);
+    let Some(ssh_cfg) = disk
+        .ssh_hosts
+        .iter()
+        .find(|h| h.id == host_id || h.alias == host_id)
+    else {
+        return HostTelemetryDto {
+            host_id: host_id.to_string(),
+            connected: false,
+            latency_ms: 0,
+            cpu_percent: 0.0,
+            mem_used_mb: 0,
+            mem_total_mb: 0,
+            disk_used_gb: 0.0,
+            disk_total_gb: 0.0,
+            uptime: String::new(),
+            os_info: host_id.to_string(),
+            error: Some(format!("未找到主机 `{host_id}`")),
+        };
+    };
+
+    match materialize_ssh_spec(handler_home, secrets, ssh_cfg) {
+        Ok(spec) => match ssh_pool.execute_on_ssh(&spec, None, LINUX_TELEMETRY_CMD, 12).await {
+            Ok((Some(0), false, out, ms)) | Ok((None, false, out, ms)) if !out.trim().is_empty() => {
+                parse_linux_telemetry(host_id, ms, &out)
+            }
+            Ok((_, timed_out, out, ms)) => HostTelemetryDto {
+                host_id: host_id.to_string(),
+                connected: false,
+                latency_ms: ms,
+                cpu_percent: 0.0,
+                mem_used_mb: 0,
+                mem_total_mb: 0,
+                disk_used_gb: 0.0,
+                disk_total_gb: 0.0,
+                uptime: String::new(),
+                os_info: format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host),
+                error: Some(if timed_out {
+                    "SSH 连接超时".to_string()
+                } else if out.trim().is_empty() {
+                    "SSH 无输出或认证失败".to_string()
+                } else {
+                    out.trim().to_string()
+                }),
+            },
+            Err(e) => HostTelemetryDto {
+                host_id: host_id.to_string(),
+                connected: false,
+                latency_ms: 0,
+                cpu_percent: 0.0,
+                mem_used_mb: 0,
+                mem_total_mb: 0,
+                disk_used_gb: 0.0,
+                disk_total_gb: 0.0,
+                uptime: String::new(),
+                os_info: format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host),
+                error: Some(e.to_string()),
+            },
+        },
+        Err(e) => HostTelemetryDto {
+            host_id: host_id.to_string(),
+            connected: false,
+            latency_ms: 0,
+            cpu_percent: 0.0,
+            mem_used_mb: 0,
+            mem_total_mb: 0,
+            disk_used_gb: 0.0,
+            disk_total_gb: 0.0,
+            uptime: String::new(),
+            os_info: ssh_cfg.alias.clone(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+pub async fn exec_on_host_terminal(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    shell_pool: &PersistentShellPool,
+    ssh_pool: &SshShellPool,
+    wsl_distro: &str,
+    host_id: &str,
+    command: &str,
+    timeout_secs: u64,
+) -> anyhow::Result<HostTerminalExecResultDto> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("命令不能为空");
+    }
+
+    let disk = load_hosts_disk_state(handler_home);
+    if let Some(target_distro) = if !cfg!(windows) && host_id == "host_local" {
+        Some(wsl_distro.to_string())
+    } else {
+        resolve_wsl_distro_for_host(&disk, host_id, wsl_distro)
+    } {
+        let shell = shell_pool.get_or_create(&target_distro, false).await;
+        let (rc, timed_out, out, ms) = shell.execute_raw(None, trimmed, timeout_secs).await?;
+        return Ok(HostTerminalExecResultDto {
+            host_id: host_id.to_string(),
+            command: trimmed.to_string(),
+            exit_code: rc,
+            output: if timed_out && out.trim().is_empty() {
+                "Command timed out".to_string()
+            } else {
+                out
+            },
+            duration_ms: ms,
+            persistent_session: true,
+        });
+    }
+
+    if host_id == "host_local" && cfg!(windows) {
+        let started = Instant::now();
+        let out = match disk.windows_shell {
+            WindowsShellKind::PowerShell => {
+                let ps_bin = resolve_powershell_binary()
+                    .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+                let ps_script = format!(
+                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n{trimmed}"
+                );
+                let encoded = encode_powershell_utf16le_base64(&ps_script);
+                handler_runner::hidden_command(ps_bin)
+                    .args(["-NoProfile", "-EncodedCommand", &encoded])
+                    .output()
+                    .await?
+            }
+            WindowsShellKind::Cmd => {
+                let cmd_bin = resolve_cmd_binary().unwrap_or_else(|| PathBuf::from("cmd.exe"));
+                handler_runner::hidden_command(cmd_bin)
+                    .args(["/Q", "/C", &format!("chcp 65001 >nul && {trimmed}")])
+                    .output()
+                    .await?
+            }
+            WindowsShellKind::GitBash => {
+                let bash_bin = resolve_git_bash_binary().ok_or_else(|| {
+                    anyhow::anyhow!("Git Bash 未安装，请在「Hosts / 设置」切换 PowerShell 或安装 Git for Windows")
+                })?;
+                use tokio::io::AsyncWriteExt;
+                let mut child = handler_runner::hidden_command(bash_bin)
+                    .arg("-s")
+                    .env("LANG", "C.UTF-8")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let norm = format!("{}\n", trimmed.replace("\r\n", "\n"));
+                    let _ = stdin.write_all(norm.as_bytes()).await;
+                }
+                child.wait_with_output().await?
+            }
+        };
+        let mut combined = decode_windows_output(&out.stdout);
+        let err = decode_windows_output(&out.stderr);
+        if !err.trim().is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&err);
+        }
+        return Ok(HostTerminalExecResultDto {
+            host_id: host_id.to_string(),
+            command: trimmed.to_string(),
+            exit_code: out.status.code(),
+            output: combined,
+            duration_ms: started.elapsed().as_millis() as u64,
+            persistent_session: false,
+        });
+    }
+
+    let disk = load_hosts_disk_state(handler_home);
+    let ssh_cfg = disk
+        .ssh_hosts
+        .iter()
+        .find(|h| h.id == host_id || h.alias == host_id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("未找到 SSH 主机 `{host_id}`"))?;
+    let spec = materialize_ssh_spec(handler_home, secrets, &ssh_cfg)?;
+    let (rc, _timed_out, out, ms) = ssh_pool
+        .execute_on_ssh(&spec, None, trimmed, timeout_secs)
+        .await?;
+    Ok(HostTerminalExecResultDto {
+        host_id: host_id.to_string(),
+        command: trimmed.to_string(),
+        exit_code: rc,
+        output: out,
+        duration_ms: ms,
+        persistent_session: true,
+    })
+}

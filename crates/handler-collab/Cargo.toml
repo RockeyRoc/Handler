@@ -1,0 +1,27 @@
+[package]
+name = "handler-collab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+handler-store = { path = "../handler-store" }
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+dashmap.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

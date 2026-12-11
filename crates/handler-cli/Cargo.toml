@@ -1,0 +1,44 @@
+[package]
+name = "handler-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "handler_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "handler"
+path = "src/main.rs"
+
+[[bin]]
+name = "handler-cli"
+path = "src/main.rs"
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+handler-store = { path = "../handler-store" }
+handler-llm = { path = "../handler-llm" }
+handler-runner = { path = "../handler-runner" }
+handler-mcp = { path = "../handler-mcp" }
+handler-judge = { path = "../handler-judge" }
+handler-gateway = { path = "../handler-gateway" }
+handler-collab = { path = "../handler-collab" }
+handler-swarm = { path = "../handler-swarm" }
+handler-brain = { path = "../handler-brain" }
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+clap.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,53 @@
+[workspace]
+
+[package]
+name = "handler-desktop"
+version = "0.6.1"
+description = "Handler"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+handler-core = { path = "../../../crates/handler-core" }
+handler-store = { path = "../../../crates/handler-store" }
+handler-llm = { path = "../../../crates/handler-llm" }
+handler-runner = { path = "../../../crates/handler-runner" }
+handler-mcp = { path = "../../../crates/handler-mcp" }
+handler-judge = { path = "../../../crates/handler-judge" }
+handler-gateway = { path = "../../../crates/handler-gateway" }
+handler-collab = { path = "../../../crates/handler-collab" }
+handler-swarm = { path = "../../../crates/handler-swarm" }
+handler-brain = { path = "../../../crates/handler-brain" }
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+portable-pty = "0.8"
+encoding_rs = "0.8"
+toml = "0.8"
+base64 = "0.22"
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+anyhow = "1"
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

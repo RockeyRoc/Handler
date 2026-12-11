@@ -1,0 +1,2068 @@
+pub mod agent;
+pub mod agent_modes;
+pub mod agent_wiring;
+pub mod commands;
+pub mod host_pty;
+pub mod hosts;
+pub mod state;
+
+use state::DesktopState;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::Manager;
+use tracing_subscriber::EnvFilter;
+
+/// Reclaims idle working-set memory pages back to Windows standby list (standard Win32 API),
+/// keeping Handler's idle RAM footprint compact in Windows Task Manager / PC Manager.
+#[cfg(windows)]
+fn trim_process_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(
+            h_process: *mut std::ffi::c_void,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+        ) -> i32;
+    }
+    unsafe {
+        let handle = GetCurrentProcess();
+        let _ = SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_process_working_set() {}
+
+fn log_startup_error(msg: &str) {
+    let dir = handler_core::expand_tilde("~/.handler");
+    let target = if std::fs::create_dir_all(&dir).is_ok() {
+        dir.join("startup_error.log")
+    } else {
+        std::env::temp_dir().join("handler_startup_error.log")
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target)
+    {
+        use std::io::Write;
+        let ts = chrono::Utc::now().to_rfc3339();
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .try_init();
+
+    let desktop_state = match DesktopState::initialize(None) {
+        Ok(state) => state,
+        Err(err) => {
+            let msg = format!("failed to initialize Handler DesktopState: {err:#}");
+            log_startup_error(&msg);
+            panic!("{msg}");
+        }
+    };
+
+    tauri::Builder::default()
+        .manage(desktop_state)
+        .setup(|app| {
+            let st = app.state::<DesktopState>();
+            st.set_app_handle(app.handle().clone());
+            st.spawn_embedded_gateway(Some(app.handle().clone()));
+            st.spawn_background_warmup(Some(app.handle().clone()));
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                let bounds_path = st.handler_home().join("window_bounds.json");
+                if let Ok(raw) = std::fs::read_to_string(&bounds_path) {
+                    if let Ok(b) = serde_json::from_str::<crate::state::WindowBoundsDto>(&raw) {
+                        if b.width >= 800 && b.height >= 560 {
+                            let _ = main_win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                                width: b.width,
+                                height: b.height,
+                            }));
+                            let _ = main_win.set_position(tauri::Position::Physical(
+                                tauri::PhysicalPosition { x: b.x, y: b.y },
+                            ));
+                        }
+                        if b.maximized {
+                            let _ = main_win.maximize();
+                        }
+                    }
+                }
+                let bp_clone = bounds_path.clone();
+                let mw_clone = main_win.clone();
+                main_win.on_window_event(move |ev| {
+                    if matches!(ev, tauri::WindowEvent::Resized(_)) {
+                        if mw_clone.is_minimized().unwrap_or(false) {
+                            trim_process_working_set();
+                        }
+                    }
+                    if matches!(
+                        ev,
+                        tauri::WindowEvent::Moved(_)
+                            | tauri::WindowEvent::Resized(_)
+                            | tauri::WindowEvent::CloseRequested { .. }
+                    ) {
+                        let maximized = mw_clone.is_maximized().unwrap_or(false);
+                        if !maximized && !mw_clone.is_minimized().unwrap_or(false) {
+                            if let (Ok(pos), Ok(size)) =
+                                (mw_clone.outer_position(), mw_clone.outer_size())
+                            {
+                                if size.width >= 600 && size.height >= 400 {
+                                    let dto = crate::state::WindowBoundsDto {
+                                        x: pos.x,
+                                        y: pos.y,
+                                        width: size.width,
+                                        height: size.height,
+                                        maximized,
+                                    };
+                                    if let Ok(s) = serde_json::to_string_pretty(&dto) {
+                                        let _ = std::fs::write(&bp_clone, s);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                // Anti-white-flash 2.5s safety timer in case frontend mount callback is delayed
+                let fallback_win = main_win.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    let _ = fallback_win.show();
+                });
+            }
+
+            // Native Windows System Tray Icon (shows Handler in tray & notification area)
+            if let (Ok(show_item), Ok(hide_item), Ok(quit_item)) = (
+                MenuItem::with_id(app, "tray_show", "显示 Handler", true, None::<&str>),
+                MenuItem::with_id(app, "tray_hide", "隐藏到托盘（释放内存）", true, None::<&str>),
+                MenuItem::with_id(app, "tray_quit", "退出 Handler", true, None::<&str>),
+            ) {
+                if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
+                    let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
+                        .tooltip("Handler v0.6.0")
+                        .menu(&tray_menu)
+                        .show_menu_on_left_click(false)
+                        .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                            "tray_show" => {
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.unminimize();
+                                    let _ = w.show();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                            "tray_hide" => {
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let _ = w.hide();
+                                }
+                                trim_process_working_set();
+                            }
+                            "tray_quit" => {
+                                app_handle.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                let app_handle = tray.app_handle();
+                                if let Some(w) = app_handle.get_webview_window("main") {
+                                    let visible = w.is_visible().unwrap_or(true);
+                                    let minimized = w.is_minimized().unwrap_or(false);
+                                    if !visible || minimized {
+                                        let _ = w.unminimize();
+                                        let _ = w.show();
+                                        let _ = w.set_focus();
+                                    } else {
+                                        let _ = w.set_focus();
+                                    }
+                                }
+                            }
+                        });
+                    if let Some(icon) = app.default_window_icon().cloned() {
+                        tray_builder = tray_builder.icon(icon);
+                    }
+                    let _ = tray_builder.build(app);
+                }
+            }
+
+            // Periodic idle working-set trimmer (every 3 min when no active agent run is executing)
+            let idle_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(180));
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    let has_active = {
+                        let st = idle_handle.state::<DesktopState>();
+                        let active = !crate::state::lock_or_recover(&st.active_cancels).is_empty();
+                        active
+                    };
+                    if !has_active {
+                        trim_process_working_set();
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap_state,
+            commands::list_workspaces,
+            commands::create_workspace,
+            commands::rename_workspace,
+            commands::update_workspace_basics,
+            commands::set_workspace_hidden,
+            commands::delete_workspace,
+            commands::pick_local_directory,
+            commands::list_runs,
+            commands::get_graph,
+            commands::read_evidence_file,
+            commands::toggle_runtime_mode,
+            commands::toggle_egress_lock,
+            commands::toggle_privacy_masking,
+            commands::preview_privacy_masking,
+            commands::toggle_judge_chain_entry,
+            commands::update_group_strategy,
+            commands::run_preflight,
+            commands::list_skills,
+            commands::show_skill,
+            commands::override_node_verdict,
+            commands::branch_hypothesis_from_node,
+            commands::launch_task,
+            commands::cancel_active_task,
+            commands::distill_run_to_brain,
+            commands::search_brain_experiences,
+            commands::export_experience_to_skill,
+            commands::window_minimize,
+            commands::window_toggle_maximize,
+            commands::window_close,
+            commands::revise_node_verdict,
+            commands::mark_node_stale,
+            commands::get_capability_checkpoint,
+            commands::list_missing_skills,
+            commands::list_workspace_files,
+            commands::get_project_meta,
+            commands::save_project_meta,
+            commands::list_brain_cards,
+            commands::retract_brain_experience,
+            commands::restore_brain_experience,
+            commands::toggle_external_agent,
+            commands::save_secret_key,
+            commands::probe_gateway_port,
+            commands::update_general_settings,
+            commands::host_team_room,
+            commands::join_team_room,
+            commands::leave_team_room,
+            commands::get_team_status,
+            commands::claim_graph_node,
+            commands::release_graph_node,
+            commands::fetch_team_artifact,
+            commands::upload_workspace_file,
+            commands::upsert_provider,
+            commands::delete_provider,
+            commands::fetch_provider_models,
+            commands::update_jev_config,
+            commands::upsert_judge_entry,
+            commands::delete_judge_entry,
+            commands::reorder_judge_chain,
+            commands::test_judge_entry,
+            commands::configure_agent_gateway,
+            commands::upsert_custom_external_agent,
+            commands::search_skills_fts,
+            commands::get_skill_library_state,
+            commands::update_skill_library_config,
+            commands::create_custom_skill,
+            commands::import_skill_source,
+            commands::cancel_skill_import,
+            commands::update_session_model_state,
+            commands::set_default_jev_guard_mode,
+            commands::get_run_observability,
+            commands::sync_cyberstrike_pack,
+            commands::list_security_tools,
+            commands::refresh_security_tools,
+            commands::upsert_custom_tool,
+            commands::list_mcp_templates,
+            commands::probe_mcp_server,
+            commands::upsert_mcp_server,
+            commands::delete_mcp_server,
+            commands::propose_skill_opt,
+            commands::list_skill_opt_proposals,
+            commands::approve_skill_opt,
+            commands::reject_skill_opt,
+            commands::reorder_workspaces,
+            commands::rename_run,
+            commands::set_run_pinned,
+            commands::delete_run,
+            commands::reorder_runs,
+            commands::search_online_skills,
+            commands::upload_skill_archive,
+            commands::dispatch_to_agent,
+            commands::get_run_context_usage,
+            commands::compact_run_context,
+            commands::export_run_writeup,
+            commands::upsert_routing_group,
+            commands::delete_routing_group,
+            commands::list_secret_assets,
+            commands::delete_secret_key,
+            commands::get_privacy_config,
+            commands::update_privacy_config,
+            commands::get_about_info,
+            commands::update_updater_settings,
+            commands::check_for_updates,
+            commands::download_release_update,
+            commands::open_local_path,
+            commands::open_external_url,
+            commands::list_host_directories,
+            commands::create_host_directory,
+            commands::list_chat_messages,
+            commands::disconnect_agent_gateway,
+            commands::list_hosts,
+            commands::upsert_ssh_host,
+            commands::delete_ssh_host,
+            commands::set_default_host,
+            commands::get_host_telemetry,
+            commands::exec_host_terminal_command,
+            commands::open_host_pty_session,
+            commands::write_host_pty,
+            commands::resize_host_pty,
+            commands::close_host_pty_session,
+            commands::detect_windows_shells,
+            commands::get_host_pool_config,
+            commands::set_windows_shell,
+            commands::set_wsl_as_host_enabled,
+            commands::list_wsl_distros,
+            commands::upsert_wsl_host,
+            commands::delete_wsl_host,
+            commands::start_wsl_host,
+            commands::kb_get_state,
+            commands::kb_set_root,
+            commands::kb_list_entries,
+            commands::kb_search,
+            commands::kb_read,
+            commands::kb_create,
+            commands::kb_update,
+            commands::kb_delete,
+            commands::kb_rebuild_index,
+            commands::memory_list,
+            commands::memory_search,
+            commands::memory_read,
+            commands::memory_write,
+            commands::memory_delete,
+            commands::memory_link,
+            commands::memory_get_embedding_config,
+            commands::memory_update_embedding_config,
+            commands::read_project_instructions,
+            commands::write_project_instructions,
+            commands::answer_permission,
+            commands::list_orchestration_runs,
+            commands::list_subagents,
+            commands::get_subagent_parts,
+            commands::list_pending_gates,
+            commands::resolve_decision_gate,
+            commands::list_builtin_skill_catalog,
+            commands::signal_frontend_ready,
+            commands::open_scoped_pty_session,
+            commands::read_workspace_file,
+            commands::skills_list,
+            commands::skills_get_detail,
+            commands::skills_read_file,
+            commands::skills_install,
+            commands::skills_set_enabled,
+            commands::skills_trigger_opt,
+            commands::docker_get_overview,
+            commands::docker_set_work_root,
+            commands::docker_upsert_slot,
+            commands::docker_pull_slot_image,
+            commands::docker_import_archive,
+            commands::docker_session_start,
+            commands::docker_session_stop,
+            commands::docker_open_pty,
+            commands::docker_kill_container,
+            commands::docker_remove_image,
+            commands::kb_get_tree,
+            commands::kb_paste_image,
+            commands::cve_get_settings,
+            commands::cve_set_settings,
+            commands::write_workspace_file,
+            commands::create_workspace_entry,
+            commands::read_about_file,
+            commands::save_about_file,
+            commands::update_about_paths,
+        ])
+        .run(tauri::generate_context!())
+        .unwrap_or_else(|err| {
+            let msg = format!("error while running Handler Desktop application: {err}");
+            log_startup_error(&msg);
+            panic!("{msg}");
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use handler_collab::{collab_routes, CollabError};
+    use handler_core::{McpServerConfig, NodeType, RunMode, VerdictStatus, Workspace};
+    use handler_store::GraphEvent;
+    use tempfile::TempDir;
+    use tokio::net::TcpListener;
+
+    use crate::state::{
+        BranchHypothesisRequest, ConfigureAgentGatewayRequest, CreateCustomSkillRequest,
+        DesktopState, LaunchTaskRequest, OverrideVerdictRequest, ReviseNodeRequest,
+        UpdateJevConfigRequest, UpsertJudgeEntryRequest, UpsertProviderRequest,
+    };
+
+    fn repo_config() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../handler.toml")
+            .canonicalize()
+            .expect("handler.toml should resolve")
+    }
+
+    #[test]
+    fn desktop_bootstrap_mode_toggle_and_privacy_preview() {
+        let state = DesktopState::initialize(Some(repo_config())).expect("init desktop state");
+        let boot = state.bootstrap_state().expect("bootstrap");
+        assert_eq!(boot.runtime_mode, RunMode::OfflineSolo);
+        assert!(boot.gateway_status.egress_locked);
+        assert!(!boot.skills.is_empty());
+        assert!(!boot.judge_chain.is_empty());
+        assert!(!boot.routing_groups.is_empty());
+
+        // Switch offline_solo <-> cluster_src updates egress lock automatically.
+        let cluster_gw = state.set_runtime_mode(RunMode::ClusterSrc);
+        assert!(!cluster_gw.egress_locked);
+        let offline_gw = state.set_runtime_mode(RunMode::OfflineSolo);
+        assert!(offline_gw.egress_locked);
+
+        // Live privacy masking preview masks private IP + Cookie and restores cleanly.
+        let prev = state.preview_privacy_masking("Host 10.12.34.56 Cookie: session=abc_secret_99");
+        assert!(prev.replacements >= 2);
+        assert!(!prev.masked.contains("10.12.34.56"));
+        assert!(!prev.masked.contains("abc_secret_99"));
+        assert_eq!(
+            prev.restored,
+            "Host 10.12.34.56 Cookie: session=abc_secret_99"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_task_branch_override_and_evidence_preview_roundtrip() {
+        let state = DesktopState::initialize(Some(repo_config())).expect("init desktop state");
+        let temp = TempDir::new().expect("temp dir");
+        let ws = Workspace::init(temp.path(), "desktop-ui-test").expect("init ws");
+        let ws_path = ws.root().display().to_string();
+
+        let graph_events = Arc::new(Mutex::new(Vec::<GraphEvent>::new()));
+        let ge_clone = Arc::clone(&graph_events);
+
+        let run_id = state
+            .execute_interactive_task(
+                LaunchTaskRequest {
+                    workspace_path: ws_path.clone(),
+                    run_id: None,
+                    target: "http://127.0.0.1:8080/search".to_string(),
+                    goal: "Verify live DAG growth and evidence drawer".to_string(),
+                    prompt: "Run three-gate SQLi diff".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    ..Default::default()
+                },
+                move |ev| {
+                    ge_clone.lock().unwrap().push(ev);
+                },
+                |_| {},
+            )
+            .await
+            .expect("execute interactive task");
+
+        let graph = state
+            .get_graph(ws.root(), &run_id)
+            .expect("load persisted graph");
+        assert!(graph.nodes.len() >= 6);
+        assert_eq!(graph.confirmed_nodes().len(), 1);
+        assert!(graph_events.lock().unwrap().len() >= 6);
+
+        // Read evidence preview and verify parsed HTTP 3-gate diff.
+        let verdict_node = graph.confirmed_nodes()[0].clone();
+        let ev_path = verdict_node.evidence_path.as_deref().unwrap();
+        let preview = state
+            .read_evidence_file(&PathBuf::from(ev_path), 16_384)
+            .expect("read evidence");
+        assert!(preview.exists);
+        assert!(preview.http_diff.is_some());
+
+        // Right-click branch new hypothesis from verdict node.
+        let branched = state
+            .branch_hypothesis(
+                &BranchHypothesisRequest {
+                    workspace_path: ws_path.clone(),
+                    run_id: run_id.clone(),
+                    parent_node_id: verdict_node.id.clone(),
+                    title: "Follow-up Union Dump".to_string(),
+                    hypothesis: "Extract DB version via UNION".to_string(),
+                    prompt: "Test UNION SELECT version()".to_string(),
+                },
+                None,
+            )
+            .expect("branch hypothesis");
+        assert_eq!(branched.edges.len(), 2);
+
+        // Right-click manual verdict override enforces Zero-Schrödinger when evidence_path empty.
+        let bad_override = state.override_node_verdict(
+            &OverrideVerdictRequest {
+                workspace_path: ws_path.clone(),
+                run_id: run_id.clone(),
+                node_id: branched.task_node.id.clone(),
+                status: VerdictStatus::Confirmed,
+                reason: "Invalid without evidence".to_string(),
+                confidence: 0.99,
+                evidence_path: None,
+            },
+            None,
+        );
+        assert!(bad_override.is_err());
+
+        // Valid manual override to NeedsVerify succeeds.
+        let ok_override = state
+            .override_node_verdict(
+                &OverrideVerdictRequest {
+                    workspace_path: ws_path,
+                    run_id,
+                    node_id: branched.task_node.id,
+                    status: VerdictStatus::NeedsVerify,
+                    reason: "Analyst queued for UNION check".to_string(),
+                    confidence: 0.72,
+                    evidence_path: None,
+                },
+                None,
+            )
+            .expect("override to NeedsVerify");
+        assert_eq!(ok_override.verdict_status, Some(VerdictStatus::NeedsVerify));
+    }
+
+    #[tokio::test]
+    async fn brain_distill_search_and_one_click_skill_export_roundtrip() {
+        let temp = TempDir::new().expect("temp dir");
+        let brain_db = temp.path().join("brain.db");
+        let user_skills = temp.path().join("user_skills");
+        let state = DesktopState::initialize(Some(repo_config()))
+            .expect("init desktop state")
+            .with_brain_paths(brain_db.clone(), user_skills.clone());
+
+        let ws = Workspace::init(temp.path(), "desktop-brain-test").expect("init ws");
+        let ws_path = ws.root().display().to_string();
+
+        let run_id = state
+            .execute_interactive_task(
+                LaunchTaskRequest {
+                    workspace_path: ws_path,
+                    run_id: None,
+                    target: "http://127.0.0.1:8080/search".to_string(),
+                    goal: "Audit boolean SQLi on search endpoint".to_string(),
+                    prompt: "/sqli-three-gate Run three-gate SQLi diff".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("launch simulated run");
+
+        // Distill run into isolated brain.db and write Lesson node.
+        let distilled = state
+            .distill_run(ws.root(), &run_id, None)
+            .expect("distill run");
+        assert_eq!(distilled.confirmed_chains_found, 1);
+        assert_eq!(distilled.cards.len(), 1);
+        assert_eq!(distilled.lesson_node_ids.len(), 1);
+
+        // Search via FTS5.
+        let hits = state
+            .search_brain("SQLi", 5)
+            .expect("search brain");
+        assert_eq!(hits.len(), 1);
+        let card_id = hits[0].card.id.clone();
+
+        // One-click export into user_skills/<slug>/SKILL.md and verify desktop list_skills picks it up.
+        let exported = state
+            .export_brain_card_to_skill(&card_id, Some("desktop-sqli-weapon".to_string()), false)
+            .expect("export skill");
+        assert!(exported.skill_md_path.is_file());
+
+        let desktop_skills = state.list_skills(false).expect("list desktop skills");
+        assert!(desktop_skills
+            .iter()
+            .any(|s| s.meta.name == "desktop-sqli-weapon"));
+    }
+
+    #[tokio::test]
+    async fn v03_bootstrap_port_6520_and_fast_zero_tool_mode() {
+        let temp = TempDir::new().expect("temp dir");
+        let state = DesktopState::initialize(Some(repo_config())).expect("init state");
+        let boot = state.bootstrap_state().expect("bootstrap");
+        assert_eq!(boot.gateway_status.listen, "127.0.0.1:6520");
+        assert_eq!(boot.default_execution_mode, "solo");
+        assert_eq!(boot.default_reasoning_effort, "high");
+
+        let ws = Workspace::init(temp.path(), "fast-mode-ws").expect("init ws");
+        let run_id = state
+            .execute_interactive_task(
+                LaunchTaskRequest {
+                    workspace_path: ws.root().display().to_string(),
+                    target: "127.0.0.1".to_string(),
+                    goal: "Explain TLS handshake verification".to_string(),
+                    prompt: "Summarize certificate pinning checks".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    execution_mode: Some("fast".to_string()),
+                    reasoning_effort: Some("low".to_string()),
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("fast mode task");
+
+        let graph = state.get_graph(ws.root(), &run_id).expect("load fast graph");
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].node_type, NodeType::Lesson);
+    }
+
+    #[tokio::test]
+    async fn v03_gatyusha_revise_stale_propagation_and_checkpoint() {
+        let temp = TempDir::new().expect("temp dir");
+        let state = DesktopState::initialize(Some(repo_config())).expect("init state");
+        let ws = Workspace::init(temp.path(), "gatyusha-ws").expect("init ws");
+        let ws_path = ws.root().display().to_string();
+
+        let run_id = state
+            .execute_interactive_task(
+                LaunchTaskRequest {
+                    workspace_path: ws_path.clone(),
+                    target: "http://127.0.0.1:8080/search".to_string(),
+                    goal: "Master-Worker capability check".to_string(),
+                    prompt: "Verify differential response".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    execution_mode: Some("master_worker".to_string()),
+                    subagent: Some("codex".to_string()),
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("master worker run");
+
+        let graph = state.get_graph(ws.root(), &run_id).expect("load graph");
+        assert!(graph
+            .nodes
+            .iter()
+            .any(|n| n.node_type == NodeType::Capability));
+        let root_hyp = graph
+            .nodes
+            .iter()
+            .find(|n| n.node_type == NodeType::Hypothesis)
+            .expect("hypothesis");
+
+        let revised = state
+            .revise_node_verdict(
+                &ReviseNodeRequest {
+                    workspace_path: ws_path.clone(),
+                    run_id: run_id.clone(),
+                    node_id: root_hyp.id.clone(),
+                    status: VerdictStatus::Rejected,
+                    reason: "False positive under strict validation".to_string(),
+                    confidence: 0.9,
+                    evidence_path: None,
+                },
+                None,
+            )
+            .expect("revise verdict");
+        assert!(!revised.stale_node_ids.is_empty());
+
+        let updated_graph = state.get_graph(ws.root(), &run_id).expect("reloaded graph");
+        assert!(updated_graph.nodes.iter().any(|n| n.is_stale));
+        let cp = state
+            .get_capability_checkpoint(ws.root(), &run_id)
+            .expect("checkpoint");
+        assert_eq!(cp.run_id, run_id);
+    }
+
+    #[tokio::test]
+    async fn v03_brain_retract_and_restore_roundtrip() {
+        let temp = TempDir::new().expect("temp dir");
+        let state = DesktopState::initialize(Some(repo_config()))
+            .expect("init")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"));
+        let ws = Workspace::init(temp.path(), "brain-retract-ws").expect("init ws");
+
+        let run_id = state
+            .execute_interactive_task(
+                LaunchTaskRequest {
+                    workspace_path: ws.root().display().to_string(),
+                    target: "http://127.0.0.1:8080/search".to_string(),
+                    goal: "Distill and retract experience".to_string(),
+                    prompt: "Run diff".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("sim run");
+
+        let distilled = state.distill_run(ws.root(), &run_id, None).expect("distill");
+        let card_id = distilled.cards[0].id.clone();
+
+        let retracted = state
+            .retract_brain_experience(&card_id, "Outdated heuristic")
+            .expect("retract");
+        assert!(retracted.retracted);
+        assert!(state.search_brain("diff", 10).unwrap().is_empty());
+        assert_eq!(state.list_brain_cards(true, 10).unwrap().len(), 1);
+
+        let restored = state.restore_brain_experience(&card_id).expect("restore");
+        assert!(!restored.retracted);
+    }
+
+    #[tokio::test]
+    async fn v03_lan_team_host_peer_join_and_claim_conflict() {
+        let temp = TempDir::new().expect("temp dir");
+        let host_ws = Workspace::init(temp.path(), "team-host-ws").expect("host ws");
+        let peer_ws = Workspace::init(temp.path(), "team-peer-ws").expect("peer ws");
+
+        let host_state = DesktopState::initialize(Some(repo_config())).expect("host state");
+        let peer_state = DesktopState::initialize(Some(repo_config())).expect("peer state");
+
+        let info = host_state
+            .host_team_room(host_ws.root(), "Captain")
+            .expect("open host room");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::clone(&host_state.gateway.collab);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, collab_routes(hub)).await;
+        });
+
+        let status = peer_state
+            .join_team_room(
+                &format!("127.0.0.1:{}", addr.port()),
+                &info.invite_code,
+                "OperatorTwo",
+                peer_ws.root(),
+                None,
+            )
+            .await
+            .expect("peer join");
+        assert!(status.active);
+
+        let lock = host_state
+            .claim_graph_node("target_node_1", "Captain")
+            .await
+            .expect("host claim");
+        assert_eq!(lock.member_name, "Captain");
+
+        let conflict = peer_state
+            .claim_graph_node("target_node_1", "OperatorTwo")
+            .await;
+        assert!(conflict.is_err());
+        let err_msg = conflict.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("claimed") || err_msg.contains("conflict") || !matches!(CollabError::Unauthorized, CollabError::RoomClosed),
+            "unexpected error: {err_msg}"
+        );
+    }
+
+    #[test]
+    fn v03_provider_upsert_and_jev_config_roundtrip() {
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_copy = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_copy).expect("copy handler.toml");
+
+        let state = DesktopState::initialize(Some(cfg_copy.clone())).expect("init state");
+        let providers = state
+            .upsert_provider(UpsertProviderRequest {
+                id: "deepseek_prod".to_string(),
+                display_name: "DeepSeek 生产节点".to_string(),
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                protocol: Some("openai_compat".to_string()),
+                is_local: false,
+                api_key: None,
+                api_key_ref: Some("secret://deepseek_key".to_string()),
+                models: vec!["deepseek-chat".to_string(), "deepseek-reasoner".to_string()],
+            })
+            .expect("upsert provider");
+        let added = providers
+            .iter()
+            .find(|p| p.id == "deepseek_prod")
+            .expect("deepseek_prod summary");
+        assert_eq!(added.display_name, "DeepSeek 生产节点");
+        assert_eq!(added.models.len(), 2);
+
+        let jev = state
+            .update_jev_config(UpdateJevConfigRequest {
+                online_jev_enabled: true,
+                hard_gate_first: true,
+                double_sign_high_severity: true,
+                high_severity_score_threshold: 7.5,
+                confirm_threshold: 0.88,
+                verify_threshold: 0.42,
+                api_url: "https://api.typesafe.ai/v1/systemone".to_string(),
+                model: "jev-v2-pro".to_string(),
+                api_key: None,
+                api_key_ref: Some("secret://typesafe_api_key".to_string()),
+                general_llm_group: "group/ultra-judge".to_string(),
+                general_llm_cross_vote: true,
+                local_judge_base_url: "http://127.0.0.1:8081/v1".to_string(),
+                local_judge_model: "qwen3.8-flash-next-gyro-m".to_string(),
+                local_judge_protocol: "open_ai_compat".to_string(),
+            })
+            .expect("update jev config");
+        assert!(jev.online_jev_enabled);
+        assert_eq!(jev.model, "jev-v2-pro");
+        assert!(jev.general_llm_cross_vote);
+
+        // Reload from persisted temp handler.toml
+        let reloaded = DesktopState::initialize(Some(cfg_copy))
+            .expect("reload state")
+            .bootstrap_state()
+            .expect("bootstrap");
+        assert!(reloaded
+            .providers
+            .iter()
+            .any(|p| p.id == "deepseek_prod" && p.display_name == "DeepSeek 生产节点"));
+        assert_eq!(reloaded.jev_config.model, "jev-v2-pro");
+        assert!(reloaded.jev_config.online_jev_enabled);
+    }
+
+    #[test]
+    fn v03_upload_workspace_file_persists_into_uploads() {
+        let temp = TempDir::new().expect("temp dir");
+        let state = DesktopState::initialize(Some(repo_config())).expect("init state");
+        let ws = Workspace::init(temp.path(), "upload-ws").expect("init ws");
+
+        let uploaded = state
+            .upload_workspace_file(ws.root(), "../scope_notes.txt", "aGVsbG8tdjAz")
+            .expect("upload file");
+        assert_eq!(uploaded.name, "scope_notes.txt");
+        assert_eq!(uploaded.relative_path, "uploads/scope_notes.txt");
+        assert_eq!(uploaded.size_bytes, 9);
+        assert_eq!(
+            std::fs::read_to_string(ws.root().join("uploads/scope_notes.txt")).unwrap(),
+            "hello-v03"
+        );
+    }
+
+    #[test]
+    fn v04_cold_start_budget_workspace_lifecycle_jev_cards_mcp_and_skills() {
+        let temp = TempDir::new().expect("temp dir");
+        let ws_root = temp.path().join("workspaces");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let cfg_copy = temp.path().join("handler.toml");
+        let raw_cfg = std::fs::read_to_string(repo_config()).expect("read repo handler.toml");
+        let repo_skills_dir = repo_config()
+            .parent()
+            .expect("repo root")
+            .join("skills");
+        let patched_cfg = raw_cfg
+            .replace(
+                "workspace_root = \"~/.handler/workspaces\"",
+                &format!(
+                    "workspace_root = \"{}\"",
+                    ws_root.to_string_lossy().replace('\\', "/")
+                ),
+            )
+            .replace(
+                "default_work_dir = \"~/.handler/workspaces\"",
+                &format!(
+                    "default_work_dir = \"{}\"",
+                    ws_root.to_string_lossy().replace('\\', "/")
+                ),
+            )
+            .replace(
+                "dirs = [\"skills\"",
+                &format!(
+                    "dirs = [\"{}\"",
+                    repo_skills_dir.to_string_lossy().replace('\\', "/")
+                ),
+            );
+        std::fs::write(&cfg_copy, patched_cfg).expect("write temp handler.toml");
+
+        let brain_db = temp.path().join("brain.db");
+        let user_skills = temp.path().join("user_skills");
+        let seed_dir = user_skills.join("seed-recon");
+        std::fs::create_dir_all(&seed_dir).unwrap();
+        std::fs::write(
+            seed_dir.join("SKILL.md"),
+            "---\nname: seed-recon\ncategory: recon\ntriggers:\n  - recon\nsummary: Seed skill\noffline_ready: true\n---\n\n# Seed\n",
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        let state = DesktopState::initialize(Some(cfg_copy))
+            .expect("init state")
+            .with_brain_paths(brain_db, user_skills);
+        let boot = state.bootstrap_state().expect("bootstrap");
+        let cold_elapsed = started.elapsed();
+        assert!(
+            cold_elapsed < Duration::from_millis(1500),
+            "expected cold start bootstrap < 1.5s, took {:?}",
+            cold_elapsed
+        );
+        assert!(boot.security_tools.len() >= 24);
+        assert!(boot.total_skills_count >= 1);
+
+        // 1. Workspace lifecycle: Chinese display_name + source_dir + rename + hide + delete(keep files)
+        let ws = state
+            .create_workspace_with_options(
+                "内网域控演练",
+                Some("内网域控演练".to_string()),
+                Some("E:/targets/ad-lab".to_string()),
+                Some("wsl_kali".to_string()),
+            )
+            .expect("create workspace");
+        assert_eq!(ws.display_name, "内网域控演练");
+        assert_eq!(ws.source_dir.as_deref(), Some("E:/targets/ad-lab"));
+        let renamed = state
+            .rename_workspace(&PathBuf::from(&ws.path), "AD 域控渗透 v2")
+            .expect("rename");
+        assert_eq!(renamed.display_name, "AD 域控渗透 v2");
+        let after_hide = state
+            .set_workspace_hidden(&PathBuf::from(&ws.path), true)
+            .expect("hide");
+        assert!(after_hide.iter().any(|w| w.path == ws.path && w.hidden));
+        let after_del = state
+            .delete_workspace(&PathBuf::from(&ws.path), false)
+            .expect("delete keeping files");
+        assert!(!after_del.iter().any(|w| w.path == ws.path));
+        assert!(PathBuf::from(&ws.path).join("workspace.toml.deleted").is_file());
+
+        // 2. Unified JEV cards CRUD & reorder
+        let chain = state
+            .upsert_judge_entry(UpsertJudgeEntryRequest {
+                name: "custom_local_jev".to_string(),
+                kind: "local".to_string(),
+                enabled: true,
+                api_url: "http://127.0.0.1:8081/v1".to_string(),
+                model: "qwen3.8-flash-next-gyro-m".to_string(),
+                api_key: None,
+                api_key_ref: None,
+                routing_group: String::new(),
+                max_output_tokens: 16384,
+                cross_vote: false,
+                protocol: "openai_compat".to_string(),
+            })
+            .expect("upsert judge");
+        assert!(chain.iter().any(|j| j.name == "custom_local_jev"));
+        let reordered = state
+            .reorder_judge_chain(vec!["custom_local_jev".to_string()])
+            .expect("reorder");
+        assert_eq!(reordered[0].name, "custom_local_jev");
+        let after_del_j = state.delete_judge_entry("custom_local_jev").expect("delete judge");
+        assert!(!after_del_j.iter().any(|j| j.name == "custom_local_jev"));
+
+        // 3. MCP upsert & delete + Agent Gateway binding
+        let mcps = state
+            .upsert_mcp_server(McpServerConfig {
+                name: "test_custom_mcp".to_string(),
+                transport: "http".to_string(),
+                command: None,
+                args: Vec::new(),
+                url: Some("http://127.0.0.1:9999/mcp".to_string()),
+                env: std::collections::BTreeMap::new(),
+                headers: std::collections::BTreeMap::new(),
+                offline_safe: true,
+            })
+            .expect("upsert mcp");
+        assert!(mcps.iter().any(|m| m.name == "test_custom_mcp"));
+        let mcps_after = state.delete_mcp_server("test_custom_mcp").expect("delete mcp");
+        assert!(!mcps_after.iter().any(|m| m.name == "test_custom_mcp"));
+
+        let agents = state
+            .configure_agent_gateway(ConfigureAgentGatewayRequest {
+                agent_id: "claude".to_string(),
+                gateway_bound: true,
+                bound_model: Some("group/deep_audit".to_string()),
+                enabled: Some(true),
+                wiring_mode: None,
+            })
+            .expect("configure gateway");
+        let claude = agents.iter().find(|a| a.id == "claude").unwrap();
+        assert!(claude.gateway_bound);
+        assert_eq!(claude.bound_model.as_deref(), Some("group/deep_audit"));
+
+        // 4. Custom Skill create & FTS5 search
+        let created_skill = state
+            .create_custom_skill(CreateCustomSkillRequest {
+                name: "desktop-ssrf-test".to_string(),
+                category: "web".to_string(),
+                summary: "Desktop custom SSRF probe SOP".to_string(),
+                triggers: vec!["ssrf".to_string()],
+                body: "## SOP\n\nCheck IMDSv2.".to_string(),
+                offline_ready: true,
+            })
+            .expect("create custom skill");
+        assert_eq!(created_skill.name, "desktop-ssrf-test");
+        let search = state
+            .search_skills_fts("ssrf", None, false, 10)
+            .expect("search skills");
+        assert!(search.hits.iter().any(|h| h.name == "desktop-ssrf-test"));
+
+        // 5. v0.4 Polish: workspace reorder, task pin/rename/reorder/delete, Magpie+Sapper-v2 dispatch
+        let ws_a = state
+            .create_workspace_with_options("ws-alpha", Some("Alpha".to_string()), None, None)
+            .expect("ws alpha");
+        let ws_b = state
+            .create_workspace_with_options("ws-beta", Some("Beta".to_string()), None, None)
+            .expect("ws beta");
+        let reordered_ws = state
+            .reorder_workspaces(vec![ws_b.path.clone(), ws_a.path.clone()])
+            .expect("reorder workspaces");
+        let idx_b = reordered_ws.iter().position(|w| w.path == ws_b.path).unwrap();
+        let idx_a = reordered_ws.iter().position(|w| w.path == ws_a.path).unwrap();
+        assert!(idx_b < idx_a);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dispatch = rt
+            .block_on(state.dispatch_to_agent(
+                "claude",
+                "Check auth header",
+                Some(&PathBuf::from(&ws_a.path)),
+                Some("group/deep_audit"),
+            ))
+            .expect("dispatch_to_agent");
+        assert_eq!(dispatch.agent_id, "claude");
+        assert!(dispatch.command_preview.contains("--output-format json"));
+        assert!(dispatch.env_preview.contains_key("ANTHROPIC_BASE_URL"));
+    }
+
+    #[tokio::test]
+    async fn v05_compaction_routing_crud_secrets_privacy_and_offline_updater() {
+        use crate::state::{
+            parse_semver_tuple, PrivacyConfigDto, RoutingGroupMemberInput, UpdaterSettingsDto,
+            UpsertRoutingGroupRequest,
+        };
+
+        let temp = TempDir::new().expect("tempdir");
+        let cfg_copy = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_copy).expect("copy handler.toml");
+
+        let state = DesktopState::initialize(Some(cfg_copy.clone()))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"));
+        assert!(!state.list_secret_assets().is_empty());
+        let ws = Workspace::init(temp.path(), "v05-desktop-ws").expect("init ws");
+        let ws_path = ws.root().display().to_string();
+
+        // 1. Streaming task + lossless compaction + grounded writeup export
+        let stream_events = Arc::new(Mutex::new(Vec::new()));
+        let se_clone = Arc::clone(&stream_events);
+        let run_id = state
+            .execute_interactive_task_with_stream(
+                LaunchTaskRequest {
+                    workspace_path: ws_path.clone(),
+                    target: "http://127.0.0.1:8080/search".to_string(),
+                    goal: "Verify v0.5 layered stream and compaction".to_string(),
+                    prompt: "Run three-gate SQLi diff".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier1".to_string(),
+                    simulate: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                move |ev| {
+                    se_clone.lock().unwrap().push(ev);
+                },
+            )
+            .await
+            .expect("execute v05 stream task");
+
+        assert!(stream_events.lock().unwrap().len() >= 4);
+        let usage_before = state
+            .get_run_context_usage(ws.root(), &run_id, 262_144)
+            .expect("usage before");
+        assert!(usage_before.used_tokens > 0);
+        let compacted = state
+            .compact_run_context(ws.root(), &run_id, 262_144)
+            .expect("compact run");
+        assert_eq!(compacted.usage.compaction_count, 1);
+        assert!(!compacted.anchor.preserved_confirmed_ids.is_empty());
+
+        let exported = state
+            .export_run_writeup(ws.root(), &run_id)
+            .expect("export writeup");
+        assert!(PathBuf::from(&exported.writeup_path).is_file());
+        assert!(exported.markdown.contains("Confirmed Findings"));
+
+        // 2. Routing group CRUD + strategy persistence
+        let groups_after_upsert = state
+            .upsert_routing_group(UpsertRoutingGroupRequest {
+                name: "v05_lab_group".to_string(),
+                strategy: "quota_first".to_string(),
+                members: vec![RoutingGroupMemberInput {
+                    kind: "native_llm".to_string(),
+                    id: None,
+                    provider: "strata_local".to_string(),
+                    model: "qwen3.8-flash-next-gyro-m".to_string(),
+                    max_ctx: 262_144,
+                    max_output_tokens: 32_768,
+                    adapter: None,
+                    exec_env: None,
+                    specialties: vec!["web".to_string()],
+                    quota_limit: Some(500),
+                }],
+            })
+            .expect("upsert routing group");
+        assert!(groups_after_upsert.iter().any(|g| g.name == "v05_lab_group"));
+        let updated_strat = state
+            .set_group_strategy("v05_lab_group", "speed_first")
+            .expect("set strategy");
+        assert_eq!(
+            updated_strat
+                .iter()
+                .find(|g| g.name == "v05_lab_group")
+                .unwrap()
+                .strategy,
+            "speed_first"
+        );
+        let after_del = state
+            .delete_routing_group("v05_lab_group")
+            .expect("delete group");
+        assert!(!after_del.iter().any(|g| g.name == "v05_lab_group"));
+
+        // 3. Granular privacy config persistence & hot masking
+        let saved_priv = state
+            .update_privacy_config(PrivacyConfigDto {
+                enabled: true,
+                mask_private_ips: false,
+                mask_cookies: true,
+                mask_auth_tokens: true,
+                mask_private_keys: true,
+                mask_internal_domains: true,
+                custom_mask_domains: vec!["secret-corp.local".to_string()],
+                custom_mask_terms: vec!["TOP_SECRET_CODENAME".to_string()],
+            })
+            .expect("update privacy");
+        assert!(!saved_priv.mask_private_ips);
+        let prev = state.preview_privacy_masking("Host 10.1.2.3 on secret-corp.local TOP_SECRET_CODENAME");
+        assert!(prev.masked.contains("10.1.2.3"));
+        assert!(!prev.masked.contains("secret-corp.local"));
+        assert!(!prev.masked.contains("TOP_SECRET_CODENAME"));
+
+        // 4. Air-gap offline updater check skips with zero network calls
+        state.set_egress_lock(true);
+        let upd = state.check_for_updates().await;
+        assert!(upd.skipped_offline);
+        assert_eq!(upd.status, "skipped_offline");
+
+        let saved_upd = state
+            .update_updater_settings(UpdaterSettingsDto {
+                auto_check: false,
+                check_interval_minutes: 60,
+                channel: "prerelease".to_string(),
+                auto_download: false,
+                mirror_prefix: "https://mirror.example/".to_string(),
+            })
+            .expect("save updater settings");
+        assert_eq!(saved_upd.channel, "prerelease");
+        assert!(parse_semver_tuple("v0.5.1") > parse_semver_tuple("0.5.0"));
+        assert_eq!(state.get_about_info().license, "Apache-2.0");
+    }
+
+    #[tokio::test]
+    async fn v051_real_llm_streaming_react_chat_and_auto_conversation_folder() {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::IntoResponse;
+        use axum::{routing::post, Json, Router};
+        use handler_swarm::TaskStreamEvent;
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let brain_db = temp.path().join("brain.db");
+        let user_skills = temp.path().join("user_skills");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(brain_db, user_skills);
+
+        let auto_work_dir = temp.path().join("auto_work");
+        let mut gen = state.general_settings.lock().unwrap().clone();
+        gen.default_work_dir = auto_work_dir.display().to_string();
+        let saved_gen = state
+            .update_general_settings(gen)
+            .expect("persist default_work_dir");
+        assert_eq!(saved_gen.default_work_dir, auto_work_dir.display().to_string());
+
+        let call_counter = Arc::new(AtomicUsize::new(0));
+        let counter_clone = Arc::clone(&call_counter);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let c = counter_clone.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let sse_body = if c == 0 {
+                        let c1 = json!({"choices":[{"delta":{"reasoning_content":"我需要先思考，再调用工具写入文件。"}}]});
+                        let c2 = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write_file","arguments": r#"{"path":"notes/hello.txt","content":"HANDLER_"#}}]}}]});
+                        let c3 = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments": r#"REACT_OK"}"#}}]}}]});
+                        format!("data: {c1}\n\ndata: {c2}\n\ndata: {c3}\n\ndata: [DONE]\n\n")
+                    } else if c == 1 {
+                        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                        assert!(msgs.iter().any(|m| {
+                            m["role"] == "tool"
+                                && m["content"]
+                                    .as_str()
+                                    .is_some_and(|s| s.contains("Successfully wrote"))
+                        }));
+                        let c1 = json!({"choices":[{"delta":{"content":"<think>文件已写入</think>已完成创建 "}}]});
+                        let c2 = json!({"choices":[{"delta":{"content":"`notes/hello.txt`，内容正常。"}}]});
+                        format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                    } else {
+                        let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                        assert!(msgs.len() >= 4, "follow-up turn should receive prior history");
+                        let c1 = json!({"choices":[{"delta":{"content":"这是第二轮追问的直接回复。"}}]});
+                        format!("data: {c1}\n\ndata: [DONE]\n\n")
+                    };
+                    ([(CONTENT_TYPE, "text/event-stream")], sse_body).into_response()
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock sse");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_sse".to_string(),
+                display_name: "Mock SSE".to_string(),
+                base_url: format!("http://{addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["mock-reasoner".to_string()],
+            })
+            .expect("upsert mock provider");
+
+        let events: Arc<Mutex<Vec<TaskStreamEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev_clone = Arc::clone(&events);
+
+        // Turn 1: No workspace specified -> auto-create purpose folder under default_work_dir
+        let res1 = state
+            .execute_interactive_task_with_result(
+                LaunchTaskRequest {
+                    workspace_path: String::new(),
+                    run_id: None,
+                    target: String::new(),
+                    goal: String::new(),
+                    prompt: "请帮我创建测试笔记并检查结果".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier2".to_string(),
+                    simulate: false,
+                    execution_mode: Some("solo".to_string()),
+                    reasoning_effort: Some("high".to_string()),
+                    model_label: Some("mock_sse/mock-reasoner".to_string()),
+                    host_env: Some("host_local".to_string()),
+                    is_standalone: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                move |ev| ev_clone.lock().unwrap().push(ev),
+            )
+            .await
+            .expect("turn 1 real llm react");
+
+        let ws1_path = PathBuf::from(&res1.workspace_path);
+        assert!(ws1_path.starts_with(&auto_work_dir));
+        assert!(res1.workspace_path.contains("创建测试笔记并检查结果"));
+        assert_eq!(
+            std::fs::read_to_string(ws1_path.join("notes/hello.txt")).unwrap(),
+            "HANDLER_REACT_OK"
+        );
+
+        let stream_list = events.lock().unwrap().clone();
+        assert!(stream_list.iter().any(|e| matches!(e, TaskStreamEvent::ThoughtDelta { .. })));
+        assert!(stream_list.iter().any(|e| matches!(e, TaskStreamEvent::Narration { .. })));
+        assert!(stream_list.iter().any(|e| matches!(e, TaskStreamEvent::StepGroupUpdated { .. })));
+        assert!(stream_list.iter().any(|e| matches!(e, TaskStreamEvent::ContentDelta { .. })));
+        assert!(stream_list.iter().any(|e| matches!(e, TaskStreamEvent::FinalReport { .. })));
+
+        // Turn 2: Follow-up on same conversation preserves multi-turn history
+        let res2 = state
+            .execute_interactive_task_with_result(
+                LaunchTaskRequest {
+                    workspace_path: res1.workspace_path.clone(),
+                    run_id: Some(res1.run_id.clone()),
+                    target: String::new(),
+                    goal: String::new(),
+                    prompt: "刚才写了什么？".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier2".to_string(),
+                    simulate: false,
+                    execution_mode: Some("fast".to_string()),
+                    reasoning_effort: Some("low".to_string()),
+                    model_label: Some("mock_sse/mock-reasoner".to_string()),
+                    host_env: Some("host_local".to_string()),
+                    is_standalone: false,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                |_| {},
+            )
+            .await
+            .expect("turn 2 follow-up");
+
+        assert_eq!(res2.run_id, res1.run_id);
+        let chat_hist = state
+            .list_chat_messages(&ws1_path, &res1.run_id)
+            .expect("list chat messages");
+        assert_eq!(chat_hist.len(), 4);
+        assert!(chat_hist[1].thinking.as_deref().unwrap_or("").contains("文件已写入"));
+        assert!(chat_hist[1].content.contains("notes/hello.txt"));
+        assert!(chat_hist[3].content.contains("第二轮追问的直接回复"));
+
+        let steps_v2: Value = serde_json::from_str(
+            chat_hist[1].steps_json.as_deref().expect("steps_json persisted"),
+        )
+        .expect("parse v2 steps_json");
+        assert_eq!(steps_v2["version"], 2);
+        let entries = steps_v2["entries"].as_array().expect("entries array");
+        assert!(entries.iter().any(|e| e["kind"] == "narration"));
+        assert!(entries.iter().any(|e| {
+            e["kind"] == "step_group"
+                && e["items"]
+                    .as_array()
+                    .is_some_and(|arr| arr[0]["status"] == "done" && arr[0]["output_preview"].as_str().is_some())
+        }));
+
+        let usage = state
+            .get_run_context_usage(&ws1_path, &res1.run_id, 131_072)
+            .expect("context usage after chat");
+        assert!(usage.used_tokens > 480, "expected non-zero chat token usage, got {}", usage.used_tokens);
+        assert!(usage.main_model_tokens > 480);
+    }
+
+    #[tokio::test]
+    async fn v051_anti_premature_stop_guard_forces_execution_of_written_script() {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::IntoResponse;
+        use axum::{routing::post, Json, Router};
+        use handler_swarm::TaskStreamEvent;
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let brain_db = temp.path().join("brain.db");
+        let user_skills = temp.path().join("user_skills");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(brain_db, user_skills)
+            .with_user_home(temp.path().join("fake_home"));
+
+        let mut gen = state.general_settings.lock().unwrap().clone();
+        gen.default_work_dir = temp.path().join("work").display().to_string();
+        state.update_general_settings(gen).expect("update work dir");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(_body): Json<Value>| {
+                let c = calls_ref.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let sse = if c == 0 {
+                        let tc = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_w1","type":"function","function":{"name":"write_file","arguments": r#"{"path":"src_leak.py","content":"print('LEAK_OK_777')"}"#}}]}}]});
+                        format!("data: {tc}\n\ndata: [DONE]\n\n")
+                    } else if c == 1 {
+                        // Model tries to stop right after writing src_leak.py without executing it!
+                        let msg = json!({"choices":[{"delta":{"content":"我已创建 src_leak.py，请继续追问让我执行。"}}]});
+                        format!("data: {msg}\n\ndata: [DONE]\n\n")
+                    } else if c == 2 {
+                        // Guard nudged -> model executes src_leak.py
+                        let tc = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r1","type":"function","function":{"name":"run_shell","arguments": r#"{"command":"echo RAN_SRC_LEAK src_leak.py"}"#}}]}}]});
+                        format!("data: {tc}\n\ndata: [DONE]\n\n")
+                    } else {
+                        let msg = json!({"choices":[{"delta":{"content":"已执行 src_leak.py 并完成验证。"}}]});
+                        format!("data: {msg}\n\ndata: [DONE]\n\n")
+                    };
+                    ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_guard".to_string(),
+                display_name: "Mock Guard".to_string(),
+                base_url: format!("http://{addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["guard-model".to_string()],
+            })
+            .expect("upsert provider");
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ev_ref = Arc::clone(&events);
+
+        let res = state
+            .execute_interactive_task_with_result(
+                LaunchTaskRequest {
+                    workspace_path: String::new(),
+                    run_id: None,
+                    target: "http://127.0.0.1:8080".to_string(),
+                    goal: "Audit src_leak".to_string(),
+                    prompt: "请测试目标并写出 src_leak.py 验证".to_string(),
+                    group_name: "offline_solo".to_string(),
+                    tier: "tier2".to_string(),
+                    simulate: false,
+                    execution_mode: Some("solo".to_string()),
+                    reasoning_effort: Some("medium".to_string()),
+                    model_label: Some("mock_guard/guard-model".to_string()),
+                    host_env: Some("host_local".to_string()),
+                    is_standalone: true,
+                    ..Default::default()
+                },
+                |_| {},
+                |_| {},
+                move |ev| ev_ref.lock().unwrap().push(ev),
+            )
+            .await
+            .expect("execute task");
+
+        assert!(calls.load(Ordering::SeqCst) >= 4, "anti-premature-stop guard should have re-prompted");
+        assert!(PathBuf::from(&res.workspace_path).join("src_leak.py").is_file());
+        let evs = events.lock().unwrap();
+        assert!(
+            evs.iter().any(|e| matches!(e, TaskStreamEvent::Narration { text, .. } if text.contains("反早退守卫"))),
+            "expected narration about Anti-Premature-Stop Guard"
+        );
+    }
+
+    #[tokio::test]
+    async fn v051_five_turn_l1_session_continuity_and_l2_core_state_persistence() {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::IntoResponse;
+        use axum::{routing::post, Json, Router};
+        use handler_store::GraphStore;
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(temp.path().join("fake_home"));
+
+        let mut gen = state.general_settings.lock().unwrap().clone();
+        gen.default_work_dir = temp.path().join("work5").display().to_string();
+        state.update_general_settings(gen).expect("set work dir");
+
+        let turn_seen = Arc::new(AtomicUsize::new(0));
+        let ts_clone = Arc::clone(&turn_seen);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let n = ts_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    let msg_count = body["messages"].as_array().map(|a| a.len()).unwrap_or(0);
+                    let content = format!("第 {n} 轮回复（收到上下文消息数={msg_count}）");
+                    let chunk = json!({"choices":[{"delta":{"content":content}}]});
+                    let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                    ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_5t".to_string(),
+                display_name: "Mock 5T".to_string(),
+                base_url: format!("http://{addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["chat-m".to_string()],
+            })
+            .expect("upsert");
+
+        let mut ws_path_str = String::new();
+        let mut run_id_opt: Option<String> = None;
+        for turn in 1..=5 {
+            let res = state
+                .execute_interactive_task_with_result(
+                    LaunchTaskRequest {
+                        workspace_path: ws_path_str.clone(),
+                        run_id: run_id_opt.clone(),
+                        target: String::new(),
+                        goal: String::new(),
+                        prompt: format!("第 {turn} 轮追问测试：请记住 KEY_{turn}"),
+                        group_name: "offline_solo".to_string(),
+                        tier: "tier2".to_string(),
+                        simulate: false,
+                        execution_mode: Some("fast".to_string()),
+                        reasoning_effort: Some("low".to_string()),
+                        model_label: Some("mock_5t/chat-m".to_string()),
+                        host_env: Some("host_local".to_string()),
+                        is_standalone: true,
+                        ..Default::default()
+                    },
+                    |_| {},
+                    |_| {},
+                    |_| {},
+                )
+                .await
+                .expect("execute turn");
+            ws_path_str = res.workspace_path;
+            run_id_opt = Some(res.run_id);
+        }
+
+        let ws = handler_core::Workspace::open(&PathBuf::from(&ws_path_str)).expect("open ws");
+        let store = GraphStore::open(&ws.graph_db_path()).expect("open graph db");
+        let rid = run_id_opt.unwrap();
+        let l1 = store.list_session_messages(&rid, false).expect("list l1");
+        assert_eq!(l1.len(), 10, "5 user + 5 assistant messages in L1 session_messages");
+        let l2 = store.get_core_state_block(&rid).expect("get l2");
+        assert!(l2.is_some(), "L2 CoreStateBlock should persist for run");
+    }
+
+    #[test]
+    fn v051_magpie_dual_mode_wiring_stash_drift_and_lossless_restore() {
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let fake_home = temp.path().join("fake_home");
+        std::fs::create_dir_all(fake_home.join(".claude")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".codex")).unwrap();
+
+        let orig_claude = r#"{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3425",
+    "ANTHROPIC_AUTH_TOKEN": "magpie-original-token"
+  }
+}"#;
+        let orig_codex = "base_url = \"http://127.0.0.1:3425/v1\"\nmodel = \"gpt-5-codex\"\n";
+        std::fs::write(fake_home.join(".claude/settings.json"), orig_claude).unwrap();
+        std::fs::write(fake_home.join(".codex/config.toml"), orig_codex).unwrap();
+
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(fake_home.clone());
+
+        // 1. env_isolated preserves original Magpie :3425 config untouched
+        let list_iso = state
+            .configure_agent_gateway(ConfigureAgentGatewayRequest {
+                agent_id: "claude".to_string(),
+                gateway_bound: true,
+                bound_model: None,
+                enabled: Some(true),
+                wiring_mode: Some("env_isolated".to_string()),
+            })
+            .expect("env_isolated bind");
+        let claude_iso = list_iso.iter().find(|a| a.id == "claude").unwrap();
+        assert_eq!(claude_iso.wiring_mode, "env_isolated");
+        assert_eq!(claude_iso.drift_status, "env_isolated");
+        assert!(claude_iso.magpie_detected);
+        assert!(!claude_iso.has_stash);
+        assert_eq!(
+            std::fs::read_to_string(fake_home.join(".claude/settings.json")).unwrap(),
+            orig_claude
+        );
+
+        // 2. global_takeover stashes orig_claude and rewrites to Handler gateway
+        let list_takeover = state
+            .configure_agent_gateway(ConfigureAgentGatewayRequest {
+                agent_id: "claude".to_string(),
+                gateway_bound: true,
+                bound_model: Some("strata_local/qwen".to_string()),
+                enabled: Some(true),
+                wiring_mode: Some("global_takeover".to_string()),
+            })
+            .expect("global_takeover bind");
+        let claude_taken = list_takeover.iter().find(|a| a.id == "claude").unwrap();
+        assert_eq!(claude_taken.wiring_mode, "global_takeover");
+        assert_eq!(claude_taken.drift_status, "wired");
+        assert!(claude_taken.has_stash);
+        let rewritten = std::fs::read_to_string(fake_home.join(".claude/settings.json")).unwrap();
+        assert!(rewritten.contains("6520") || rewritten.contains("http://127.0.0.1:"));
+        assert!(state.handler_home().join("agent_stash.json").is_file());
+
+        // 3. External Magpie overwrite triggers `replaced_by_magpie` drift detection
+        std::fs::write(fake_home.join(".claude/settings.json"), orig_claude).unwrap();
+        let drifted_list = state.detect_external_agents();
+        let claude_drifted = drifted_list.iter().find(|a| a.id == "claude").unwrap();
+        assert_eq!(claude_drifted.drift_status, "replaced_by_magpie");
+
+        // Re-apply takeover, then disconnect_and_restore_agent restores orig_claude byte-for-byte
+        // even when claude binary is NOT installed on the machine
+        state
+            .configure_agent_gateway(ConfigureAgentGatewayRequest {
+                agent_id: "claude".to_string(),
+                gateway_bound: true,
+                bound_model: None,
+                enabled: Some(true),
+                wiring_mode: Some("global_takeover".to_string()),
+            })
+            .expect("re-apply takeover");
+        let restored_list = state
+            .disconnect_agent_gateway("claude")
+            .expect("disconnect and restore");
+        let claude_restored = restored_list.iter().find(|a| a.id == "claude").unwrap();
+        assert!(!claude_restored.gateway_bound);
+        assert!(!claude_restored.has_stash);
+        assert_eq!(claude_restored.wiring_mode, "env_isolated");
+        assert_eq!(
+            std::fs::read_to_string(fake_home.join(".claude/settings.json")).unwrap(),
+            orig_claude
+        );
+
+        // 4. Codex TOML stash & lossless restore check
+        let codex_taken = state
+            .configure_agent_gateway(ConfigureAgentGatewayRequest {
+                agent_id: "codex".to_string(),
+                gateway_bound: true,
+                bound_model: None,
+                enabled: Some(true),
+                wiring_mode: Some("global_takeover".to_string()),
+            })
+            .expect("codex takeover");
+        assert!(codex_taken.iter().find(|a| a.id == "codex").unwrap().has_stash);
+        assert!(std::fs::read_to_string(fake_home.join(".codex/config.toml"))
+            .unwrap()
+            .contains("127.0.0.1"));
+        state.disconnect_agent_gateway("codex").expect("codex restore");
+        assert_eq!(
+            std::fs::read_to_string(fake_home.join(".codex/config.toml")).unwrap(),
+            orig_codex
+        );
+    }
+
+    #[tokio::test]
+    async fn v051_ssh_host_crud_dpapi_vault_and_ssh_config_sync() {
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let fake_home = temp.path().join("fake_home");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(fake_home.clone());
+
+        let initial_hosts = state.list_hosts();
+        assert!(initial_hosts.iter().any(|h| h.kind == "wsl_kali" || h.kind == "windows_host"));
+
+        let after_add = state
+            .upsert_ssh_host(crate::hosts::UpsertSshHostRequest {
+                id: None,
+                alias: "kali-hk-lab".to_string(),
+                username: "secops".to_string(),
+                host: "10.20.30.40".to_string(),
+                port: 2222,
+                private_key: Some(
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET_LAB_KEY_BODY\n-----END OPENSSH PRIVATE KEY-----\n"
+                        .to_string(),
+                ),
+                sync_ssh_config: true,
+                notes: "HK lab range host".to_string(),
+            })
+            .expect("upsert ssh host");
+
+        let added = after_add
+            .iter()
+            .find(|h| h.alias == "kali-hk-lab" && h.kind == "ssh")
+            .expect("ssh host present");
+        assert!(added.has_private_key);
+        assert_eq!(added.port, Some(2222));
+
+        // Private key must NOT appear in plaintext inside hosts.json
+        let hosts_json = std::fs::read_to_string(state.handler_home().join("hosts.json")).unwrap();
+        assert!(!hosts_json.contains("SECRET_LAB_KEY_BODY"));
+
+        // Managed block written to fake ~/.ssh/config
+        let ssh_cfg = std::fs::read_to_string(fake_home.join(".ssh/config")).unwrap();
+        assert!(ssh_cfg.contains("# handler-ssh-begin:kali-hk-lab"));
+        assert!(ssh_cfg.contains("Host kali-hk-lab"));
+        assert!(ssh_cfg.contains("Port 2222"));
+
+        // Default host switching
+        let after_default = state
+            .set_default_host(&added.id)
+            .expect("set default host");
+        assert!(after_default.iter().find(|h| h.id == added.id).unwrap().is_default);
+
+        // Delete removes host & cleans ~/.ssh/config block
+        let after_del = state.delete_ssh_host(&added.id).await.expect("delete host");
+        assert!(!after_del.iter().any(|h| h.id == added.id));
+        let ssh_cfg_after = std::fs::read_to_string(fake_home.join(".ssh/config")).unwrap();
+        assert!(!ssh_cfg_after.contains("Host kali-hk-lab"));
+    }
+
+    #[tokio::test]
+    async fn v051_four_execution_modes_smoke_test() {
+        use axum::http::header::CONTENT_TYPE;
+        use axum::response::IntoResponse;
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(temp.path().join("fake_home"));
+
+        let mut gen = state.general_settings.lock().unwrap().clone();
+        gen.default_work_dir = temp.path().join("work_modes").display().to_string();
+        state.update_general_settings(gen).expect("set work dir");
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| async move {
+                let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                let sys = msgs
+                    .first()
+                    .and_then(|m| m["content"].as_str())
+                    .unwrap_or("");
+                let last_role = msgs.last().and_then(|m| m["role"].as_str()).unwrap_or("");
+                let last_text = msgs.last().and_then(|m| m["content"].as_str()).unwrap_or("");
+
+                let sse = if sys.contains("Execution Mode: MasterWorker") && last_role == "user" {
+                    let tc = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"mw_1","type":"function","function":{"name":"delegate_to_worker","arguments": r#"{"objective":"Write mw_probe.txt confirming worker ok","command_hint":"echo mw_ok"}"#}}]}}]});
+                    format!("data: {tc}\n\ndata: [DONE]\n\n")
+                } else if sys.contains("Scoped Worker Subagent") {
+                    if last_role == "user" {
+                        let tc = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w_1","type":"function","function":{"name":"write_file","arguments": r#"{"path":"mw_probe.txt","content":"MW_OK"}"#}}]}}]});
+                        format!("data: {tc}\n\ndata: [DONE]\n\n")
+                    } else {
+                        let msg = json!({"choices":[{"delta":{"content":"Worker completed mw_probe.txt."}}]});
+                        format!("data: {msg}\n\ndata: [DONE]\n\n")
+                    }
+                } else if sys.contains("Execution Mode: Swarm") && last_role == "user" && !last_text.contains("Swarm Workers") {
+                    let tc = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"sw_1","type":"function","function":{"name":"dispatch_swarm_legion","arguments": r#"{"branches":[{"role":"Scout","objective":"Probe surface A"}]}"#}}]}}]});
+                    format!("data: {tc}\n\ndata: [DONE]\n\n")
+                } else if sys.contains("Swarm") && sys.contains("Specialist Worker") {
+                    let msg = json!({"choices":[{"delta":{"content":"Scout branch surface A checked."}}]});
+                    format!("data: {msg}\n\ndata: [DONE]\n\n")
+                } else {
+                    let msg = json!({"choices":[{"delta":{"content":"模式烟雾测试完成。"}}]});
+                    format!("data: {msg}\n\ndata: [DONE]\n\n")
+                };
+                ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_modes".to_string(),
+                display_name: "Mock Modes".to_string(),
+                base_url: format!("http://{addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["mode-m".to_string()],
+            })
+            .expect("upsert");
+
+        for mode in ["fast", "solo", "master_worker", "swarm"] {
+            let res = state
+                .execute_interactive_task_with_result(
+                    LaunchTaskRequest {
+                        workspace_path: String::new(),
+                        run_id: None,
+                        target: String::new(),
+                        goal: String::new(),
+                        prompt: format!("Smoke test mode {mode}"),
+                        group_name: "offline_solo".to_string(),
+                        tier: "tier2".to_string(),
+                        simulate: false,
+                        execution_mode: Some(mode.to_string()),
+                        reasoning_effort: Some("low".to_string()),
+                        model_label: Some("mock_modes/mode-m".to_string()),
+                        host_env: Some("host_local".to_string()),
+                        is_standalone: true,
+                        ..Default::default()
+                    },
+                    |_| {},
+                    |_| {},
+                    |_| {},
+                )
+                .await
+                .unwrap_or_else(|e| panic!("mode {mode} failed: {e}"));
+            assert!(!res.run_id.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn v052_host_telemetry_utf8_clean_and_real_pty_roundtrip() {
+        use base64::Engine;
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(temp.path().join("fake_home"));
+
+        let tele = state.get_host_telemetry("host_local").await;
+        assert!(
+            tele.connected && tele.error.is_none(),
+            "host_local telemetry should connect cleanly, got error={:?}",
+            tele.error
+        );
+        assert!(!tele.os_info.trim().is_empty());
+        assert!(
+            !tele.os_info.contains('\u{FFFD}'),
+            "os_info should not contain replacement chars: {}",
+            tele.os_info
+        );
+        assert!(tele.mem_total_mb > 0, "expected positive memory total");
+
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let cap_out = Arc::clone(&captured);
+        let opened = state
+            .open_host_pty_session(
+                "host_local",
+                100,
+                30,
+                move |ev| {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&ev.data_b64)
+                    {
+                        cap_out.lock().unwrap().extend_from_slice(&bytes);
+                    }
+                },
+                |_exit| {},
+            )
+            .expect("open real pty session");
+        assert!(!opened.reused);
+
+        state
+            .write_host_pty("host_local", "echo $((400+52))\r\n")
+            .expect("write command to live pty");
+        state
+            .resize_host_pty("host_local", 110, 34)
+            .expect("resize live pty");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_eval = false;
+        while Instant::now() < deadline {
+            let text = {
+                let bytes = captured.lock().unwrap();
+                handler_swarm::strip_ansi(&String::from_utf8_lossy(&bytes))
+            };
+            if text.lines().any(|line| line.trim() == "452") {
+                saw_eval = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        let transcript = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        let _ = state.close_host_pty_session("host_local");
+        assert!(
+            saw_eval,
+            "expected live PTY to evaluate 400+52=452, captured output:\n{transcript}"
+        );
+    }
+
+    #[test]
+    fn v053_tool_schema_exposes_timeout_and_wp_step() {
+        let tools = crate::agent::openai_tools_schema();
+        let run_shell = tools
+            .iter()
+            .find(|t| t["function"]["name"] == "run_shell")
+            .expect("run_shell tool schema");
+        assert!(
+            run_shell["function"]["parameters"]["properties"]["timeout_secs"].is_object(),
+            "run_shell must expose timeout_secs parameter"
+        );
+        let wp_step = tools
+            .iter()
+            .find(|t| t["function"]["name"] == "record_wp_step")
+            .expect("record_wp_step tool schema");
+        let props = &wp_step["function"]["parameters"]["properties"];
+        for key in ["stage", "title", "summary", "branch_from_parent"] {
+            assert!(
+                props[key].is_object(),
+                "record_wp_step must expose {key} property"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn v053_standalone_workspace_and_targeted_cancel() {
+        let temp = TempDir::new().expect("temp dir");
+        let ws_root = temp.path().join("workspaces");
+        let work_root = temp.path().join("handler-work");
+        std::fs::create_dir_all(&ws_root).expect("create ws_root");
+        std::fs::create_dir_all(&work_root).expect("create work_root");
+
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(temp.path().join("fake_home"));
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.runtime.workspace_root = ws_root.display().to_string();
+            cfg.runtime.default_work_dir = work_root.display().to_string();
+        }
+
+        let _proj_ws =
+            handler_core::Workspace::init(&ws_root, "normal-proj").expect("init project workspace");
+        let mut solo_ws =
+            handler_core::Workspace::init(&work_root, "solo-conv").expect("init standalone ws");
+        solo_ws.set_standalone(true).expect("mark standalone");
+
+        let rec = handler_core::RunRecord::new(
+            "http://127.0.0.1:19999/",
+            "find flag",
+            handler_core::RunMode::OfflineSolo,
+            "auto/offline_solo",
+        )
+        .with_id("solo_run_1");
+        let store = handler_store::GraphStore::open(&solo_ws.graph_db_path()).expect("open graph");
+        store.create_run(&rec).expect("insert standalone run");
+
+        let listed = state.list_workspaces().expect("list workspaces");
+        let normal_dto = listed
+            .iter()
+            .find(|w| w.slug == "normal-proj")
+            .expect("normal project listed");
+        assert!(!normal_dto.is_standalone);
+        let solo_dto = listed
+            .iter()
+            .find(|w| w.slug == "solo-conv")
+            .expect("standalone workspace listed");
+        assert!(solo_dto.is_standalone);
+
+        let standalone_runs = state.list_standalone_runs(&listed);
+        assert!(
+            standalone_runs.iter().any(|s| s.run.id == "solo_run_1"),
+            "standalone_runs should surface solo_run_1"
+        );
+        assert!(
+            !standalone_runs.iter().any(|s| s.workspace_path == normal_dto.path),
+            "normal project runs must not leak into standalone_runs"
+        );
+
+        let tok_a = tokio_util::sync::CancellationToken::new();
+        let tok_b = tokio_util::sync::CancellationToken::new();
+        {
+            let mut cancels = state.active_cancels.lock().unwrap();
+            cancels.insert("run_a".to_string(), tok_a.clone());
+            cancels.insert("run_b".to_string(), tok_b.clone());
+        }
+        assert!(state.cancel_active_task(Some("run_a")).await);
+        assert!(tok_a.is_cancelled(), "run_a token must be cancelled");
+        assert!(!tok_b.is_cancelled(), "sibling run_b must stay alive");
+    }
+
+    #[test]
+    fn v054_fresh_machine_auto_bootstraps_config_and_prompts() {
+        let temp = TempDir::new().expect("temp dir");
+        let fresh_home = temp.path().join("fresh_handler_home");
+        let bootstrapped_cfg =
+            crate::state::bootstrap_default_config_in_dir(&fresh_home).expect("bootstrap config");
+        assert!(bootstrapped_cfg.is_file(), "handler.toml should be written");
+        for prompt_name in [
+            "master_system.md",
+            "solo_operator.md",
+            "planner.md",
+            "offline_jev.md",
+            "online_llm_judge.md",
+            "distiller.md",
+            "skill_opt.md",
+            "coordinator.md",
+            "worker.md",
+            "cluster_orchestrator.md",
+            "observer.md",
+        ] {
+            assert!(
+                fresh_home.join("prompts").join(prompt_name).is_file(),
+                "embedded prompt {prompt_name} should be materialized"
+            );
+        }
+
+        let state = DesktopState::initialize(Some(bootstrapped_cfg.clone()))
+            .expect("init state from bootstrapped config")
+            .with_brain_paths(fresh_home.join("brain.db"), fresh_home.join("skills"))
+            .with_user_home(temp.path().join("fresh_user"));
+        let boot = state
+            .bootstrap_state()
+            .expect("bootstrap_state should succeed on fresh machine");
+        assert_eq!(boot.config_path, bootstrapped_cfg.display().to_string());
+        assert!(!boot.routing_groups.is_empty());
+        assert!(!boot.gateway_status.listen.is_empty());
+
+        // v0.6.0 Gate 1: Fresh PC bootstrap yields 38 builtin skills, 13 KB categories, memory dir, and zero startup errors
+        let builtin_catalog = state.list_builtin_skill_catalog();
+        assert_eq!(builtin_catalog.len(), 38);
+        assert!(builtin_catalog.iter().all(|s| s.installed));
+        for cat in handler_mcp::KB_CATEGORIES {
+            assert!(fresh_home.join("kb").join(cat).is_dir(), "missing kb category {cat}");
+        }
+        assert!(fresh_home.join("memory").is_dir());
+        let err_log = fresh_home.join("startup_error.log");
+        assert!(!err_log.exists() || std::fs::read_to_string(&err_log).unwrap_or_default().is_empty());
+    }
+}

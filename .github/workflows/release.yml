@@ -1,0 +1,143 @@
+name: Release Handler
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Workspace Tests (Host Crates)
+        run: cargo test -p handler-core -p handler-store -p handler-llm -p handler-judge -p handler-brain -p handler-gateway -p handler-mcp -p handler-collab
+
+      - name: Run Desktop Backend Tests
+        run: cargo test --manifest-path apps/handler-desktop/src-tauri/Cargo.toml -- --test-threads=1
+
+      - name: Build CLI Release
+        run: cargo build --release -p handler-cli
+
+      - name: Install Frontend Dependencies & Build
+        working-directory: apps/handler-desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri v2 Desktop & NSIS Installer
+        working-directory: apps/handler-desktop
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis --features custom-protocol
+
+      - name: Package Windows Release Artifacts
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          $nsis = Get-ChildItem "apps/handler-desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($nsis) {
+            Copy-Item $nsis.FullName "release-assets/Handler_${ver}_x64-setup.exe"
+          }
+
+          $portable = "apps/handler-desktop/src-tauri/target/release/handler-desktop.exe"
+          if (-not (Test-Path $portable)) {
+            throw "Missing portable desktop binary: $portable"
+          }
+          Copy-Item $portable "release-assets/Handler_${ver}_portable.exe"
+
+          $cliStage = "release-assets/cli-win"
+          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+          Copy-Item "target/release/handler.exe" "$cliStage/handler.exe"
+          Copy-Item "target/release/handler-cli.exe" "$cliStage/handler-cli.exe"
+          Copy-Item "handler.toml" "$cliStage/handler.toml"
+          Copy-Item -Recurse "prompts" "$cliStage/prompts"
+          New-Item -ItemType Directory -Force -Path "$cliStage/skills" | Out-Null
+          Get-ChildItem "skills" | Where-Object { $_.Name -ne "cyberstrike" } | ForEach-Object {
+            Copy-Item -Recurse $_.FullName "$cliStage/skills/$($_.Name)"
+          }
+          if (Test-Path "weapons") { Copy-Item -Recurse "weapons" "$cliStage/weapons" }
+          Compress-Archive -Path "$cliStage/*" -DestinationPath "release-assets/handler-cli-windows-x64.zip"
+          Remove-Item -Recurse -Force $cliStage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets/*
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux System Dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev tmux
+
+      - name: Run Workspace Tests
+        run: cargo test --workspace
+
+      - name: Build CLI Release
+        run: cargo build --release -p handler-cli
+
+      - name: Package Linux CLI Artifact
+        run: |
+          mkdir -p release-assets/cli-linux/skills
+          cp target/release/handler release-assets/cli-linux/handler
+          cp target/release/handler-cli release-assets/cli-linux/handler-cli
+          cp handler.toml release-assets/cli-linux/handler.toml
+          cp -r prompts release-assets/cli-linux/prompts
+          find skills -maxdepth 1 -mindepth 1 ! -name cyberstrike -exec cp -r {} release-assets/cli-linux/skills/ \;
+          if [ -d weapons ]; then cp -r weapons release-assets/cli-linux/weapons; fi
+          tar -czf release-assets/handler-cli-linux-x64.tar.gz -C release-assets/cli-linux .
+          rm -rf release-assets/cli-linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: release-assets/*
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and latest.json
+        run: |
+          TAG="${{ github.ref_name }}"
+          VER="${TAG#v}"
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat > latest.json <<EOF
+          {
+            "version": "${VER}",
+            "tag_name": "${TAG}",
+            "published_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "notes": "Handler ${TAG} official Apache-2.0 release"
+          }
+          EOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

@@ -1,0 +1,1282 @@
+import React, { useRef, useState } from "react";
+import { motion } from "motion/react";
+import {
+  ArrowLeft,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  Folder,
+  FolderPlus,
+  Lock,
+  MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Server,
+  Settings,
+  SlidersHorizontal,
+  SquarePen,
+  Trash2,
+  User,
+  Users,
+  Wifi,
+  Wrench,
+} from "lucide-react";
+import { PortalPopover } from "./PortalPopover";
+import type {
+  AppSurface,
+  GatewayStatusDto,
+  RunMode,
+  RunRecord,
+  SpaceMode,
+  StandaloneRunItemDto,
+  TeamRoomStatus,
+  WorkspaceSummaryDto,
+} from "../types/handler";
+
+interface SidebarProps {
+  collapsed: boolean;
+  width?: number;
+  isResizing?: boolean;
+  sidebarRef?: React.RefObject<HTMLElement | null>;
+  onToggleCollapse: () => void;
+  spaceMode: SpaceMode;
+  onSwitchSpaceMode: (mode: SpaceMode) => void;
+  onOpenTeamModal: () => void;
+  teamStatus: TeamRoomStatus;
+  surface: AppSurface;
+  onSelectSurface: (surface: AppSurface) => void;
+  onNewStandaloneTask: () => void;
+  onOpenGlobalSearch: () => void;
+  workspaces: WorkspaceSummaryDto[];
+  selectedWorkspace: string;
+  drilledProjectPath: string | null;
+  onExitProjectDrilldown: () => void;
+  onSelectWorkspaceProject: (wsPath: string) => void;
+  onOpenCreateProjectModal: () => void;
+  onQuickNewTaskInProject: (wsPath: string) => void;
+  onOpenProjectSettings: (wsPath: string) => void;
+  onRenameWorkspace: (wsPath: string, displayName: string) => Promise<void>;
+  onDeleteWorkspace: (wsPath: string, removeFiles: boolean) => Promise<void>;
+  onReorderWorkspaces: (orderedPaths: string[]) => Promise<void>;
+  runs: RunRecord[];
+  standaloneRuns?: StandaloneRunItemDto[];
+  runningRunIds?: Set<string>;
+  selectedRunId: string | null;
+  onSelectRun: (runId: string) => void;
+  onSelectStandaloneRun?: (
+    workspacePath: string,
+    runId: string,
+    label?: string,
+  ) => void;
+  onRenameRun: (runId: string, title: string) => Promise<void>;
+  onTogglePinRun: (runId: string, pinned: boolean) => Promise<void>;
+  onDeleteRun: (runId: string) => Promise<void>;
+  onRenameStandaloneRun?: (
+    workspacePath: string,
+    runId: string,
+    title: string,
+  ) => Promise<void>;
+  onTogglePinStandaloneRun?: (
+    workspacePath: string,
+    runId: string,
+    pinned: boolean,
+  ) => Promise<void>;
+  onDeleteStandaloneRun?: (
+    workspacePath: string,
+    runId: string,
+  ) => Promise<void>;
+  onReorderRuns: (orderedIds: string[]) => Promise<void>;
+  gatewayStatus: GatewayStatusDto;
+  runtimeMode: RunMode;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  collapsed,
+  width = 260,
+  isResizing = false,
+  sidebarRef,
+  onToggleCollapse,
+  spaceMode,
+  onSwitchSpaceMode,
+  onOpenTeamModal,
+  teamStatus,
+  surface,
+  onSelectSurface,
+  onNewStandaloneTask,
+  onOpenGlobalSearch,
+  workspaces,
+  selectedWorkspace,
+  drilledProjectPath,
+  onExitProjectDrilldown,
+  onSelectWorkspaceProject,
+  onOpenCreateProjectModal,
+  onQuickNewTaskInProject,
+  onOpenProjectSettings,
+  onRenameWorkspace,
+  onDeleteWorkspace,
+  onReorderWorkspaces,
+  runs,
+  standaloneRuns = [],
+  runningRunIds,
+  selectedRunId,
+  onSelectRun,
+  onSelectStandaloneRun,
+  onRenameRun,
+  onTogglePinRun,
+  onDeleteRun,
+  onRenameStandaloneRun,
+  onTogglePinStandaloneRun,
+  onDeleteStandaloneRun,
+  onReorderRuns,
+  gatewayStatus,
+  runtimeMode,
+}) => {
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [standaloneOpen, setStandaloneOpen] = useState(true);
+  const [tasksOpen, setTasksOpen] = useState(true);
+  const projectWorkspaces = workspaces.filter((w) => !w.is_standalone);
+  const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
+  const spaceMenuRef = useRef<HTMLDivElement>(null);
+
+  const [menuWs, setMenuWs] = useState<WorkspaceSummaryDto | null>(null);
+  const menuAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const [renamingWs, setRenamingWs] = useState<WorkspaceSummaryDto | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deletingWs, setDeletingWs] = useState<WorkspaceSummaryDto | null>(null);
+  const [deleteFilesToo, setDeleteFilesToo] = useState(false);
+
+  const [draggedWsPath, setDraggedWsPath] = useState<string | null>(null);
+  const [dragOverWsPath, setDragOverWsPath] = useState<string | null>(null);
+
+  type RunActionTarget = {
+    run: RunRecord;
+    workspacePath?: string;
+    isStandalone?: boolean;
+  };
+  const [menuRun, setMenuRun] = useState<RunActionTarget | null>(null);
+  const runMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const [renamingRun, setRenamingRun] = useState<RunActionTarget | null>(null);
+  const [runRenameDraft, setRunRenameDraft] = useState("");
+  const [deletingRun, setDeletingRun] = useState<RunActionTarget | null>(null);
+
+  const [draggedRunId, setDraggedRunId] = useState<string | null>(null);
+  const [dragOverRunId, setDragOverRunId] = useState<string | null>(null);
+
+  const spaceBadge = teamStatus.active
+    ? teamStatus.invite_code
+      ? "Host"
+      : "Peer"
+    : runtimeMode === "offline_solo"
+      ? "Local"
+      : "Cluster";
+
+  const spaceTitle =
+    spaceMode === "team" || teamStatus.active
+      ? teamStatus.project_slug || "LAN Team"
+      : "个人";
+
+  if (collapsed) {
+    return (
+      <motion.aside
+        key="sidebar-collapsed"
+        initial={{ width: 64, opacity: 0.7 }}
+        animate={{ width: 56, opacity: 1 }}
+        transition={{
+          delay: 0.025,
+          type: "spring",
+          stiffness: 380,
+          damping: 24,
+          mass: 0.85,
+        }}
+        className="shrink-0 h-full flex flex-col items-center py-3 gap-2 bg-[var(--bg-rail)] select-none overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          title="展开侧边栏"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onNewStandaloneTask}
+          className="p-2 rounded-full bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+          title="新任务"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("hosts")}
+          className={`p-2 rounded-full transition ${
+            surface === "hosts"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+          }`}
+          title="主机 Hosts"
+        >
+          <Server className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("arsenal")}
+          className={`p-2 rounded-full transition ${
+            surface === "arsenal"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+          }`}
+          title="武器库 Arsenal"
+        >
+          <Wrench className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("kb")}
+          className={`p-2 rounded-full transition ${
+            surface === "kb"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+          }`}
+          title="知识库 KB"
+        >
+          <BookOpen className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenGlobalSearch}
+          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          title="全局搜索 (Ctrl+K)"
+        >
+          <Search className="w-4 h-4" />
+        </button>
+
+        <div className="mt-auto flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenTeamModal}
+            className={`p-2 rounded-full transition ${
+              teamStatus.active
+                ? "text-emerald-300 bg-emerald-500/15"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]"
+            }`}
+            title="团队与个人空间"
+          >
+            <Users className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectSurface("settings")}
+            className={`p-2 rounded-full transition ${
+              surface === "settings"
+                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            }`}
+            title="设置"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </motion.aside>
+    );
+  }
+
+  return (
+    <motion.aside
+      ref={sidebarRef}
+      key="sidebar-expanded"
+      initial={{ width: Math.max(180, width - 36), opacity: 0.75, x: -12 }}
+      animate={{ width, opacity: 1, x: 0 }}
+      transition={
+        isResizing
+          ? { duration: 0 }
+          : {
+              delay: 0.03,
+              type: "spring",
+              stiffness: 360,
+              damping: 23,
+              mass: 0.88,
+            }
+      }
+      className="shrink-0 h-full flex flex-col bg-[var(--bg-rail)] select-none px-2.5 py-2.5 gap-2 overflow-hidden"
+    >
+      {/* Top Space Switcher Header (Screenshot 5 Style) */}
+      <div
+        ref={spaceMenuRef}
+        className="relative flex items-center justify-between gap-1 px-0.5 py-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => setSpaceMenuOpen((v) => !v)}
+          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-full hover:bg-[var(--bg-card)] transition"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="w-6 h-6 rounded-full border border-[var(--border-strong)] flex items-center justify-center shrink-0 text-[var(--text-primary)]">
+              {spaceMode === "team" || teamStatus.active ? (
+                <Users className="w-3.5 h-3.5" />
+              ) : (
+                <User className="w-3.5 h-3.5" />
+              )}
+            </span>
+            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+              {spaceTitle}
+            </span>
+            <span className="px-1.5 py-0.5 rounded-full border border-[var(--border-strong)] text-[10px] font-medium text-[var(--text-secondary)] shrink-0">
+              {spaceBadge}
+            </span>
+          </span>
+          <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="p-1.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition shrink-0"
+          title="收起侧边栏"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
+
+        {/* Floating Team / Personal Popover via document.body Portal */}
+        <PortalPopover
+          open={spaceMenuOpen}
+          anchorRef={spaceMenuRef}
+          onClose={() => setSpaceMenuOpen(false)}
+          placement="bottom-start"
+          offset={6}
+          className="w-64 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-2 space-y-1"
+        >
+          <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+            团队
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSwitchSpaceMode("team");
+              setSpaceMenuOpen(false);
+              if (!teamStatus.active) {
+                onOpenTeamModal();
+              }
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
+              spaceMode === "team" || teamStatus.active
+                ? "bg-[var(--bg-card)]"
+                : "hover:bg-[var(--bg-card)]/70"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4 text-[var(--text-secondary)]" />
+              </span>
+              <span className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  {teamStatus.project_slug || "Handler Team"}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  {teamStatus.active
+                    ? `${teamStatus.invite_code ? "Host" : "Peer"} · ${teamStatus.members.length} 名成员`
+                    : "LAN Host-Peer · 点击加入/创建"}
+                </div>
+              </span>
+            </span>
+            {(spaceMode === "team" || teamStatus.active) && (
+              <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSwitchSpaceMode("personal");
+              setSpaceMenuOpen(false);
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
+              spaceMode === "personal" && !teamStatus.active
+                ? "bg-[var(--bg-card)]"
+                : "hover:bg-[var(--bg-card)]/70"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center shrink-0">
+                <User className="w-4 h-4 text-[var(--text-secondary)]" />
+              </span>
+              <span className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  个人
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {spaceBadge} · 个人工作区
+                </div>
+              </span>
+            </span>
+            {spaceMode === "personal" && !teamStatus.active && (
+              <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
+            )}
+          </button>
+
+          <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              onOpenTeamModal();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>管理团队</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              onOpenTeamModal();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>新建团队</span>
+          </button>
+        </PortalPopover>
+      </div>
+
+      {/* Primary Capsule Actions (+ 新任务 / 武器库 / 搜索) */}
+      <div className="space-y-1">
+        <button
+          type="button"
+          onClick={onNewStandaloneTask}
+          className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] transition"
+        >
+          <Plus className="w-4 h-4 text-emerald-400" />
+          <span>新任务</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("hosts")}
+          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+            surface === "hosts"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <Server className="w-3.5 h-3.5" />
+            <span>主机</span>
+          </span>
+          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+            WSL / SSH
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("arsenal")}
+          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+            surface === "arsenal"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <Wrench className="w-3.5 h-3.5" />
+            <span>武器库</span>
+          </span>
+          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+            Skills / MCP
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("kb")}
+          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+            surface === "kb"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>知识库</span>
+          </span>
+          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+            13 方向 / FTS5
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenGlobalSearch}
+          className="w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 transition"
+        >
+          <span className="flex items-center gap-2.5">
+            <Search className="w-3.5 h-3.5" />
+            <span>搜索</span>
+          </span>
+          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-rail-deep)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+            Ctrl+K
+          </kbd>
+        </button>
+      </div>
+
+      {/* Projects & Tasks Tree (ClawsGO Root vs Project Drill-Down) */}
+      <div className="flex-1 overflow-y-auto space-y-3 pt-1 pr-0.5">
+        {(() => {
+          const drilledWs = drilledProjectPath
+            ? projectWorkspaces.find((w) => w.path === drilledProjectPath) ?? null
+            : null;
+          if (drilledWs) {
+            const label = drilledWs.display_name || drilledWs.slug;
+            return (
+              <div className="space-y-3">
+                {/* Back to root Projects + Standalone Tasks */}
+                <button
+                  type="button"
+                  onClick={onExitProjectDrilldown}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 transition"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>返回</span>
+                </button>
+
+                {/* Active Project Card: clicking AGAIN opens Project Settings Modal (Image 4)! */}
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings(drilledWs.path)}
+                  title="点击打开项目设置"
+                  className="w-full text-left px-3 py-2.5 rounded-2xl bg-[var(--bg-card)]/80 hover:bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition space-y-1 group"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                        {label}
+                      </span>
+                    </span>
+                    <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 transition" />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5">
+                    <span>{runs.length} 个任务</span>
+                    <span className="font-mono truncate max-w-[100px]">
+                      {drilledWs.default_host || "local"}
+                    </span>
+                  </div>
+                </button>
+
+                {/* Project Tasks Only */}
+                <div>
+                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    <button
+                      type="button"
+                      onClick={() => setTasksOpen((v) => !v)}
+                      className="flex items-center gap-1 hover:text-[var(--text-primary)] transition"
+                    >
+                      {tasksOpen ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                      <span>项目任务</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onQuickNewTaskInProject(drilledWs.path)}
+                      className="p-1 rounded-full hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] transition"
+                      title="在此项目新建任务"
+                    >
+                      <SquarePen className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {tasksOpen && (
+                    <div className="space-y-0.5 mt-0.5">
+                      {runs.length === 0 ? (
+                        <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                          当前项目暂无任务
+                        </div>
+                      ) : (
+                        runs.map((run) => {
+                          const active = run.id === selectedRunId && surface === "task";
+                          const isLive =
+                            Boolean(runningRunIds?.has(run.id)) ||
+                            run.status === "running";
+                          const statusDot = isLive
+                            ? "bg-amber-400 animate-pulse"
+                            : run.status === "completed"
+                              ? "bg-emerald-400"
+                              : "bg-zinc-500";
+                          const displayTitle =
+                            (run.title && run.title.trim()) || run.goal || run.target;
+                          const isDropTarget =
+                            dragOverRunId === run.id && draggedRunId !== run.id;
+                          return (
+                            <div
+                              key={run.id}
+                              draggable
+                              onDragStart={(e) => {
+                                setDraggedRunId(run.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", run.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!draggedRunId || draggedRunId === run.id) return;
+                                e.preventDefault();
+                                setDragOverRunId(run.id);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverRunId === run.id) setDragOverRunId(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const src = draggedRunId;
+                                setDraggedRunId(null);
+                                setDragOverRunId(null);
+                                if (!src || src === run.id) return;
+                                const list = runs.map((r) => r.id);
+                                const fromIdx = list.indexOf(src);
+                                const toIdx = list.indexOf(run.id);
+                                if (fromIdx < 0 || toIdx < 0) return;
+                                list.splice(fromIdx, 1);
+                                list.splice(toIdx, 0, src);
+                                void onReorderRuns(list);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedRunId(null);
+                                setDragOverRunId(null);
+                              }}
+                              className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs transition cursor-grab active:cursor-grabbing ${
+                                isDropTarget
+                                  ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-card)]/80"
+                                  : ""
+                              } ${
+                                active
+                                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectRun(run.id)}
+                                className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
+                                />
+                                {run.pinned && (
+                                  <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                                )}
+                                <span className="truncate flex-1">{displayTitle}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  runMenuAnchorRef.current = e.currentTarget;
+                                  setMenuRun((prev) =>
+                                    prev?.run.id === run.id
+                                      ? null
+                                      : { run, isStandalone: false },
+                                  );
+                                }}
+                                title="任务操作"
+                                className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          }
+
+          /* Root Mode (Image 2): 项目 + 独立任务 */
+          return (
+            <>
+              <div>
+                <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  <button
+                    type="button"
+                    onClick={() => setProjectsOpen((v) => !v)}
+                    className="flex items-center gap-1 hover:text-[var(--text-primary)] transition"
+                  >
+                    {projectsOpen ? (
+                      <ChevronDown className="w-3 h-3" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3" />
+                    )}
+                    <span>项目</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenCreateProjectModal}
+                    className="p-1 rounded-full hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
+                    title="新建项目"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {projectsOpen && (
+                  <div className="space-y-0.5 mt-0.5">
+                    {projectWorkspaces.map((ws) => {
+                      const active = ws.path === selectedWorkspace;
+                      const label = ws.display_name || ws.slug;
+                      const isDropTarget =
+                        dragOverWsPath === ws.path && draggedWsPath !== ws.path;
+                      return (
+                        <div
+                          key={ws.path}
+                          draggable
+                          onDragStart={(e) => {
+                            setDraggedWsPath(ws.path);
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", ws.path);
+                          }}
+                          onDragOver={(e) => {
+                            if (!draggedWsPath || draggedWsPath === ws.path) return;
+                            e.preventDefault();
+                            setDragOverWsPath(ws.path);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverWsPath === ws.path) setDragOverWsPath(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const src = draggedWsPath;
+                            setDraggedWsPath(null);
+                            setDragOverWsPath(null);
+                            if (!src || src === ws.path) return;
+                            const list = projectWorkspaces.map((w) => w.path);
+                            const fromIdx = list.indexOf(src);
+                            const toIdx = list.indexOf(ws.path);
+                            if (fromIdx < 0 || toIdx < 0) return;
+                            list.splice(fromIdx, 1);
+                            list.splice(toIdx, 0, src);
+                            void onReorderWorkspaces(list);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedWsPath(null);
+                            setDragOverWsPath(null);
+                          }}
+                          className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-2xl text-xs transition cursor-grab active:cursor-grabbing ${
+                            isDropTarget
+                              ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-card)]/80"
+                              : ""
+                          } ${
+                            active && surface === "project"
+                              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectWorkspaceProject(ws.path)}
+                            className="flex-1 min-w-0 text-left space-y-0.5"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Folder className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                              <span className="truncate font-medium">{label}</span>
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5 pr-1">
+                              <span>{ws.run_count} 个任务</span>
+                              <span className="font-mono truncate max-w-[80px]">
+                                {ws.default_host || "local"}
+                              </span>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                menuAnchorRef.current = e.currentTarget;
+                                setMenuWs((prev) =>
+                                  prev?.path === ws.path ? null : ws,
+                                );
+                              }}
+                              title="项目操作"
+                              className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
+                            >
+                              <MoreHorizontal className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Standalone Tasks in default workspace */}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setStandaloneOpen((v) => !v)}
+                  className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                >
+                  {standaloneOpen ? (
+                    <ChevronDown className="w-3 h-3" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3" />
+                  )}
+                  <span>独立任务</span>
+                </button>
+
+                {standaloneOpen && (
+                  <div className="space-y-0.5 mt-0.5">
+                    {standaloneRuns.length === 0 ? (
+                      <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                        暂无独立任务
+                      </div>
+                    ) : (
+                      standaloneRuns.map((item) => {
+                        const sRun = item.run;
+                        const active =
+                          sRun.id === selectedRunId && surface === "task";
+                        const isLive =
+                          Boolean(runningRunIds?.has(sRun.id)) ||
+                          sRun.status === "running";
+                        const statusDot = isLive
+                          ? "bg-amber-400 animate-pulse"
+                          : sRun.status === "completed"
+                            ? "bg-emerald-400"
+                            : "bg-zinc-500";
+                        const displayTitle =
+                          (sRun.title && sRun.title.trim()) ||
+                          sRun.goal ||
+                          sRun.target ||
+                          sRun.id.slice(0, 14);
+                        return (
+                          <div
+                            key={sRun.id}
+                            className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs transition ${
+                              active
+                                ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectStandaloneRun?.(
+                                  item.workspace_path,
+                                  sRun.id,
+                                  displayTitle.slice(0, 18),
+                                )
+                              }
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
+                              />
+                              {sRun.pinned && (
+                                <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                              )}
+                              <span className="truncate flex-1">{displayTitle}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                runMenuAnchorRef.current = e.currentTarget;
+                                setMenuRun((prev) =>
+                                  prev?.run.id === sRun.id
+                                    ? null
+                                    : {
+                                        run: sRun,
+                                        workspacePath: item.workspace_path,
+                                        isStandalone: true,
+                                      },
+                                );
+                              }}
+                              title="任务操作"
+                              className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
+                            >
+                              <MoreHorizontal className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          );
+        })()}
+
+        {/* Shared Project & Task Popovers / Modals */}
+        <PortalPopover
+          open={Boolean(menuWs)}
+          anchorRef={menuAnchorRef}
+          onClose={() => setMenuWs(null)}
+          placement="right-start"
+          offset={6}
+          className="w-44 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-xs"
+        >
+          {menuWs && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetPath = menuWs.path;
+                  setMenuWs(null);
+                  onQuickNewTaskInProject(targetPath);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+              >
+                <SquarePen className="w-3.5 h-3.5 text-emerald-400" />
+                <span>新任务</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetPath = menuWs.path;
+                  setMenuWs(null);
+                  onOpenProjectSettings(targetPath);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+                <span>项目设置</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRenameDraft(menuWs.display_name || menuWs.slug);
+                  setRenamingWs(menuWs);
+                  setMenuWs(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                <span>重命名</span>
+              </button>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteFilesToo(false);
+                  setDeletingWs(menuWs);
+                  setMenuWs(null);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-rose-500/15 text-rose-300"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除</span>
+              </button>
+            </>
+          )}
+        </PortalPopover>
+
+        {renamingWs && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+            <div className="w-full max-w-sm rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-4 space-y-3 shadow-2xl animate-popover-in">
+              <div className="text-xs font-semibold text-[var(--text-primary)]">
+                重命名项目
+              </div>
+              <input
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && renameDraft.trim()) {
+                    void onRenameWorkspace(renamingWs.path, renameDraft.trim());
+                    setRenamingWs(null);
+                  }
+                }}
+                className="w-full px-4 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenamingWs(null)}
+                  className="px-3.5 py-1 rounded-full bg-[var(--bg-card)] text-xs text-[var(--text-secondary)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!renameDraft.trim()) return;
+                    void onRenameWorkspace(renamingWs.path, renameDraft.trim());
+                    setRenamingWs(null);
+                  }}
+                  className="px-3.5 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {deletingWs && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+            <div className="w-full max-w-sm rounded-2xl bg-[var(--bg-popover)] border border-rose-500/35 p-4 space-y-3 shadow-2xl animate-popover-in">
+              <div className="text-xs font-semibold text-rose-200">
+                确认删除项目「{deletingWs.display_name || deletingWs.slug}」？
+              </div>
+              <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteFilesToo}
+                  onChange={(e) => setDeleteFilesToo(e.target.checked)}
+                  className="rounded"
+                />
+                <span>同时清理磁盘隔离工作区目录（{deletingWs.slug}）</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeletingWs(null)}
+                  className="px-3.5 py-1 rounded-full bg-[var(--bg-card)] text-xs text-[var(--text-secondary)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = deletingWs.path;
+                    setDeletingWs(null);
+                    void onDeleteWorkspace(p, deleteFilesToo);
+                  }}
+                  className="px-3.5 py-1 rounded-full bg-rose-500/80 text-white text-xs font-medium"
+                >
+                  确认删除
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Task Context Menu (Pin, Rename, Delete) */}
+        <PortalPopover
+          open={Boolean(menuRun)}
+          anchorRef={runMenuAnchorRef}
+          onClose={() => setMenuRun(null)}
+          placement="right-start"
+          offset={6}
+          className="w-40 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-xs"
+        >
+          {menuRun && (
+            <>
+              <button
+                type="button"
+                  onClick={() => {
+                    const target = menuRun;
+                    setMenuRun(null);
+                    if (target.isStandalone && target.workspacePath && onTogglePinStandaloneRun) {
+                      void onTogglePinStandaloneRun(
+                        target.workspacePath,
+                        target.run.id,
+                        !target.run.pinned,
+                      );
+                    } else {
+                      void onTogglePinRun(target.run.id, !target.run.pinned);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+                >
+                  {menuRun.run.pinned ? (
+                    <>
+                      <PinOff className="w-3.5 h-3.5 text-amber-400" />
+                      <span>取消置顶</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>置顶</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRunRenameDraft(
+                      (menuRun.run.title && menuRun.run.title.trim()) ||
+                        menuRun.run.goal ||
+                        menuRun.run.target,
+                    );
+                    setRenamingRun(menuRun);
+                    setMenuRun(null);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>重命名</span>
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeletingRun(menuRun);
+                    setMenuRun(null);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-rose-500/15 text-rose-400"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>删除</span>
+                </button>
+              </>
+            )}
+          </PortalPopover>
+
+          {renamingRun && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+              <div className="w-full max-w-sm rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-4 space-y-3 shadow-2xl animate-popover-in">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  重命名任务
+                </div>
+                <input
+                  autoFocus
+                  value={runRenameDraft}
+                  onChange={(e) => setRunRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && runRenameDraft.trim()) {
+                      const target = renamingRun;
+                      const nextTitle = runRenameDraft.trim();
+                      setRenamingRun(null);
+                      if (target.isStandalone && target.workspacePath && onRenameStandaloneRun) {
+                        void onRenameStandaloneRun(target.workspacePath, target.run.id, nextTitle);
+                      } else {
+                        void onRenameRun(target.run.id, nextTitle);
+                      }
+                    }
+                  }}
+                  className="w-full px-4 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRenamingRun(null)}
+                    className="px-3.5 py-1 rounded-full bg-[var(--bg-card)] text-xs text-[var(--text-secondary)]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!runRenameDraft.trim()) return;
+                      const target = renamingRun;
+                      const nextTitle = runRenameDraft.trim();
+                      setRenamingRun(null);
+                      if (target.isStandalone && target.workspacePath && onRenameStandaloneRun) {
+                        void onRenameStandaloneRun(target.workspacePath, target.run.id, nextTitle);
+                      } else {
+                        void onRenameRun(target.run.id, nextTitle);
+                      }
+                    }}
+                    className="px-3.5 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium"
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {deletingRun && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+              <div className="w-full max-w-sm rounded-2xl bg-[var(--bg-popover)] border border-rose-500/35 p-4 space-y-3 shadow-2xl animate-popover-in">
+                <div className="text-xs font-semibold text-rose-200">
+                  确认删除任务「
+                  {(deletingRun.run.title && deletingRun.run.title.trim()) ||
+                    deletingRun.run.goal ||
+                    deletingRun.run.target}
+                  」？
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  将从当前工作区研究图中移除该任务及其推导节点记录。
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeletingRun(null)}
+                    className="px-3.5 py-1 rounded-full bg-[var(--bg-card)] text-xs text-[var(--text-secondary)]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = deletingRun;
+                      setDeletingRun(null);
+                      if (target.isStandalone && target.workspacePath && onDeleteStandaloneRun) {
+                        void onDeleteStandaloneRun(target.workspacePath, target.run.id);
+                      } else {
+                        void onDeleteRun(target.run.id);
+                      }
+                    }}
+                    className="px-3.5 py-1 rounded-full bg-rose-500/80 text-white text-xs font-medium"
+                  >
+                    确认删除
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+      </div>
+
+      {/* Bottom Fixed Capsule Settings + Air-Gap Indicator */}
+      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+        <button
+          type="button"
+          onClick={() => onSelectSurface("settings")}
+          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+            surface === "settings"
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <Settings className="w-3.5 h-3.5" />
+            <span>设置与网关</span>
+          </span>
+          <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-canvas)] text-[10px] font-mono text-[var(--text-muted)]">
+            {gatewayStatus.running ? "ON" : "OFF"}
+          </span>
+        </button>
+
+        <div className="flex items-center justify-between px-3 py-1 text-[11px] text-[var(--text-muted)]">
+          <span className="flex items-center gap-1.5">
+            {gatewayStatus.egress_locked ? (
+              <Lock className="w-3 h-3 text-emerald-400" />
+            ) : (
+              <Wifi className="w-3 h-3 text-sky-400" />
+            )}
+            <span>
+              {runtimeMode === "offline_solo" ? "离线单兵断网锁" : "联网研究集群"}
+            </span>
+          </span>
+          <span className="font-mono text-[10px]">
+            {gatewayStatus.listen.split(":").pop()}
+          </span>
+        </div>
+      </div>
+    </motion.aside>
+  );
+};

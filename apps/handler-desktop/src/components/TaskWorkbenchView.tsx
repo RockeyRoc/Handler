@@ -1,0 +1,1342 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence } from "motion/react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileDown,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  Loader2,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  X,
+} from "lucide-react";
+import {
+  answerPermission,
+  exportRunWriteup,
+  readEvidenceFile,
+  subscribePermissionRequested,
+} from "../api/bridge";
+import { useStickToBottomSpring } from "../hooks/useStickToBottomSpring";
+import { SubagentGlyphIcon } from "./BrandIcons";
+import { ShimmerText } from "./ShimmerText";
+import type {
+  ActivityLogEntry,
+  ChatMessageRecord,
+  DrawerTab,
+  EvidencePreviewDto,
+  ExecutionStepRecord,
+  ExternalAgentStatusDto,
+  PermissionDecisionKind,
+  PermissionRequestEvent,
+  PersistedTimelineV2,
+  ResearchGraph,
+  RunContextUsage,
+  SessionCapabilityRecord,
+  StepStreamItem,
+  SubagentSummaryDto,
+  TaskStreamEvent,
+  TeamRoomStatus,
+  TimelineEntry,
+  WorkspaceFileDto,
+} from "../types/handler";
+import type { BackgroundTaskItem } from "./BackgroundTasksDrawer";
+import { RightDrawer } from "./RightDrawer";
+import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
+
+interface TaskWorkbenchViewProps {
+  workspacePath: string;
+  selectedHostEnv?: string;
+  workspaceFiles: WorkspaceFileDto[];
+  graph: ResearchGraph | null;
+  chatMessages: ChatMessageRecord[];
+  running: boolean;
+  logs: ActivityLogEntry[];
+  terminalOutput: string;
+  taskStreamEvents: TaskStreamEvent[];
+  contextUsage: RunContextUsage | null;
+  compactingContext: boolean;
+  onCompactContext: () => Promise<void>;
+  externalAgents: ExternalAgentStatusDto[];
+  subagents?: SubagentSummaryDto[];
+  onRefreshSubagents?: () => void;
+  backgroundTasks?: BackgroundTaskItem[];
+  onOpenBackgroundTask?: (item: BackgroundTaskItem) => void;
+  onCancelBackgroundTask?: (runId: string) => void;
+  sessionCapabilities?: SessionCapabilityRecord[];
+  executionSteps?: ExecutionStepRecord[];
+  drawerOpen: boolean;
+  drawerWidth: number;
+  onDrawerWidthChange: (width: number) => void;
+  onResetDrawerWidth: () => void;
+  drawerTab: DrawerTab;
+  onSelectDrawerTab: (t: DrawerTab) => void;
+  onOpenDrawerTab: (t: DrawerTab) => void;
+  teamStatus: TeamRoomStatus;
+  operatorName: string;
+  onRefreshGraph: () => Promise<void>;
+  onRefreshFiles: () => Promise<void>;
+  onOpenFolder?: (path: string) => void;
+  onStatusToast: (msg: string) => void;
+  composerElement: React.ReactNode;
+}
+
+function inferStepCategory(item?: StepStreamItem): {
+  category: string;
+  label: string;
+} {
+  const kind = item?.kind ?? "";
+  if (kind === "read_file" || kind === "list_dir") {
+    return { category: "explore", label: "探索文件" };
+  }
+  if (kind === "bash" || kind === "guard") {
+    return { category: "command", label: "执行命令" };
+  }
+  if (kind === "write_file") {
+    return { category: "edit", label: "编辑文件" };
+  }
+  return { category: "tool", label: "调用工具" };
+}
+
+function parseMessageTimeline(msg: ChatMessageRecord): {
+  entries: TimelineEntry[];
+  elapsedMs: number;
+  hasToolSteps: boolean;
+} {
+  let entries: TimelineEntry[] = [];
+  let elapsedMs = msg.elapsed_ms ?? 0;
+
+  if (msg.steps_json) {
+    try {
+      const parsed = JSON.parse(msg.steps_json) as PersistedTimelineV2 | StepStreamItem[];
+      if (
+        parsed &&
+        !Array.isArray(parsed) &&
+        parsed.version === 2 &&
+        Array.isArray(parsed.entries)
+      ) {
+        entries = parsed.entries;
+        if (typeof parsed.elapsed_ms === "number") {
+          elapsedMs = parsed.elapsed_ms;
+        }
+      } else if (Array.isArray(parsed) && parsed.length > 0) {
+        if (msg.thinking) {
+          entries.push({
+            kind: "thought",
+            text: msg.thinking,
+            elapsed_ms: elapsedMs,
+          });
+        }
+        const firstCat = inferStepCategory(parsed[0]);
+        entries.push({
+          kind: "step_group",
+          group_id: `legacy_${msg.id}`,
+          category: firstCat.category,
+          label: firstCat.label,
+          items: parsed,
+        });
+      }
+    } catch {
+      // ignore malformed steps_json
+    }
+  }
+
+  const hasToolSteps = entries.some((e) => e.kind === "step_group");
+  return { entries, elapsedMs, hasToolSteps };
+}
+
+function summarizeTimelineCategories(entries: TimelineEntry[]): string {
+  const seen: string[] = [];
+  for (const e of entries) {
+    if (e.kind === "step_group" && !seen.includes(e.label)) {
+      seen.push(e.label);
+    }
+  }
+  return seen.join("、");
+}
+
+function formatDurationMs(ms: number): string {
+  if (ms < 1000) return `${Math.max(100, ms)}ms`;
+  const secs = Math.floor(ms / 1000);
+  if (secs < 60) return `${(ms / 1000).toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${rem}s`;
+}
+
+function renderInlineFormatted(text: string): React.ReactNode {
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+      return (
+        <code
+          key={i}
+          className="px-1.5 py-0.5 rounded bg-[var(--bg-rail-deep)] border border-[var(--border-subtle)] font-mono text-[11px] text-sky-300 break-all"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+      return (
+        <strong key={i} className="font-semibold text-[var(--text-primary)]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function renderMarkdownBlocks(markdown: string): React.ReactNode {
+  const segments = markdown.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-2.5 text-[13px] leading-relaxed text-[var(--text-secondary)] min-w-0 max-w-full overflow-x-hidden break-words">
+      {segments.map((seg, sIdx) => {
+        if (seg.startsWith("```") && seg.endsWith("```")) {
+          const inner = seg.slice(3, -3);
+          const firstNl = inner.indexOf("\n");
+          const lang = firstNl >= 0 ? inner.slice(0, firstNl).trim() : "";
+          const code = firstNl >= 0 ? inner.slice(firstNl + 1) : inner;
+          return (
+            <div
+              key={sIdx}
+              className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[#111113]"
+            >
+              {lang && (
+                <div className="px-3 py-1 border-b border-white/10 text-[10px] font-mono text-zinc-400 uppercase">
+                  {lang}
+                </div>
+              )}
+              <pre className="p-3 overflow-x-auto text-xs font-mono text-zinc-200 leading-relaxed">
+                <code>{code}</code>
+              </pre>
+            </div>
+          );
+        }
+
+        const lines = seg.split("\n");
+        return (
+          <div key={sIdx} className="space-y-1.5">
+            {lines.map((line, idx) => {
+              if (line.startsWith("# ")) {
+                return (
+                  <h3
+                    key={idx}
+                    className="text-base font-semibold text-[var(--text-primary)] pt-1.5"
+                  >
+                    {renderInlineFormatted(line.slice(2))}
+                  </h3>
+                );
+              }
+              if (line.startsWith("## ")) {
+                return (
+                  <h4
+                    key={idx}
+                    className="text-sm font-semibold text-[var(--text-primary)] pt-1.5"
+                  >
+                    {renderInlineFormatted(line.slice(3))}
+                  </h4>
+                );
+              }
+              if (line.startsWith("### ")) {
+                return (
+                  <h5
+                    key={idx}
+                    className="text-xs font-semibold text-emerald-300 pt-1 uppercase tracking-wide"
+                  >
+                    {renderInlineFormatted(line.slice(4))}
+                  </h5>
+                );
+              }
+              if (line.startsWith("> ")) {
+                return (
+                  <blockquote
+                    key={idx}
+                    className="pl-3 border-l-2 border-[var(--border-strong)] text-xs text-[var(--text-muted)] italic"
+                  >
+                    {renderInlineFormatted(line.slice(2))}
+                  </blockquote>
+                );
+              }
+              if (/^\s*[-*]\s+/.test(line)) {
+                return (
+                  <div key={idx} className="pl-3 flex items-start gap-2">
+                    <span className="text-[var(--text-muted)] mt-0.5">•</span>
+                    <span className="break-words min-w-0 flex-1">
+                      {renderInlineFormatted(line.replace(/^\s*[-*]\s+/, ""))}
+                    </span>
+                  </div>
+                );
+              }
+              if (/^\s*\d+\.\s+/.test(line)) {
+                const m = line.match(/^\s*(\d+\.)\s+(.*)$/);
+                return (
+                  <div key={idx} className="pl-2 flex items-start gap-2">
+                    <span className="font-mono text-xs text-[var(--text-muted)] mt-0.5 shrink-0">
+                      {m?.[1]}
+                    </span>
+                    <span className="break-words min-w-0 flex-1">
+                      {renderInlineFormatted(m?.[2] ?? line)}
+                    </span>
+                  </div>
+                );
+              }
+              if (line.trim() === "") {
+                return <div key={idx} className="h-1" />;
+              }
+              return (
+                <p key={idx} className="break-words">
+                  {renderInlineFormatted(line)}
+                </p>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
+  workspacePath,
+  selectedHostEnv = "host_local",
+  workspaceFiles,
+  graph,
+  chatMessages,
+  running,
+  logs,
+  terminalOutput,
+  taskStreamEvents,
+  contextUsage,
+  compactingContext,
+  onCompactContext,
+  externalAgents,
+  subagents = [],
+  onRefreshSubagents,
+  backgroundTasks = [],
+  onOpenBackgroundTask,
+  onCancelBackgroundTask,
+  sessionCapabilities = [],
+  executionSteps = [],
+  drawerOpen,
+  drawerWidth,
+  onDrawerWidthChange,
+  onResetDrawerWidth,
+  drawerTab,
+  onSelectDrawerTab,
+  onOpenDrawerTab,
+  teamStatus,
+  operatorName,
+  onRefreshGraph,
+  onRefreshFiles,
+  onOpenFolder,
+  onStatusToast,
+  composerElement,
+}) => {
+  const nodes = graph?.nodes ?? [];
+  const runId = graph?.run.id ?? null;
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const {
+    scrollRef: streamScrollRef,
+    isSticky,
+    scrollToBottom,
+  } = useStickToBottomSpring<HTMLDivElement>({
+    bottomThresholdPx: 70,
+    damping: 0.7,
+    stiffness: 0.05,
+    mass: 1.25,
+    dependencyKey: `${chatMessages.length}:${taskStreamEvents.length}:${running}`,
+  });
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [resizingDrawer, setResizingDrawer] = useState(false);
+  const rightDrawerRef = useRef<HTMLElement | null>(null);
+  const [pendingPermissions, setPendingPermissions] = useState<PermissionRequestEvent[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void subscribePermissionRequested((ev) => {
+      if (!active) return;
+      setPendingPermissions((prev) =>
+        prev.some((p) => p.request_id === ev.request_id) ? prev : [...prev, ev],
+      );
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handlePermissionDecision = async (
+    requestId: string,
+    decision: PermissionDecisionKind,
+  ) => {
+    try {
+      await answerPermission(requestId, decision);
+      setPendingPermissions((prev) => prev.filter((p) => p.request_id !== requestId));
+    } catch (e) {
+      onStatusToast(`响应权限请求失败: ${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setContainerWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
+
+  const maxRightWidth =
+    containerWidth > 0 ? Math.max(260, Math.min(840, containerWidth - 360)) : 840;
+  const effectiveDrawerWidth = activeEditorFile
+    ? Math.max(
+        240,
+        Math.min(
+          drawerWidth,
+          Math.max(260, Math.min(310, Math.floor((containerWidth || 1200) * 0.25))),
+        ),
+      )
+    : Math.max(260, Math.min(drawerWidth, maxRightWidth));
+
+  const startDrawerResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = rightDrawerRef.current?.offsetWidth || effectiveDrawerWidth;
+    let latestWidth = startWidth;
+    let rafId = 0;
+    setResizingDrawer(true);
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMove = (ev: PointerEvent) => {
+      const cap = activeEditorFile ? 380 : maxRightWidth;
+      latestWidth = Math.round(
+        Math.max(240, Math.min(cap, startWidth - (ev.clientX - startX))),
+      );
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          if (rightDrawerRef.current) {
+            rightDrawerRef.current.style.width = `${latestWidth}px`;
+          }
+        });
+      }
+    };
+
+    const cleanup = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      setResizingDrawer(false);
+      onDrawerWidthChange(latestWidth);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+  };
+
+  const [openThinkMap, setOpenThinkMap] = useState<Record<string, boolean>>({});
+  const [openTimelineMap, setOpenTimelineMap] = useState<Record<string, boolean>>({});
+  const [collapsedGroupMap, setCollapsedGroupMap] = useState<Record<string, boolean>>({});
+  const [expandedStepMap, setExpandedStepMap] = useState<Record<string, boolean>>({});
+  const [liveThinkingOpen, setLiveThinkingOpen] = useState(true);
+  const [liveTimelineOpen, setLiveTimelineOpen] = useState(true);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [previewEvidence, setPreviewEvidence] = useState<{
+    path: string;
+    dto: EvidencePreviewDto;
+  } | null>(null);
+
+  const liveStream = useMemo(() => {
+    let thoughtText = "";
+    let thoughtElapsedMs = 0;
+    let contentText = "";
+    const entries: TimelineEntry[] = [];
+    let finalReport: { markdown: string; writeupPath?: string | null } | null = null;
+    const seenEventIds = new Set<string>();
+
+    for (const ev of taskStreamEvents) {
+      const eid = ev.event_id?.trim();
+      if (eid) {
+        if (seenEventIds.has(eid)) continue;
+        seenEventIds.add(eid);
+      }
+      if (ev.event === "thought_delta") {
+        thoughtText += ev.text;
+        thoughtElapsedMs = Math.max(thoughtElapsedMs, ev.elapsed_ms);
+        const last = entries[entries.length - 1];
+        if (last && last.kind === "thought") {
+          last.text += ev.text;
+          last.elapsed_ms = Math.max(last.elapsed_ms ?? 0, ev.elapsed_ms);
+        } else {
+          entries.push({
+            kind: "thought",
+            text: ev.text,
+            elapsed_ms: ev.elapsed_ms,
+          });
+        }
+      } else if (ev.event === "content_delta") {
+        contentText += ev.text;
+      } else if (ev.event === "narration") {
+        entries.push({ kind: "narration", text: ev.text });
+        contentText = "";
+      } else if (ev.event === "step_group_updated") {
+        const cat = inferStepCategory(ev.items[0]);
+        const nextGroup: TimelineEntry = {
+          kind: "step_group",
+          group_id: ev.group_id,
+          category: cat.category,
+          label: ev.label || cat.label,
+          items: ev.items,
+        };
+        const existingIdx = entries.findIndex(
+          (e) => e.kind === "step_group" && e.group_id === ev.group_id,
+        );
+        if (existingIdx >= 0) {
+          entries[existingIdx] = nextGroup;
+        } else {
+          entries.push(nextGroup);
+        }
+        contentText = "";
+      } else if (ev.event === "final_report") {
+        finalReport = {
+          markdown: ev.markdown,
+          writeupPath: ev.writeup_path,
+        };
+      }
+    }
+    return {
+      thoughtText,
+      thoughtElapsedMs,
+      contentText,
+      entries,
+      finalReport,
+    };
+  }, [taskStreamEvents]);
+
+  const legacyGraphReport = useMemo(() => {
+    if (!graph || chatMessages.length > 0 || running) return null;
+    const confirmed = nodes.filter(
+      (n) => n.verdict_status === "confirmed" && !n.is_stale,
+    );
+    const lines: string[] = [
+      "# Handler Grounded Assessment Report",
+      "",
+      "## Executive Summary",
+      `- Target: ${graph.run.target}`,
+      `- Goal: ${graph.run.goal}`,
+      `- Confirmed Findings: ${confirmed.length}`,
+      "",
+      "## Confirmed Findings",
+    ];
+    if (confirmed.length === 0) {
+      lines.push("- No confirmed findings recorded in graph yet.");
+    } else {
+      for (const c of confirmed) {
+        lines.push(`- **${c.title}**: ${c.summary} (${c.evidence_path ?? "N/A"})`);
+      }
+    }
+    return lines.join("\n");
+  }, [graph, nodes, chatMessages.length, running]);
+
+  const handleOpenEvidence = async (evPath: string) => {
+    try {
+      const dto = await readEvidenceFile(evPath, 32768);
+      setPreviewEvidence({ path: evPath, dto });
+    } catch (e) {
+      onStatusToast(`读取证据失败: ${String(e)}`);
+    }
+  };
+
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      onStatusToast("内容已复制到剪贴板");
+      window.setTimeout(() => setCopiedId(null), 1800);
+    } catch (e) {
+      onStatusToast(`复制失败: ${String(e)}`);
+    }
+  };
+
+  const handleExportWriteup = async () => {
+    if (!workspacePath || !runId) return;
+    try {
+      const res = await exportRunWriteup(workspacePath, runId);
+      await onRefreshFiles();
+      onStatusToast(`已导出报告至 ${res.writeup_path}`);
+    } catch (e) {
+      onStatusToast(`导出 writeup.md 失败: ${String(e)}`);
+    }
+  };
+
+  const describeCapabilityBadge = (
+    item: StepStreamItem,
+  ): {
+    label: string;
+    tone: string;
+    subagentKind?: string;
+  } | null => {
+    const k = (item.kind || "").trim();
+    const kl = k.toLowerCase();
+    if (kl.startsWith("mcp:")) {
+      const srv = k.slice(4) || "mcp";
+      const tone =
+        srv === "cyberchef"
+          ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+          : srv === "kali_mcp"
+            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+            : "bg-violet-500/15 text-violet-300 border-violet-500/35";
+      return { label: `MCP · ${srv}`, tone };
+    }
+    if (kl.startsWith("skill:")) {
+      return {
+        label: `Skill · ${k.slice(6)}`,
+        tone: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35",
+      };
+    }
+    if (kl.startsWith("docker:")) {
+      return {
+        label: `容器 · ${k.slice(7)}`,
+        tone: "bg-sky-500/15 text-sky-300 border-sky-500/35",
+      };
+    }
+    if (kl.startsWith("subagent:")) {
+      const role = k.slice(9) || "specialist";
+      return {
+        label: `子智能体 · ${role}`,
+        tone: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+        subagentKind: role,
+      };
+    }
+    if (kl === "subagent" || kl === "swarm_worker" || kl === "swarm") {
+      return {
+        label: "子智能体",
+        tone: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+        subagentKind: "specialist",
+      };
+    }
+    if (kl === "bash" || kl === "shell") {
+      return {
+        label: "工具 · Shell",
+        tone: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
+      };
+    }
+    if (kl === "knowledge") {
+      return {
+        label: "知识库",
+        tone: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
+      };
+    }
+    if (kl === "memory") {
+      return {
+        label: "记忆",
+        tone: "bg-teal-500/15 text-teal-300 border-teal-500/30",
+      };
+    }
+    if (kl) {
+      return {
+        label: `工具 · ${k}`,
+        tone: "bg-white/[0.06] text-zinc-300 border-white/10",
+      };
+    }
+    return null;
+  };
+
+  const collectTurnCapabilities = (entries: TimelineEntry[]) => {
+    const seen = new Map<string, { label: string; tone: string; subagentKind?: string }>();
+    for (const e of entries) {
+      if (e.kind !== "step_group") continue;
+      for (const it of e.items) {
+        const badge = describeCapabilityBadge(it);
+        if (badge && !seen.has(badge.label)) {
+          seen.set(badge.label, badge);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  };
+
+  const renderStepRow = (scopeKey: string, item: StepStreamItem) => {
+    const rowKey = `${scopeKey}:${item.id}`;
+    const isExpanded = Boolean(expandedStepMap[rowKey]);
+    const isRunning = item.status === "running";
+    const isBlocked = item.status === "blocked" || item.verdict_status === "rejected";
+    const isError = item.status === "error" || (item.exit_code !== null && item.exit_code !== undefined && item.exit_code !== 0);
+    const isCommand = item.kind === "bash" || item.kind === "guard";
+    const capBadge = describeCapabilityBadge(item);
+
+    return (
+      <div key={item.id} className="space-y-1">
+        <button
+          type="button"
+          onClick={() =>
+            setExpandedStepMap((prev) => ({
+              ...prev,
+              [rowKey]: !prev[rowKey],
+            }))
+          }
+          className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 transition ${
+            isExpanded
+              ? "bg-[var(--bg-card)] border border-sky-400/50"
+              : "hover:bg-[var(--bg-card)]/70 border border-transparent"
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0 text-[13px]">
+            {isRunning && (
+              <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+            )}
+            {capBadge?.subagentKind && (
+              <SubagentGlyphIcon kind={capBadge.subagentKind} size={16} />
+            )}
+            {capBadge && (
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono shrink-0 ${capBadge.tone}`}
+              >
+                {capBadge.label}
+              </span>
+            )}
+            <span
+              className={`truncate ${
+                isRunning
+                  ? "text-[var(--text-primary)]"
+                  : isBlocked || isError
+                    ? "text-rose-300"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {item.title}
+            </span>
+          </span>
+          <span className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[var(--text-muted)]">
+            {isBlocked || isError ? (
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+            ) : item.verdict_status === "confirmed" ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            ) : isCommand ? (
+              <Shield className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            ) : null}
+            {isExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            )}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className="ml-2.5 px-3 py-2.5 rounded-xl bg-[#141416] border border-[var(--border-subtle)] space-y-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
+              <span>{item.detail}</span>
+              <span className="flex items-center gap-2">
+                {item.elapsed_ms !== null && item.elapsed_ms !== undefined && (
+                  <span>{formatDurationMs(item.elapsed_ms)}</span>
+                )}
+                {item.exit_code !== null && item.exit_code !== undefined && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded ${
+                      item.exit_code === 0
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-rose-500/15 text-rose-300"
+                    }`}
+                  >
+                    exit={item.exit_code}
+                  </span>
+                )}
+              </span>
+            </div>
+            {item.output_preview && (
+              <pre className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-48 overflow-y-auto leading-relaxed">
+                {item.output_preview}
+              </pre>
+            )}
+            {item.evidence_path && (
+              <button
+                type="button"
+                onClick={() => void handleOpenEvidence(item.evidence_path!)}
+                className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-400 hover:underline max-w-full truncate"
+              >
+                <Terminal className="w-3 h-3 shrink-0" />
+                <span className="truncate">{item.evidence_path}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderWorkTimeline = (
+    scopeKey: string,
+    entries: TimelineEntry[],
+    elapsedMs: number,
+    isRunning: boolean,
+    fallbackThinking?: string | null,
+  ) => {
+    const timelineOpen = isRunning
+      ? liveTimelineOpen
+      : openTimelineMap[scopeKey] ?? true;
+    const categorySummary = summarizeTimelineCategories(entries);
+    const mergedThinking =
+      fallbackThinking?.trim() ||
+      entries
+        .filter((e): e is Extract<TimelineEntry, { kind: "thought" }> => e.kind === "thought")
+        .map((e) => e.text)
+        .join("\n\n")
+        .trim();
+    const thinkOpen = isRunning
+      ? liveThinkingOpen
+      : Boolean(openThinkMap[scopeKey]);
+
+    return (
+      <div className="space-y-2">
+        <button
+          type="button"
+          onClick={() => {
+            if (isRunning) {
+              setLiveTimelineOpen((v) => !v);
+            } else {
+              setOpenTimelineMap((prev) => ({
+                ...prev,
+                [scopeKey]: !(prev[scopeKey] ?? true),
+              }));
+            }
+          }}
+          className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+        >
+          {isRunning && <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin" />}
+          <span className="font-medium">
+            {isRunning
+              ? `正在执行 (${formatDurationMs(elapsedMs || 200)})`
+              : `已执行 ${formatDurationMs(elapsedMs)}`}
+          </span>
+          {timelineOpen ? (
+            <ChevronDown className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5" />
+          )}
+        </button>
+
+        {timelineOpen && (
+          <div className="pl-3.5 border-l border-[var(--border-subtle)]/75 space-y-2.5">
+            {categorySummary && (
+              <div className="text-xs text-[var(--text-muted)]">
+                <span>{categorySummary}</span>
+              </div>
+            )}
+
+            {mergedThinking && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isRunning) {
+                      setLiveThinkingOpen((v) => !v);
+                    } else {
+                      setOpenThinkMap((prev) => ({
+                        ...prev,
+                        [scopeKey]: !prev[scopeKey],
+                      }));
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                  {isRunning ? <ShimmerText text="深度思考过程" /> : <span>深度思考过程</span>}
+                  {elapsedMs > 0 && (
+                    <span className="font-mono text-[11px]">
+                      ({formatDurationMs(elapsedMs)})
+                    </span>
+                  )}
+                  {thinkOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {thinkOpen && (
+                  <div className="px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/60 text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                    {mergedThinking}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(() => {
+              const turnCaps = collectTurnCapabilities(entries);
+              if (turnCaps.length === 0) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                  {turnCaps.map((c) => (
+                    <span
+                      key={c.label}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono ${c.tone}`}
+                    >
+                      {c.subagentKind && (
+                        <SubagentGlyphIcon kind={c.subagentKind} size={13} />
+                      )}
+                      <span>{c.label}</span>
+                    </span>
+                  ))}
+                </div>
+              );
+            })()}
+
+            {entries.map((entry, idx) => {
+              if (entry.kind === "thought") {
+                return null;
+              }
+              if (entry.kind === "narration") {
+                return (
+                  <p
+                    key={`nar_${idx}`}
+                    className="text-[13px] text-[var(--text-primary)]/90 leading-relaxed break-words"
+                  >
+                    {renderInlineFormatted(entry.text)}
+                  </p>
+                );
+              }
+              const grpKey = `${scopeKey}:${entry.group_id}`;
+              const grpCollapsed = Boolean(collapsedGroupMap[grpKey]);
+              return (
+                <div key={entry.group_id} className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroupMap((prev) => ({
+                        ...prev,
+                        [grpKey]: !prev[grpKey],
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                  >
+                    <span>{entry.label}</span>
+                    {grpCollapsed ? (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  {!grpCollapsed && (
+                    <div className="pl-2.5 space-y-1">
+                      {entry.items.map((item) => renderStepRow(scopeKey, item))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden">
+      {/* Main Conversational & Layered Execution Stream */}
+      <div className="flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-x-hidden">
+        {/* Compact Run Header */}
+        <div
+          className={`${
+            activeEditorFile ? "px-4" : "px-6"
+          } py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3`}
+        >
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
+              {graph?.run.title || graph?.run.goal || "新交互式对话"}
+            </h2>
+            <div className="flex items-center flex-wrap gap-2 text-[11px] text-[var(--text-muted)] font-mono mt-0.5">
+              {workspacePath && (
+                <button
+                  type="button"
+                  onClick={() => onOpenFolder?.(workspacePath)}
+                  className="inline-flex items-center gap-1 hover:text-sky-400 transition truncate max-w-[360px]"
+                  title="点击在系统资源管理器中打开本对话目录"
+                >
+                  <FolderOpen className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span className="truncate">{workspacePath}</span>
+                </button>
+              )}
+              {graph?.run.model_profile && (
+                <>
+                  <span>·</span>
+                  <span>{graph.run.model_profile}</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenDrawerTab("graph")}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] transition shrink-0"
+          >
+            <GitBranch className="w-3.5 h-3.5 text-emerald-400" />
+            <span>动机流程图 ({nodes.length})</span>
+          </button>
+        </div>
+
+        {/* Conversational Thread + Live Streaming */}
+        <div
+          ref={streamScrollRef}
+          className={`flex-1 overflow-y-auto overflow-x-hidden ${
+            activeEditorFile ? "px-4" : "px-6"
+          } py-5 space-y-5 min-w-0`}
+        >
+          <div className="max-w-3xl mx-auto space-y-5 min-w-0 max-w-full break-words">
+            {chatMessages.map((msg) => {
+              if (msg.role === "user") {
+                return (
+                  <div
+                    key={msg.id}
+                    className="ml-auto max-w-[85%] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] px-4 py-2.5 text-sm text-[var(--text-primary)] whitespace-pre-wrap break-words"
+                  >
+                    {msg.content}
+                  </div>
+                );
+              }
+
+              const parsed = parseMessageTimeline(msg);
+              const thinkOpen = Boolean(openThinkMap[msg.id]);
+
+              return (
+                <div key={msg.id} className="space-y-3">
+                  {parsed.entries.length > 0 && parsed.hasToolSteps ? (
+                    renderWorkTimeline(
+                      msg.id,
+                      parsed.entries,
+                      parsed.elapsedMs,
+                      false,
+                      msg.thinking,
+                    )
+                  ) : (
+                    msg.thinking && (
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/60 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenThinkMap((prev) => ({
+                              ...prev,
+                              [msg.id]: !prev[msg.id],
+                            }))
+                          }
+                          className="w-full px-3.5 py-2 flex items-center justify-between text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                            <span>深度思考过程</span>
+                            {msg.elapsed_ms ? (
+                              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                ({formatDurationMs(msg.elapsed_ms)})
+                              </span>
+                            ) : null}
+                          </span>
+                          {thinkOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          )}
+                        </button>
+                        {thinkOpen && (
+                          <div className="px-3.5 pb-3 pt-1.5 border-t border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
+                            {msg.thinking}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  <div className="px-1 space-y-2.5 min-w-0 max-w-full break-words">
+                    {renderMarkdownBlocks(msg.content)}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                      <span className="font-mono">
+                        {msg.model_used || "Handler"}
+                        {msg.elapsed_ms ? ` · ${formatDurationMs(msg.elapsed_ms)}` : ""}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyText(msg.id, msg.content)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedId === msg.id ? "已复制" : "复制"}</span>
+                        </button>
+                        {runId && workspacePath && (
+                          <button
+                            type="button"
+                            onClick={() => void handleExportWriteup()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                          >
+                            <FileDown className="w-3 h-3" />
+                            <span>导出报告</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Live Streaming Assistant Turn */}
+            {running && (
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                {liveStream.entries.length > 0 ? (
+                  renderWorkTimeline(
+                    "live",
+                    liveStream.entries,
+                    liveStream.thoughtElapsedMs || 200,
+                    true,
+                    liveStream.thoughtText,
+                  )
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-sky-300 font-medium px-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <ShimmerText text="Handler 正在实时思考与推理..." />
+                  </div>
+                )}
+
+                {liveStream.contentText && (
+                  <div className="px-1">
+                    {renderMarkdownBlocks(liveStream.contentText)}
+                    <span className="inline-block w-2 h-4 bg-sky-400 animate-pulse ml-1 align-middle rounded-xs" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Legacy Graph-only Run Fallback */}
+            {legacyGraphReport && (
+              <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>历史图谱取证记录</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportWriteup()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                  >
+                    <FileDown className="w-3 h-3" />
+                    <span>导出 writeup.md</span>
+                  </button>
+                </div>
+                {renderMarkdownBlocks(legacyGraphReport)}
+              </div>
+            )}
+
+            {chatMessages.length === 0 && !running && !graph && (
+              <div className="py-16 text-center text-sm text-[var(--text-muted)]">
+                在下方输入问题、指令或工具目标即可开始对话，默认将在 Kali 工作目录中为本次对话创建独立子文件夹。
+              </div>
+            )}
+          </div>
+          {!isSticky && (
+            <div className="sticky bottom-3 flex justify-end pr-1 pointer-events-none">
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                className="pointer-events-auto px-3 py-1 rounded-full bg-[var(--bg-popover)]/95 backdrop-blur-sm border border-[var(--border-strong)] shadow-xl text-[11px] text-sky-300 hover:text-[var(--text-primary)] transition"
+              >
+                ↓ 回到底部
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Inline PreToolUse Permission Request Cards */}
+        {pendingPermissions.length > 0 && (
+          <div className="px-6 pt-2 bg-[var(--bg-canvas)]">
+            <div className="max-w-3xl mx-auto space-y-2">
+              {pendingPermissions.map((perm) => (
+                <div
+                  key={perm.request_id}
+                  className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex flex-col gap-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
+                      <ShieldAlert className="w-4 h-4" />
+                      <span>PreToolUse 权限审批 · {perm.tool_name}</span>
+                    </span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">{perm.reason}</span>
+                  </div>
+                  <pre className="p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] whitespace-pre-wrap break-all">
+                    {perm.preview}
+                  </pre>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handlePermissionDecision(perm.request_id, "deny")}
+                      className="px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25"
+                    >
+                      拒绝
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePermissionDecision(perm.request_id, "allow_once")}
+                      className="px-3 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                    >
+                      允许一次
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePermissionDecision(perm.request_id, "allow_session")}
+                      className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 font-medium"
+                    >
+                      本会话允许
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Anchored Bottom Composer */}
+        <div
+          className={`${
+            activeEditorFile ? "px-3.5 pb-3" : "px-6 pb-4"
+          } pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]`}
+        >
+          <div className="max-w-3xl mx-auto">{composerElement}</div>
+        </div>
+      </div>
+
+      {/* ClawsGO-style Middle Floating File Editor Card (between Chat and Right Drawer, matching ProjectOverview) */}
+      <AnimatePresence initial={false}>
+        {activeEditorFile && workspacePath && (
+          <WorkspaceFileEditorPane
+            workspacePath={workspacePath}
+            relPath={activeEditorFile}
+            variant="card"
+            className="my-2.5 mx-2 h-[calc(100%-20px)]"
+            onClose={() => setActiveEditorFile(null)}
+            onSaved={() => void onRefreshFiles()}
+            onStatusToast={onStatusToast}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Resizable Splitter Handle for Right Drawer */}
+      {drawerOpen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          title="拖拽调整右侧栏宽度（双击恢复默认）"
+          onPointerDown={startDrawerResize}
+          onDoubleClick={onResetDrawerWidth}
+          className="w-2 -mx-1 shrink-0 cursor-col-resize relative z-30 group flex items-center justify-center select-none touch-none"
+        >
+          <div
+            className={`w-[2px] h-full rounded-full transition-colors ${
+              resizingDrawer
+                ? "bg-sky-400"
+                : "bg-transparent group-hover:bg-[var(--border-strong)]"
+            }`}
+          />
+        </div>
+      )}
+
+      {/* Collapsible 4-Tab Right Drawer */}
+      <RightDrawer
+        open={drawerOpen}
+        width={effectiveDrawerWidth}
+        isResizing={resizingDrawer}
+        drawerRef={rightDrawerRef}
+        activeTab={drawerTab}
+        onSelectTab={onSelectDrawerTab}
+        workspacePath={workspacePath}
+        selectedHostEnv={selectedHostEnv}
+        workspaceFiles={workspaceFiles}
+        activeFilePath={activeEditorFile}
+        onOpenWorkspaceFile={(rel) => setActiveEditorFile(rel)}
+        graph={graph}
+        taskStreamEvents={taskStreamEvents}
+        logs={logs}
+        terminalOutput={terminalOutput}
+        contextUsage={contextUsage}
+        compactingContext={compactingContext}
+        onCompactContext={onCompactContext}
+        externalAgents={externalAgents}
+        subagents={subagents}
+        onRefreshSubagents={onRefreshSubagents}
+        backgroundTasks={backgroundTasks}
+        onOpenBackgroundTask={onOpenBackgroundTask}
+        onCancelBackgroundTask={onCancelBackgroundTask}
+        sessionCapabilities={sessionCapabilities}
+        executionSteps={executionSteps}
+        focusedNodeId={focusedNodeId}
+        onFocusGraphNode={(nodeId) => {
+          setFocusedNodeId(nodeId);
+          onOpenDrawerTab("graph");
+        }}
+        teamStatus={teamStatus}
+        operatorName={operatorName}
+        onRefreshGraph={onRefreshGraph}
+        onRefreshFiles={onRefreshFiles}
+        onStatusToast={onStatusToast}
+      />
+
+      {/* Inline Evidence Artifact Preview Modal */}
+      {previewEvidence && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-mono text-[var(--text-primary)] truncate">
+                <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">{previewEvidence.path}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewEvidence(null)}
+                className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="p-4 overflow-y-auto text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap">
+              {previewEvidence.dto.exists
+                ? previewEvidence.dto.content
+                : "(Artifact file not found on disk)"}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,19 @@
+[package]
+name = "handler-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+handler-store = { path = "../handler-store" }
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

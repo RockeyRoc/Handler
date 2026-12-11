@@ -1,0 +1,216 @@
+[runtime]
+mode = "offline_solo"
+workspace_root = "~/.handler/workspaces"
+default_work_dir = "~/.handler/workspaces"
+default_timeout_secs = 120
+max_inline_output_bytes = 4096
+
+[gateway]
+listen = "127.0.0.1:6520"
+preflight_check = true
+secret_store = "dpapi"
+privacy_masking = true
+block_all_egress_in_offline = true
+cooldown_429_secs = 60
+custom_mask_domains = []
+custom_mask_terms = []
+
+[brain]
+db_path = "~/.handler/brain.db"
+user_skills_dir = "~/.handler/skills"
+auto_distill_after_run = true
+auto_recall_in_planner = true
+recall_top_k = 3
+
+[shell]
+backend = "auto"
+wsl_distro = "kali-linux"
+prefer_wsl_native_fs = true
+wsl_proxy_inherit = false
+
+[skills]
+dirs = [
+    "./skills",
+    "~/.handler/skills",
+]
+max_active_per_task = 2
+
+[providers.strata_local]
+base_url = "http://127.0.0.1:8081/v1"
+api_key = "local-no-key"
+api_key_ref = "local-no-key"
+models = []
+
+[judge]
+hard_gate_first = true
+online_jev_enabled = true
+jev_api_url = "https://jevtypesafeai.com/api/v1/decide"
+confirm_threshold = 0.8500000238418579
+verify_threshold = 0.4000000059604645
+double_sign_high_severity = true
+high_severity_score_threshold = 7.0
+
+[[judge.chain]]
+name = "typesafe_jev_online"
+enabled = true
+kind = "type_safe_jev"
+api_url = "https://jevtypesafeai.com/api/v1/decide"
+model = "jev-latest"
+api_key_ref = "secret://typesafe_api_key"
+
+[[judge.chain]]
+name = "general_llm_arbiter"
+enabled = true
+kind = "general_llm"
+routing_group = "group/ultra-judge"
+use_server_json_schema = false
+max_output_tokens = 16384
+cross_vote = false
+
+[[judge.chain]]
+name = "local_strata_fallback"
+enabled = true
+kind = "local"
+base_url = "http://127.0.0.1:8081/v1"
+model = "qwen3.8-flash-next-gyro-m"
+max_output_tokens = 32768
+protocol = "open_ai_compat"
+
+[[mcp_servers]]
+name = "kali_tools"
+transport = "stdio"
+command = "python3"
+args = ["weapons/mcp_kali_server.py"]
+offline_safe = true
+
+[[mcp_servers]]
+name = "triage_tools"
+transport = "stdio"
+command = "python3"
+args = ["weapons/mcp_triage_server.py"]
+offline_safe = true
+
+[[mcp_servers]]
+name = "cve_intel"
+transport = "http"
+args = []
+url = "http://127.0.0.1:9001/mcp"
+offline_safe = false
+
+[agent_groups.deep_audit]
+strategy = "quota_first"
+
+[[agent_groups.deep_audit.members]]
+kind = "cli_agent"
+provider = ""
+model = ""
+max_ctx = 200000
+max_output_tokens = 2048
+adapter = "claude_code"
+exec_env = "host"
+specialties = ["code_audit"]
+
+[[agent_groups.deep_audit.members]]
+kind = "cli_agent"
+provider = ""
+model = ""
+max_ctx = 128000
+max_output_tokens = 2048
+adapter = "codex"
+exec_env = "host"
+specialties = ["pwn"]
+
+[[agent_groups.deep_audit.members]]
+kind = "cli_agent"
+provider = ""
+model = ""
+max_ctx = 512000
+max_output_tokens = 2048
+adapter = "gemini_cli"
+exec_env = "host"
+specialties = ["recon"]
+
+[agent_groups.offline_solo]
+strategy = "speed_first"
+
+[[agent_groups.offline_solo.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "qwen3.8-flash-next-gyro-m"
+max_ctx = 262144
+max_output_tokens = 32768
+specialties = []
+
+[[agent_groups.offline_solo.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "coder-q1"
+max_ctx = 16384
+max_output_tokens = 2048
+specialties = []
+
+[agent_groups.profile_5060_coder_q1]
+strategy = "speed_first"
+
+[[agent_groups.profile_5060_coder_q1.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "coder-q1"
+max_ctx = 16384
+max_output_tokens = 2048
+specialties = []
+
+[agent_groups.profile_5060_linking_mini]
+strategy = "speed_first"
+
+[[agent_groups.profile_5060_linking_mini.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "linking-mini-v2"
+max_ctx = 16384
+max_output_tokens = 2048
+specialties = []
+
+[agent_groups.profile_5080_groy_m]
+strategy = "speed_first"
+
+[[agent_groups.profile_5080_groy_m.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "qwen3.8-flash-next-gyro-m"
+max_ctx = 262144
+max_output_tokens = 32768
+specialties = []
+
+[agent_groups.ultra-judge]
+strategy = "quota_first"
+
+[[agent_groups.ultra-judge.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "qwen3.8-flash-next-gyro-m"
+max_ctx = 262144
+max_output_tokens = 32768
+specialties = []
+
+[agent_groups.web_assault]
+strategy = "specialty_match"
+
+[[agent_groups.web_assault.members]]
+kind = "cli_agent"
+provider = ""
+model = ""
+max_ctx = 16384
+max_output_tokens = 2048
+adapter = "cyberstrike"
+exec_env = "wsl_kali"
+max_concurrency = 2
+specialties = ["web"]
+
+[[agent_groups.web_assault.members]]
+kind = "native_llm"
+provider = "strata_local"
+model = "qwen3.8-flash-next-gyro-m"
+max_ctx = 262144
+max_output_tokens = 32768
+specialties = []

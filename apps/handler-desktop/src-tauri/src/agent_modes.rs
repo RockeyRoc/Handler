@@ -1,0 +1,1786 @@
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use handler_core::{
+    AgentMessageRecord, CapabilityKind, CoreStateBlock, GlobalConfig, GraphEdge, GraphNode,
+    NodeType, RunMode, SessionCapabilityRecord, Verdict, Workspace,
+};
+use handler_gateway::{resolve_secret_ref, GatewayLlmClient};
+use handler_judge::{
+    CommandEvidence, CompositeJudgeRouter, HardGateOutcome, HardGateValidator, JudgeRequest,
+    LocalJudge, OnlineGeneralLlmJudge, TypeSafeJevJudge,
+};
+use handler_llm::OpenAiCompatClient;
+use handler_store::GraphStore;
+use handler_swarm::{
+    detect_rate_limit_signal, HandoffSummary, StepStreamItem, SwarmEvent, TaskStreamEvent,
+};
+use regex::Regex;
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::{
+    call_openai_compat_stream, execute_agent_tool, extract_xml_tool_calls, truncate_preview,
+    ParsedToolCall, ResolvedLlmTarget,
+};
+use crate::state::{DesktopState, SubagentPartsDto};
+
+pub fn phase_display(phase: &str) -> &'static str {
+    match phase {
+        "scope_recon" => "Scope & Recon",
+        "tech_profiling" => "Tech Profiling",
+        "surface_discovery" => "Surface & Input Discovery",
+        "exploitation_chain" => "Exploitation & Attack Chaining",
+        "jev_validation" => "HardGate + JEV Validation",
+        "final_reporting" => "Grounded Reporting",
+        _ => "Surface Discovery",
+    }
+}
+
+pub fn is_operational_task(prompt: &str, target: &str, had_tools: bool) -> bool {
+    if had_tools || !target.trim().is_empty() {
+        return true;
+    }
+    let low = prompt.to_ascii_lowercase();
+    let has_url_or_ip = low.contains("http://")
+        || low.contains("https://")
+        || Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
+            .ok()
+            .is_some_and(|re| re.is_match(&low));
+    if has_url_or_ip {
+        return true;
+    }
+    let keywords = [
+        "ctf", "flag", "sqli", "xss", "ssrf", "rce", "lfi", "jwt", "nmap", "ffuf", "nuclei",
+        "sqlmap", "exploit", "payload", "vuln", "scan", "渗透", "靶机", "漏洞", "打靶", "提权",
+        "脚本", "exp", "poc", "审计", "探测",
+    ];
+    keywords.iter().any(|kw| low.contains(kw))
+}
+
+pub fn looks_like_premature_stop(content: &str) -> bool {
+    let low = content.to_ascii_lowercase();
+    if low.contains("flag{") || low.contains("ctf{") || low.contains("dasctf{") {
+        return false;
+    }
+    let cues = [
+        "请继续追问",
+        "请告诉我",
+        "是否继续",
+        "需要我继续",
+        "如果你希望我继续",
+        "你可以运行",
+        "请运行",
+        "下一步你可以",
+        "等待你的指令",
+        "读取相关日志",
+        "查看相关日志",
+        "我需要确定",
+        "让我先查看",
+        "接下来我去",
+        "接下来我需要",
+        "let me know if you want me to continue",
+        "please let me know",
+        "you can run",
+        "would you like me to",
+        "shall i proceed",
+        "let me check the logs",
+        "i will now read",
+    ];
+    cues.iter().any(|c| low.contains(c))
+}
+
+pub fn detect_flag_candidate(text: &str) -> Option<String> {
+    let re = Regex::new(r"(?i)\b(?:flag|ctf|dasctf|hgame|n1ctf|picoctf)\{[^}\r\n]{4,128}\}").ok()?;
+    re.find(text).map(|m| m.as_str().to_string())
+}
+
+/// Builds a compact index of existing artifacts & scratch scripts so Coordinator and Workers
+/// never waste turns re-reading identical files (`design-v0-6-1.md` §7).
+pub fn build_workspace_artifact_index(ws: &Workspace, run_id: &str) -> String {
+    let mut rows: Vec<String> = Vec::new();
+    for (dir_label, dir_path) in [
+        ("artifacts", ws.run_artifacts_dir(run_id)),
+        ("scratch", ws.scratch_dir()),
+        ("reports", ws.reports_dir()),
+    ] {
+        if let Ok(rd) = fs::read_dir(&dir_path) {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries.into_iter().take(16) {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let rel = p
+                    .strip_prefix(ws.root())
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                rows.push(format!("- `{rel}` ({dir_label}, {size}B, {name})"));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "## Existing Workspace Artifact Index (Check BEFORE calling Read)\n{}\n",
+        rows.join("\n")
+    )
+}
+
+/// Persists a real evidence snippet under `artifacts/<run_id>/` when a capability/finding
+/// was extracted from a tool output that did not yet spill to disk.
+fn ensure_evidence_file(
+    ws: &Workspace,
+    run_id: &str,
+    existing_path: Option<&str>,
+    prefix: &str,
+    content: &str,
+) -> String {
+    if let Some(p) = existing_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return p.to_string();
+    }
+    let dir = ws.run_artifacts_dir(run_id);
+    let _ = fs::create_dir_all(&dir);
+    let fname = format!(
+        "{prefix}_{}.txt",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let full = dir.join(&fname);
+    let _ = fs::write(&full, content);
+    format!("artifacts/{run_id}/{fname}")
+}
+
+/// Track-A ALWAYS-ON Dual-Channel Auto-Extractor (`design-v0-6-1.md` §2.1 & §5.3):
+/// Scans every real tool/worker output for credentials, tokens, file-read disclosures,
+/// sensitive endpoints, secrets/keys, RCE proofs, and flags. Persists to `session_capabilities`
+/// and wires causal `Capability` / `Finding` nodes into the TDG graph even in Turbo mode!
+#[allow(clippy::too_many_arguments)]
+pub async fn auto_extract_capabilities_and_findings(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    parent_node_id: &str,
+    source_step_id: Option<&str>,
+    cfg: &GlobalConfig,
+    command_or_tool: &str,
+    output_text: &str,
+    evidence_path_opt: Option<&str>,
+    core_state: &mut CoreStateBlock,
+) -> Vec<SessionCapabilityRecord> {
+    let trimmed = output_text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut candidates: Vec<(CapabilityKind, String, String, bool)> = Vec::new();
+
+    // 1. Credentials / JWT / Session Cookies
+    if let Ok(re_jwt) = Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b") {
+        if let Some(m) = re_jwt.find(trimmed) {
+            let tok = m.as_str();
+            let short = if tok.len() > 28 { format!("JWT {}…", &tok[..28]) } else { format!("JWT {tok}") };
+            candidates.push((CapabilityKind::Credential, short, format!("Observed JWT token in `{command_or_tool}`"), true));
+        }
+    }
+    if let Ok(re_cred) = Regex::new(r#"(?i)\b(admin|root|user|operator|manager)\s*[:=]\s*([^\s'"`<>]{3,36})"#) {
+        for cap in re_cred.captures_iter(trimmed).take(2) {
+            let u = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+            let p = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+            if !p.eq_ignore_ascii_case("true")
+                && !p.eq_ignore_ascii_case("false")
+                && !p.eq_ignore_ascii_case("null")
+                && !p.starts_with("http")
+                && !p.starts_with('/')
+            {
+                candidates.push((
+                    CapabilityKind::Credential,
+                    format!("{u}:{p}"),
+                    format!("Credential pair observed via `{command_or_tool}`"),
+                    false,
+                ));
+            }
+        }
+    }
+    if let Ok(re_cookie) = Regex::new(r"(?i)Set-Cookie:\s*([A-Za-z0-9_.-]+=[^;\r\n]{6,64})") {
+        if let Some(cap) = re_cookie.captures(trimmed) {
+            if let Some(m) = cap.get(1) {
+                let c = truncate_preview(m.as_str(), 44);
+                candidates.push((
+                    CapabilityKind::Credential,
+                    format!("Cookie {c}"),
+                    format!("Session cookie acquired via `{command_or_tool}`"),
+                    true,
+                ));
+            }
+        }
+    }
+
+    // 2. Arbitrary File Read / Source Disclosure
+    if trimmed.contains("root:x:0:0:") || trimmed.contains("daemon:x:1:1:") {
+        candidates.push((
+            CapabilityKind::FileRead,
+            "/etc/passwd 任意文件读".to_string(),
+            format!("Verified `/etc/passwd` disclosure via `{command_or_tool}`"),
+            true,
+        ));
+    } else if (trimmed.contains("<?php") || trimmed.contains("SECRET_KEY") || trimmed.contains("SQLALCHEMY_DATABASE_URI"))
+        && trimmed.len() >= 40
+    {
+        candidates.push((
+            CapabilityKind::FileRead,
+            "敏感源码/配置文件读取".to_string(),
+            format!("Observed backend source/config contents via `{command_or_tool}`"),
+            true,
+        ));
+    }
+
+    // 3. Secrets / Keys / Sign Algorithms / Flags
+    if let Ok(re_sec) = Regex::new(r"(?i)\b(SECRET_KEY|JWT_SECRET|API_KEY|SIGN_KEY|APP_SECRET)\s*[:=]\s*['\x22]?([A-Za-z0-9_./+=-]{4,64})") {
+        if let Some(cap) = re_sec.captures(trimmed) {
+            let k = cap.get(1).map(|m| m.as_str()).unwrap_or("SECRET");
+            let v = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+            candidates.push((
+                CapabilityKind::Secret,
+                format!("{k}={}", truncate_preview(v, 28)),
+                format!("Secret/key disclosed via `{command_or_tool}`"),
+                true,
+            ));
+        }
+    }
+    if let Some(flag_hit) = detect_flag_candidate(trimmed) {
+        candidates.push((
+            CapabilityKind::Secret,
+            format!("Flag: {flag_hit}"),
+            format!("Captured flag verified in `{command_or_tool}` output"),
+            true,
+        ));
+    }
+
+    // 4. RCE / Shell Execution Proof
+    if let Ok(re_uid) = Regex::new(r"uid=\d+\([a-zA-Z0-9_-]+\)\s+gid=\d+\([a-zA-Z0-9_-]+\)") {
+        if let Some(m) = re_uid.find(trimmed) {
+            // Only count as target RCE if command wasn't a trivial local `id`
+            if !command_or_tool.trim().eq_ignore_ascii_case("id") {
+                candidates.push((
+                    CapabilityKind::Rce,
+                    format!("RCE Shell ({})", truncate_preview(m.as_str(), 34)),
+                    format!("Remote command execution proof via `{command_or_tool}`"),
+                    true,
+                ));
+            }
+        }
+    }
+
+    // 5. Sensitive Endpoints (only on HTTP responses with 200/302/401/403)
+    if (trimmed.contains("HTTP/1.") || trimmed.contains("HTTP/2") || trimmed.contains("status"))
+        && (trimmed.contains("200") || trimmed.contains("302") || trimmed.contains("403"))
+    {
+        if let Ok(re_ep) = Regex::new(r"(\/(?:admin|api\/[a-zA-Z0-9_/-]+|download|upload|debug|graphql|actuator|console|backup)[a-zA-Z0-9_./-]*)") {
+            if let Some(cap) = re_ep.captures(trimmed) {
+                if let Some(m) = cap.get(1) {
+                    let ep = truncate_preview(m.as_str(), 44);
+                    candidates.push((
+                        CapabilityKind::Endpoint,
+                        format!("端点 {ep}"),
+                        format!("Sensitive endpoint discovered via `{command_or_tool}`"),
+                        false,
+                    ));
+                }
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let ev_path = ensure_evidence_file(ws, run_id, evidence_path_opt, "cap_ev", trimmed);
+    let mut persisted = Vec::new();
+
+    for (kind, label, detail, auto_jev_verified) in candidates {
+        let mut rec = SessionCapabilityRecord::new(
+            run_id,
+            kind,
+            label.clone(),
+            json!({ "detail": detail, "tool": command_or_tool }).to_string(),
+            ev_path.clone(),
+        );
+        rec.source_step_id = source_step_id.map(ToString::to_string);
+        rec.verified_by_jev = auto_jev_verified;
+
+        let saved = {
+            let g = store.lock().await;
+            let already_exists = g
+                .list_session_capabilities(run_id)
+                .ok()
+                .is_some_and(|list| {
+                    list.iter()
+                        .any(|c| c.kind == kind && c.label.eq_ignore_ascii_case(&label))
+                });
+            let res = g.upsert_session_capability(&rec).ok();
+            if let Some(ref s) = res {
+                if !already_exists {
+                    let mut cap_node = GraphNode::new(
+                        run_id,
+                        NodeType::Capability,
+                        format!("{} {}", kind_icon_prefix(kind), truncate_preview(&s.label, 48)),
+                        detail.clone(),
+                    )
+                    .with_evidence_path(ev_path.clone())
+                    .with_capability_id(s.id.clone())
+                    .with_parent_nodes(vec![parent_node_id.to_string()]);
+                    if s.verified_by_jev {
+                        cap_node.verdict_status = Some(handler_core::VerdictStatus::Confirmed);
+                        cap_node.confidence = Some(0.92);
+                    }
+                    let cid = cap_node.id.clone();
+                    if g.insert_node(&cap_node).is_ok() {
+                        let _ = g.insert_edge(&GraphEdge::new(
+                            run_id,
+                            parent_node_id,
+                            &cid,
+                            handler_core::EdgeRelation::Unlocks,
+                        ));
+                    }
+                }
+            }
+            res
+        };
+
+        if let Some(s) = saved {
+            let summary_tag = format!("[{}] {}", s.kind.as_str(), s.label);
+            if !core_state.capabilities.contains(&summary_tag) {
+                core_state.capabilities.push(summary_tag);
+            }
+            // High-value findings (RCE / /etc/passwd / Flag) also trigger Track-A JEV Finding confirmation
+            if matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
+                || label.starts_with("Flag:")
+            {
+                let _ = run_jev_finding_validation(
+                    state,
+                    ws,
+                    store,
+                    run_id,
+                    parent_node_id,
+                    cfg,
+                    &label,
+                    command_or_tool,
+                    trimmed,
+                    &ev_path,
+                )
+                .await;
+            }
+            persisted.push(s);
+        }
+    }
+
+    if !persisted.is_empty() {
+        core_state.updated_at = chrono::Utc::now().to_rfc3339();
+        let _ = store.lock().await.upsert_core_state_block(core_state);
+    }
+
+    persisted
+}
+
+fn kind_icon_prefix(kind: CapabilityKind) -> &'static str {
+    match kind {
+        CapabilityKind::Credential => "🔑",
+        CapabilityKind::FileRead => "📂",
+        CapabilityKind::FileWrite => "✏️",
+        CapabilityKind::Endpoint => "🌐",
+        CapabilityKind::Secret => "🧩",
+        CapabilityKind::Rce => "💻",
+    }
+}
+
+pub fn record_script_tracking(core: &mut CoreStateBlock, tool_name: &str, args: &Value) {
+    let is_script = |p: &str| {
+        let low = p.trim().to_ascii_lowercase();
+        low.ends_with(".py")
+            || low.ends_with(".sh")
+            || low.ends_with(".js")
+            || low.ends_with(".rb")
+            || low.ends_with(".pl")
+            || low.ends_with(".ps1")
+    };
+    match tool_name {
+        "write_file" => {
+            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                let name = Path::new(p.trim())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(p.trim())
+                    .to_string();
+                if is_script(&name) && !core.created_scripts.contains(&name) {
+                    core.created_scripts.push(name);
+                }
+            }
+        }
+        "run_shell" => {
+            if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+                // Detect script creation via redirection (`> foo.py` or `cat <<EOF > foo.py`)
+                if let Ok(re_write) =
+                    Regex::new(r"(?:>|tee)\s+['\x22]?([A-Za-z0-9_./-]+\.(?:py|sh|js|rb|pl|ps1))")
+                {
+                    for cap in re_write.captures_iter(cmd) {
+                        if let Some(m) = cap.get(1) {
+                            let name = Path::new(m.as_str())
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(m.as_str())
+                                .to_string();
+                            if !core.created_scripts.contains(&name) {
+                                core.created_scripts.push(name);
+                            }
+                        }
+                    }
+                }
+                // Detect script execution (`python3 foo.py`, `bash foo.sh`, `./foo.py`)
+                for script in &core.created_scripts {
+                    if cmd.contains(script) && !core.executed_scripts.contains(script) {
+                        core.executed_scripts.push(script.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn build_desktop_judge_router(
+    state: &DesktopState,
+    cfg: &GlobalConfig,
+) -> anyhow::Result<CompositeJudgeRouter> {
+    let offline = cfg.runtime.mode == RunMode::OfflineSolo;
+    let mut router = CompositeJudgeRouter::new(
+        cfg.judge.hard_gate_first,
+        cfg.judge.confirm_threshold,
+        cfg.judge.verify_threshold,
+    )
+    .with_offline_mode(offline)
+    .with_privacy_locked(state.gateway.is_egress_blocked())
+    .with_double_sign(
+        cfg.judge.double_sign_high_severity,
+        cfg.judge.high_severity_score_threshold,
+    );
+
+    for entry in &cfg.judge.chain {
+        if !entry.enabled {
+            continue;
+        }
+        match &entry.backend {
+            handler_core::JudgeBackendConfig::TypeSafeJev {
+                api_url,
+                model,
+                api_key_ref,
+            } => {
+                let (api_key, enabled) =
+                    match resolve_secret_ref(api_key_ref, state.gateway.secrets.as_ref()) {
+                        Ok(k) if !k.trim().is_empty() => (k.trim().to_string(), true),
+                        _ if handler_core::is_loopback_url(api_url) => (String::new(), true),
+                        _ => (String::new(), false),
+                    };
+                if let Ok(jev) = TypeSafeJevJudge::with_model(
+                    &entry.name,
+                    api_url,
+                    model,
+                    api_key,
+                    enabled,
+                    cfg.judge.confirm_threshold,
+                    cfg.judge.verify_threshold,
+                    cfg.runtime.default_timeout_secs,
+                ) {
+                    router.push_backend(Box::new(jev));
+                }
+            }
+            handler_core::JudgeBackendConfig::GeneralLlm {
+                routing_group,
+                use_server_json_schema,
+                max_output_tokens,
+                cross_vote,
+            } => {
+                if let Some(group_name) = state.gateway.router.resolve_group_name(routing_group) {
+                    let max_ctx = cfg
+                        .agent_groups
+                        .get(&group_name)
+                        .and_then(|g| g.members.first())
+                        .map(|m| m.max_ctx)
+                        .unwrap_or(128_000);
+                    let client = Arc::new(GatewayLlmClient::new(
+                        Arc::clone(&state.gateway),
+                        format!("group/{group_name}"),
+                        max_ctx,
+                        *max_output_tokens as usize,
+                    ));
+                    if let Ok(judge) = OnlineGeneralLlmJudge::new(
+                        &entry.name,
+                        format!("gateway/{group_name}"),
+                        vec![client],
+                        &state.prompts_dir,
+                        *use_server_json_schema,
+                        *max_output_tokens,
+                        *cross_vote,
+                        cfg.judge.confirm_threshold,
+                        cfg.judge.verify_threshold,
+                    ) {
+                        router.push_backend(Box::new(judge));
+                    }
+                }
+            }
+            handler_core::JudgeBackendConfig::Local {
+                base_url,
+                model,
+                max_output_tokens,
+                protocol,
+            } => match protocol {
+                handler_core::LocalJudgeProtocol::OpenAiCompat => {
+                    if let Ok(client) = OpenAiCompatClient::new(
+                        base_url,
+                        "local-no-key",
+                        model,
+                        262_144,
+                        cfg.runtime.default_timeout_secs.max(120),
+                    ) {
+                        let local = LocalJudge::open_ai_compat(
+                            &entry.name,
+                            "strata_local",
+                            Arc::new(client.with_max_output_tokens(*max_output_tokens as usize)),
+                            &state.prompts_dir,
+                            *max_output_tokens,
+                            cfg.judge.confirm_threshold,
+                            cfg.judge.verify_threshold,
+                        );
+                        router.push_backend(Box::new(local));
+                    }
+                }
+                handler_core::LocalJudgeProtocol::LocalSystemOne => {
+                    if let Ok(local) = LocalJudge::local_system_one(
+                        &entry.name,
+                        base_url,
+                        model,
+                        &state.prompts_dir,
+                        cfg.judge.confirm_threshold,
+                        cfg.judge.verify_threshold,
+                        cfg.runtime.default_timeout_secs,
+                    ) {
+                        router.push_backend(Box::new(local));
+                    }
+                }
+            },
+        }
+    }
+    Ok(router)
+}
+
+/// JEV Trigger ①: validates a suspected finding / Flag via HardGate + CompositeJudgeRouter
+/// and writes a `Verdict` (+ `Capability` if Confirmed) into the concise tree graph.
+pub async fn run_jev_finding_validation(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    milestone_id: &str,
+    cfg: &GlobalConfig,
+    hypothesis: &str,
+    command: &str,
+    evidence_text: &str,
+    evidence_path: &str,
+) -> Option<Verdict> {
+    let req = JudgeRequest {
+        hypothesis: hypothesis.to_string(),
+        success_criteria: "Deterministic vulnerability diff or captured flag evidence".to_string(),
+        evidence_path: evidence_path.to_string(),
+        http_diff: None,
+        command_evidence: Some(CommandEvidence {
+            command: command.to_string(),
+            exit_code: Some(0),
+            timed_out: false,
+            output_preview: truncate_preview(evidence_text, 2000),
+            expected_regex: None,
+        }),
+    };
+
+    let verdict = match HardGateValidator.evaluate_deterministic(&req) {
+        Ok(HardGateOutcome::Decided(v)) => Some(v),
+        _ => {
+            if let Ok(router) = build_desktop_judge_router(state, cfg) {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    router.evaluate_detailed(req),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|o| o.verdict)
+            } else {
+                None
+            }
+        }
+    }?;
+
+    let v_node = GraphNode::new(
+        run_id,
+        NodeType::Verdict,
+        format!("JEV Verdict ({}): {}", verdict.status().as_str(), truncate_preview(hypothesis, 42)),
+        truncate_preview(evidence_text, 240),
+    )
+    .with_verdict(&verdict);
+
+    let g = store.lock().await;
+    if g.insert_node(&v_node).is_ok() {
+        let _ = g.insert_edge(&GraphEdge::new(
+            run_id,
+            milestone_id,
+            &v_node.id,
+            handler_core::EdgeRelation::JudgedBy,
+        ));
+        if matches!(verdict, Verdict::Confirmed { .. }) {
+            let cap = GraphNode::new(
+                run_id,
+                NodeType::Capability,
+                format!("Capability: {}", truncate_preview(hypothesis, 40)),
+                truncate_preview(evidence_text, 200),
+            )
+            .with_evidence_path(evidence_path);
+            if g.insert_node(&cap).is_ok() {
+                let _ = g.insert_edge(&GraphEdge::new(
+                    run_id,
+                    &v_node.id,
+                    &cap.id,
+                    handler_core::EdgeRelation::Produces,
+                ));
+            }
+        }
+    }
+    let _ = ws;
+    Some(verdict)
+}
+
+pub fn master_worker_extra_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "delegate_to_worker",
+                "description": "Delegate a concrete execution/forensics/decoding/exploitation micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) or an installed external CLI agent (`claude`, `codex`, `gemini`, `opencode`, `cyberstrike`). Returns verified output summary and evidence_path.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "objective": {
+                            "type": "string",
+                            "description": "Single focused objective and PoC verification criteria."
+                        },
+                        "specialist": {
+                            "type": "string",
+                            "description": "Optional specialist preset or CLI agent id: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, gemini, opencode, cyberstrike."
+                        },
+                        "command_hint": {
+                            "type": "string",
+                            "description": "Optional suggested shell probe, MCP tool, or script."
+                        }
+                    },
+                    "required": ["objective"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "spawn_observer",
+                "description": "Spawn a read-only Observer subagent to independently verify claimed evidence paths, PoCs, and diffs without mutating workspace files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_claim": { "type": "string" },
+                        "evidence_path": { "type": "string" }
+                    },
+                    "required": ["target_claim"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "update_core_state",
+                "description": "Update the shared L2 CoreStateBlock (CyberStrike phase, valid capabilities, active hypotheses, or confirmed dead ends).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "phase": { "type": "string" },
+                        "capability": { "type": "string" },
+                        "hypothesis": { "type": "string" },
+                        "dead_end": { "type": "string" }
+                    }
+                }
+            }
+        }),
+    ]
+}
+
+pub fn swarm_extra_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "dispatch_swarm_legion",
+                "description": "Spawn N parallel Specialist Swarm Workers (Scout / Soldier / General) to investigate non-overlapping attack surfaces concurrently via L3 AgentMailbox and Watchdog supervision.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "branches": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "role": { "type": "string" },
+                                    "objective": { "type": "string" }
+                                },
+                                "required": ["role", "objective"]
+                            }
+                        }
+                    },
+                    "required": ["branches"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "spawn_observer",
+                "description": "Spawn a read-only Observer subagent to independently verify claimed evidence paths, PoCs, and diffs without mutating workspace files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_claim": { "type": "string" },
+                        "evidence_path": { "type": "string" }
+                    },
+                    "required": ["target_claim"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "update_core_state",
+                "description": "Update the shared L2 CoreStateBlock (CyberStrike phase, valid capabilities, active hypotheses, or confirmed dead ends).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "phase": { "type": "string" },
+                        "capability": { "type": "string" },
+                        "hypothesis": { "type": "string" },
+                        "dead_end": { "type": "string" }
+                    }
+                }
+            }
+        }),
+    ]
+}
+
+pub fn resolve_preset_specialist(
+    explicit: Option<&str>,
+    objective: &str,
+) -> (&'static str, &'static str, &'static str) {
+    let norm = explicit
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_");
+    match norm.as_str() {
+        "recon_scout" | "scout" | "recon" => (
+            "recon_scout",
+            "Recon Scout",
+            "You specialize in attack-surface reconnaissance, service fingerprinting, endpoint discovery, and Kali MCP scanning (`mcp__kali_mcp__*`).",
+        ),
+        "web_auditor" | "web" | "soldier" => (
+            "web_auditor",
+            "Web Auditor",
+            "You specialize in Web vulnerability exploitation (SQLi, SSRF, Auth/Session bypass, LFI/File-Read, RCE, Spring/Java/PHP/Node) using `mcp__kali_mcp__*`, `mcp__cyberchef__*`, and HTTP probes.",
+        ),
+        "crypto_decoder" | "crypto" | "decoder" => (
+            "crypto_decoder",
+            "Crypto Decoder",
+            "You specialize in encoding/decoding, JWT/signature analysis, hash cracking, and cryptography. ALWAYS call `mcp__cyberchef__cyberchef_magic`, `mcp__cyberchef__cyberchef_bake`, or `mcp__cyberchef__cyberchef_jwt_inspect` FIRST before writing manual decoders.",
+        ),
+        "pwn_reverse" | "pwn" | "reverse" => (
+            "pwn_reverse",
+            "Pwn & Reverse",
+            "You specialize in binary reverse engineering, ELF/WASM/APK analysis, pwntools, and memory corruption using Kali tools and Python scripts.",
+        ),
+        "exploit_builder" | "exploit" | "general" => (
+            "exploit_builder",
+            "Exploit Builder",
+            "You specialize in writing, executing, and verifying clean end-to-end PoC/exploit scripts and capturing grounded flag/vulnerability evidence.",
+        ),
+        "forensics_observer" | "observer" => (
+            "forensics_observer",
+            "Observer",
+            "You are a read-only forensic auditor. Verify existing files and evidence strictly without mutating workspace files.",
+        ),
+        _ => {
+            let low = objective.to_ascii_lowercase();
+            if low.contains("decode")
+                || low.contains("base64")
+                || low.contains("jwt")
+                || low.contains("cipher")
+                || low.contains("hash")
+                || low.contains("sign")
+                || low.contains("rsa")
+                || low.contains("解码")
+                || low.contains("签名")
+                || low.contains("加密")
+                || low.contains("密文")
+            {
+                (
+                    "crypto_decoder",
+                    "Crypto Decoder",
+                    "You specialize in encoding/decoding, JWT/signature analysis, hash cracking, and cryptography. ALWAYS call `mcp__cyberchef__cyberchef_magic` or `mcp__cyberchef__cyberchef_bake` FIRST.",
+                )
+            } else if low.contains("nmap")
+                || low.contains("recon")
+                || low.contains("robots")
+                || low.contains("fingerprint")
+                || low.contains("侦察")
+                || low.contains("信息收集")
+                || low.contains("扫描")
+            {
+                (
+                    "recon_scout",
+                    "Recon Scout",
+                    "You specialize in attack-surface reconnaissance, service fingerprinting, endpoint discovery, and Kali MCP scanning (`mcp__kali_mcp__*`).",
+                )
+            } else if low.contains("pwn")
+                || low.contains("elf")
+                || low.contains("binary")
+                || low.contains("gdb")
+                || low.contains("rop")
+                || low.contains("逆向")
+            {
+                (
+                    "pwn_reverse",
+                    "Pwn & Reverse",
+                    "You specialize in binary reverse engineering, ELF/WASM/APK analysis, pwntools, and memory corruption.",
+                )
+            } else if low.contains("exploit")
+                || low.contains("poc")
+                || low.contains("payload")
+                || low.contains("flag")
+                || low.contains("利用")
+                || low.contains("脚本")
+            {
+                (
+                    "exploit_builder",
+                    "Exploit Builder",
+                    "You specialize in writing, executing, and verifying clean end-to-end PoC/exploit scripts and capturing grounded flag/vulnerability evidence.",
+                )
+            } else {
+                (
+                    "web_auditor",
+                    "Web Auditor",
+                    "You specialize in Web vulnerability analysis and exploitation using `mcp__kali_mcp__*`, `mcp__cyberchef__*`, and focused scripts.",
+                )
+            }
+        }
+    }
+}
+
+fn start_subagent_dispatch_record(
+    state: &DesktopState,
+    run_id: &str,
+    worker_id: &str,
+    role: &str,
+    host_env: &str,
+    model_id: Option<&str>,
+    objective: &str,
+) -> Option<String> {
+    let orch_store = GraphStore::open(&state.orchestration_db_path()).ok()?;
+    let orch_run_id = match orch_store.list_orchestration_runs(40) {
+        Ok(runs) if runs.iter().any(|r| r.session_id == run_id) => runs
+            .into_iter()
+            .find(|r| r.session_id == run_id)
+            .map(|r| r.id)
+            .unwrap_or_default(),
+        _ => orch_store
+            .create_orchestration_run(run_id, objective, role)
+            .ok()?
+            .id,
+    };
+    let task = orch_store
+        .add_orchestration_task(&orch_run_id, worker_id, objective, &[])
+        .ok()?;
+    let disp = orch_store
+        .create_dispatch(&task.id, role, host_env, model_id, None)
+        .ok()?;
+    Some(disp.id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_subagent_dispatch_record(
+    state: &DesktopState,
+    dispatch_id: Option<&str>,
+    run_id: &str,
+    worker_id: &str,
+    role: &str,
+    host_env: &str,
+    model_id: Option<&str>,
+    objective: &str,
+    summary: &str,
+    evidence_path: Option<&str>,
+    steps: &[StepStreamItem],
+    duration_ms: i64,
+    status: &str,
+    bounce_count: u8,
+) {
+    let final_disp_id = if let Some(did) = dispatch_id {
+        if let Ok(orch_store) = GraphStore::open(&state.orchestration_db_path()) {
+            let _ = orch_store.complete_dispatch(
+                did,
+                status,
+                &truncate_preview(summary, 400),
+                evidence_path,
+                duration_ms,
+            );
+        }
+        did.to_string()
+    } else {
+        let Some(did) = start_subagent_dispatch_record(
+            state, run_id, worker_id, role, host_env, model_id, objective,
+        ) else {
+            return;
+        };
+        if let Ok(orch_store) = GraphStore::open(&state.orchestration_db_path()) {
+            let _ = orch_store.complete_dispatch(
+                &did,
+                status,
+                &truncate_preview(summary, 400),
+                evidence_path,
+                duration_ms,
+            );
+        }
+        did
+    };
+
+    let parts_dir = state.subagent_parts_dir();
+    if fs::create_dir_all(&parts_dir).is_ok() {
+        let dto = SubagentPartsDto {
+            dispatch_id: final_disp_id.clone(),
+            worker_id: worker_id.to_string(),
+            role: role.to_string(),
+            objective: objective.to_string(),
+            summary: summary.to_string(),
+            evidence_path: evidence_path.map(ToString::to_string),
+            bounce_count: bounce_count.min(handler_core::MAX_BOUNCE_COUNT),
+            steps: steps.to_vec(),
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&dto) {
+            let _ = fs::write(parts_dir.join(format!("{final_disp_id}.json")), json_str);
+        }
+    }
+}
+
+/// Runs a scoped Worker LLM sub-loop in `scratch/` for MasterWorker or Swarm branches,
+/// posting `claim` / `finding` / `blocked` messages to the L3 `agent_messages` mailbox.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_scoped_worker_subloop<FS>(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    cfg: &GlobalConfig,
+    target: &ResolvedLlmTarget,
+    host_env: &str,
+    worker_id: &str,
+    role: &str,
+    role_guidance: &str,
+    objective: &str,
+    core_state_md: &str,
+    cancel: &CancellationToken,
+    task_started: Instant,
+    on_swarm_event: &mut FS,
+) -> (String, Vec<StepStreamItem>, Option<String>)
+where
+    FS: FnMut(SwarmEvent) + Send,
+{
+    let sub_started = Instant::now();
+    let live_disp_id = start_subagent_dispatch_record(
+        state,
+        run_id,
+        worker_id,
+        role,
+        host_env,
+        Some(&target.model),
+        objective,
+    );
+
+    let claim_msg = AgentMessageRecord::new(
+        run_id,
+        "commander",
+        worker_id,
+        "claim",
+        json!({ "role": role, "objective": objective }).to_string(),
+    );
+    {
+        let g = store.lock().await;
+        let _ = g.post_agent_message(&claim_msg);
+    }
+
+    let artifact_index_md = build_workspace_artifact_index(ws, run_id);
+    let capabilities_backpack_md = {
+        let g = store.lock().await;
+        match g.list_session_capabilities(run_id) {
+            Ok(caps) if !caps.is_empty() => {
+                let lines: Vec<String> = caps
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "- {} **[{}]** `{}` (evidence: `{}`)",
+                            kind_icon_prefix(c.kind),
+                            c.kind.as_str(),
+                            c.label,
+                            c.evidence_path
+                        )
+                    })
+                    .collect();
+                format!("## Unlocked Capabilities Backpack (Reuse, Do NOT re-discover)\n{}\n", lines.join("\n"))
+            }
+            _ => String::new(),
+        }
+    };
+
+    let worker_sys = format!(
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`).\n\
+         {role_guidance}\n\
+         ## Execution Efficiency & Minimum Verification Loop (MANDATORY)\n\
+         1. **Check Backpack & Artifact Index FIRST**: Review the Unlocked Capabilities Backpack and Existing Workspace Artifact Index below BEFORE calling `read_file`/`Read` so you never re-read identical files or repeat finished probes.\n\
+         2. **Batch Related Probes**: Combine related HTTP checks, parameter probes, or parsing into one clean script under `scratch/` instead of fragmented create->read->edit->run micro-steps. Always save raw proofs under `artifacts/`.\n\
+         3. **No Premature Handback**: Do NOT finish or hand back until you have executed at least one concrete tool probe (unless strictly read-only Observer checking existing evidence) and collected verifiable output.\n\
+         4. **Structured JSON Handback**: End your final response with a concise factual summary PLUS a fenced JSON block:\n\
+         ```json\n\
+         {{\"summary\": \"...\", \"capabilities\": [\"...\"], \"evidence_paths\": [\"artifacts/...\"], \"next_hint\": \"...\"}}\n\
+         ```\n\
+         Workspace root: `{}` (scripts -> `scratch/`, proofs -> `artifacts/`).\n\n{}\n{}\n{}",
+        ws.root().display(),
+        capabilities_backpack_md,
+        artifact_index_md,
+        core_state_md
+    );
+
+    let mut messages = vec![
+        json!({ "role": "system", "content": worker_sys }),
+        json!({ "role": "user", "content": objective }),
+    ];
+
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(cfg.runtime.default_timeout_secs.max(120)))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let all_tools = crate::agent::build_runtime_tools_schema(state);
+    let tools: Vec<Value> = if role.eq_ignore_ascii_case("Observer") {
+        all_tools
+            .into_iter()
+            .filter(|t| {
+                let n = t["function"]["name"].as_str().unwrap_or("");
+                matches!(
+                    n,
+                    "Read"
+                        | "read_file"
+                        | "Glob"
+                        | "Grep"
+                        | "list_dir"
+                        | "kb_search"
+                        | "kb_read"
+                        | "memory_search"
+                        | "memory_read"
+                ) || n.starts_with("mcp__cyberchef__")
+            })
+            .collect()
+    } else {
+        all_tools
+            .into_iter()
+            .filter(|t| {
+                let n = t["function"]["name"].as_str().unwrap_or("");
+                n != "record_wp_step"
+            })
+            .collect()
+    };
+
+    let mut worker_steps = Vec::new();
+    let mut final_summary = String::new();
+    let mut best_evidence: Option<String> = None;
+    let mut worker_nudged = false;
+
+    for _iter in 0..12usize {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let mut noop_stream = |_ev: TaskStreamEvent| {};
+        let turn_res = match call_openai_compat_stream(
+            &http,
+            target,
+            &messages,
+            Some(&tools),
+            None,
+            run_id,
+            task_started,
+            cancel,
+            &mut noop_stream,
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                if detect_rate_limit_signal(&err) {
+                    state.gateway.router.record_rate_limited(
+                        &target.provider_id,
+                        &format!("{}:{}", target.provider_id, target.model),
+                        60,
+                    );
+                }
+                let msg = AgentMessageRecord::new(
+                    run_id,
+                    worker_id,
+                    "commander",
+                    "blocked",
+                    json!({ "role": role, "error": err }).to_string(),
+                );
+                let g = store.lock().await;
+                let _ = g.post_agent_message(&msg);
+                let err_summary = format!("Worker `{worker_id}` error: {err}");
+                finish_subagent_dispatch_record(
+                    state,
+                    live_disp_id.as_deref(),
+                    run_id,
+                    worker_id,
+                    role,
+                    host_env,
+                    Some(&target.model),
+                    objective,
+                    &err_summary,
+                    best_evidence.as_deref(),
+                    &worker_steps,
+                    sub_started.elapsed().as_millis() as i64,
+                    "failed",
+                    0,
+                );
+                return (err_summary, worker_steps, best_evidence);
+            }
+        };
+
+        let (xml_calls, cleaned) = extract_xml_tool_calls(&turn_res.content);
+        let calls: Vec<ParsedToolCall> = if !turn_res.tool_calls.is_empty() {
+            turn_res.tool_calls
+        } else {
+            xml_calls
+        };
+
+        if calls.is_empty() {
+            // Minimum verification loop guard: prevent Worker from returning early with zero executed probes
+            if worker_steps.is_empty() && !worker_nudged && !role.eq_ignore_ascii_case("Observer") {
+                worker_nudged = true;
+                messages.push(json!({ "role": "assistant", "content": turn_res.content }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": "你尚未执行任何实际工具探测或脚本验证，禁止空手交卷。请立即调用工具执行核心探测，取得真实可核验输出后再按结构化 JSON 块交卷。",
+                }));
+                continue;
+            }
+            final_summary = if cleaned.is_empty() {
+                turn_res.content
+            } else {
+                cleaned
+            };
+            break;
+        }
+
+        let api_calls: Vec<Value> = calls
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "type": "function",
+                    "function": { "name": c.name, "arguments": c.arguments_json }
+                })
+            })
+            .collect();
+        messages.push(json!({
+            "role": "assistant",
+            "content": if cleaned.is_empty() { Value::Null } else { Value::String(cleaned) },
+            "tool_calls": api_calls,
+        }));
+
+        for call in &calls {
+            let (obs, item) = execute_agent_tool(
+                state,
+                ws,
+                run_id,
+                cfg,
+                host_env,
+                call,
+                on_swarm_event,
+            )
+            .await;
+            if item.evidence_path.is_some() {
+                best_evidence = item.evidence_path.clone();
+            }
+            worker_steps.push(item);
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": truncate_preview(&obs, 3500),
+            }));
+        }
+    }
+
+    // Never return a bare "completed N steps" string: synthesize concrete step findings!
+    if final_summary.trim().is_empty() {
+        if worker_steps.is_empty() {
+            final_summary = format!("子智能体 `{worker_id}` ({role}) 已结束（未产生工具输出）。");
+        } else {
+            let mut lines = vec![format!(
+                "### 子智能体 `{worker_id}` ({role}) 执行摘要（共 {} 步）",
+                worker_steps.len()
+            )];
+            for st in worker_steps.iter().rev().take(6).rev() {
+                let preview = st
+                    .output_preview
+                    .as_deref()
+                    .map(|p| truncate_preview(p, 260).replace('\n', " "))
+                    .unwrap_or_else(|| st.detail.clone());
+                lines.push(format!("- **{}**: {}", st.title, preview));
+            }
+            if let Some(ref ev) = best_evidence {
+                lines.push(format!("- 产物路径: `{ev}`"));
+            }
+            final_summary = lines.join("\n");
+        }
+    }
+
+    // 200K token context saturation check -> write HandoffSummary in scratch/
+    let approx_tok = messages.iter().map(|m| m.to_string().len() / 3).sum::<usize>();
+    if approx_tok >= 200_000 {
+        let handoff = HandoffSummary {
+            previous_worker_id: worker_id.to_string(),
+            task_id: run_id.to_string(),
+            reason: "200K context saturation rotation".to_string(),
+            used_tokens: approx_tok,
+            max_ctx: 200_000,
+            output_tail: truncate_preview(&final_summary, 1000),
+            created_at_ms: handler_swarm::now_epoch_ms(),
+        };
+        let hp = ws.scratch_dir().join(format!("handoff_{worker_id}.md"));
+        let _ = handoff.write_to_file(&hp);
+    }
+
+    let finding = AgentMessageRecord::new(
+        run_id,
+        worker_id,
+        "commander",
+        "finding",
+        json!({
+            "role": role,
+            "summary": truncate_preview(&final_summary, 1200),
+            "evidence_path": best_evidence,
+            "steps": worker_steps.len(),
+        })
+        .to_string(),
+    );
+    {
+        let g = store.lock().await;
+        let _ = g.post_agent_message(&finding);
+    }
+
+    finish_subagent_dispatch_record(
+        state,
+        live_disp_id.as_deref(),
+        run_id,
+        worker_id,
+        role,
+        host_env,
+        Some(&target.model),
+        objective,
+        &final_summary,
+        best_evidence.as_deref(),
+        &worker_steps,
+        sub_started.elapsed().as_millis() as i64,
+        "completed",
+        0,
+    );
+
+    (final_summary, worker_steps, best_evidence)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn persist_subagent_dispatch_and_parts(
+    state: &DesktopState,
+    run_id: &str,
+    worker_id: &str,
+    role: &str,
+    host_env: &str,
+    model_id: Option<&str>,
+    objective: &str,
+    summary: &str,
+    evidence_path: Option<&str>,
+    steps: &[StepStreamItem],
+    duration_ms: i64,
+    bounce_count: u8,
+) {
+    finish_subagent_dispatch_record(
+        state,
+        None,
+        run_id,
+        worker_id,
+        role,
+        host_env,
+        model_id,
+        objective,
+        summary,
+        evidence_path,
+        steps,
+        duration_ms,
+        "completed",
+        bounce_count,
+    );
+}
+
+/// Spawns a read-only Observer subagent to audit claims and disk evidence (`MasterWorker`).
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_observer_audit<FS, FT>(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    cfg: &GlobalConfig,
+    target: &ResolvedLlmTarget,
+    host_env: &str,
+    core_state: &CoreStateBlock,
+    target_claim: &str,
+    evidence_path: Option<&str>,
+    cancel: &CancellationToken,
+    task_started: Instant,
+    on_swarm_event: &mut FS,
+    on_stream_event: &mut FT,
+) -> (String, StepStreamItem)
+where
+    FS: FnMut(SwarmEvent) + Send,
+    FT: FnMut(TaskStreamEvent) + Send,
+{
+    let started = Instant::now();
+    on_stream_event(TaskStreamEvent::narration(
+        run_id,
+        format!("只读 Observer 审计员正在复核结论：{}", truncate_preview(target_claim, 64)),
+    ));
+    let objective = format!(
+        "Read-only Observer Audit:\nClaim: {target_claim}\nEvidence Path: {}\nVerify strictly from existing files without editing or running exploits.",
+        evidence_path.unwrap_or("(none)")
+    );
+    let (summary, sub_steps, ev_opt) = run_scoped_worker_subloop(
+        state,
+        ws,
+        store,
+        run_id,
+        cfg,
+        target,
+        host_env,
+        "observer-1",
+        "Observer",
+        "You are a read-only forensic Observer. Verify claims strictly against disk evidence without editing or running exploits.",
+        &objective,
+        &core_state.render_prompt_markdown(),
+        cancel,
+        task_started,
+        on_swarm_event,
+    )
+    .await;
+    let item = StepStreamItem {
+        id: format!("obs_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        kind: "subagent:forensics_observer".to_string(),
+        title: format!("Observer 审计: {}", truncate_preview(target_claim, 48)),
+        detail: format!("完成 {} 步只读核验", sub_steps.len()),
+        status: Some("done".to_string()),
+        output_preview: Some(truncate_preview(&summary, 1800)),
+        exit_code: Some(0),
+        verdict_status: None,
+        evidence_path: ev_opt,
+        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+    };
+    (summary, item)
+}
+
+/// Executes MasterWorker delegation: uses external CLI subagent (`claude`, `codex`, `gemini`, `opencode`, `cyberstrike`)
+/// if requested & installed, otherwise routes to a matched Preset Specialist Subagent (`recon_scout`, `web_auditor`,
+/// `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`).
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_master_worker_delegation<FS, FT>(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    cfg: &GlobalConfig,
+    target: &ResolvedLlmTarget,
+    host_env: &str,
+    selected_subagent: Option<&str>,
+    requested_specialist: Option<&str>,
+    core_state: &CoreStateBlock,
+    objective: &str,
+    command_hint: Option<&str>,
+    cancel: &CancellationToken,
+    task_started: Instant,
+    on_swarm_event: &mut FS,
+    on_stream_event: &mut FT,
+) -> (String, StepStreamItem)
+where
+    FS: FnMut(SwarmEvent) + Send,
+    FT: FnMut(TaskStreamEvent) + Send,
+{
+    let started = Instant::now();
+    // Explicit tool-call `specialist` overrides default `"follow"`, while user's explicit CLI/preset selection is honored.
+    let raw_choice = selected_subagent
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "follow" && *s != "worker-llm")
+        .or_else(|| requested_specialist.map(str::trim).filter(|s| !s.is_empty()));
+
+    let (preset_id, preset_label, preset_guidance) =
+        resolve_preset_specialist(raw_choice, objective);
+
+    // Check if an installed external CLI agent was requested explicitly (by user or coordinator)
+    let installed_cli = if let Some(choice) = raw_choice {
+        let low = choice.to_ascii_lowercase();
+        let norm_cli = match low.as_str() {
+            "claude_code" | "claude-code" => "claude",
+            "codex_cli" | "codex-cli" => "codex",
+            "gemini_cli" | "gemini-cli" => "gemini",
+            other => other,
+        };
+        state
+            .detect_external_agents()
+            .into_iter()
+            .find(|a| a.id.eq_ignore_ascii_case(norm_cli) && a.installed && a.enabled)
+    } else {
+        None
+    };
+
+    if let Some(cli) = installed_cli {
+        on_stream_event(TaskStreamEvent::narration(
+            run_id,
+            format!("主指挥官正在委派外部 CLI 子智能体 `{}`：{}", cli.label, truncate_preview(objective, 80)),
+        ));
+        let cli_disp_id = start_subagent_dispatch_record(
+            state,
+            run_id,
+            &cli.id,
+            &cli.label,
+            &cli.exec_env,
+            cli.bound_model.as_deref().or(Some(&cli.binary)),
+            objective,
+        );
+        let full_prompt = format!(
+            "{}\n\n## MasterWorker Micro-Task\nObjective: {}\n{}\nWorking directory: {}",
+            core_state.render_prompt_markdown(),
+            objective,
+            command_hint
+                .map(|h| format!("Suggested command: {h}"))
+                .unwrap_or_default(),
+            ws.root().display()
+        );
+        on_swarm_event(SwarmEvent::WorkerStarted {
+            worker_id: cli.id.clone(),
+            task_id: run_id.to_string(),
+            adapter: cli.binary.clone(),
+            exec_env: handler_swarm::ExecEnv::Host,
+        });
+        match state
+            .dispatch_to_agent(&cli.id, &full_prompt, Some(ws.root()), cli.bound_model.as_deref())
+            .await
+        {
+            Ok(res) if res.used_live_cli => {
+                let ev_path = ws
+                    .run_artifacts_dir(run_id)
+                    .join(format!("worker_{}.log", cli.id));
+                let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
+                let _ = fs::write(&ev_path, &res.output);
+                let ev_str = ev_path.display().to_string();
+
+                on_swarm_event(SwarmEvent::WorkerOutput {
+                    worker_id: cli.id.clone(),
+                    task_id: run_id.to_string(),
+                    chunk: format!("[CLI: {}]\n{}", cli.label, truncate_preview(&res.output, 2400)),
+                });
+
+                let msg = AgentMessageRecord::new(
+                    run_id,
+                    &cli.id,
+                    "commander",
+                    "finding",
+                    json!({ "summary": truncate_preview(&res.output, 1000), "evidence_path": ev_str }).to_string(),
+                );
+                let _ = store.lock().await.post_agent_message(&msg);
+
+                let elapsed = started.elapsed().as_millis() as u64;
+                let ok_status = if res.exit_code == Some(0) { "completed" } else { "failed" };
+                let item = StepStreamItem {
+                    id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                    kind: format!("subagent:{}", cli.id),
+                    title: format!("{} CLI: {}", cli.label, truncate_preview(objective, 48)),
+                    detail: format!("exit={:?} · {}", res.exit_code, res.gateway_endpoint),
+                    status: Some(if res.exit_code == Some(0) { "done" } else { "error" }.to_string()),
+                    output_preview: Some(truncate_preview(&res.output, 1800)),
+                    exit_code: res.exit_code,
+                    verdict_status: None,
+                    evidence_path: Some(ev_str.clone()),
+                    elapsed_ms: Some(elapsed),
+                };
+                finish_subagent_dispatch_record(
+                    state,
+                    cli_disp_id.as_deref(),
+                    run_id,
+                    &cli.id,
+                    &cli.label,
+                    &cli.exec_env,
+                    cli.bound_model.as_deref().or(Some(&cli.binary)),
+                    objective,
+                    &res.output,
+                    Some(&ev_str),
+                    std::slice::from_ref(&item),
+                    elapsed as i64,
+                    ok_status,
+                    0,
+                );
+                return (format!("External subagent `{}` output:\n{}\nArtifact: {}", cli.label, res.output, ev_str), item);
+            }
+            _ => {
+                if let Some(ref did) = cli_disp_id {
+                    if let Ok(orch_store) = GraphStore::open(&state.orchestration_db_path()) {
+                        let _ = orch_store.complete_dispatch(
+                            did,
+                            "failed",
+                            "External CLI unavailable; falling back to preset specialist.",
+                            None,
+                            started.elapsed().as_millis() as i64,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    on_stream_event(TaskStreamEvent::narration(
+        run_id,
+        format!("主指挥官正在委派专业子智能体 `{preset_label}`：{}", truncate_preview(objective, 80)),
+    ));
+
+    let prompt_with_hint = match command_hint {
+        Some(h) if !h.trim().is_empty() => format!("{objective}\nSuggested starting probe: {h}"),
+        _ => objective.to_string(),
+    };
+    let (summary, sub_steps, ev_opt) = run_scoped_worker_subloop(
+        state,
+        ws,
+        store,
+        run_id,
+        cfg,
+        target,
+        host_env,
+        preset_id,
+        preset_label,
+        preset_guidance,
+        &prompt_with_hint,
+        &core_state.render_prompt_markdown(),
+        cancel,
+        task_started,
+        on_swarm_event,
+    )
+    .await;
+
+    let item = StepStreamItem {
+        id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        kind: format!("subagent:{preset_id}"),
+        title: format!("{preset_label}: {}", truncate_preview(objective, 48)),
+        detail: format!("完成 {} 步取证", sub_steps.len()),
+        status: Some("done".to_string()),
+        output_preview: Some(truncate_preview(&summary, 1800)),
+        exit_code: Some(0),
+        verdict_status: None,
+        evidence_path: ev_opt.clone(),
+        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+    };
+    (summary, item)
+}
+
+/// Executes Swarm parallel legion with Watchdog crash recovery (<5s restart) and L3 AgentMailbox.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_swarm_legion<FS, FT>(
+    state: &DesktopState,
+    ws: &Workspace,
+    store: &Arc<Mutex<GraphStore>>,
+    run_id: &str,
+    cfg: &GlobalConfig,
+    target: &ResolvedLlmTarget,
+    host_env: &str,
+    core_state: &CoreStateBlock,
+    branches: Vec<(String, String)>,
+    cancel: &CancellationToken,
+    task_started: Instant,
+    on_swarm_event: &mut FS,
+    on_stream_event: &mut FT,
+) -> (String, Vec<StepStreamItem>)
+where
+    FS: FnMut(SwarmEvent) + Send,
+    FT: FnMut(TaskStreamEvent) + Send,
+{
+    let max_conc = state
+        .general_settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .max_concurrency
+        .clamp(1, 4);
+    let active_branches: Vec<(String, String)> = branches.into_iter().take(max_conc).collect();
+    on_stream_event(TaskStreamEvent::narration(
+        run_id,
+        format!(
+            "Swarm 集群模式已拉起 {} 个并行专家 Worker 认领分支任务（Watchdog 看门狗已挂载）...",
+            active_branches.len()
+        ),
+    ));
+
+    let state_clone = state.clone_lightweight_for_swarm();
+    let mut set = JoinSet::new();
+    let core_md = core_state.render_prompt_markdown();
+
+    for (idx, (role, obj)) in active_branches.into_iter().enumerate() {
+        let worker_id = format!("swarm-{}-{}", role.to_ascii_lowercase(), idx + 1);
+        on_swarm_event(SwarmEvent::WorkerStarted {
+            worker_id: worker_id.clone(),
+            task_id: run_id.to_string(),
+            adapter: format!("{}/{}", target.provider_id, target.model),
+            exec_env: if host_env == "wsl_kali" {
+                handler_swarm::ExecEnv::WslKali
+            } else {
+                handler_swarm::ExecEnv::NativeApi
+            },
+        });
+        let st = state_clone.clone_lightweight_for_swarm();
+        let ws_c = ws.clone();
+        let store_c = Arc::clone(store);
+        let run_c = run_id.to_string();
+        let cfg_c = cfg.clone();
+        let tgt_c = target.clone();
+        let host_c = host_env.to_string();
+        let core_c = core_md.clone();
+        let cancel_c = cancel.clone();
+
+        set.spawn(async move {
+            let started = Instant::now();
+            let (preset_id, preset_label, preset_guidance) =
+                resolve_preset_specialist(Some(&role), &obj);
+            let mut noop_swarm = |_ev: SwarmEvent| {};
+            let (mut summary, mut steps, mut ev) = run_scoped_worker_subloop(
+                &st,
+                &ws_c,
+                &store_c,
+                &run_c,
+                &cfg_c,
+                &tgt_c,
+                &host_c,
+                &worker_id,
+                preset_label,
+                preset_guidance,
+                &obj,
+                &core_c,
+                &cancel_c,
+                task_started,
+                &mut noop_swarm,
+            )
+            .await;
+
+            // Watchdog fast crash recovery (< 5s restart with HandoffSummary) if worker returned error with 0 steps
+            if steps.is_empty() && summary.contains("error:") && !cancel_c.is_cancelled() {
+                let handoff = HandoffSummary {
+                    previous_worker_id: worker_id.clone(),
+                    task_id: run_c.clone(),
+                    reason: "Watchdog crash recovery restart".to_string(),
+                    used_tokens: 0,
+                    max_ctx: 128_000,
+                    output_tail: summary.clone(),
+                    created_at_ms: handler_swarm::now_epoch_ms(),
+                };
+                let hp = ws_c.scratch_dir().join(format!("watchdog_{worker_id}.md"));
+                let _ = handoff.write_to_file(&hp);
+                let retry_obj = format!("{obj}\n(Watchdog restarted clean worker; previous error: {summary})");
+                let retry = run_scoped_worker_subloop(
+                    &st,
+                    &ws_c,
+                    &store_c,
+                    &run_c,
+                    &cfg_c,
+                    &tgt_c,
+                    &host_c,
+                    &format!("{worker_id}-r1"),
+                    preset_label,
+                    preset_guidance,
+                    &retry_obj,
+                    &core_c,
+                    &cancel_c,
+                    task_started,
+                    &mut noop_swarm,
+                )
+                .await;
+                summary = retry.0;
+                steps = retry.1;
+                if retry.2.is_some() {
+                    ev = retry.2;
+                }
+            }
+
+            (
+                worker_id,
+                preset_id.to_string(),
+                preset_label.to_string(),
+                obj,
+                summary,
+                steps.len(),
+                ev,
+                started.elapsed().as_millis() as u64,
+            )
+        });
+    }
+
+    let mut aggregated = Vec::new();
+    let mut items = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok((wid, preset_id, role, obj, summary, step_cnt, ev, ms)) = res {
+            on_swarm_event(SwarmEvent::WorkerOutput {
+                worker_id: wid.clone(),
+                task_id: run_id.to_string(),
+                chunk: format!("[Swarm {role}] {}\n{}", truncate_preview(&obj, 80), truncate_preview(&summary, 1200)),
+            });
+            items.push(StepStreamItem {
+                id: wid.clone(),
+                kind: format!("subagent:{preset_id}"),
+                title: format!("[{role}] {}", truncate_preview(&obj, 46)),
+                detail: format!("{step_cnt} 步 · {ms}ms"),
+                status: Some("done".to_string()),
+                output_preview: Some(truncate_preview(&summary, 1800)),
+                exit_code: Some(0),
+                verdict_status: None,
+                evidence_path: ev.clone(),
+                elapsed_ms: Some(ms),
+            });
+            aggregated.push(format!(
+                "### Worker `{wid}` ({role})\n- Objective: {obj}\n- Evidence: {}\n- Summary:\n{summary}\n",
+                ev.as_deref().unwrap_or("none")
+            ));
+        }
+    }
+
+    (aggregated.join("\n"), items)
+}

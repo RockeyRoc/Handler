@@ -1,0 +1,298 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use handler_core::{JudgeSource, LocalJudgeProtocol, Verdict};
+use handler_llm::{
+    parse_json_lenient, ChatCompletionRequest, ChatMessage, LlmClient, PromptAssembler,
+    PromptRole,
+};
+
+use crate::error::{JudgeError, JudgeResult};
+use crate::types::{ChainJudgeBackend, JevChoice, JevDecision, JudgeEngine, JudgeRequest};
+use crate::typesafe_jev::TypeSafeJevJudge;
+
+/// Level-2 offline discriminative JEV arbiter powered by local Strata (`prompts/offline_jev.md`).
+#[derive(Debug, Clone)]
+pub struct OfflineLocalJudge<C: LlmClient> {
+    client: C,
+    assembler: PromptAssembler,
+    confirm_threshold: f32,
+    verify_threshold: f32,
+}
+
+impl<C: LlmClient> OfflineLocalJudge<C> {
+    pub fn new(
+        client: C,
+        prompts_dir: impl Into<PathBuf>,
+        confirm_threshold: f32,
+        verify_threshold: f32,
+    ) -> Self {
+        Self {
+            client,
+            assembler: PromptAssembler::new(prompts_dir),
+            confirm_threshold,
+            verify_threshold,
+        }
+    }
+
+    pub async fn evaluate_raw_decision(&self, req: &JudgeRequest) -> JudgeResult<JevDecision> {
+        let sys_prompt = self.assembler.load_system_prompt(PromptRole::OfflineJev)?;
+        let evidence_json = serde_json::to_string_pretty(req)?;
+        let user_prompt = format!(
+            "请对以下待仲裁微任务证据进行严格判别（仅输出 JSON）：\n\n{evidence_json}"
+        );
+
+        let llm_req = ChatCompletionRequest {
+            model: self.client.model_name().to_string(),
+            messages: vec![
+                ChatMessage::system(sys_prompt),
+                ChatMessage::user(user_prompt),
+            ],
+            temperature: Some(0.0),
+            max_tokens: Some(self.client.max_output_tokens() as u32),
+            response_format: None,
+        };
+
+        let resp = self.client.chat(&llm_req).await?;
+        let raw = resp
+            .first_content()
+            .ok_or(handler_llm::LlmError::EmptyResponse)?;
+        let decision: JevDecision = parse_json_lenient(raw)?;
+        Ok(decision)
+    }
+}
+
+#[async_trait]
+impl<C: LlmClient + 'static> ChainJudgeBackend for OfflineLocalJudge<C> {
+    fn name(&self) -> &str {
+        "offline_local"
+    }
+
+    fn is_online(&self) -> bool {
+        false
+    }
+
+    async fn evaluate_decision(&self, req: &JudgeRequest) -> JudgeResult<(JevDecision, JudgeSource)> {
+        let decision = self.evaluate_raw_decision(req).await?;
+        Ok((decision, JudgeSource::OfflineLocal))
+    }
+}
+
+#[async_trait]
+impl<C: LlmClient> JudgeEngine for OfflineLocalJudge<C> {
+    async fn evaluate(&self, req: JudgeRequest) -> JudgeResult<Verdict> {
+        let decision = self.evaluate_raw_decision(&req).await?;
+
+        map_jev_decision_to_verdict(
+            &decision,
+            &req.evidence_path,
+            JudgeSource::OfflineLocal,
+            self.confirm_threshold,
+            self.verify_threshold,
+        )
+    }
+}
+
+/// Mode 3 local JEV / local Strata arbiter supporting both `OpenAiCompat` and `LocalSystemOne`.
+pub struct LocalJudge {
+    name: String,
+    backend_label: String,
+    protocol: LocalJudgeProtocol,
+    llm_client: Option<Arc<dyn LlmClient>>,
+    system_one: Option<TypeSafeJevJudge>,
+    assembler: PromptAssembler,
+    max_output_tokens: u32,
+    confirm_threshold: f32,
+    verify_threshold: f32,
+}
+
+impl LocalJudge {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_ai_compat(
+        name: impl Into<String>,
+        backend_label: impl Into<String>,
+        client: Arc<dyn LlmClient>,
+        prompts_dir: impl Into<PathBuf>,
+        max_output_tokens: u32,
+        confirm_threshold: f32,
+        verify_threshold: f32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            backend_label: backend_label.into(),
+            protocol: LocalJudgeProtocol::OpenAiCompat,
+            llm_client: Some(client),
+            system_one: None,
+            assembler: PromptAssembler::new(prompts_dir),
+            max_output_tokens: max_output_tokens.max(1024),
+            confirm_threshold,
+            verify_threshold,
+        }
+    }
+
+    pub fn local_system_one(
+        name: impl Into<String>,
+        api_url: impl Into<String>,
+        model: impl Into<String>,
+        prompts_dir: impl Into<PathBuf>,
+        confirm_threshold: f32,
+        verify_threshold: f32,
+        timeout_secs: u64,
+    ) -> JudgeResult<Self> {
+        let name_str = name.into();
+        let jev = TypeSafeJevJudge::with_model(
+            name_str.clone(),
+            api_url,
+            model,
+            "local-no-key",
+            true,
+            confirm_threshold,
+            verify_threshold,
+            timeout_secs,
+        )?
+        .with_online(false);
+        Ok(Self {
+            name: name_str,
+            backend_label: "local_system_one".to_string(),
+            protocol: LocalJudgeProtocol::LocalSystemOne,
+            llm_client: None,
+            system_one: Some(jev),
+            assembler: PromptAssembler::new(prompts_dir),
+            max_output_tokens: 1024,
+            confirm_threshold,
+            verify_threshold,
+        })
+    }
+}
+
+#[async_trait]
+impl ChainJudgeBackend for LocalJudge {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_online(&self) -> bool {
+        false
+    }
+
+    async fn evaluate_decision(&self, req: &JudgeRequest) -> JudgeResult<(JevDecision, JudgeSource)> {
+        match self.protocol {
+            LocalJudgeProtocol::OpenAiCompat => {
+                let client = self.llm_client.as_ref().ok_or_else(|| {
+                    JudgeError::InvalidDecision("LocalJudge missing OpenAiCompat client".to_string())
+                })?;
+                let sys_prompt = self.assembler.load_system_prompt(PromptRole::OfflineJev)?;
+                let evidence_json = serde_json::to_string_pretty(req)?;
+                let user_prompt = format!(
+                    "请对以下待仲裁微任务证据进行严格判别（仅输出 JSON）：\n\n{evidence_json}"
+                );
+                let llm_req = ChatCompletionRequest {
+                    model: client.model_name().to_string(),
+                    messages: vec![
+                        ChatMessage::system(sys_prompt),
+                        ChatMessage::user(user_prompt),
+                    ],
+                    temperature: Some(0.0),
+                    max_tokens: Some(self.max_output_tokens),
+                    response_format: None,
+                };
+                let resp = client.chat(&llm_req).await?;
+                let raw = resp
+                    .first_content()
+                    .ok_or(handler_llm::LlmError::EmptyResponse)?;
+                let decision: JevDecision = parse_json_lenient(raw)?;
+                Ok((
+                    decision,
+                    JudgeSource::LocalModel {
+                        backend: self.backend_label.clone(),
+                        model: client.model_name().to_string(),
+                    },
+                ))
+            }
+            LocalJudgeProtocol::LocalSystemOne => {
+                let jev = self.system_one.as_ref().ok_or_else(|| {
+                    JudgeError::InvalidDecision(
+                        "LocalJudge missing LocalSystemOne client".to_string(),
+                    )
+                })?;
+                let decision = jev.evaluate_raw_decision(req).await?;
+                Ok((
+                    decision,
+                    JudgeSource::LocalModel {
+                        backend: self.backend_label.clone(),
+                        model: jev.model_name().to_string(),
+                    },
+                ))
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl JudgeEngine for LocalJudge {
+    async fn evaluate(&self, req: JudgeRequest) -> JudgeResult<Verdict> {
+        let (decision, source) = self.evaluate_decision(&req).await?;
+        map_jev_decision_to_verdict(
+            &decision,
+            &req.evidence_path,
+            source,
+            self.confirm_threshold,
+            self.verify_threshold,
+        )
+    }
+}
+
+/// Applies Handler's `noul` redline thresholds (`0.85` / `0.40`) and Zero-Schrödinger guard.
+pub fn map_jev_decision_to_verdict(
+    decision: &JevDecision,
+    evidence_path: &str,
+    source: JudgeSource,
+    confirm_threshold: f32,
+    verify_threshold: f32,
+) -> JudgeResult<Verdict> {
+    if decision.noul.is_nan() || !(0.0..=1.0).contains(&decision.noul) {
+        return Err(JudgeError::InvalidDecision(format!(
+            "noul score {} must be in 0.0..=1.0",
+            decision.noul
+        )));
+    }
+
+    let reason = if decision.reason.trim().is_empty() {
+        "JEV evaluation completed".to_string()
+    } else {
+        decision.reason.trim().to_string()
+    };
+
+    if decision.choice == JevChoice::Reject || decision.noul < verify_threshold {
+        return Ok(Verdict::Rejected { reason });
+    }
+
+    if decision.choice == JevChoice::Confirm && decision.noul >= confirm_threshold {
+        if evidence_path.trim().is_empty() {
+            return Ok(Verdict::NeedsVerify {
+                confidence: decision.noul,
+                next_probe_hint:
+                    "JEV scored high confidence, but evidence_path is empty; persist raw log first"
+                        .to_string(),
+            });
+        }
+        return Ok(Verdict::Confirmed {
+            confidence: decision.noul,
+            source,
+            summary: reason,
+            evidence_path: evidence_path.to_string(),
+        });
+    }
+
+    let hint = if decision.next_probe_hint.trim().is_empty() {
+        reason
+    } else {
+        decision.next_probe_hint.trim().to_string()
+    };
+
+    Ok(Verdict::NeedsVerify {
+        confidence: decision.noul,
+        next_probe_hint: hint,
+    })
+}
