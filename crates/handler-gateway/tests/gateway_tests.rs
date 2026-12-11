@@ -851,3 +851,136 @@ fn v05_router_crud_ipv6_masking_and_hot_mask_config() {
     assert!(masked2.contains("10.20.30.40"));
     assert!(!masked2.contains("secret_xyz_123"));
 }
+
+#[tokio::test]
+async fn v062_active_target_and_sse_stream_passthrough_for_external_clis() {
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use handler_gateway::{build_router, ActiveUpstreamTarget};
+    use std::sync::{Arc, Mutex};
+
+    let seen_models: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_models);
+
+    let mock_upstream = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let seen = Arc::clone(&seen_clone);
+            async move {
+                let model = body["model"].as_str().unwrap_or("").to_string();
+                let is_stream = body["stream"].as_bool().unwrap_or(false);
+                seen.lock().unwrap().push(model.clone());
+                if is_stream {
+                    let sse = concat!(
+                        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"PONG_\"}}]}\n\n",
+                        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"STREAM\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                } else {
+                    Json(json!({
+                        "id": "chatcmpl-2",
+                        "object": "chat.completion",
+                        "model": model,
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "PONG_JSON"}, "finish_reason": "stop"}],
+                        "usage": {"total_tokens": 12}
+                    }))
+                    .into_response()
+                }
+            }
+        }),
+    );
+
+    let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(up_listener, mock_upstream).await;
+    });
+
+    let cfg = base_test_config();
+    let gw = Arc::new(GatewayState::from_config(cfg, Some(Arc::new(MemorySecretStore::new()))).unwrap());
+    gw.set_active_target(Some(ActiveUpstreamTarget {
+        provider_id: "handler_main".to_string(),
+        base_url: format!("http://{up_addr}/v1"),
+        api_key: "sk-test".to_string(),
+        model: "auto/handler-primary-model".to_string(),
+        is_local: true,
+    }));
+
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_listener.local_addr().unwrap();
+    let app = build_router(Arc::clone(&gw));
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    // 1. /v1/models exposes active + handler/active
+    let models_json: Value = client
+        .get(format!("http://{gw_addr}/v1/models"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ids: Vec<&str> = models_json["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"active") && ids.contains(&"handler/active"));
+
+    // 2. Streaming SSE request with `handler/active` routes to Handler's active model!
+    let stream_resp = client
+        .post(format!("http://{gw_addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "handler/active",
+            "stream": true,
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream_resp.status(), 200);
+    assert_eq!(
+        stream_resp
+            .headers()
+            .get("x-handler-model")
+            .and_then(|v| v.to_str().ok()),
+        Some("auto/handler-primary-model")
+    );
+    let stream_text = stream_resp.text().await.unwrap();
+    assert!(stream_text.contains("PONG_") && stream_text.contains("STREAM") && stream_text.contains("[DONE]"));
+
+    // 3. Non-streaming JSON request also routes to active model
+    let json_resp: Value = client
+        .post(format!("http://{gw_addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "active",
+            "stream": false,
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        json_resp["choices"][0]["message"]["content"].as_str(),
+        Some("PONG_JSON")
+    );
+
+    let recorded = seen_models.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            "auto/handler-primary-model".to_string(),
+            "auto/handler-primary-model".to_string()
+        ]
+    );
+}

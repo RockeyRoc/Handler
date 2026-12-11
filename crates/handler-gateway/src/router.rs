@@ -272,6 +272,18 @@ impl GatewayRouter {
         None
     }
 
+    /// Returns the preferred primary routing group (`main` -> `default` -> first configured group).
+    pub fn first_group_name(&self) -> Option<String> {
+        for preferred in ["main", "default", "primary", "auto"] {
+            if self.groups.contains_key(preferred) {
+                return Some(preferred.to_string());
+            }
+        }
+        let mut names: Vec<String> = self.groups.iter().map(|e| e.key().clone()).collect();
+        names.sort();
+        names.into_iter().next()
+    }
+
     /// Selects ordered eligible HTTP LLM candidates for a group according to its routing strategy.
     pub fn select_candidates(
         &self,

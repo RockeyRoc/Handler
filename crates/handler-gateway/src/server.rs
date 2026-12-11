@@ -1,14 +1,19 @@
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use bytes::Bytes;
+use futures_core::Stream;
 use handler_collab::{collab_routes, CollabHub};
 use handler_core::{
     is_loopback_url, GlobalConfig, RunMode, DEFAULT_GATEWAY_PORT, GATEWAY_PORT_PROBE_MAX,
@@ -20,8 +25,37 @@ use tokio::net::TcpListener;
 
 use crate::error::{GatewayError, GatewayResult};
 use crate::masking::{MaskingConfig, PrivacyMasker};
-use crate::router::{GatewayRouter, GroupTelemetry};
+use crate::router::{GatewayRouter, GroupTelemetry, MemberRuntimeState};
 use crate::secrets::{build_secret_store, resolve_secret_ref, SecretStore};
+
+/// Minimal zero-overhead `futures_core::Stream` adapter for `tokio::sync::mpsc::Receiver`.
+struct MpscByteStream(tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>);
+
+impl Stream for MpscByteStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// Active upstream model/route currently selected in Handler (used by external CLI subagents
+/// routed via `http://127.0.0.1:<port>/v1` so every CLI uses Handler's active model & main route).
+#[derive(Debug, Clone)]
+pub struct ActiveUpstreamTarget {
+    pub provider_id: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedGatewayCandidate {
+    member: MemberRuntimeState,
+    direct_api_key: Option<String>,
+    is_router_member: bool,
+}
 
 /// Result returned by `GatewayState::forward_chat_completion`.
 #[derive(Debug, Clone)]
@@ -45,6 +79,7 @@ pub struct GatewayState {
     pub block_all_egress: AtomicBool,
     pub privacy_masking_enabled: AtomicBool,
     pub kb_root: RwLock<Option<PathBuf>>,
+    pub active_target: RwLock<Option<ActiveUpstreamTarget>>,
 }
 
 impl GatewayState {
@@ -79,7 +114,20 @@ impl GatewayState {
             http,
             collab: Arc::new(CollabHub::new()),
             kb_root: RwLock::new(None),
+            active_target: RwLock::new(None),
         })
+    }
+
+    pub fn set_active_target(&self, target: Option<ActiveUpstreamTarget>) {
+        let mut guard = self.active_target.write().unwrap_or_else(|e| e.into_inner());
+        *guard = target;
+    }
+
+    pub fn get_active_target(&self) -> Option<ActiveUpstreamTarget> {
+        self.active_target
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_kb_root(&self, root: PathBuf) {
@@ -117,51 +165,191 @@ impl GatewayState {
         self.privacy_masking_enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Routes an OpenAI-compatible `/v1/chat/completions` request across a routing group with
-    /// DPAPI key resolution, 429/5xx automatic failover, and reversible local privacy masking.
+    fn resolve_candidates_for_request(
+        &self,
+        group_or_model: &str,
+        specialty: Option<&str>,
+    ) -> GatewayResult<(String, Vec<ResolvedGatewayCandidate>)> {
+        let block_egress = self.is_egress_blocked();
+        let req_trim = group_or_model.trim();
+        let is_active_alias = matches!(
+            req_trim.to_ascii_lowercase().as_str(),
+            "" | "active"
+                | "handler/active"
+                | "group/active"
+                | "default"
+                | "default-model"
+                | "auto"
+                | "handler"
+        );
+
+        // 1. Exact routing group or registered member match (unless explicitly requesting Handler's active model)
+        if !is_active_alias {
+            if let Some(group_name) = self.router.resolve_group_name(req_trim) {
+                let members = self
+                    .router
+                    .select_candidates(&group_name, specialty, block_egress)?;
+                let resolved = members
+                    .into_iter()
+                    .map(|m| ResolvedGatewayCandidate {
+                        member: m,
+                        direct_api_key: None,
+                        is_router_member: true,
+                    })
+                    .collect();
+                return Ok((group_name, resolved));
+            }
+        }
+
+        // 2. Active Handler model/route (set by active desktop conversation) + primary routing group failover
+        let mut out: Vec<ResolvedGatewayCandidate> = Vec::new();
+        let mut group_label = "active".to_string();
+
+        if let Some(active) = self.get_active_target() {
+            if !(block_egress && !active.is_local) && !active.base_url.trim().is_empty() {
+                out.push(ResolvedGatewayCandidate {
+                    member: MemberRuntimeState {
+                        order_idx: 0,
+                        id: format!("active:{}:{}", active.provider_id, active.model),
+                        kind: "native_llm".to_string(),
+                        is_http_llm: true,
+                        provider: active.provider_id.clone(),
+                        model: active.model.clone(),
+                        base_url: active.base_url.clone(),
+                        api_key_ref: String::new(),
+                        is_local: active.is_local,
+                        max_ctx: 128_000,
+                        max_output_tokens: 16_384,
+                        specialties: Vec::new(),
+                        quota_limit: None,
+                        quota_used: 0,
+                        cooldown_until: None,
+                        latency_ms_samples: std::collections::VecDeque::new(),
+                        total_requests: 0,
+                        total_errors: 0,
+                        rate_limited_count: 0,
+                        enabled: true,
+                    },
+                    direct_api_key: Some(active.api_key),
+                    is_router_member: false,
+                });
+            }
+        }
+
+        // Direct `provider/model` lookup against configured providers when requested explicitly
+        if !is_active_alias && out.is_empty() {
+            if let Some((prov_id, model_id)) = req_trim.split_once('/') {
+                if let Some(provider) = self.config.providers.get(prov_id) {
+                    if !(block_egress && !provider.is_loopback()) && !provider.base_url.trim().is_empty() {
+                        out.push(ResolvedGatewayCandidate {
+                            member: MemberRuntimeState {
+                                order_idx: 0,
+                                id: format!("provider:{prov_id}:{model_id}"),
+                                kind: "native_llm".to_string(),
+                                is_http_llm: true,
+                                provider: prov_id.to_string(),
+                                model: model_id.to_string(),
+                                base_url: provider.base_url.clone(),
+                                api_key_ref: provider.effective_key_ref().to_string(),
+                                is_local: provider.is_loopback(),
+                                max_ctx: 128_000,
+                                max_output_tokens: 16_384,
+                                specialties: Vec::new(),
+                                quota_limit: None,
+                                quota_used: 0,
+                                cooldown_until: None,
+                                latency_ms_samples: std::collections::VecDeque::new(),
+                                total_requests: 0,
+                                total_errors: 0,
+                                rate_limited_count: 0,
+                                enabled: true,
+                            },
+                            direct_api_key: None,
+                            is_router_member: false,
+                        });
+                        group_label = format!("provider/{prov_id}");
+                    }
+                }
+            }
+        }
+
+        // Append primary routing group members as automatic failover / default route
+        if let Some(primary_group) = self.router.first_group_name() {
+            if let Ok(primary_members) =
+                self.router
+                    .select_candidates(&primary_group, specialty, block_egress)
+            {
+                if out.is_empty() {
+                    group_label = primary_group;
+                }
+                for m in primary_members {
+                    let already = out
+                        .iter()
+                        .any(|c| c.member.base_url == m.base_url && c.member.model == m.model);
+                    if !already {
+                        out.push(ResolvedGatewayCandidate {
+                            member: m,
+                            direct_api_key: None,
+                            is_router_member: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        if out.is_empty() {
+            return Err(GatewayError::GroupNotFound(group_or_model.to_string()));
+        }
+        Ok((group_label, out))
+    }
+
+    /// Routes an OpenAI-compatible `/v1/chat/completions` request across Handler's active model
+    /// or routing group with DPAPI key resolution, 429/5xx failover, and reversible privacy masking.
     pub async fn forward_chat_completion(
         &self,
         group_or_model: &str,
         specialty: Option<&str>,
         payload: Value,
     ) -> GatewayResult<GatewayChatResult> {
-        let group_name = self
-            .router
-            .resolve_group_name(group_or_model)
-            .ok_or_else(|| GatewayError::GroupNotFound(group_or_model.to_string()))?;
-
+        let (group_name, candidates) =
+            self.resolve_candidates_for_request(group_or_model, specialty)?;
         let block_egress = self.is_egress_blocked();
-        let candidates = self
-            .router
-            .select_candidates(&group_name, specialty, block_egress)?;
 
         let mut failovers = 0usize;
         let mut last_err: Option<GatewayError> = None;
 
-        for candidate in candidates {
+        for resolved in candidates {
+            let candidate = resolved.member;
             if block_egress && !candidate.is_local {
                 continue;
             }
 
-            let api_key = match resolve_secret_ref(&candidate.api_key_ref, self.secrets.as_ref()) {
-                Ok(key) => key,
-                Err(err) => {
-                    tracing::warn!(
-                        group = %group_name,
-                        member = %candidate.id,
-                        error = %err,
-                        "failed to resolve secret for member; failing over"
-                    );
-                    self.router.record_failure(&group_name, &candidate.id, 15);
-                    last_err = Some(err);
-                    failovers += 1;
-                    continue;
+            let api_key = if let Some(direct) = resolved.direct_api_key {
+                direct
+            } else {
+                match resolve_secret_ref(&candidate.api_key_ref, self.secrets.as_ref()) {
+                    Ok(key) => key,
+                    Err(err) => {
+                        tracing::warn!(
+                            group = %group_name,
+                            member = %candidate.id,
+                            error = %err,
+                            "failed to resolve secret for member; failing over"
+                        );
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 15);
+                        }
+                        last_err = Some(err);
+                        failovers += 1;
+                        continue;
+                    }
                 }
             };
 
             let mut upstream_body = payload.clone();
             if let Some(obj) = upstream_body.as_object_mut() {
                 obj.insert("model".to_string(), Value::String(candidate.model.clone()));
+                obj.insert("stream".to_string(), Value::Bool(false));
             }
 
             let mask_outbound =
@@ -202,8 +390,10 @@ impl GatewayState {
                             cooldown_secs = cooldown,
                             "upstream returned 429; cooling down member and failing over"
                         );
-                        self.router
-                            .record_rate_limited(&group_name, &candidate.id, cooldown);
+                        if resolved.is_router_member {
+                            self.router
+                                .record_rate_limited(&group_name, &candidate.id, cooldown);
+                        }
                         last_err = Some(GatewayError::UpstreamError {
                             status: 429,
                             body: body_text,
@@ -219,7 +409,9 @@ impl GatewayState {
                             status = status.as_u16(),
                             "upstream transient 5xx; failing over"
                         );
-                        self.router.record_failure(&group_name, &candidate.id, 15);
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 15);
+                        }
                         last_err = Some(GatewayError::UpstreamError {
                             status: status.as_u16(),
                             body: body_text,
@@ -229,7 +421,9 @@ impl GatewayState {
                     }
 
                     if !status.is_success() {
-                        self.router.record_failure(&group_name, &candidate.id, 0);
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 0);
+                        }
                         return Err(GatewayError::UpstreamError {
                             status: status.as_u16(),
                             body: body_text,
@@ -247,8 +441,10 @@ impl GatewayState {
                         session.unmask_json_value(&mut parsed_resp);
                     }
 
-                    self.router
-                        .record_success(&group_name, &candidate.id, latency_ms, quota_units);
+                    if resolved.is_router_member {
+                        self.router
+                            .record_success(&group_name, &candidate.id, latency_ms, quota_units);
+                    }
 
                     return Ok(GatewayChatResult {
                         response: parsed_resp,
@@ -266,7 +462,190 @@ impl GatewayState {
                         error = %err,
                         "upstream request transport failed; failing over"
                     );
-                    self.router.record_failure(&group_name, &candidate.id, 15);
+                    if resolved.is_router_member {
+                        self.router.record_failure(&group_name, &candidate.id, 15);
+                    }
+                    last_err = Some(GatewayError::Http(err));
+                    failovers += 1;
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or(GatewayError::NoHealthyMember(group_name)))
+    }
+
+    /// Real-time SSE passthrough for `"stream": true` `/v1/chat/completions` requests
+    /// (required by CyberStrike, OpenCode, Codex CLI, and other streaming OpenAI-SDK clients).
+    pub async fn forward_chat_completion_stream(
+        &self,
+        group_or_model: &str,
+        specialty: Option<&str>,
+        payload: Value,
+    ) -> GatewayResult<Response> {
+        let (group_name, candidates) =
+            self.resolve_candidates_for_request(group_or_model, specialty)?;
+        let block_egress = self.is_egress_blocked();
+
+        let mut failovers = 0usize;
+        let mut last_err: Option<GatewayError> = None;
+
+        for resolved in candidates {
+            let candidate = resolved.member;
+            if block_egress && !candidate.is_local {
+                continue;
+            }
+            let api_key = if let Some(direct) = resolved.direct_api_key {
+                direct
+            } else {
+                match resolve_secret_ref(&candidate.api_key_ref, self.secrets.as_ref()) {
+                    Ok(key) => key,
+                    Err(err) => {
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 15);
+                        }
+                        last_err = Some(err);
+                        failovers += 1;
+                        continue;
+                    }
+                }
+            };
+
+            let mut upstream_body = payload.clone();
+            if let Some(obj) = upstream_body.as_object_mut() {
+                obj.insert("model".to_string(), Value::String(candidate.model.clone()));
+                obj.insert("stream".to_string(), Value::Bool(true));
+            }
+
+            let mask_outbound =
+                !candidate.is_local && self.privacy_masking_enabled.load(Ordering::Relaxed);
+            let masker_snap = self.masker_snapshot();
+            let mut session = masker_snap.new_session();
+            let masked_replacements = if mask_outbound {
+                session.mask_json_value(&mut upstream_body)
+            } else {
+                0
+            };
+
+            let url = format!("{}/chat/completions", candidate.base_url.trim_end_matches('/'));
+            let mut req_builder = self.http.post(&url).json(&upstream_body);
+            if !api_key.trim().is_empty() && api_key.trim() != "local-no-key" {
+                req_builder = req_builder.bearer_auth(api_key.trim());
+            }
+
+            let start = Instant::now();
+            match req_builder.send().await {
+                Ok(mut resp) => {
+                    let status = resp.status();
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let cooldown = resp
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .unwrap_or(self.config.gateway.cooldown_429_secs)
+                            .max(1);
+                        let body_text = resp.text().await.unwrap_or_default();
+                        if resolved.is_router_member {
+                            self.router
+                                .record_rate_limited(&group_name, &candidate.id, cooldown);
+                        }
+                        last_err = Some(GatewayError::UpstreamError {
+                            status: 429,
+                            body: body_text,
+                        });
+                        failovers += 1;
+                        continue;
+                    }
+                    if status.as_u16() == 502 || status.as_u16() == 503 || status.as_u16() == 504 {
+                        let body_text = resp.text().await.unwrap_or_default();
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 15);
+                        }
+                        last_err = Some(GatewayError::UpstreamError {
+                            status: status.as_u16(),
+                            body: body_text,
+                        });
+                        failovers += 1;
+                        continue;
+                    }
+                    if !status.is_success() {
+                        let body_text = resp.text().await.unwrap_or_default();
+                        if resolved.is_router_member {
+                            self.router.record_failure(&group_name, &candidate.id, 0);
+                        }
+                        return Err(GatewayError::UpstreamError {
+                            status: status.as_u16(),
+                            body: body_text,
+                        });
+                    }
+
+                    let content_type = resp
+                        .headers()
+                        .get(CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("text/event-stream; charset=utf-8")
+                        .to_string();
+                    if resolved.is_router_member {
+                        self.router.record_success(
+                            &group_name,
+                            &candidate.id,
+                            start.elapsed().as_millis() as u64,
+                            1,
+                        );
+                    }
+
+                    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+                    let unmask_pairs = if mask_outbound && session.has_mappings() {
+                        session.owned_unmask_pairs()
+                    } else {
+                        Vec::new()
+                    };
+                    tokio::spawn(async move {
+                        while let Ok(Some(chunk)) = resp.chunk().await {
+                            let out_bytes = if !unmask_pairs.is_empty() {
+                                let mut text = String::from_utf8_lossy(&chunk).into_owned();
+                                for (placeholder, orig) in &unmask_pairs {
+                                    if text.contains(placeholder.as_str()) {
+                                        text = text.replace(placeholder.as_str(), orig.as_str());
+                                    }
+                                }
+                                Bytes::from(text)
+                            } else {
+                                chunk
+                            };
+                            if tx.send(Ok(out_bytes)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    let mut response = Response::new(Body::from_stream(MpscByteStream(rx)));
+                    let hdrs = response.headers_mut();
+                    if let Ok(v) = HeaderValue::from_str(&content_type) {
+                        hdrs.insert(CONTENT_TYPE, v);
+                    }
+                    hdrs.insert("cache-control", HeaderValue::from_static("no-cache"));
+                    if let Ok(v) = HeaderValue::from_str(&group_name) {
+                        hdrs.insert("x-handler-group", v);
+                    }
+                    if let Ok(v) = HeaderValue::from_str(&candidate.id) {
+                        hdrs.insert("x-handler-member", v);
+                    }
+                    if let Ok(v) = HeaderValue::from_str(&candidate.model) {
+                        hdrs.insert("x-handler-model", v);
+                    }
+                    if let Ok(v) = HeaderValue::from_str(&failovers.to_string()) {
+                        hdrs.insert("x-handler-failovers", v);
+                    }
+                    if let Ok(v) = HeaderValue::from_str(&masked_replacements.to_string()) {
+                        hdrs.insert("x-handler-masked-count", v);
+                    }
+                    return Ok(response);
+                }
+                Err(err) => {
+                    if resolved.is_router_member {
+                        self.router.record_failure(&group_name, &candidate.id, 15);
+                    }
                     last_err = Some(GatewayError::Http(err));
                     failovers += 1;
                 }
@@ -581,7 +960,20 @@ async fn handle_port_probe(Query(q): Query<PortProbeQuery>) -> impl IntoResponse
 }
 
 async fn handle_models(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
-    let mut data = Vec::new();
+    let mut data = vec![
+        json!({
+            "id": "active",
+            "object": "model",
+            "owned_by": "handler-gateway",
+            "strategy": "active_route",
+        }),
+        json!({
+            "id": "handler/active",
+            "object": "model",
+            "owned_by": "handler-gateway",
+            "strategy": "active_route",
+        }),
+    ];
     for group in state.router.list_group_telemetry() {
         data.push(json!({
             "id": format!("group/{}", group.name),
@@ -685,6 +1077,16 @@ async fn handle_chat_completions(
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty());
+
+    let want_stream = payload
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if want_stream {
+        return state
+            .forward_chat_completion_stream(&group_or_model, specialty, payload)
+            .await;
+    }
 
     let res = state
         .forward_chat_completion(&group_or_model, specialty, payload)

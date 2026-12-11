@@ -1955,14 +1955,34 @@ where
     let mut external_cli_fallback_note: Option<String> = None;
 
     if let Some(cli) = installed_cli {
+        // Ensure Handler's local gateway routes this external CLI to the active Handler model & primary route!
+        state
+            .gateway
+            .set_active_target(Some(handler_gateway::ActiveUpstreamTarget {
+                provider_id: target.provider_id.clone(),
+                base_url: target.base_url.clone(),
+                api_key: target.api_key.clone(),
+                model: target.model.clone(),
+                is_local: target.is_local,
+            }));
         let cli_display = if cli.label.to_ascii_lowercase().ends_with("cli") {
             cli.label.clone()
         } else {
             format!("{} CLI", cli.label)
         };
+        let effective_model_label = cli
+            .bound_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(&target.model);
         on_stream_event(TaskStreamEvent::narration(
             run_id,
-            format!("主指挥官正在委派外部 CLI 子智能体 `{}`：{}", cli_display, truncate_preview(objective, 80)),
+            format!(
+                "主指挥官正在委派外部 CLI 子智能体 `{}`（经 Handler 网关路由至 `{}`）：{}",
+                cli_display,
+                effective_model_label,
+                truncate_preview(objective, 80)
+            ),
         ));
         let cli_cancel = cancel.child_token();
         let cli_disp_id = start_subagent_dispatch_record(
@@ -1971,7 +1991,7 @@ where
             &cli.id,
             &cli_display,
             &cli.exec_env,
-            cli.bound_model.as_deref().or(Some(&cli.binary)),
+            Some(effective_model_label),
             objective,
         );
         let mut cli_guard = SubagentDispatchGuard::new(state, run_id, cli_disp_id.clone());
@@ -1980,14 +2000,14 @@ where
             &ws.root().display().to_string(),
             &format!("{}: {}", cli_display, truncate_preview(objective, 40)),
             "subagent",
-            &format!("{} (external CLI @ {})", cli.binary, cli.exec_env),
+            &format!("{} (CLI @ {} -> {})", cli.binary, cli.exec_env, effective_model_label),
             cli_disp_id
                 .as_ref()
                 .map(|did| state.subagent_parts_dir().join(format!("{did}.json")).display().to_string()),
             cli_cancel.clone(),
         );
         let full_prompt = format!(
-            "{}\n\n## MasterWorker Micro-Task\nObjective: {}\n{}\nWorking directory: {}\nReturn a concise, grounded factual conclusion with concrete commands/payloads/evidence.",
+            "{}\n\n## MasterWorker Micro-Task (Headless Subagent)\nObjective: {}\n{}\nWorking directory: {}\nExecution budget: keep tool calls tight and focused (batch probes in scripts, avoid long exhaustive scans) and finish within 90s with a concise grounded conclusion containing concrete commands, findings, and evidence.",
             core_state.render_prompt_markdown(),
             objective,
             command_hint
@@ -2016,7 +2036,10 @@ where
                     || trimmed_out.chars().count() < 12
                     || trimmed_out.starts_with("Error: Session not found")
                     || trimmed_out.starts_with("调用 `");
-                let succeeded_with_conclusion = res.exit_code == Some(0) && !looks_like_cli_error;
+                let has_partial_conclusion =
+                    trimmed_out.starts_with("[已达 ") && trimmed_out.chars().count() >= 80;
+                let succeeded_with_conclusion =
+                    (res.exit_code == Some(0) && !looks_like_cli_error) || has_partial_conclusion;
                 let elapsed = started.elapsed().as_millis() as u64;
 
                 if succeeded_with_conclusion {
@@ -2065,7 +2088,7 @@ where
                         &cli.id,
                         &cli_display,
                         &cli.exec_env,
-                        cli.bound_model.as_deref().or(Some(&cli.binary)),
+                        Some(effective_model_label),
                         objective,
                         trimmed_out,
                         Some(&ev_str),
@@ -2102,7 +2125,7 @@ where
                         &cli.id,
                         &cli_display,
                         &cli.exec_env,
-                        cli.bound_model.as_deref().or(Some(&cli.binary)),
+                        Some(effective_model_label),
                         objective,
                         &diag,
                         None,

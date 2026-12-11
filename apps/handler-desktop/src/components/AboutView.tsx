@@ -165,7 +165,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
       setCheckResult({
         status: "skipped_offline",
         skipped_offline: true,
-        current_version: info?.version ?? "0.6.1",
+        current_version: info?.version ?? "0.6.2",
         latest_version: null,
         release_notes: null,
         download_url: null,
@@ -234,7 +234,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   Handler
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-emerald-300">
-                  v{info?.version ?? "0.6.1"}
+                  v{info?.version ?? "0.6.2"}
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10px] text-[var(--text-secondary)]">
                   {info?.license ?? "Apache-2.0"}

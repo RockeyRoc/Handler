@@ -9,6 +9,8 @@ handler-core = { path = "../handler-core" }
 handler-collab = { path = "../handler-collab" }
 handler-llm = { path = "../handler-llm" }
 axum.workspace = true
+bytes.workspace = true
+futures-core = "0.3"
 dashmap.workspace = true
 tokio.workspace = true
 reqwest.workspace = true

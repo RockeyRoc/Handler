@@ -588,12 +588,58 @@ impl DesktopState {
 
         let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let endpoint = format!("http://{gw_listen}/v1");
-        let mut env_map = handler_swarm::unified_gateway_env(id, &endpoint, bound_model.as_deref());
         let lower = id.to_ascii_lowercase();
-        if matches!(lower.as_str(), "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli") {
-            // Allow concurrent headless CyberStrike subagents without port 4096 lock or local Strata launch
-            env_map.insert("CYBERSTRIKE_ALLOW_MULTI".to_string(), "1".to_string());
-            env_map.insert("CYBERSTRIKE_SKIP_STRATA".to_string(), "1".to_string());
+        // Always route external CLIs through Handler's unified local gateway using the active Handler model/route
+        // (or user's explicit bound routing group / model override when configured).
+        let gw_model_id = bound_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("active")
+            .to_string();
+        let mut env_map =
+            handler_swarm::unified_gateway_env(id, &endpoint, Some(&gw_model_id));
+        if matches!(
+            lower.as_str(),
+            "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" | "opencode"
+        ) {
+            // Sapper-v2 style headless CLI delegation: keep the CLI's native tools/skills while
+            // routing ALL LLM completions through Handler's local gateway & active model/main route.
+            let inline_cfg = serde_json::json!({
+                "provider": {
+                    "handler": {
+                        "npm": "@ai-sdk/openai-compatible",
+                        "name": "Handler Unified Gateway",
+                        "options": {
+                            "baseURL": endpoint,
+                            "apiKey": "handler-local-gateway"
+                        },
+                        "models": {
+                            gw_model_id.clone(): {
+                                "name": format!("Handler Gateway ({gw_model_id})"),
+                                "tool_call": true,
+                                "reasoning": true,
+                                "limit": {
+                                    "context": 128000,
+                                    "output": 16384
+                                }
+                            }
+                        }
+                    }
+                },
+                "model": format!("handler/{gw_model_id}"),
+                "small_model": format!("handler/{gw_model_id}"),
+                "permission": "allow",
+                "lsp": false
+            })
+            .to_string();
+            if matches!(lower.as_str(), "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli") {
+                env_map.insert("CYBERSTRIKE_CONFIG_CONTENT".to_string(), inline_cfg);
+                env_map.insert("CYBERSTRIKE_ALLOW_MULTI".to_string(), "1".to_string());
+                env_map.insert("CYBERSTRIKE_SKIP_STRATA".to_string(), "1".to_string());
+            } else {
+                env_map.insert("OPENCODE_CONFIG_CONTENT".to_string(), inline_cfg);
+            }
         }
         let mut env_preview = BTreeMap::new();
         for (k, v) in &env_map {
@@ -625,27 +671,19 @@ impl DesktopState {
             .map(|p| p.to_string_lossy().to_string())
             .filter(|s| !(cfg!(windows) && s.starts_with("\\\\")));
         let args: Vec<String> = match lower.as_str() {
-            "claude" | "claude_code" | "claude_desktop" => {
-                let mut a = vec![
-                    "-p".to_string(),
-                    "--output-format".to_string(),
-                    "json".to_string(),
-                ];
-                if let Some(ref m) = bound_model {
-                    a.push("--model".to_string());
-                    a.push(m.clone());
-                }
-                a
-            }
-            "codex" | "codex_cli" => {
-                let mut a = vec!["exec".to_string()];
-                if let Some(ref m) = bound_model {
-                    a.push("--model".to_string());
-                    a.push(m.clone());
-                }
-                a.push("-".to_string());
-                a
-            }
+            "claude" | "claude_code" | "claude_desktop" => vec![
+                "-p".to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+                "--model".to_string(),
+                gw_model_id.clone(),
+            ],
+            "codex" | "codex_cli" => vec![
+                "exec".to_string(),
+                "--model".to_string(),
+                gw_model_id.clone(),
+                "-".to_string(),
+            ],
             "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" => {
                 let port = pick_ephemeral_port();
                 let mut a = vec![
@@ -654,13 +692,9 @@ impl DesktopState {
                     port.to_string(),
                     "--format".to_string(),
                     "default".to_string(),
+                    "-m".to_string(),
+                    format!("handler/{gw_model_id}"),
                 ];
-                if let Some(ref m) = bound_model {
-                    if m.contains('/') {
-                        a.push("-m".to_string());
-                        a.push(m.clone());
-                    }
-                }
                 if let Some(ref dir) = local_non_unc_dir {
                     a.push("--dir".to_string());
                     a.push(dir.clone());
@@ -668,17 +702,12 @@ impl DesktopState {
                 a.push(single_line_prompt.clone());
                 a
             }
-            "opencode" => {
-                let mut a = vec!["run".to_string()];
-                if let Some(ref m) = bound_model {
-                    if m.contains('/') {
-                        a.push("-m".to_string());
-                        a.push(m.clone());
-                    }
-                }
-                a.push(single_line_prompt.clone());
-                a
-            }
+            "opencode" => vec![
+                "run".to_string(),
+                "-m".to_string(),
+                format!("handler/{gw_model_id}"),
+                single_line_prompt.clone(),
+            ],
             "gemini" | "gemini_cli" => {
                 let mut a = vec![
                     "-p".to_string(),
@@ -792,30 +821,94 @@ impl DesktopState {
                     cmd.current_dir(ws_dir);
                 }
             }
+            // Sapper-v2 env_isolated hygiene: scrub inherited ANTHROPIC_/OPENAI_/CLAUDE_ leaks
+            for (k, _) in std::env::vars() {
+                let upper = k.to_ascii_uppercase();
+                if handler_gateway::STRIPPED_ENV_PREFIXES
+                    .iter()
+                    .any(|prefix| upper.starts_with(prefix))
+                {
+                    cmd.env_remove(&k);
+                }
+            }
             for (k, v) in &env_map {
                 cmd.env(k, v);
             }
         }
 
-        let exec_fut = async {
-            let mut child = cmd.spawn()?;
-            if uses_stdin_prompt {
-                if let Some(mut stdin) = child.stdin.take() {
-                    use tokio::io::AsyncWriteExt;
-                    let _ = stdin.write_all(clean_prompt.as_bytes()).await;
-                    let _ = stdin.shutdown().await;
-                }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                return Ok(AgentDispatchResultDto {
+                    agent_id: id.to_string(),
+                    command_preview,
+                    gateway_endpoint: endpoint,
+                    env_preview,
+                    exit_code: None,
+                    output: format!("调用 `{binary}` 失败: {err}"),
+                    used_live_cli: true,
+                });
             }
-            child.wait_with_output().await
         };
 
-        match tokio::time::timeout(Duration::from_secs(180), exec_fut).await {
-            Ok(Ok(out)) => {
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        if uses_stdin_prompt {
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(clean_prompt.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            }
+        }
+
+        // Stream stdout & stderr incrementally so timeout preserves partial output & kills the entire process tree cleanly.
+        let stdout_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        let stderr_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+        let stdout_reader = child.stdout.take().map(|mut pipe| {
+            let buf = Arc::clone(&stdout_buf);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = buf.lock().await;
+                    if g.len() < 512 * 1024 {
+                        g.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            })
+        });
+        let stderr_reader = child.stderr.take().map(|mut pipe| {
+            let buf = Arc::clone(&stderr_buf);
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut g = buf.lock().await;
+                    if g.len() < 256 * 1024 {
+                        g.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            })
+        });
+
+        let timeout_secs = 240u64;
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+            Ok(Ok(status)) => {
+                if let Some(h) = stdout_reader {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
+                }
+                if let Some(h) = stderr_reader {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
+                }
+                let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
+                let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
                 let combined = if stdout.trim().is_empty() {
                     stderr
-                } else if stderr.trim().is_empty() {
+                } else if stderr.trim().is_empty() || status.success() {
                     stdout
                 } else {
                     format!("{stdout}\n{stderr}")
@@ -826,29 +919,54 @@ impl DesktopState {
                     command_preview,
                     gateway_endpoint: endpoint,
                     env_preview,
-                    exit_code: out.status.code(),
+                    exit_code: status.code(),
                     output: parsed,
                     used_live_cli: true,
                 })
             }
-            Ok(Err(err)) => Ok(AgentDispatchResultDto {
-                agent_id: id.to_string(),
-                command_preview,
-                gateway_endpoint: endpoint,
-                env_preview,
-                exit_code: None,
-                output: format!("调用 `{binary}` 失败: {err}"),
-                used_live_cli: true,
-            }),
-            Err(_) => Ok(AgentDispatchResultDto {
-                agent_id: id.to_string(),
-                command_preview,
-                gateway_endpoint: endpoint,
-                env_preview,
-                exit_code: None,
-                output: format!("调用 `{binary}` 超时（180s），可在终端通过统一网关命令单独运行。"),
-                used_live_cli: true,
-            }),
+            Ok(Err(err)) => {
+                handler_gateway::kill_process_tree(&mut child).await;
+                Ok(AgentDispatchResultDto {
+                    agent_id: id.to_string(),
+                    command_preview,
+                    gateway_endpoint: endpoint,
+                    env_preview,
+                    exit_code: None,
+                    output: format!("调用 `{binary}` 失败: {err}"),
+                    used_live_cli: true,
+                })
+            }
+            Err(_) => {
+                handler_gateway::kill_process_tree(&mut child).await;
+                if let Some(h) = stdout_reader {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), h).await;
+                }
+                if let Some(h) = stderr_reader {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), h).await;
+                }
+                let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
+                let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
+                let partial_raw = if stdout.trim().is_empty() { stderr } else { stdout };
+                let partial = clean_cli_output(&handler_swarm::parse_sapper_envelope(&partial_raw));
+                let output = if partial.chars().count() >= 40 {
+                    format!(
+                        "[已达 {timeout_secs}s 超时，保留部分已产出结论]\n{partial}"
+                    )
+                } else {
+                    format!(
+                        "调用 `{binary}` 超时（{timeout_secs}s），可在终端通过统一网关命令单独运行。"
+                    )
+                };
+                Ok(AgentDispatchResultDto {
+                    agent_id: id.to_string(),
+                    command_preview,
+                    gateway_endpoint: endpoint,
+                    env_preview,
+                    exit_code: None,
+                    output,
+                    used_live_cli: true,
+                })
+            }
         }
     }
 

@@ -430,9 +430,14 @@ pub fn unified_gateway_env(
     let mut env = HashMap::new();
     let lower = agent_id.to_ascii_lowercase();
     let ep = gateway_endpoint.trim_end_matches('/');
+    let root_ep = ep.strip_suffix("/v1").unwrap_or(ep);
     match lower.as_str() {
         "claude" | "claude_code" | "claude_desktop" => {
-            env.insert("ANTHROPIC_BASE_URL".to_string(), ep.to_string());
+            env.insert("ANTHROPIC_BASE_URL".to_string(), root_ep.to_string());
+            env.insert(
+                "ANTHROPIC_API_KEY".to_string(),
+                "handler-local-gateway".to_string(),
+            );
             env.insert(
                 "ANTHROPIC_AUTH_TOKEN".to_string(),
                 "handler-local-gateway".to_string(),

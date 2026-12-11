@@ -184,6 +184,17 @@ impl<'m> MaskingSession<'m> {
         !self.placeholder_to_orig.is_empty()
     }
 
+    /// Returns owned `(placeholder, original)` pairs suitable for `'static` async SSE unmasking tasks.
+    pub fn owned_unmask_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .placeholder_to_orig
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        pairs
+    }
+
     fn get_or_insert(&mut self, prefix: &'static str, original: &str) -> String {
         if let Some(existing) = self.orig_to_placeholder.get(original) {
             self.replacements += 1;

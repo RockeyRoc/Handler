@@ -3786,6 +3786,17 @@ where
         }
     };
 
+    // Sync active model/route into Handler's local gateway so external CLI subagents reuse it transparently.
+    state
+        .gateway
+        .set_active_target(Some(handler_gateway::ActiveUpstreamTarget {
+            provider_id: target.provider_id.clone(),
+            base_url: target.base_url.clone(),
+            api_key: target.api_key.clone(),
+            model: target.model.clone(),
+            is_local: target.is_local,
+        }));
+
     let system_prompt = build_agent_system_prompt(
         state,
         ws,
