@@ -1027,6 +1027,7 @@ impl DesktopState {
         &self,
         run_id: Option<&str>,
     ) -> anyhow::Result<Vec<crate::state::SubagentSummaryDto>> {
+        self.reconcile_stale_subagent_dispatches();
         let store = handler_store::GraphStore::open(&self.orchestration_db_path())?;
         let filtered_run = run_id.map(str::trim).filter(|s| !s.is_empty());
         let rows = store.list_dispatches_enriched(filtered_run)?;

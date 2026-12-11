@@ -29,6 +29,8 @@ interface TitleBarProps {
   openTabs: OpenTabItem[];
   activeTabId: string | null;
   runningRunIds?: Set<string>;
+  currentSubagentCount?: number;
+  currentBackgroundTaskCount?: number;
   onSelectTab: (tab: OpenTabItem) => void;
   onCloseTab: (tabId: string) => void;
   rightDrawerOpen: boolean;
@@ -48,6 +50,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   openTabs,
   activeTabId,
   runningRunIds,
+  currentSubagentCount,
+  currentBackgroundTaskCount,
   onSelectTab,
   onCloseTab,
   rightDrawerOpen,
@@ -68,8 +72,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const [subagentCount, setSubagentCount] = useState(0);
   const overviewWrapRef = useRef<HTMLDivElement>(null);
 
+  const activeRunId =
+    openTabs.find((t) => t.id === activeTabId)?.runId ?? activeTabId ?? null;
+
   const refreshOverviewCounts = () => {
-    void Promise.all([listPendingGates(null), listSubagents(null)])
+    if (!activeRunId) {
+      setPendingGates([]);
+      setSubagentCount(0);
+      return;
+    }
+    const targetRid = activeRunId;
+    void Promise.all([listPendingGates(targetRid), listSubagents(targetRid)])
       .then(([gates, subs]) => {
         setPendingGates(gates);
         setSubagentCount(subs.length);
@@ -81,7 +94,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     refreshOverviewCounts();
     const timer = window.setInterval(refreshOverviewCounts, 8000);
     return () => window.clearInterval(timer);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRunId]);
 
   useEffect(() => {
     const onDocDown = (e: MouseEvent) => {
@@ -225,8 +239,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             open={overviewOpen}
             onClose={() => setOverviewOpen(false)}
             pendingGates={pendingGates}
-            subagentCount={subagentCount}
-            backgroundTaskCount={runningRunIds?.size ?? 0}
+            subagentCount={
+              activeRunId
+                ? (currentSubagentCount ?? subagentCount)
+                : 0
+            }
+            backgroundTaskCount={
+              activeRunId
+                ? (currentBackgroundTaskCount ?? 0)
+                : 0
+            }
             onOpenDrawerTab={(t) => onOpenDrawerTab?.(t)}
             onOpenPlugins={() => onOpenPlugins?.()}
             onOpenSubagents={() => onOpenSubagents?.()}

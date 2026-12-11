@@ -30,9 +30,10 @@ use tokio_util::sync::CancellationToken;
 use crate::agent_modes::{
     auto_extract_capabilities_and_findings, build_desktop_judge_router,
     build_workspace_artifact_index, detect_flag_candidate, execute_master_worker_delegation,
-    execute_observer_audit, execute_swarm_legion, is_operational_task, looks_like_premature_stop,
-    master_worker_extra_tools, phase_display, record_script_tracking, run_jev_finding_validation,
-    swarm_extra_tools,
+    execute_observer_audit, execute_swarm_legion, is_operational_task,
+    list_available_external_cli_agents, looks_like_premature_stop,
+    master_worker_extra_tools_for_state, phase_display, record_script_tracking,
+    run_jev_finding_validation, swarm_extra_tools,
 };
 use crate::state::{DesktopState, LaunchTaskRequest};
 
@@ -1029,6 +1030,21 @@ fn build_agent_system_prompt(
             .iter()
             .map(|m| m.name.clone())
             .collect();
+        let installed_cli_summary = {
+            let clis = list_available_external_cli_agents(state);
+            if clis.is_empty() {
+                "builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`)".to_string()
+            } else {
+                let list: Vec<String> = clis
+                    .iter()
+                    .map(|(id, label, env)| format!("`{id}` ({label} @ {env})"))
+                    .collect();
+                format!(
+                    "**INSTALLED & ENABLED External CLI Subagents**: [{}] (actively invoke these via `delegate_to_worker(specialist=\"<id>\")` for code audit, exploit crafting, deep analysis, or when requested by the user!), plus builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`)",
+                    list.join(", ")
+                )
+            }
+        };
         prompt.push_str(&format!(
             "  4. For any target, CTF, penetration test, script, or workspace task, NEVER stop halfway after writing a script or stating a plan—immediately run it and keep driving CyberStrike phases until the goal is achieved or surfaces are exhausted.\n\
                5. Whenever you invoke any tool, first write one crisp sentence in the user's language (using backticks around filenames or commands) explaining what you are about to check, run, or edit.\n\
@@ -1036,14 +1052,15 @@ fn build_agent_system_prompt(
                   - **ALWAYS prefer structured MCP & dedicated tools BEFORE raw `run_shell`**: Use `mcp__kali_mcp__*` for HTTP/web/nmap/dirscan/sqlmap, `mcp__cyberchef__*` for ALL decoding/encoding/JWT/hash/crypto puzzles, `Read`/`Write`/`Edit`/`Glob`/`Grep` for file operations (never `cat`/`grep`/`sed` in shell), `cve_*` for CVE intel, `kb_*`/`memory_*` for Knowledge Base & Shared Memory, `container_*` for Docker toolchains, and `mcp_call_server` for external MCPs{}.
                   - **Concurrent Background Tasks (`start_background_task`)**: Whenever a scan, directory fuzzing, or exploit script may take `>20s`, launch it with `start_background_task` (you may run multiple concurrent background tasks in the same conversation) and check progress via `check_background_task` instead of blocking.
                   - Use `run_shell` ONLY when no dedicated MCP or native tool fits (e.g., running custom Python exploits in `scratch/`).\n\
-               7. **Specialist Subagents**: When using `delegate_to_worker`, set `specialist` to the best specialist (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, or installed CLI `claude`/`codex`/`gemini`/`opencode`).\n\
+               7. **Specialist & External CLI Subagents**: When using `delegate_to_worker`, set `specialist` to the best choice from: {}.\n\
                8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you obtain a credential/token, arbitrary file read/write, sensitive endpoint, secret/sign key, RCE, or verified vulnerability/flag, call `report_capability` or `report_finding` with a real `evidence_path` under `artifacts/`.\n\
                9. **Efficiency & Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again. Combine related probes into a single clean script in `scratch/` and save raw proofs in `artifacts/`.\n",
             if ext_mcp_names.is_empty() {
                 String::new()
             } else {
                 format!(", external MCPs via `mcp_call_server`: [{}]", ext_mcp_names.join(", "))
-            }
+            },
+            installed_cli_summary
         ));
     } else {
         prompt.push_str(
@@ -3863,13 +3880,16 @@ where
                         )
                 })
                 .collect();
-            coord_tools.extend(master_worker_extra_tools());
+            coord_tools.extend(master_worker_extra_tools_for_state(state));
             coord_tools
         }
         ExecutionMode::Solo => all_runtime_tools,
         ExecutionMode::Swarm => {
             let mut s = all_runtime_tools;
             s.extend(swarm_extra_tools());
+            if let Some(delegate_tool) = master_worker_extra_tools_for_state(state).into_iter().next() {
+                s.push(delegate_tool);
+            }
             s
         }
     };

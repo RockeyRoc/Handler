@@ -115,6 +115,7 @@ pub struct DesktopState {
     pub shared_http: reqwest::Client,
     pub run_background_tasks: Arc<StdMutex<HashMap<String, Vec<BackgroundTaskEntry>>>>,
     pub pending_user_injections: Arc<StdMutex<HashMap<String, std::collections::VecDeque<InjectedUserMessageDto>>>>,
+    pub active_subagent_dispatches: Arc<StdMutex<HashSet<String>>>,
 }
 
 
@@ -411,6 +412,7 @@ impl DesktopState {
                 .unwrap_or_else(|_| reqwest::Client::new()),
             run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
             pending_user_injections: Arc::new(StdMutex::new(HashMap::new())),
+            active_subagent_dispatches: Arc::new(StdMutex::new(HashSet::new())),
         })
     }
 
@@ -499,6 +501,60 @@ impl DesktopState {
             shared_http: self.shared_http.clone(),
             run_background_tasks: Arc::clone(&self.run_background_tasks),
             pending_user_injections: Arc::clone(&self.pending_user_injections),
+            active_subagent_dispatches: Arc::clone(&self.active_subagent_dispatches),
+        }
+    }
+
+    pub fn mark_subagent_dispatch_active(&self, dispatch_id: &str) {
+        lock_or_recover(&self.active_subagent_dispatches).insert(dispatch_id.to_string());
+    }
+
+    pub fn mark_subagent_dispatch_inactive(&self, dispatch_id: &str) {
+        lock_or_recover(&self.active_subagent_dispatches).remove(dispatch_id);
+    }
+
+    pub fn is_subagent_dispatch_active(&self, dispatch_id: &str) -> bool {
+        lock_or_recover(&self.active_subagent_dispatches).contains(dispatch_id)
+    }
+
+    /// Reconciles any zombie `status = 'running'` rows in `orchestration_dispatches` whose
+    /// dispatch ID is no longer running in this process (e.g., after app restart, cancel, or crash).
+    pub fn reconcile_stale_subagent_dispatches(&self) {
+        let Ok(orch_store) = GraphStore::open(&self.orchestration_db_path()) else {
+            return;
+        };
+        let Ok(rows) = orch_store.list_dispatches(None) else {
+            return;
+        };
+        let active_now = lock_or_recover(&self.active_subagent_dispatches).clone();
+        let now_ts = chrono::Utc::now().timestamp();
+        let parts_dir = self.subagent_parts_dir();
+        for d in rows {
+            if d.status.eq_ignore_ascii_case("running") && !active_now.contains(&d.id) {
+                let elapsed_ms = now_ts.saturating_sub(d.started_at).max(0) * 1000;
+                // Check if parts JSON already contains a real completed summary
+                let (reconciled_status, summary) = fs::read_to_string(parts_dir.join(format!("{}.json", d.id)))
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<SubagentPartsDto>(&raw).ok())
+                    .map(|p| {
+                        let s = p.summary.trim().to_string();
+                        if !s.is_empty() && !s.starts_with("子智能体正在执行") && !s.starts_with("执行中（") {
+                            ("completed", s)
+                        } else {
+                            ("stopped", "任务已结束或被中断（已自动清理残留活跃状态）。".to_string())
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        ("stopped", "任务已结束或被中断（已自动清理残留活跃状态）。".to_string())
+                    });
+                let _ = orch_store.complete_dispatch(
+                    &d.id,
+                    reconciled_status,
+                    &summary.chars().take(400).collect::<String>(),
+                    None,
+                    elapsed_ms,
+                );
+            }
         }
     }
 

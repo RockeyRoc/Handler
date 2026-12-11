@@ -304,7 +304,21 @@ impl DesktopState {
         for ca in custom.iter() {
             query_bins.push(ca.binary.as_str());
         }
-        let installed_set = scan_binaries_in_path(&query_bins);
+        let mut installed_set = scan_binaries_in_path(&query_bins);
+        // Also probe WSL2 Kali for WSL-scoped CLI agents (e.g. cyberstrike, opencode) with 60s cache.
+        if cfg!(windows) {
+            let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
+            let wsl_bins: Vec<&str> = specs
+                .iter()
+                .filter(|s| s.3 == "wsl_kali" && !installed_set.contains(s.2))
+                .map(|s| s.2)
+                .collect();
+            if !wsl_bins.is_empty() {
+                for b in scan_binaries_in_wsl(&wsl_distro, &wsl_bins) {
+                    installed_set.insert(b);
+                }
+            }
+        }
 
         let handler_home = self.handler_home();
         let user_home = &self.user_home_dir;
@@ -556,11 +570,21 @@ impl DesktopState {
         }
 
         let lower = id.to_ascii_lowercase();
+        let uses_stdin_prompt = matches!(
+            lower.as_str(),
+            "claude" | "claude_code" | "claude_desktop" | "codex" | "codex_cli" | "gemini" | "gemini_cli"
+        );
+        // Sanitize prompt for single-line CLI args when not piped via stdin (prevents Windows cmd.exe mangling).
+        let single_line_prompt: String = clean_prompt
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .filter(|c| !matches!(c, '&' | '|' | '<' | '>'))
+            .take(3200)
+            .collect();
         let args: Vec<String> = match lower.as_str() {
             "claude" | "claude_code" | "claude_desktop" => {
                 let mut a = vec![
                     "-p".to_string(),
-                    clean_prompt.to_string(),
                     "--output-format".to_string(),
                     "json".to_string(),
                 ];
@@ -570,18 +594,21 @@ impl DesktopState {
                 }
                 a
             }
-            "codex" => {
+            "codex" | "codex_cli" => {
                 let mut a = vec!["exec".to_string()];
                 if let Some(ref m) = bound_model {
                     a.push("--model".to_string());
                     a.push(m.clone());
                 }
-                a.push(clean_prompt.to_string());
+                a.push("-".to_string());
                 a
             }
-            "opencode" => vec!["run".to_string(), clean_prompt.to_string()],
+            "opencode" => vec!["run".to_string(), single_line_prompt.clone()],
             "gemini" | "gemini_cli" => {
-                let mut a = vec!["-p".to_string(), clean_prompt.to_string()];
+                let mut a = vec![
+                    "-p".to_string(),
+                    "Follow the task instructions provided on stdin precisely.".to_string(),
+                ];
                 if let Some(ref m) = bound_model {
                     a.push("-m".to_string());
                     a.push(m.clone());
@@ -591,9 +618,9 @@ impl DesktopState {
             "openclaw" => vec![
                 "agent".to_string(),
                 "--message".to_string(),
-                clean_prompt.to_string(),
+                single_line_prompt.clone(),
             ],
-            _ => vec!["-p".to_string(), clean_prompt.to_string()],
+            _ => vec!["-p".to_string(), single_line_prompt.clone()],
         };
 
         let preview_args: Vec<String> = args
@@ -609,6 +636,12 @@ impl DesktopState {
         let command_preview = format!("{binary} {}", preview_args.join(" "));
 
         let resolved_host_bin = resolve_cli_binary_path(&binary);
+        let is_wsl_agent = cfg!(windows)
+            && resolved_host_bin.is_none()
+            && target_agent
+                .as_ref()
+                .is_some_and(|a| a.exec_env == "wsl_kali");
+        let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
         let installed = resolved_host_bin.is_some()
             || target_agent.as_ref().map(|a| a.installed).unwrap_or(false);
         if !installed {
@@ -625,7 +658,31 @@ impl DesktopState {
             });
         }
 
-        let mut cmd = if let Some(ref resolved) = resolved_host_bin {
+        let mut cmd = if is_wsl_agent {
+            let mut c = hidden_command("wsl.exe");
+            let distro = if wsl_distro.trim().is_empty() {
+                "kali-linux"
+            } else {
+                wsl_distro.trim()
+            };
+            let wsl_cwd = workspace_path
+                .and_then(|p| handler_runner::win_to_wsl_path(&p.to_string_lossy()).ok());
+            let mut env_exports = String::new();
+            for (k, v) in &env_map {
+                let esc = v.replace('\'', "'\\''");
+                env_exports.push_str(&format!("export {k}='{esc}'; "));
+            }
+            let cd_part = wsl_cwd
+                .map(|d| format!("cd '{}' && ", d.replace('\'', "'\\''")))
+                .unwrap_or_default();
+            let quoted_args: Vec<String> = args
+                .iter()
+                .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+                .collect();
+            let script = format!("{env_exports}{cd_part}{binary} {}", quoted_args.join(" "));
+            c.args(["-d", distro, "--", "bash", "-lc", &script]);
+            c
+        } else if let Some(ref resolved) = resolved_host_bin {
             let ext = resolved
                 .extension()
                 .and_then(|e| e.to_str())
@@ -645,19 +702,39 @@ impl DesktopState {
             c.args(&args);
             c
         };
-        cmd.stdin(std::process::Stdio::null());
-        if let Some(ws_dir) = workspace_path.filter(|p| p.is_dir()) {
-            // Avoid UNC \\wsl.localhost cwd crash in cmd.exe; pass normal local dir when possible
-            let ws_str = ws_dir.to_string_lossy();
-            if !(cfg!(windows) && ws_str.starts_with("\\\\")) {
-                cmd.current_dir(ws_dir);
+        if uses_stdin_prompt {
+            cmd.stdin(std::process::Stdio::piped());
+        } else {
+            cmd.stdin(std::process::Stdio::null());
+        }
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        if !is_wsl_agent {
+            if let Some(ws_dir) = workspace_path.filter(|p| p.is_dir()) {
+                // Avoid UNC \\wsl.localhost cwd crash in cmd.exe; pass normal local dir when possible
+                let ws_str = ws_dir.to_string_lossy();
+                if !(cfg!(windows) && ws_str.starts_with("\\\\")) {
+                    cmd.current_dir(ws_dir);
+                }
+            }
+            for (k, v) in &env_map {
+                cmd.env(k, v);
             }
         }
-        for (k, v) in &env_map {
-            cmd.env(k, v);
-        }
 
-        match tokio::time::timeout(Duration::from_secs(180), cmd.output()).await {
+        let exec_fut = async {
+            let mut child = cmd.spawn()?;
+            if uses_stdin_prompt {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use tokio::io::AsyncWriteExt;
+                    let _ = stdin.write_all(clean_prompt.as_bytes()).await;
+                    let _ = stdin.shutdown().await;
+                }
+            }
+            child.wait_with_output().await
+        };
+
+        match tokio::time::timeout(Duration::from_secs(180), exec_fut).await {
             Ok(Ok(out)) => {
                 let stdout = String::from_utf8_lossy(&out.stdout).to_string();
                 let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -1912,6 +1989,52 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
     for b in ["claude", "codex"] {
         if wanted.contains(b) && !found.contains(b) && resolve_cli_binary_path(b).is_some() {
             found.insert(b.to_string());
+        }
+    }
+    *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
+    found
+}
+
+fn scan_binaries_in_wsl(wsl_distro: &str, binaries: &[&str]) -> HashSet<String> {
+    let distro = if wsl_distro.trim().is_empty() {
+        "kali-linux"
+    } else {
+        wsl_distro.trim()
+    };
+    let mut keys: Vec<String> = binaries
+        .iter()
+        .map(|b| b.to_ascii_lowercase())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    let cache_key = format!("{distro}|{}", keys.join(","));
+
+    static WSL_BIN_CACHE: std::sync::OnceLock<
+        StdMutex<Option<(std::time::Instant, String, HashSet<String>)>>,
+    > = std::sync::OnceLock::new();
+    let cache = WSL_BIN_CACHE.get_or_init(|| StdMutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ts, ref cached_key, ref found_cached)) = *guard {
+        if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(60) {
+            return found_cached.clone();
+        }
+    }
+
+    let mut found = HashSet::new();
+    let checks: String = keys
+        .iter()
+        .map(|b| format!("command -v '{b}' >/dev/null 2>&1 && echo '{b}'"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if let Ok(out) = hidden_std_command("wsl.exe")
+        .args(["-d", distro, "--", "bash", "-lc", &checks])
+        .output()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let trimmed = line.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                found.insert(trimmed);
+            }
         }
     }
     *guard = Some((std::time::Instant::now(), cache_key, found.clone()));

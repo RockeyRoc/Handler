@@ -666,13 +666,52 @@ pub async fn run_jev_finding_validation(
     Some(verdict)
 }
 
+pub fn list_available_external_cli_agents(state: &DesktopState) -> Vec<(String, String, String)> {
+    state
+        .detect_external_agents()
+        .into_iter()
+        .filter(|a| a.installed && a.enabled && a.gateway_capability != "unsupported" && a.id != "vscode" && a.id != "jetbrains_air" && a.id != "claude_desktop")
+        .map(|a| (a.id, a.label, a.exec_env))
+        .collect()
+}
+
 pub fn master_worker_extra_tools() -> Vec<Value> {
+    master_worker_extra_tools_with_clis(&[])
+}
+
+pub fn master_worker_extra_tools_for_state(state: &DesktopState) -> Vec<Value> {
+    let clis = list_available_external_cli_agents(state);
+    master_worker_extra_tools_with_clis(&clis)
+}
+
+fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> Vec<Value> {
+    let cli_hint = if installed_clis.is_empty() {
+        "or an installed external CLI agent (`claude`, `codex`, `gemini`, `opencode`, `cyberstrike`)".to_string()
+    } else {
+        let names: Vec<String> = installed_clis
+            .iter()
+            .map(|(id, label, env)| format!("`{id}` ({label}, {env})"))
+            .collect();
+        format!(
+            "OR an ALREADY INSTALLED & ENABLED external CLI agent on this machine: {} — actively prefer delegating deep code audit, complex exploit engineering, or long-context analysis to these installed CLI agents when suitable",
+            names.join(", ")
+        )
+    };
+    let specialist_ids = if installed_clis.is_empty() {
+        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, gemini, opencode, cyberstrike".to_string()
+    } else {
+        let extra: Vec<String> = installed_clis.iter().map(|(id, _, _)| id.clone()).collect();
+        format!(
+            "External CLI (installed NOW: {}), or built-in specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer",
+            extra.join(", ")
+        )
+    };
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": "delegate_to_worker",
-                "description": "Delegate a concrete execution/forensics/decoding/exploitation micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) or an installed external CLI agent (`claude`, `codex`, `gemini`, `opencode`, `cyberstrike`). Returns verified output summary and evidence_path.",
+                "description": format!("Delegate a concrete execution/forensics/decoding/exploitation/code-audit micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) {cli_hint}. Returns verified output summary and evidence_path."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -682,7 +721,7 @@ pub fn master_worker_extra_tools() -> Vec<Value> {
                         },
                         "specialist": {
                             "type": "string",
-                            "description": "Optional specialist preset or CLI agent id: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, gemini, opencode, cyberstrike."
+                            "description": format!("Specialist preset or installed external CLI agent id: {specialist_ids}.")
                         },
                         "command_hint": {
                             "type": "string",
@@ -894,6 +933,53 @@ pub fn resolve_preset_specialist(
     }
 }
 
+/// RAII guard guaranteeing a running subagent dispatch is ALWAYS removed from
+/// `active_subagent_dispatches` and reconciled in SQLite even if cancelled, aborted, or panicked.
+struct SubagentDispatchGuard {
+    state: DesktopState,
+    run_id: String,
+    dispatch_id: Option<String>,
+    finished: bool,
+}
+
+impl SubagentDispatchGuard {
+    fn new(state: &DesktopState, run_id: &str, dispatch_id: Option<String>) -> Self {
+        Self {
+            state: state.clone_lightweight_for_swarm(),
+            run_id: run_id.to_string(),
+            dispatch_id,
+            finished: false,
+        }
+    }
+
+    fn mark_finished(&mut self) {
+        self.finished = true;
+        if let Some(ref did) = self.dispatch_id {
+            self.state.mark_subagent_dispatch_inactive(did);
+        }
+    }
+}
+
+impl Drop for SubagentDispatchGuard {
+    fn drop(&mut self) {
+        if let Some(ref did) = self.dispatch_id {
+            self.state.mark_subagent_dispatch_inactive(did);
+            if !self.finished {
+                if let Ok(orch_store) = GraphStore::open(&self.state.orchestration_db_path()) {
+                    let _ = orch_store.complete_dispatch(
+                        did,
+                        "stopped",
+                        "子智能体任务已提前结束或被中断。",
+                        None,
+                        0,
+                    );
+                }
+                self.state.emit_subagents_updated(&self.run_id);
+            }
+        }
+    }
+}
+
 fn start_subagent_dispatch_record(
     state: &DesktopState,
     run_id: &str,
@@ -921,6 +1007,7 @@ fn start_subagent_dispatch_record(
     let disp = orch_store
         .create_dispatch(&task.id, role, host_env, model_id, None)
         .ok()?;
+    state.mark_subagent_dispatch_active(&disp.id);
     // Persist initial live SubagentPartsDto so clicking a running subagent shows live metadata immediately.
     let parts_dir = state.subagent_parts_dir();
     if fs::create_dir_all(&parts_dir).is_ok() {
@@ -1204,6 +1291,7 @@ fn finish_subagent_dispatch_record(
             let _ = fs::write(parts_dir.join(format!("{final_disp_id}.json")), json_str);
         }
     }
+    state.mark_subagent_dispatch_inactive(&final_disp_id);
     state.emit_subagents_updated(run_id);
 }
 
@@ -1241,6 +1329,7 @@ where
         Some(&target.model),
         objective,
     );
+    let mut disp_guard = SubagentDispatchGuard::new(state, run_id, live_disp_id.clone());
     let bg_task = state.register_background_task(
         run_id,
         &ws.root().display().to_string(),
@@ -1397,6 +1486,7 @@ where
                     "failed",
                     0,
                 );
+                disp_guard.mark_finished();
                 state.finish_background_task(
                     run_id,
                     &bg_task.id,
@@ -1617,6 +1707,7 @@ where
         final_status,
         0,
     );
+    disp_guard.mark_finished();
     state.finish_background_task(
         run_id,
         &bg_task.id,
@@ -1762,19 +1853,26 @@ where
     let (preset_id, preset_label, preset_guidance) =
         resolve_preset_specialist(raw_choice, objective);
 
-    // Check if an installed external CLI agent was requested explicitly (by user or coordinator)
+    // Check if an installed external CLI agent was requested explicitly (by user selector or coordinator tool call)
     let installed_cli = if let Some(choice) = raw_choice {
-        let low = choice.to_ascii_lowercase();
+        let low = choice.trim().to_ascii_lowercase();
         let norm_cli = match low.as_str() {
-            "claude_code" | "claude-code" => "claude",
-            "codex_cli" | "codex-cli" => "codex",
-            "gemini_cli" | "gemini-cli" => "gemini",
+            "claude_code" | "claude-code" | "claude code" | "claude code cli" => "claude",
+            "codex_cli" | "codex-cli" | "codex cli" => "codex",
+            "gemini_cli" | "gemini-cli" | "gemini cli" => "gemini",
+            "cyberstrike-cli" | "cyberstrike_cli" => "cyberstrike",
             other => other,
         };
         state
             .detect_external_agents()
             .into_iter()
-            .find(|a| a.id.eq_ignore_ascii_case(norm_cli) && a.installed && a.enabled)
+            .find(|a| {
+                a.installed
+                    && a.enabled
+                    && (a.id.eq_ignore_ascii_case(norm_cli)
+                        || a.binary.eq_ignore_ascii_case(norm_cli)
+                        || a.label.eq_ignore_ascii_case(choice.trim()))
+            })
     } else {
         None
     };
@@ -1784,6 +1882,7 @@ where
             run_id,
             format!("主指挥官正在委派外部 CLI 子智能体 `{}`：{}", cli.label, truncate_preview(objective, 80)),
         ));
+        let cli_cancel = cancel.child_token();
         let cli_disp_id = start_subagent_dispatch_record(
             state,
             run_id,
@@ -1792,6 +1891,18 @@ where
             &cli.exec_env,
             cli.bound_model.as_deref().or(Some(&cli.binary)),
             objective,
+        );
+        let mut cli_guard = SubagentDispatchGuard::new(state, run_id, cli_disp_id.clone());
+        let cli_bg = state.register_background_task(
+            run_id,
+            &ws.root().display().to_string(),
+            &format!("{} CLI: {}", cli.label, truncate_preview(objective, 40)),
+            "subagent",
+            &format!("{} (external CLI)", cli.binary),
+            cli_disp_id
+                .as_ref()
+                .map(|did| state.subagent_parts_dir().join(format!("{did}.json")).display().to_string()),
+            cli_cancel.clone(),
         );
         let full_prompt = format!(
             "{}\n\n## MasterWorker Micro-Task\nObjective: {}\n{}\nWorking directory: {}",
@@ -1806,12 +1917,17 @@ where
             worker_id: cli.id.clone(),
             task_id: run_id.to_string(),
             adapter: cli.binary.clone(),
-            exec_env: handler_swarm::ExecEnv::Host,
+            exec_env: if cli.exec_env == "wsl_kali" {
+                handler_swarm::ExecEnv::WslKali
+            } else {
+                handler_swarm::ExecEnv::Host
+            },
         });
-        match state
-            .dispatch_to_agent(&cli.id, &full_prompt, Some(ws.root()), cli.bound_model.as_deref())
-            .await
-        {
+        let dispatch_outcome = tokio::select! {
+            _ = cli_cancel.cancelled() => Err(anyhow::anyhow!("外部 CLI 子智能体已被用户中断")),
+            res = state.dispatch_to_agent(&cli.id, &full_prompt, Some(ws.root()), cli.bound_model.as_deref()) => res,
+        };
+        match dispatch_outcome {
             Ok(res) if res.used_live_cli => {
                 let ev_path = ws
                     .run_artifacts_dir(run_id)
@@ -1865,20 +1981,73 @@ where
                     ok_status,
                     0,
                 );
+                cli_guard.mark_finished();
+                state.finish_background_task(
+                    run_id,
+                    &cli_bg.id,
+                    ok_status,
+                    res.exit_code,
+                    &truncate_preview(&res.output, 800),
+                    elapsed,
+                );
                 return (format!("External subagent `{}` output:\n{}\nArtifact: {}", cli.label, res.output, ev_str), item);
             }
+            Err(e) if cli_cancel.is_cancelled() => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                let msg = e.to_string();
+                let item = StepStreamItem {
+                    id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                    kind: format!("subagent:{}", cli.id),
+                    title: format!("{} CLI: {} (已中断)", cli.label, truncate_preview(objective, 44)),
+                    detail: "stopped".to_string(),
+                    status: Some("error".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: None,
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(elapsed),
+                };
+                finish_subagent_dispatch_record(
+                    state,
+                    cli_disp_id.as_deref(),
+                    run_id,
+                    &cli.id,
+                    &cli.label,
+                    &cli.exec_env,
+                    cli.bound_model.as_deref().or(Some(&cli.binary)),
+                    objective,
+                    &msg,
+                    None,
+                    std::slice::from_ref(&item),
+                    elapsed as i64,
+                    "stopped",
+                    0,
+                );
+                cli_guard.mark_finished();
+                state.finish_background_task(run_id, &cli_bg.id, "stopped", None, &msg, elapsed);
+                return (msg, item);
+            }
             _ => {
-                if let Some(ref did) = cli_disp_id {
-                    if let Ok(orch_store) = GraphStore::open(&state.orchestration_db_path()) {
-                        let _ = orch_store.complete_dispatch(
-                            did,
-                            "failed",
-                            "External CLI unavailable; falling back to preset specialist.",
-                            None,
-                            started.elapsed().as_millis() as i64,
-                        );
-                    }
-                }
+                let elapsed = started.elapsed().as_millis() as u64;
+                let fallback_note = format!("外部 CLI `{}` 不可用，已自动回退至内置专家子智能体。", cli.label);
+                finish_subagent_dispatch_record(
+                    state,
+                    cli_disp_id.as_deref(),
+                    run_id,
+                    &cli.id,
+                    &cli.label,
+                    &cli.exec_env,
+                    cli.bound_model.as_deref().or(Some(&cli.binary)),
+                    objective,
+                    &fallback_note,
+                    None,
+                    &[],
+                    elapsed as i64,
+                    "failed",
+                    0,
+                );
+                cli_guard.mark_finished();
+                state.finish_background_task(run_id, &cli_bg.id, "failed", Some(1), &fallback_note, elapsed);
             }
         }
     }

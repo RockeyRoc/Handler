@@ -1474,6 +1474,12 @@ export function App() {
         openTabs={openTabs}
         activeTabId={activeTabId}
         runningRunIds={runningRunIds}
+        currentSubagentCount={selectedRunId ? subagents.length : 0}
+        currentBackgroundTaskCount={
+          selectedRunId
+            ? runBackgroundTasks.filter((t) => t.status === "running").length
+            : 0
+        }
         onSelectTab={(tab) => {
           void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
         }}

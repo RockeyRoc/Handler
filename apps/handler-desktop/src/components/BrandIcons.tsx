@@ -144,7 +144,7 @@ const AGENT_ICON_MAP: Record<string, string> = {
   grok: "/icons/grok.svg",
   gemini: "/icons/geminicli-color.svg",
   gemini_cli: "/icons/geminicli-color.svg",
-  cyberstrike: "https://github.com/Ed1s0nZ.png?size=64",
+  cyberstrike: "/icons/cyberstrike.png",
 };
 
 /**

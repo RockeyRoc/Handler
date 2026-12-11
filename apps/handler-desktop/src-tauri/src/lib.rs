@@ -2154,5 +2154,27 @@ mod tests {
             after_cancel.iter().find(|t| t.id == bg2.id).map(|t| t.status.as_str()),
             Some("running")
         );
+
+        // 3. Zombie `running` subagent dispatches are auto-reconciled & strictly scoped per run_id.
+        let orch = handler_store::GraphStore::open(&state.orchestration_db_path()).expect("open orch");
+        let o_run_a = orch.create_orchestration_run(&run.id, "Task A", "Recon Scout").expect("orch a");
+        let o_task_a = orch.add_orchestration_task(&o_run_a.id, "recon_scout", "Probe A", &[]).expect("task a");
+        let zombie_a = orch.create_dispatch(&o_task_a.id, "Recon Scout", "wsl_kali", Some("m"), None).expect("disp a");
+        let o_run_b = orch.create_orchestration_run("other_session_b", "Task B", "Web Auditor").expect("orch b");
+        let o_task_b = orch.add_orchestration_task(&o_run_b.id, "web_auditor", "Probe B", &[]).expect("task b");
+        let live_b = orch.create_dispatch(&o_task_b.id, "Web Auditor", "wsl_kali", Some("m"), None).expect("disp b");
+        state.mark_subagent_dispatch_active(&live_b.id);
+        drop(orch);
+
+        let subs_a = state.list_subagents(Some(&run.id)).expect("list subagents A");
+        assert_eq!(subs_a.len(), 1);
+        assert_eq!(subs_a[0].dispatch_id, zombie_a.id);
+        assert_ne!(subs_a[0].status, "running", "zombie dispatch must be reconciled out of running");
+
+        let subs_b = state.list_subagents(Some("other_session_b")).expect("list subagents B");
+        assert_eq!(subs_b.len(), 1);
+        assert_eq!(subs_b[0].dispatch_id, live_b.id);
+        assert_eq!(subs_b[0].status, "running", "actively tracked dispatch must stay running");
+        state.mark_subagent_dispatch_inactive(&live_b.id);
     }
 }
