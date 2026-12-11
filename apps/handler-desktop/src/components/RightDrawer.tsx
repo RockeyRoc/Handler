@@ -57,6 +57,7 @@ interface RightDrawerProps {
   activeTab: DrawerTab;
   onSelectTab: (tab: DrawerTab) => void;
   workspacePath: string;
+  runId?: string | null;
   selectedHostEnv?: string;
   workspaceFiles: WorkspaceFileDto[];
   activeFilePath?: string | null;
@@ -72,8 +73,9 @@ interface RightDrawerProps {
   subagents?: SubagentSummaryDto[];
   onRefreshSubagents?: () => void;
   backgroundTasks?: BackgroundTaskItem[];
+  onRefreshBackgroundTasks?: () => void;
   onOpenBackgroundTask?: (item: BackgroundTaskItem) => void;
-  onCancelBackgroundTask?: (runId: string) => void;
+  onCancelBackgroundTask?: (taskId: string) => void;
   sessionCapabilities?: SessionCapabilityRecord[];
   executionSteps?: ExecutionStepRecord[];
   focusedNodeId?: string | null;
@@ -268,6 +270,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   activeTab,
   onSelectTab,
   workspacePath,
+  runId,
   selectedHostEnv = "host_local",
   workspaceFiles,
   activeFilePath = null,
@@ -283,6 +286,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   subagents = [],
   onRefreshSubagents,
   backgroundTasks = [],
+  onRefreshBackgroundTasks,
   onOpenBackgroundTask,
   onCancelBackgroundTask,
   sessionCapabilities = [],
@@ -1536,9 +1540,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
             {activeTab === "background_tasks" && (
               <BackgroundTasksDockedPanel
+                runId={runId}
+                workspacePath={workspacePath}
+                hostEnv={selectedHostEnv}
                 tasks={backgroundTasks}
                 onOpenTask={(item) => onOpenBackgroundTask?.(item)}
-                onCancelTask={(rid) => onCancelBackgroundTask?.(rid)}
+                onCancelTask={(tid) => onCancelBackgroundTask?.(tid)}
+                onRefresh={onRefreshBackgroundTasks}
+                onStatusToast={onStatusToast}
               />
             )}
           </div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelActiveTask,
+  cancelBackgroundTask,
   compactRunContext,
   createWorkspace,
   deleteWorkspace,
@@ -13,6 +14,7 @@ import {
   getTeamStatus,
   launchTask,
   listChatMessages,
+  listRunBackgroundTasks,
   listRuns,
   listSubagents,
   listWorkspaceFiles,
@@ -27,9 +29,11 @@ import {
   deleteRun,
   signalFrontendReady,
   subscribeArsenalUpdated,
+  subscribeBackgroundTasksUpdated,
   subscribeContextUpdated,
   subscribeGraphEvents,
   subscribeRunWorkspaceBound,
+  subscribeSubagentsUpdated,
   subscribeSwarmEvents,
   subscribeTaskStreamEvents,
   subscribeTeamEvents,
@@ -59,6 +63,7 @@ import type {
   ActivityLogEntry,
   AppSurface,
   ArsenalTab,
+  BackgroundTaskDto,
   CapabilityCheckpoint,
   ChatMessageRecord,
   ContextWindowSize,
@@ -146,6 +151,7 @@ export function App() {
     undefined,
   );
   const [subagents, setSubagents] = useState<SubagentSummaryDto[]>([]);
+  const [runBackgroundTasks, setRunBackgroundTasks] = useState<BackgroundTaskDto[]>([]);
   const [sessionCapabilities, setSessionCapabilities] = useState<SessionCapabilityRecord[]>([]);
   const [executionSteps, setExecutionSteps] = useState<ExecutionStepRecord[]>([]);
   const [operatorName, setOperatorName] = useState("Captain");
@@ -246,7 +252,42 @@ export function App() {
 
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
+    if (!selectedRunId) {
+      setSubagents([]);
+      setRunBackgroundTasks([]);
+      return;
+    }
+    const targetRid = selectedRunId;
+    void listSubagents(targetRid)
+      .then((rows) => {
+        if (selectedRunIdRef.current === targetRid) setSubagents(rows);
+      })
+      .catch(() => {});
+    void listRunBackgroundTasks(targetRid)
+      .then((rows) => {
+        if (selectedRunIdRef.current === targetRid) setRunBackgroundTasks(rows);
+      })
+      .catch(() => {});
   }, [selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId) return;
+    if (drawerTab === "subagents") {
+      const targetRid = selectedRunId;
+      void listSubagents(targetRid)
+        .then((rows) => {
+          if (selectedRunIdRef.current === targetRid) setSubagents(rows);
+        })
+        .catch(() => {});
+    } else if (drawerTab === "background_tasks") {
+      const targetRid = selectedRunId;
+      void listRunBackgroundTasks(targetRid)
+        .then((rows) => {
+          if (selectedRunIdRef.current === targetRid) setRunBackgroundTasks(rows);
+        })
+        .catch(() => {});
+    }
+  }, [drawerTab, selectedRunId]);
 
   useEffect(() => {
     runsRef.current = runs;
@@ -798,6 +839,30 @@ export function App() {
       subscribeContextUpdated((usage) => {
         if (!selectedRunIdRef.current || usage.run_id === selectedRunIdRef.current) {
           setContextUsage(usage);
+        }
+      }),
+    );
+
+    register(
+      subscribeSubagentsUpdated((payload) => {
+        const activeRid = selectedRunIdRef.current;
+        if (!activeRid || payload.run_id === activeRid) {
+          void listSubagents(activeRid ?? payload.run_id)
+            .then((rows) => {
+              if (!selectedRunIdRef.current || selectedRunIdRef.current === (activeRid ?? payload.run_id)) {
+                setSubagents(rows);
+              }
+            })
+            .catch(() => {});
+        }
+      }),
+    );
+
+    register(
+      subscribeBackgroundTasksUpdated((payload) => {
+        const activeRid = selectedRunIdRef.current;
+        if (activeRid && payload.run_id === activeRid) {
+          setRunBackgroundTasks(payload.tasks);
         }
       }),
     );
@@ -1707,6 +1772,7 @@ export function App() {
           {surface === "task" && (
             <TaskWorkbenchView
               workspacePath={selectedWorkspace}
+              runId={selectedRunId}
               selectedHostEnv={selectedHostEnv}
               workspaceFiles={workspaceFiles}
               graph={graph}
@@ -1723,96 +1789,55 @@ export function App() {
               onRefreshSubagents={() => {
                 void listSubagents(selectedRunId).then(setSubagents).catch(() => {});
               }}
-              backgroundTasks={(() => {
-                const map = new Map<string, BackgroundTaskItem>();
-                for (const [rid, stream] of Object.entries(liveStreamsByRunId)) {
-                  const tab = openTabs.find((t) => t.runId === rid);
-                  const stMatch = (bootstrap.standalone_runs ?? []).find(
-                    (s) => s.run.id === rid,
-                  );
-                  const runMatch = stMatch?.run ?? runs.find((r) => r.id === rid);
-                  const lastEv = stream.events[stream.events.length - 1];
-                  const preview =
-                    lastEv && lastEv.event === "narration"
-                      ? lastEv.text
-                      : lastEv && lastEv.event === "step_group_updated"
-                        ? lastEv.items[lastEv.items.length - 1]?.title
-                        : undefined;
-                  map.set(rid, {
-                    id: rid,
-                    title:
-                      runMatch?.title ||
-                      tab?.label ||
-                      runMatch?.goal ||
-                      rid.slice(0, 14),
-                    target: runMatch?.target || "",
-                    workspacePath:
-                      tab?.workspacePath ||
-                      stMatch?.workspace_path ||
-                      selectedWorkspace,
-                    status: stream.running
-                      ? "running"
-                      : runMatch?.status === "aborted"
-                        ? "aborted"
+              backgroundTasks={runBackgroundTasks.map<BackgroundTaskItem>((t) => ({
+                id: t.id,
+                runId: t.run_id,
+                title: t.title,
+                target: t.command,
+                workspacePath: t.workspace_path || selectedWorkspace,
+                kind: t.kind,
+                command: t.command,
+                status:
+                  t.status === "running"
+                    ? "running"
+                    : t.status === "stopped"
+                      ? "aborted"
+                      : t.status === "failed"
+                        ? "error"
                         : "completed",
-                    modelProfile: runMatch?.model_profile,
-                    createdAt: runMatch?.created_at,
-                    preview,
-                    run: runMatch,
-                  });
+                createdAt: t.started_at
+                  ? new Date(t.started_at * 1000).toISOString()
+                  : undefined,
+                preview: t.output_preview || undefined,
+                logPath: t.log_path ?? null,
+                exitCode: t.exit_code ?? null,
+                elapsedMs: t.elapsed_ms,
+              }))}
+              onRefreshBackgroundTasks={() => {
+                if (selectedRunId) {
+                  void listRunBackgroundTasks(selectedRunId)
+                    .then(setRunBackgroundTasks)
+                    .catch(() => {});
                 }
-                for (const s of bootstrap.standalone_runs ?? []) {
-                  if (!map.has(s.run.id)) {
-                    map.set(s.run.id, {
-                      id: s.run.id,
-                      title: s.run.title || s.run.goal || s.run.id.slice(0, 14),
-                      target: s.run.target,
-                      workspacePath: s.workspace_path,
-                      status:
-                        s.run.status === "running"
-                          ? "running"
-                          : s.run.status === "aborted"
-                            ? "aborted"
-                            : "completed",
-                      modelProfile: s.run.model_profile,
-                      createdAt: s.run.created_at,
-                      run: s.run,
-                    });
-                  }
-                }
-                for (const r of runs) {
-                  if (!map.has(r.id)) {
-                    map.set(r.id, {
-                      id: r.id,
-                      title: r.title || r.goal || r.id.slice(0, 14),
-                      target: r.target,
-                      workspacePath: selectedWorkspace,
-                      status:
-                        r.status === "running"
-                          ? "running"
-                          : r.status === "aborted"
-                            ? "aborted"
-                            : "completed",
-                      modelProfile: r.model_profile,
-                      createdAt: r.created_at,
-                      run: r,
-                    });
-                  }
-                }
-                return Array.from(map.values());
-              })()}
-              onOpenBackgroundTask={(item) => {
-                void openTaskSurface(
-                  item.workspacePath || selectedWorkspace,
-                  item.id,
-                  item.title,
-                  item.run,
-                );
               }}
-              onCancelBackgroundTask={(rid) => {
-                void cancelActiveTask(rid)
-                  .then(() => pushToast(`已请求停止任务 ${rid.slice(0, 10)}`))
-                  .catch((e) => pushToast(`停止失败: ${String(e)}`));
+              onOpenBackgroundTask={(item) => {
+                if (item.logPath) {
+                  void openLocalPath(item.logPath).catch((e) =>
+                    pushToast(`打开日志失败: ${String(e)}`),
+                  );
+                }
+              }}
+              onCancelBackgroundTask={(taskId) => {
+                void cancelBackgroundTask(taskId)
+                  .then(() => {
+                    pushToast(`已停止后台任务 ${taskId}`);
+                    if (selectedRunId) {
+                      void listRunBackgroundTasks(selectedRunId)
+                        .then(setRunBackgroundTasks)
+                        .catch(() => {});
+                    }
+                  })
+                  .catch((e) => pushToast(`停止后台任务失败: ${String(e)}`));
               }}
               sessionCapabilities={sessionCapabilities}
               executionSteps={executionSteps}

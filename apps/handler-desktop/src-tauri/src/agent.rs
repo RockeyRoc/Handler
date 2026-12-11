@@ -232,25 +232,26 @@ pub fn resolve_llm_target(
 
 pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
     use handler_mcp::BuiltinMcpServer;
-    let mut tools = openai_tools_schema();
+    let mut tools = Vec::new();
+
+    // Prioritize structured MCP tools FIRST so both main agent and subagents prefer MCP over raw shell.
+    for info in state.kali_server.list_tools() {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": format!("mcp__kali_mcp__{}", info.name),
+                "description": format!("[MCP·优先] [kali_mcp] {}", info.description),
+                "parameters": info.input_schema,
+            }
+        }));
+    }
 
     for info in state.cyberchef_server.list_tools() {
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": format!("mcp__cyberchef__{}", info.name),
-                "description": format!("[MCP: cyberchef] {}", info.description),
-                "parameters": info.input_schema,
-            }
-        }));
-    }
-
-    for info in state.kali_server.list_tools() {
-        tools.push(json!({
-            "type": "function",
-            "function": {
-                "name": format!("mcp__kali_mcp__{}", info.name),
-                "description": format!("[MCP: kali_mcp] {}", info.description),
+                "description": format!("[MCP·优先] [cyberchef] {}", info.description),
                 "parameters": info.input_schema,
             }
         }));
@@ -268,7 +269,7 @@ pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
             "function": {
                 "name": "mcp_call_server",
                 "description": format!(
-                    "Invoke a tool on a configured external MCP server (available: {}). Pass action='list_tools' to discover tools or action='call_tool' with tool_name and arguments.",
+                    "[MCP·优先] Invoke a tool on a configured external MCP server (available: {}). Pass action='list_tools' to discover tools or action='call_tool' with tool_name and arguments.",
                     ext_servers.join(", ")
                 ),
                 "parameters": {
@@ -285,6 +286,7 @@ pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
         }));
     }
 
+    tools.extend(openai_tools_schema());
     tools
 }
 
@@ -294,7 +296,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_shell",
-                "description": "Execute a shell command inside the active conversation workspace directory (persistent WSL2 Kali bash <20ms by default, Windows PowerShell, or a configured SSH host via optional host_id). Use this to inspect files, run scripts immediately after writing them, compile code, or run authorized security checks.",
+                "description": "Fallback shell executor inside the active conversation workspace (WSL2 Kali bash / PowerShell / SSH). ALWAYS prefer dedicated MCP tools (mcp__kali_mcp__*, mcp__cyberchef__*, cve_*, kb_*, container_*, mcp_call_server) and file tools (Read/Write/Edit/Glob/Grep) FIRST when they cover the task. For long scans >20s (ffuf/dirsearch/nmap/sqlmap), prefer `start_background_task` so multiple background tasks can run concurrently.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -312,6 +314,50 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
                         }
                     },
                     "required": ["command"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "start_background_task",
+                "description": "Start a non-blocking background shell task scoped to the current conversation (you can launch multiple concurrent background tasks such as ffuf/dirsearch/nmap/sqlmap/scripts). Returns task_id and log_path immediately; poll with check_background_task or stop with stop_background_task.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "Shell command to execute asynchronously in the background." },
+                        "title": { "type": "string", "description": "Short human-readable task title (<= 48 chars)." },
+                        "host_id": { "type": "string", "description": "Optional host override (default: active conversation host)." },
+                        "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds (default 300, max 1800)." }
+                    },
+                    "required": ["command"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "check_background_task",
+                "description": "Check status and latest output of a specific background task (by task_id) or list all background tasks in the current conversation when task_id is omitted.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string", "description": "Optional background task ID; omit to list all background tasks in this conversation." }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "stop_background_task",
+                "description": "Stop a running background task in the current conversation by task_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string", "description": "Background task ID to stop." }
+                    },
+                    "required": ["task_id"]
                 }
             }
         }),
@@ -986,10 +1032,10 @@ fn build_agent_system_prompt(
         prompt.push_str(&format!(
             "  4. For any target, CTF, penetration test, script, or workspace task, NEVER stop halfway after writing a script or stating a plan—immediately run it and keep driving CyberStrike phases until the goal is achieved or surfaces are exhausted.\n\
                5. Whenever you invoke any tool, first write one crisp sentence in the user's language (using backticks around filenames or commands) explaining what you are about to check, run, or edit.\n\
-               6. **MCP Capability Routing (MANDATORY)**:\n\
-                  - **CyberChef MCP (`mcp__cyberchef__*`) — PRIORITY FOR ALL DECODING**: Whenever encountering Base64/Base32/Hex/URL/HTML/Unicode/Binary/ROT13/XOR/JWT/hash/signature puzzles, ALWAYS call `mcp__cyberchef__cyberchef_magic`, `mcp__cyberchef__cyberchef_bake`, `mcp__cyberchef__cyberchef_jwt_inspect`, or `mcp__cyberchef__cyberchef_hash_analyze` FIRST.\n\
-                  - **Kali Linux MCP (`mcp__kali_mcp__*`) — REAL KALI TOOLCHAIN**: Use `mcp__kali_mcp__kali_list_tools`, `kali_web_fingerprint`, `kali_http_request`, `kali_nmap_scan`, `kali_web_dir_scan`, `kali_sqlmap_check`, and `kali_exec` to invoke real WSL2 Kali Linux tools.\n\
-                  - **Other Active MCPs**: `container_*` (Docker Workbench), `cve_*` (CVE Intel), `kb_*` (Knowledge Base), `memory_*` (Shared Memory){}.\n\
+               6. **Tool & MCP First Priority (MANDATORY)**:
+                  - **ALWAYS prefer structured MCP & dedicated tools BEFORE raw `run_shell`**: Use `mcp__kali_mcp__*` for HTTP/web/nmap/dirscan/sqlmap, `mcp__cyberchef__*` for ALL decoding/encoding/JWT/hash/crypto puzzles, `Read`/`Write`/`Edit`/`Glob`/`Grep` for file operations (never `cat`/`grep`/`sed` in shell), `cve_*` for CVE intel, `kb_*`/`memory_*` for Knowledge Base & Shared Memory, `container_*` for Docker toolchains, and `mcp_call_server` for external MCPs{}.
+                  - **Concurrent Background Tasks (`start_background_task`)**: Whenever a scan, directory fuzzing, or exploit script may take `>20s`, launch it with `start_background_task` (you may run multiple concurrent background tasks in the same conversation) and check progress via `check_background_task` instead of blocking.
+                  - Use `run_shell` ONLY when no dedicated MCP or native tool fits (e.g., running custom Python exploits in `scratch/`).\n\
                7. **Specialist Subagents**: When using `delegate_to_worker`, set `specialist` to the best specialist (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, or installed CLI `claude`/`codex`/`gemini`/`opencode`).\n\
                8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you obtain a credential/token, arbitrary file read/write, sensitive endpoint, secret/sign key, RCE, or verified vulnerability/flag, call `report_capability` or `report_finding` with a real `evidence_path` under `artifacts/`.\n\
                9. **Efficiency & Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again. Combine related probes into a single clean script in `scratch/` and save raw proofs in `artifacts/`.\n",
@@ -1108,6 +1154,9 @@ fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
     match name {
         "read_file" | "list_dir" | "Read" | "Glob" | "Grep" => ("explore", "探索文件"),
         "run_shell" => ("command", "执行命令"),
+        "start_background_task" | "check_background_task" | "stop_background_task" => {
+            ("command", "后台任务")
+        }
         "write_file" | "Write" | "Edit" => ("edit", "编辑文件"),
         "delegate_to_worker" | "dispatch_swarm_legion" | "spawn_observer" => ("subagent", "多智能体协同"),
         "update_core_state" | "record_wp_step" | "report_capability" | "report_finding"
@@ -1149,6 +1198,23 @@ fn format_step_title(name: &str, args: &Value) -> String {
             } else {
                 format!("执行命令: {short}")
             }
+        }
+        "start_background_task" => {
+            let label = args
+                .get("title")
+                .or_else(|| args.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("后台命令")
+                .trim();
+            format!("启动后台任务: {}", label.chars().take(52).collect::<String>())
+        }
+        "check_background_task" => {
+            let tid = args.get("task_id").and_then(Value::as_str).unwrap_or("全部");
+            format!("查询后台任务: {tid}")
+        }
+        "stop_background_task" => {
+            let tid = args.get("task_id").and_then(Value::as_str).unwrap_or("");
+            format!("停止后台任务: {tid}")
         }
         "read_file" | "Read" => {
             let p = args
@@ -2838,6 +2904,147 @@ pub(crate) async fn execute_agent_tool(
                         elapsed_ms: Some(started.elapsed().as_millis() as u64),
                     };
                     (err_s, item)
+                }
+            }
+        }
+        "start_background_task" => {
+            let cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let title = args.get("title").and_then(Value::as_str);
+            let target_host = args
+                .get("host_id")
+                .and_then(Value::as_str)
+                .unwrap_or(host_env);
+            let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+            match state.spawn_background_shell_task(ws, run_id, target_host, title, cmd, timeout_secs) {
+                Ok(dto) => {
+                    let msg = serde_json::to_string_pretty(&dto).unwrap_or_else(|_| dto.id.clone());
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "background_task".to_string(),
+                        title: format!("启动后台任务: {}", dto.title),
+                        detail: format!("task_id={} · log={}", dto.id, dto.log_path.as_deref().unwrap_or("")),
+                        status: Some("done".to_string()),
+                        output_preview: Some(truncate_preview(&msg, 1200)),
+                        exit_code: Some(0),
+                        verdict_status: None,
+                        evidence_path: dto.log_path.clone(),
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (
+                        format!(
+                            "Background task started: id=`{}` title=`{}` log_path=`{}`. Continue other work or poll with check_background_task(task_id=\"{}\").",
+                            dto.id,
+                            dto.title,
+                            dto.log_path.as_deref().unwrap_or(""),
+                            dto.id
+                        ),
+                        item,
+                    )
+                }
+                Err(e) => {
+                    let err_s = format!("启动后台任务失败: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "background_task".to_string(),
+                        title: "启动后台任务失败".to_string(),
+                        detail: err_s.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(err_s.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (err_s, item)
+                }
+            }
+        }
+        "check_background_task" => {
+            let tid = args.get("task_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let (obs, detail) = if let Some(task_id) = tid {
+                let tasks = state.list_run_background_tasks(run_id);
+                if let Some(t) = tasks.into_iter().find(|x| x.id == task_id) {
+                    let out = state
+                        .get_background_task_output(task_id)
+                        .unwrap_or_else(|_| t.output_preview.clone());
+                    (
+                        format!(
+                            "task_id={} status={} exit_code={:?} elapsed_ms={} log_path={}\n--- output ---\n{}",
+                            t.id,
+                            t.status,
+                            t.exit_code,
+                            t.elapsed_ms,
+                            t.log_path.as_deref().unwrap_or(""),
+                            truncate_preview(&out, 3200)
+                        ),
+                        format!("{} · {}", t.status, t.title),
+                    )
+                } else {
+                    (
+                        format!("未在当前对话找到后台任务 `{task_id}`"),
+                        "not_found".to_string(),
+                    )
+                }
+            } else {
+                let tasks = state.list_run_background_tasks(run_id);
+                let json_out = serde_json::to_string_pretty(&tasks).unwrap_or_else(|_| "[]".to_string());
+                (
+                    format!("当前对话共有 {} 个后台任务:\n{}", tasks.len(), truncate_preview(&json_out, 3200)),
+                    format!("共 {} 个任务", tasks.len()),
+                )
+            };
+            let item = StepStreamItem {
+                id: call.id.clone(),
+                kind: "background_task".to_string(),
+                title: format!("查询后台任务: {}", tid.unwrap_or("全部")),
+                detail,
+                status: Some("done".to_string()),
+                output_preview: Some(truncate_preview(&obs, 1400)),
+                exit_code: Some(0),
+                verdict_status: None,
+                evidence_path: None,
+                elapsed_ms: Some(started.elapsed().as_millis() as u64),
+            };
+            (obs, item)
+        }
+        "stop_background_task" => {
+            let tid = args.get("task_id").and_then(Value::as_str).unwrap_or("").trim();
+            match state.cancel_background_task(tid) {
+                Ok(()) => {
+                    let msg = format!("已停止后台任务 `{tid}`");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "background_task".to_string(),
+                        title: format!("停止后台任务: {tid}"),
+                        detail: "stopped".to_string(),
+                        status: Some("done".to_string()),
+                        output_preview: Some(msg.clone()),
+                        exit_code: Some(0),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (msg, item)
+                }
+                Err(e) => {
+                    let msg = format!("停止后台任务失败: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "background_task".to_string(),
+                        title: format!("停止后台任务失败: {tid}"),
+                        detail: msg.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(msg.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (msg, item)
                 }
             }
         }

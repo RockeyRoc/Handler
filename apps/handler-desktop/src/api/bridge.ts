@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AboutInfoDto,
+  BackgroundTaskDto,
   JevGuardMode,
   RunObservabilityDto,
   SkillImportProgressEvent,
@@ -4246,4 +4247,85 @@ export async function getRunObservability(
     });
   }
   return { run_id: runId, capabilities: [], steps: [] };
+}
+
+export async function listRunBackgroundTasks(
+  runId: string,
+): Promise<BackgroundTaskDto[]> {
+  if (!runId) return [];
+  if (isTauriRuntime()) {
+    return invoke<BackgroundTaskDto[]>("list_run_background_tasks", { runId });
+  }
+  return [];
+}
+
+export async function startRunBackgroundTask(params: {
+  workspacePath: string;
+  runId: string;
+  hostEnv?: string | null;
+  title?: string | null;
+  command: string;
+  timeoutSecs?: number | null;
+}): Promise<BackgroundTaskDto> {
+  if (isTauriRuntime()) {
+    return invoke<BackgroundTaskDto>("start_run_background_task", {
+      workspacePath: params.workspacePath,
+      runId: params.runId,
+      hostEnv: params.hostEnv ?? null,
+      title: params.title ?? null,
+      command: params.command,
+      timeoutSecs: params.timeoutSecs ?? null,
+    });
+  }
+  return {
+    id: `bg_${Date.now()}`,
+    run_id: params.runId,
+    workspace_path: params.workspacePath,
+    title: params.title || params.command.slice(0, 40),
+    kind: "shell",
+    command: params.command,
+    status: "completed",
+    output_preview: "[Demo mode background task]",
+    log_path: null,
+    exit_code: 0,
+    started_at: Math.floor(Date.now() / 1000),
+    finished_at: Math.floor(Date.now() / 1000),
+    elapsed_ms: 120,
+  };
+}
+
+export async function getBackgroundTaskOutput(taskId: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("get_background_task_output", { taskId });
+  }
+  return "";
+}
+
+export async function cancelBackgroundTask(taskId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("cancel_background_task", { taskId });
+  }
+}
+
+export async function subscribeSubagentsUpdated(
+  handler: (payload: { run_id: string }) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<{ run_id: string }>("handler://subagents-updated", (e) =>
+      handler(e.payload),
+    );
+  }
+  return () => {};
+}
+
+export async function subscribeBackgroundTasksUpdated(
+  handler: (payload: { run_id: string; tasks: BackgroundTaskDto[] }) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<{ run_id: string; tasks: BackgroundTaskDto[] }>(
+      "handler://background-tasks-updated",
+      (e) => handler(e.payload),
+    );
+  }
+  return () => {};
 }

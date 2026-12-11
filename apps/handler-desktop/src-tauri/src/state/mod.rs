@@ -69,6 +69,12 @@ pub struct PermissionEntry {
     pub resolved: Option<PermissionDecisionKind>,
 }
 
+#[derive(Clone)]
+pub struct BackgroundTaskEntry {
+    pub dto: BackgroundTaskDto,
+    pub cancel: CancellationToken,
+}
+
 /// Shared Tauri v2 desktop state directly backed by Handler's Rust core crates.
 pub struct DesktopState {
     pub config_path: PathBuf,
@@ -106,6 +112,8 @@ pub struct DesktopState {
     pub cached_standalone_runs: Arc<StdMutex<BTreeMap<String, Vec<StandaloneRunItemDto>>>>,
     pub skill_import_cancel: Arc<StdMutex<Option<CancellationToken>>>,
     pub session_jev_guard_modes: Arc<StdMutex<HashMap<String, handler_core::JevGuardMode>>>,
+    pub shared_http: reqwest::Client,
+    pub run_background_tasks: Arc<StdMutex<HashMap<String, Vec<BackgroundTaskEntry>>>>,
 }
 
 
@@ -393,6 +401,14 @@ impl DesktopState {
             cached_standalone_runs: Arc::new(StdMutex::new(BTreeMap::new())),
             skill_import_cancel: Arc::new(StdMutex::new(None)),
             session_jev_guard_modes: Arc::new(StdMutex::new(HashMap::new())),
+            shared_http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .pool_max_idle_per_host(8)
+                .timeout(std::time::Duration::from_secs(180))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+            run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
         })
     }
 
@@ -478,7 +494,346 @@ impl DesktopState {
             cached_standalone_runs: Arc::clone(&self.cached_standalone_runs),
             skill_import_cancel: Arc::clone(&self.skill_import_cancel),
             session_jev_guard_modes: Arc::clone(&self.session_jev_guard_modes),
+            shared_http: self.shared_http.clone(),
+            run_background_tasks: Arc::clone(&self.run_background_tasks),
         }
+    }
+
+    pub fn emit_subagents_updated(&self, run_id: &str) {
+        if let Some(app) = lock_or_recover(&self.app_handle).clone() {
+            let _ = app.emit(
+                "handler://subagents-updated",
+                SubagentsUpdatedEvent {
+                    run_id: run_id.to_string(),
+                },
+            );
+        }
+    }
+
+    pub fn emit_background_tasks_updated(&self, run_id: &str) {
+        let tasks = self.list_run_background_tasks(run_id);
+        if let Some(app) = lock_or_recover(&self.app_handle).clone() {
+            let _ = app.emit(
+                "handler://background-tasks-updated",
+                BackgroundTasksUpdatedEvent {
+                    run_id: run_id.to_string(),
+                    tasks,
+                },
+            );
+        }
+    }
+
+    pub fn list_run_background_tasks(&self, run_id: &str) -> Vec<BackgroundTaskDto> {
+        let key = run_id.trim();
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let guard = lock_or_recover(&self.run_background_tasks);
+        let mut out: Vec<BackgroundTaskDto> = guard
+            .get(key)
+            .map(|list| list.iter().map(|e| e.dto.clone()).collect())
+            .unwrap_or_default();
+        out.sort_by(|a, b| {
+            let a_run = a.status == "running";
+            let b_run = b.status == "running";
+            b_run.cmp(&a_run).then_with(|| b.started_at.cmp(&a.started_at))
+        });
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_background_task(
+        &self,
+        run_id: &str,
+        workspace_path: &str,
+        title: &str,
+        kind: &str,
+        command: &str,
+        log_path: Option<String>,
+        cancel: CancellationToken,
+    ) -> BackgroundTaskDto {
+        let id = format!("bg_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let now = chrono::Utc::now().timestamp();
+        let dto = BackgroundTaskDto {
+            id: id.clone(),
+            run_id: run_id.to_string(),
+            workspace_path: workspace_path.to_string(),
+            title: title.to_string(),
+            kind: kind.to_string(),
+            command: command.to_string(),
+            status: "running".to_string(),
+            output_preview: String::new(),
+            log_path,
+            exit_code: None,
+            started_at: now,
+            finished_at: None,
+            elapsed_ms: 0,
+        };
+        {
+            let mut guard = lock_or_recover(&self.run_background_tasks);
+            let list = guard.entry(run_id.to_string()).or_default();
+            list.push(BackgroundTaskEntry {
+                dto: dto.clone(),
+                cancel,
+            });
+            if list.len() > 80 {
+                let drain = list.len() - 80;
+                list.drain(0..drain);
+            }
+        }
+        self.emit_background_tasks_updated(run_id);
+        dto
+    }
+
+    pub fn update_background_task_output(&self, run_id: &str, task_id: &str, preview: &str) {
+        let mut changed = false;
+        {
+            let mut guard = lock_or_recover(&self.run_background_tasks);
+            if let Some(list) = guard.get_mut(run_id) {
+                if let Some(entry) = list.iter_mut().find(|e| e.dto.id == task_id) {
+                    entry.dto.output_preview = preview.chars().take(1200).collect();
+                    let now_secs = chrono::Utc::now().timestamp();
+                    entry.dto.elapsed_ms = now_secs.saturating_sub(entry.dto.started_at).max(0) as u64 * 1000;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.emit_background_tasks_updated(run_id);
+        }
+    }
+
+    pub fn finish_background_task(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        status: &str,
+        exit_code: Option<i32>,
+        preview: &str,
+        elapsed_ms: u64,
+    ) {
+        let mut changed = false;
+        {
+            let mut guard = lock_or_recover(&self.run_background_tasks);
+            if let Some(list) = guard.get_mut(run_id) {
+                if let Some(entry) = list.iter_mut().find(|e| e.dto.id == task_id) {
+                    if entry.dto.status == "stopped" && status != "stopped" {
+                        // Preserve explicit user cancellation status
+                    } else {
+                        entry.dto.status = status.to_string();
+                    }
+                    entry.dto.exit_code = exit_code;
+                    if !preview.trim().is_empty() {
+                        entry.dto.output_preview = preview.chars().take(1200).collect();
+                    }
+                    entry.dto.finished_at = Some(chrono::Utc::now().timestamp());
+                    entry.dto.elapsed_ms = elapsed_ms;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.emit_background_tasks_updated(run_id);
+        }
+    }
+
+    pub fn get_background_task_output(&self, task_id: &str) -> anyhow::Result<String> {
+        let found = {
+            let guard = lock_or_recover(&self.run_background_tasks);
+            guard
+                .values()
+                .flat_map(|v| v.iter())
+                .find(|e| e.dto.id == task_id)
+                .map(|e| (e.dto.log_path.clone(), e.dto.output_preview.clone()))
+        };
+        let Some((log_path, preview)) = found else {
+            anyhow::bail!("后台任务 `{task_id}` 不存在");
+        };
+        if let Some(lp) = log_path {
+            if let Ok(content) = fs::read_to_string(&lp) {
+                if !content.is_empty() {
+                    let chars: Vec<char> = content.chars().collect();
+                    if chars.len() > 24_000 {
+                        let tail: String = chars[chars.len() - 24_000..].iter().collect();
+                        return Ok(format!("...(truncated head)...\n{tail}"));
+                    }
+                    return Ok(content);
+                }
+            }
+        }
+        Ok(preview)
+    }
+
+    pub fn cancel_background_task(&self, task_id: &str) -> anyhow::Result<()> {
+        let target_run = {
+            let mut guard = lock_or_recover(&self.run_background_tasks);
+            let mut hit_run: Option<String> = None;
+            for (rid, list) in guard.iter_mut() {
+                if let Some(entry) = list.iter_mut().find(|e| e.dto.id == task_id) {
+                    entry.cancel.cancel();
+                    if entry.dto.status == "running" {
+                        entry.dto.status = "stopped".to_string();
+                        entry.dto.finished_at = Some(chrono::Utc::now().timestamp());
+                    }
+                    hit_run = Some(rid.clone());
+                    break;
+                }
+            }
+            hit_run
+        };
+        if let Some(rid) = target_run {
+            self.emit_background_tasks_updated(&rid);
+            Ok(())
+        } else {
+            anyhow::bail!("未找到后台任务 `{task_id}`")
+        }
+    }
+
+    pub fn spawn_background_shell_task(
+        &self,
+        ws: &Workspace,
+        run_id: &str,
+        host_env: &str,
+        title: Option<&str>,
+        command: &str,
+        timeout_secs: Option<u64>,
+    ) -> anyhow::Result<BackgroundTaskDto> {
+        let cmd_clean = command.trim();
+        if cmd_clean.is_empty() {
+            anyhow::bail!("后台任务命令不能为空");
+        }
+        if let Err(reason) = handler_runner::check_command_safety(cmd_clean) {
+            anyhow::bail!("安全守卫拦截: {reason}");
+        }
+        let run_art_dir = ws.run_artifacts_dir(run_id);
+        let _ = fs::create_dir_all(&run_art_dir);
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let log_path = run_art_dir.join(format!("bg_{suffix}.log"));
+        let log_path_str = log_path.display().to_string();
+
+        let display_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                let first: String = cmd_clean.chars().take(44).collect();
+                if cmd_clean.chars().count() > 44 {
+                    format!("{first}…")
+                } else {
+                    first
+                }
+            });
+
+        let cancel = CancellationToken::new();
+        let dto = self.register_background_task(
+            run_id,
+            &ws.root().display().to_string(),
+            &display_title,
+            "shell",
+            cmd_clean,
+            Some(log_path_str.clone()),
+            cancel.clone(),
+        );
+
+        let st = self.clone_lightweight_for_swarm();
+        let ws_clone = ws.clone();
+        let run_id_owned = run_id.to_string();
+        let task_id_owned = dto.id.clone();
+        let host_owned = host_env.to_string();
+        let cmd_owned = cmd_clean.to_string();
+        let cfg_clone = lock_or_recover(&self.config).clone();
+        let eff_timeout = timeout_secs
+            .unwrap_or(cfg_clone.runtime.default_timeout_secs.max(300))
+            .clamp(15, 1800);
+
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let _ = fs::write(&log_path, format!("$ {cmd_owned}\n"));
+            let mut req_cfg = cfg_clone.shell.clone();
+            if host_owned.starts_with("wsl_") && host_owned != "wsl_kali" {
+                req_cfg.wsl_distro = host_owned.trim_start_matches("wsl_").to_string();
+            }
+            let exec_fut = async {
+                let backend = select_backend(&req_cfg)?;
+                let req = ExecutionRequest {
+                    run_id: run_id_owned.clone(),
+                    action_id: task_id_owned.clone(),
+                    command: cmd_owned.clone(),
+                    scratch_dir: ws_clone.scratch_dir(),
+                    artifacts_dir: ws_clone.run_artifacts_dir(&run_id_owned),
+                    timeout_secs: eff_timeout,
+                    max_inline_bytes: 64 * 1024,
+                };
+                backend.execute(&req).await
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&log_path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, b"\n[Stopped by user]\n"));
+                    st.finish_background_task(
+                        &run_id_owned,
+                        &task_id_owned,
+                        "stopped",
+                        None,
+                        "[Stopped by user]",
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
+                res = exec_fut => {
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    match res {
+                        Ok(out) => {
+                            let full_text = if let Some(ref sp) = out.artifact_path {
+                                fs::read_to_string(sp).unwrap_or_else(|_| out.inline_stdout_stderr.clone())
+                            } else {
+                                out.inline_stdout_stderr.clone()
+                            };
+                            let _ = fs::write(&log_path, format!("$ {cmd_owned}\n\n{full_text}"));
+                            let tail: String = {
+                                let chars: Vec<char> = full_text.chars().collect();
+                                if chars.len() > 800 {
+                                    chars[chars.len() - 800..].iter().collect()
+                                } else {
+                                    full_text.clone()
+                                }
+                            };
+                            let status = if out.timed_out {
+                                "failed"
+                            } else if out.exit_code == Some(0) {
+                                "completed"
+                            } else {
+                                "failed"
+                            };
+                            st.finish_background_task(
+                                &run_id_owned,
+                                &task_id_owned,
+                                status,
+                                out.exit_code,
+                                &tail,
+                                elapsed,
+                            );
+                        }
+                        Err(err) => {
+                            let msg = format!("执行异常: {err}");
+                            let _ = fs::write(&log_path, format!("$ {cmd_owned}\n\n{msg}\n"));
+                            st.finish_background_task(
+                                &run_id_owned,
+                                &task_id_owned,
+                                "failed",
+                                Some(1),
+                                &msg,
+                                elapsed,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(dto)
     }
 
     pub fn set_app_handle(&self, app: tauri::AppHandle) {

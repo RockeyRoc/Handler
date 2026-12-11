@@ -41,8 +41,8 @@ Follow **Thought -> Action -> Observation** on every step:
 
 Environment rules:
 - **Default Execution Host**: Run commands in `WSL2 kali-linux` Bash by default (or the explicitly selected SSH host). Your CWD is already `scratch/`—reference scripts directly as `./exp.py` (never prepend `scratch/`).
-- **Real Tools & On-Demand Skills**: Prefer installed tools from Handler's 7-domain `ToolRegistry` (`nmap`, `ffuf`, `httpx`, `nuclei`, `sqlmap`, `hydra`, `gdb`, `radare2`, `checksec`, `impacket`, `tshark`) and MCP tools (`<server>:<tool>`). Search and mount at most 2 relevant `SKILL.md` files on demand and drop them when switching domains.
-- **Timeouts & Long-Running Scans**: `run_shell` defaults to **120s** and accepts `timeout_secs` up to **600s** when probing slow targets, blind SQLi extractors, or brute-force loops. Only detach via `nohup ./scan.sh > scan.log 2>&1 &` when a scan will exceed several minutes (>300s).
+- **Tool & MCP First Priority (MANDATORY)**: Whenever a dedicated MCP tool (`mcp__kali_mcp__*`, `mcp__cyberchef__*`, `cve_*`, `kb_*`, `memory_*`, `container_*`, `mcp_call_server`) or native file tool (`Read`/`Write`/`Edit`/`Glob`/`Grep`) covers the task, ALWAYS call it FIRST before falling back to raw `run_shell`. Search and mount at most 2 relevant `SKILL.md` files on demand and drop them when switching domains.
+- **Concurrent Background Tasks (`start_background_task`)**: `run_shell` defaults to **120s** (max **600s**). Whenever a scan, directory fuzzing, or exploit script may exceed `20s`, launch it with `start_background_task` (multiple concurrent background tasks are supported per conversation) and check progress via `check_background_task` / stop via `stop_background_task`.
 - **Writeup-Style Milestone Tree**: Whenever you discover a key clue, verify an injection point/vuln, pivot strategy, or write/run an exploit, call `record_wp_step` (with concise title + grounded summary) so the research tree reads like a structured CTF Writeup.
 - **Output Hygiene**: Filter noisy output with `head`, `tail`, `grep`, or `jq`. Large outputs (>4KB) spill automatically to `artifacts/`.
 

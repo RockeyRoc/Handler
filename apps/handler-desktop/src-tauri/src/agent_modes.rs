@@ -921,7 +921,225 @@ fn start_subagent_dispatch_record(
     let disp = orch_store
         .create_dispatch(&task.id, role, host_env, model_id, None)
         .ok()?;
+    // Persist initial live SubagentPartsDto so clicking a running subagent shows live metadata immediately.
+    let parts_dir = state.subagent_parts_dir();
+    if fs::create_dir_all(&parts_dir).is_ok() {
+        let dto = SubagentPartsDto {
+            dispatch_id: disp.id.clone(),
+            worker_id: worker_id.to_string(),
+            role: role.to_string(),
+            objective: objective.to_string(),
+            summary: "子智能体正在执行中...".to_string(),
+            evidence_path: None,
+            bounce_count: 0,
+            steps: Vec::new(),
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&dto) {
+            let _ = fs::write(parts_dir.join(format!("{}.json", disp.id)), json_str);
+        }
+    }
+    state.emit_subagents_updated(run_id);
     Some(disp.id)
+}
+
+fn update_subagent_live_parts(
+    state: &DesktopState,
+    dispatch_id: Option<&str>,
+    run_id: &str,
+    worker_id: &str,
+    role: &str,
+    objective: &str,
+    evidence_path: Option<&str>,
+    steps: &[StepStreamItem],
+) {
+    let Some(did) = dispatch_id else {
+        return;
+    };
+    let parts_dir = state.subagent_parts_dir();
+    if fs::create_dir_all(&parts_dir).is_ok() {
+        let last_title = steps
+            .last()
+            .map(|s| s.title.as_str())
+            .unwrap_or("正在执行探测...");
+        let dto = SubagentPartsDto {
+            dispatch_id: did.to_string(),
+            worker_id: worker_id.to_string(),
+            role: role.to_string(),
+            objective: objective.to_string(),
+            summary: format!("执行中（已完成 {} 步，最新：{}）", steps.len(), last_title),
+            evidence_path: evidence_path.map(ToString::to_string),
+            bounce_count: 0,
+            steps: steps.to_vec(),
+        };
+        if let Ok(json_str) = serde_json::to_string_pretty(&dto) {
+            let _ = fs::write(parts_dir.join(format!("{did}.json")), json_str);
+        }
+    }
+    state.emit_subagents_updated(run_id);
+}
+
+fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &str) -> Vec<Value> {
+    let key = format!("{} {}", worker_id.to_ascii_lowercase(), role.to_ascii_lowercase());
+    if key.contains("observer") {
+        return all_tools
+            .into_iter()
+            .filter(|t| {
+                let n = t["function"]["name"].as_str().unwrap_or("");
+                matches!(
+                    n,
+                    "Read"
+                        | "read_file"
+                        | "Glob"
+                        | "Grep"
+                        | "list_dir"
+                        | "kb_search"
+                        | "kb_read"
+                        | "memory_search"
+                        | "memory_read"
+                ) || n.starts_with("mcp__cyberchef__")
+            })
+            .collect();
+    }
+    let is_recon = key.contains("recon") || key.contains("scout");
+    let is_crypto = key.contains("crypto") || key.contains("decoder");
+    let is_pwn = key.contains("pwn") || key.contains("reverse");
+    let is_web = key.contains("web") || key.contains("auditor");
+
+    all_tools
+        .into_iter()
+        .filter(|t| {
+            let n = t["function"]["name"].as_str().unwrap_or("");
+            if matches!(
+                n,
+                "record_wp_step" | "AskUserQuestion" | "deliver_files" | "read_file" | "write_file"
+            ) {
+                return false;
+            }
+            if is_crypto {
+                return n.starts_with("mcp__cyberchef__")
+                    || matches!(
+                        n,
+                        "Read"
+                            | "Write"
+                            | "Edit"
+                            | "Grep"
+                            | "Glob"
+                            | "kb_search"
+                            | "kb_read"
+                            | "run_shell"
+                            | "report_capability"
+                            | "report_finding"
+                    );
+            }
+            if is_recon {
+                return n.starts_with("mcp__kali_mcp__")
+                    || n.starts_with("mcp__cyberchef__")
+                    || matches!(
+                        n,
+                        "mcp_call_server"
+                            | "Read"
+                            | "Write"
+                            | "Grep"
+                            | "Glob"
+                            | "list_dir"
+                            | "start_background_task"
+                            | "check_background_task"
+                            | "stop_background_task"
+                            | "run_shell"
+                            | "report_capability"
+                            | "report_finding"
+                    );
+            }
+            if is_pwn {
+                return n.starts_with("container_")
+                    || n.starts_with("mcp__cyberchef__")
+                    || matches!(
+                        n,
+                        "Read"
+                            | "Write"
+                            | "Edit"
+                            | "Grep"
+                            | "Glob"
+                            | "list_dir"
+                            | "kb_search"
+                            | "start_background_task"
+                            | "check_background_task"
+                            | "stop_background_task"
+                            | "run_shell"
+                            | "report_capability"
+                            | "report_finding"
+                    );
+            }
+            if is_web {
+                return n.starts_with("mcp__kali_mcp__")
+                    || n.starts_with("mcp__cyberchef__")
+                    || n.starts_with("cve_")
+                    || matches!(
+                        n,
+                        "mcp_call_server"
+                            | "Read"
+                            | "Write"
+                            | "Edit"
+                            | "Grep"
+                            | "Glob"
+                            | "kb_search"
+                            | "start_background_task"
+                            | "check_background_task"
+                            | "stop_background_task"
+                            | "run_shell"
+                            | "report_capability"
+                            | "report_finding"
+                    );
+            }
+            // Default specialist (exploit_builder / general worker): compact high-value MCP + core toolset
+            n.starts_with("mcp__kali_mcp__")
+                || n.starts_with("mcp__cyberchef__")
+                || n.starts_with("container_")
+                || n.starts_with("cve_")
+                || matches!(
+                    n,
+                    "mcp_call_server"
+                        | "Read"
+                        | "Write"
+                        | "Edit"
+                        | "Grep"
+                        | "Glob"
+                        | "list_dir"
+                        | "kb_search"
+                        | "kb_read"
+                        | "memory_search"
+                        | "start_background_task"
+                        | "check_background_task"
+                        | "stop_background_task"
+                        | "run_shell"
+                        | "report_capability"
+                        | "report_finding"
+                )
+        })
+        .collect()
+}
+
+fn is_parallel_safe_subagent_tool(name: &str) -> bool {
+    name.starts_with("mcp__cyberchef__")
+        || name.starts_with("cve_")
+        || matches!(
+            name,
+            "mcp__kali_mcp__kali_http_request"
+                | "mcp__kali_mcp__kali_web_fingerprint"
+                | "mcp__kali_mcp__kali_list_tools"
+                | "Read"
+                | "read_file"
+                | "Glob"
+                | "Grep"
+                | "list_dir"
+                | "kb_search"
+                | "kb_read"
+                | "kb_list_tree"
+                | "memory_search"
+                | "memory_read"
+                | "start_background_task"
+                | "check_background_task"
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -986,6 +1204,7 @@ fn finish_subagent_dispatch_record(
             let _ = fs::write(parts_dir.join(format!("{final_disp_id}.json")), json_str);
         }
     }
+    state.emit_subagents_updated(run_id);
 }
 
 /// Runs a scoped Worker LLM sub-loop in `scratch/` for MasterWorker or Swarm branches,
@@ -1012,6 +1231,7 @@ where
     FS: FnMut(SwarmEvent) + Send,
 {
     let sub_started = Instant::now();
+    let sub_cancel = cancel.child_token();
     let live_disp_id = start_subagent_dispatch_record(
         state,
         run_id,
@@ -1020,6 +1240,17 @@ where
         host_env,
         Some(&target.model),
         objective,
+    );
+    let bg_task = state.register_background_task(
+        run_id,
+        &ws.root().display().to_string(),
+        &format!("{role}: {}", truncate_preview(objective, 44)),
+        "subagent",
+        objective,
+        live_disp_id
+            .as_ref()
+            .map(|did| state.subagent_parts_dir().join(format!("{did}.json")).display().to_string()),
+        sub_cancel.clone(),
     );
 
     let claim_msg = AgentMessageRecord::new(
@@ -1060,11 +1291,13 @@ where
     let worker_sys = format!(
         "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`).\n\
          {role_guidance}\n\
-         ## Execution Efficiency & Minimum Verification Loop (MANDATORY)\n\
-         1. **Check Backpack & Artifact Index FIRST**: Review the Unlocked Capabilities Backpack and Existing Workspace Artifact Index below BEFORE calling `read_file`/`Read` so you never re-read identical files or repeat finished probes.\n\
-         2. **Batch Related Probes**: Combine related HTTP checks, parameter probes, or parsing into one clean script under `scratch/` instead of fragmented create->read->edit->run micro-steps. Always save raw proofs under `artifacts/`.\n\
-         3. **No Premature Handback**: Do NOT finish or hand back until you have executed at least one concrete tool probe (unless strictly read-only Observer checking existing evidence) and collected verifiable output.\n\
-         4. **Structured JSON Handback**: End your final response with a concise factual summary PLUS a fenced JSON block:\n\
+         ## High-Speed Execution & Tool/MCP First Discipline (MANDATORY)\n\
+         1. **Tool & MCP First**: ALWAYS prefer structured MCP tools (`mcp__kali_mcp__*`, `mcp__cyberchef__*`, `cve_*`, `kb_*`, `container_*`, `mcp_call_server`) and dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) FIRST over raw `run_shell`. Emit multiple independent read-only/HTTP probes in ONE turn—Handler executes them in parallel.\n\
+         2. **Long Scans in Background**: For scans taking >20s (dir fuzzing, nmap, sqlmap), call `start_background_task` so they do not block, and inspect results via `check_background_task`.\n\
+         3. **Check Backpack & Artifact Index FIRST**: Review the Unlocked Capabilities Backpack and Existing Workspace Artifact Index below BEFORE calling `Read` so you never re-read identical files or repeat finished probes.\n\
+         4. **Batch & Execute Fast**: Keep reasoning terse and action-oriented. Combine related custom Python probes into one script under `scratch/` and save raw proofs under `artifacts/`.\n\
+         5. **No Premature Handback**: Execute at least one concrete tool probe (unless strictly read-only Observer) before finishing.\n\
+         6. **Structured JSON Handback**: End your final response with a concise factual summary PLUS a fenced JSON block:\n\
          ```json\n\
          {{\"summary\": \"...\", \"capabilities\": [\"...\"], \"evidence_paths\": [\"artifacts/...\"], \"next_hint\": \"...\"}}\n\
          ```\n\
@@ -1080,59 +1313,33 @@ where
         json!({ "role": "user", "content": objective }),
     ];
 
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(cfg.runtime.default_timeout_secs.max(120)))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    // Reuse connection-pooled HTTP client & cap worker output tokens for fast specialist turns.
+    let http = &state.shared_http;
+    let mut worker_target = target.clone();
+    worker_target.max_output_tokens = worker_target.max_output_tokens.min(4096).max(1024);
+
     let all_tools = crate::agent::build_runtime_tools_schema(state);
-    let tools: Vec<Value> = if role.eq_ignore_ascii_case("Observer") {
-        all_tools
-            .into_iter()
-            .filter(|t| {
-                let n = t["function"]["name"].as_str().unwrap_or("");
-                matches!(
-                    n,
-                    "Read"
-                        | "read_file"
-                        | "Glob"
-                        | "Grep"
-                        | "list_dir"
-                        | "kb_search"
-                        | "kb_read"
-                        | "memory_search"
-                        | "memory_read"
-                ) || n.starts_with("mcp__cyberchef__")
-            })
-            .collect()
-    } else {
-        all_tools
-            .into_iter()
-            .filter(|t| {
-                let n = t["function"]["name"].as_str().unwrap_or("");
-                n != "record_wp_step"
-            })
-            .collect()
-    };
+    let tools = filter_tools_for_specialist(all_tools, worker_id, role);
 
     let mut worker_steps = Vec::new();
     let mut final_summary = String::new();
     let mut best_evidence: Option<String> = None;
     let mut worker_nudged = false;
 
-    for _iter in 0..12usize {
-        if cancel.is_cancelled() {
+    for _iter in 0..8usize {
+        if sub_cancel.is_cancelled() {
             break;
         }
         let mut noop_stream = |_ev: TaskStreamEvent| {};
         let turn_res = match call_openai_compat_stream(
-            &http,
-            target,
+            http,
+            &worker_target,
             &messages,
             Some(&tools),
             None,
             run_id,
             task_started,
-            cancel,
+            &sub_cancel,
             &mut noop_stream,
         )
         .await
@@ -1156,6 +1363,7 @@ where
                 let g = store.lock().await;
                 let _ = g.post_agent_message(&msg);
                 let err_summary = format!("Worker `{worker_id}` error: {err}");
+                let elapsed = sub_started.elapsed().as_millis() as u64;
                 finish_subagent_dispatch_record(
                     state,
                     live_disp_id.as_deref(),
@@ -1168,9 +1376,17 @@ where
                     &err_summary,
                     best_evidence.as_deref(),
                     &worker_steps,
-                    sub_started.elapsed().as_millis() as i64,
+                    elapsed as i64,
                     "failed",
                     0,
+                );
+                state.finish_background_task(
+                    run_id,
+                    &bg_task.id,
+                    "failed",
+                    Some(1),
+                    &err_summary,
+                    elapsed,
                 );
                 return (err_summary, worker_steps, best_evidence);
             }
@@ -1190,7 +1406,7 @@ where
                 messages.push(json!({ "role": "assistant", "content": turn_res.content }));
                 messages.push(json!({
                     "role": "user",
-                    "content": "你尚未执行任何实际工具探测或脚本验证，禁止空手交卷。请立即调用工具执行核心探测，取得真实可核验输出后再按结构化 JSON 块交卷。",
+                    "content": "你尚未执行任何实际工具探测或脚本验证，禁止空手交卷。请立即优先调用 MCP/专有工具执行核心探测，取得真实可核验输出后再按结构化 JSON 块交卷。",
                 }));
                 continue;
             }
@@ -1218,27 +1434,90 @@ where
             "tool_calls": api_calls,
         }));
 
-        for call in &calls {
-            let (obs, item) = execute_agent_tool(
-                state,
-                ws,
-                run_id,
-                cfg,
-                host_env,
-                call,
-                on_swarm_event,
-            )
-            .await;
+        // Parallel execution for independent read/probe/MCP calls (bounded concurrency = 4) -> 3-5x faster subagents!
+        let can_run_parallel =
+            calls.len() > 1 && calls.iter().all(|c| is_parallel_safe_subagent_tool(&c.name));
+        let mut batch_results: Vec<(String, String, StepStreamItem)> = Vec::with_capacity(calls.len());
+
+        if can_run_parallel {
+            let sem = Arc::new(tokio::sync::Semaphore::new(4));
+            let mut join_set = JoinSet::new();
+            for (idx, call) in calls.iter().cloned().enumerate() {
+                let permit_sem = Arc::clone(&sem);
+                let st_c = state.clone_lightweight_for_swarm();
+                let ws_c = ws.clone();
+                let run_c = run_id.to_string();
+                let cfg_c = cfg.clone();
+                let host_c = host_env.to_string();
+                join_set.spawn(async move {
+                    let _permit = permit_sem.acquire_owned().await.ok();
+                    let mut noop_swarm = |_ev: SwarmEvent| {};
+                    let (obs, item) = execute_agent_tool(
+                        &st_c,
+                        &ws_c,
+                        &run_c,
+                        &cfg_c,
+                        &host_c,
+                        &call,
+                        &mut noop_swarm,
+                    )
+                    .await;
+                    (idx, call.id, obs, item)
+                });
+            }
+            let mut ordered: Vec<(usize, String, String, StepStreamItem)> = Vec::with_capacity(calls.len());
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(tuple) = res {
+                    ordered.push(tuple);
+                }
+            }
+            ordered.sort_by_key(|(idx, _, _, _)| *idx);
+            for (_, call_id, obs, item) in ordered {
+                batch_results.push((call_id, obs, item));
+            }
+        } else {
+            for call in &calls {
+                if sub_cancel.is_cancelled() {
+                    break;
+                }
+                let (obs, item) = execute_agent_tool(
+                    state,
+                    ws,
+                    run_id,
+                    cfg,
+                    host_env,
+                    call,
+                    on_swarm_event,
+                )
+                .await;
+                batch_results.push((call.id.clone(), obs, item));
+            }
+        }
+
+        for (call_id, obs, item) in batch_results {
             if item.evidence_path.is_some() {
                 best_evidence = item.evidence_path.clone();
             }
+            let preview_line = format!("[{}] {}", item.title, truncate_preview(&obs, 180));
             worker_steps.push(item);
             messages.push(json!({
                 "role": "tool",
-                "tool_call_id": call.id,
+                "tool_call_id": call_id,
                 "content": truncate_preview(&obs, 3500),
             }));
+            state.update_background_task_output(run_id, &bg_task.id, &preview_line);
         }
+
+        update_subagent_live_parts(
+            state,
+            live_disp_id.as_deref(),
+            run_id,
+            worker_id,
+            role,
+            objective,
+            best_evidence.as_deref(),
+            &worker_steps,
+        );
     }
 
     // Never return a bare "completed N steps" string: synthesize concrete step findings!
@@ -1299,6 +1578,12 @@ where
         let _ = g.post_agent_message(&finding);
     }
 
+    let final_elapsed = sub_started.elapsed().as_millis() as u64;
+    let final_status = if sub_cancel.is_cancelled() {
+        "stopped"
+    } else {
+        "completed"
+    };
     finish_subagent_dispatch_record(
         state,
         live_disp_id.as_deref(),
@@ -1311,9 +1596,17 @@ where
         &final_summary,
         best_evidence.as_deref(),
         &worker_steps,
-        sub_started.elapsed().as_millis() as i64,
-        "completed",
+        final_elapsed as i64,
+        final_status,
         0,
+    );
+    state.finish_background_task(
+        run_id,
+        &bg_task.id,
+        final_status,
+        Some(if final_status == "completed" { 0 } else { 1 }),
+        &truncate_preview(&final_summary, 800),
+        final_elapsed,
     );
 
     (final_summary, worker_steps, best_evidence)

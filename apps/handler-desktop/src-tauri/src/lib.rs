@@ -398,6 +398,10 @@ pub fn run() {
             commands::read_about_file,
             commands::save_about_file,
             commands::update_about_paths,
+            commands::list_run_background_tasks,
+            commands::start_run_background_task,
+            commands::get_background_task_output,
+            commands::cancel_background_task,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| {

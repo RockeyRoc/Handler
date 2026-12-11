@@ -1704,3 +1704,19 @@ export interface UpdateCveSettingsRequest {
   nvd_api_key?: string | null;
   github_token?: string | null;
 }
+
+export interface BackgroundTaskDto {
+  id: string;
+  run_id: string;
+  workspace_path: string;
+  title: string;
+  kind: "shell" | "subagent" | "mcp" | "docker" | string;
+  command: string;
+  status: "running" | "completed" | "stopped" | "failed" | string;
+  output_preview: string;
+  log_path?: string | null;
+  exit_code?: number | null;
+  started_at: number;
+  finished_at?: number | null;
+  elapsed_ms: number;
+}

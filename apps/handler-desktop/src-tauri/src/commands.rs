@@ -2163,3 +2163,50 @@ pub fn update_about_paths(
         .update_about_paths(config_dir, config_path, log_file_path)
         .map_err(err_str)
 }
+
+#[tauri::command]
+pub fn list_run_background_tasks(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<Vec<crate::state::BackgroundTaskDto>, String> {
+    Ok(state.list_run_background_tasks(&run_id))
+}
+
+#[tauri::command]
+pub fn start_run_background_task(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: String,
+    host_env: Option<String>,
+    title: Option<String>,
+    command: String,
+    timeout_secs: Option<u64>,
+) -> Result<crate::state::BackgroundTaskDto, String> {
+    let ws = handler_core::Workspace::open(&PathBuf::from(&workspace_path)).map_err(err_str)?;
+    state
+        .spawn_background_shell_task(
+            &ws,
+            &run_id,
+            host_env.as_deref().unwrap_or("wsl_kali"),
+            title.as_deref(),
+            &command,
+            timeout_secs,
+        )
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn get_background_task_output(
+    state: State<'_, DesktopState>,
+    task_id: String,
+) -> Result<String, String> {
+    state.get_background_task_output(&task_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cancel_background_task(
+    state: State<'_, DesktopState>,
+    task_id: String,
+) -> Result<(), String> {
+    state.cancel_background_task(&task_id).map_err(err_str)
+}

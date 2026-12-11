@@ -34,6 +34,16 @@ fn orchestration_dag_advances_and_gates_enforce_strict_auth() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].id, t2.id);
 
+    // Enriched dispatch listing must return real task spec (objective), title (worker_id), and session_id.
+    let enriched_by_sess = store.list_dispatches_enriched(Some("sess-1")).unwrap();
+    assert_eq!(enriched_by_sess.len(), 1);
+    assert_eq!(enriched_by_sess[0].0.id, disp1.id);
+    assert_eq!(enriched_by_sess[0].1, "Map endpoints");
+    assert_eq!(enriched_by_sess[0].2, "Recon");
+    assert_eq!(enriched_by_sess[0].3, "sess-1");
+    let enriched_all = store.list_dispatches_enriched(None).unwrap();
+    assert_eq!(enriched_all.len(), 1);
+
     // Decision Gate: plain Worker cannot self-approve
     let gate = store
         .create_gate(

@@ -341,7 +341,7 @@ impl GraphStore {
         let mut out = Vec::new();
         let sql = if run_id.map(str::trim).is_some_and(|s| !s.is_empty()) {
             "SELECT d.id, d.task_id, d.worker_kind, d.host_id, d.model_id, d.effort, d.status, d.summary, d.duration_ms, d.started_at, d.finished_at,
-                    COALESCE(t.objective, ''), COALESCE(t.worker_id, ''), COALESCE(r.session_id, t.run_id)
+                    COALESCE(t.spec, ''), COALESCE(t.title, ''), COALESCE(r.session_id, t.run_id)
              FROM orchestration_dispatches d
              LEFT JOIN orchestration_tasks t ON t.id = d.task_id
              LEFT JOIN orchestration_runs r ON r.id = t.run_id
@@ -350,7 +350,7 @@ impl GraphStore {
              LIMIT 120"
         } else {
             "SELECT d.id, d.task_id, d.worker_kind, d.host_id, d.model_id, d.effort, d.status, d.summary, d.duration_ms, d.started_at, d.finished_at,
-                    COALESCE(t.objective, ''), COALESCE(t.worker_id, ''), COALESCE(r.session_id, COALESCE(t.run_id, ''))
+                    COALESCE(t.spec, ''), COALESCE(t.title, ''), COALESCE(r.session_id, COALESCE(t.run_id, ''))
              FROM orchestration_dispatches d
              LEFT JOIN orchestration_tasks t ON t.id = d.task_id
              LEFT JOIN orchestration_runs r ON r.id = t.run_id

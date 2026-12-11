@@ -935,3 +935,31 @@ pub struct RunObservabilityDto {
     pub capabilities: Vec<handler_core::SessionCapabilityRecord>,
     pub steps: Vec<handler_core::ExecutionStepRecord>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackgroundTaskDto {
+    pub id: String,
+    pub run_id: String,
+    pub workspace_path: String,
+    pub title: String,
+    pub kind: String, // "shell" | "subagent" | "mcp" | "docker"
+    pub command: String,
+    pub status: String, // "running" | "completed" | "stopped" | "failed"
+    pub output_preview: String,
+    pub log_path: Option<String>,
+    pub exit_code: Option<i32>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackgroundTasksUpdatedEvent {
+    pub run_id: String,
+    pub tasks: Vec<BackgroundTaskDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentsUpdatedEvent {
+    pub run_id: String,
+}

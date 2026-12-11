@@ -53,6 +53,7 @@ import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
 interface TaskWorkbenchViewProps {
   workspacePath: string;
+  runId?: string | null;
   selectedHostEnv?: string;
   workspaceFiles: WorkspaceFileDto[];
   graph: ResearchGraph | null;
@@ -68,8 +69,9 @@ interface TaskWorkbenchViewProps {
   subagents?: SubagentSummaryDto[];
   onRefreshSubagents?: () => void;
   backgroundTasks?: BackgroundTaskItem[];
+  onRefreshBackgroundTasks?: () => void;
   onOpenBackgroundTask?: (item: BackgroundTaskItem) => void;
-  onCancelBackgroundTask?: (runId: string) => void;
+  onCancelBackgroundTask?: (taskId: string) => void;
   sessionCapabilities?: SessionCapabilityRecord[];
   executionSteps?: ExecutionStepRecord[];
   drawerOpen: boolean;
@@ -307,6 +309,7 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode {
 
 export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   workspacePath,
+  runId: propRunId,
   selectedHostEnv = "host_local",
   workspaceFiles,
   graph,
@@ -322,6 +325,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   subagents = [],
   onRefreshSubagents,
   backgroundTasks = [],
+  onRefreshBackgroundTasks,
   onOpenBackgroundTask,
   onCancelBackgroundTask,
   sessionCapabilities = [],
@@ -342,7 +346,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   composerElement,
 }) => {
   const nodes = graph?.nodes ?? [];
-  const runId = graph?.run.id ?? null;
+  const runId = propRunId ?? graph?.run.id ?? null;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const {
@@ -1281,6 +1285,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         activeTab={drawerTab}
         onSelectTab={onSelectDrawerTab}
         workspacePath={workspacePath}
+        runId={runId}
         selectedHostEnv={selectedHostEnv}
         workspaceFiles={workspaceFiles}
         activeFilePath={activeEditorFile}
@@ -1296,6 +1301,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         subagents={subagents}
         onRefreshSubagents={onRefreshSubagents}
         backgroundTasks={backgroundTasks}
+        onRefreshBackgroundTasks={onRefreshBackgroundTasks}
         onOpenBackgroundTask={onOpenBackgroundTask}
         onCancelBackgroundTask={onCancelBackgroundTask}
         sessionCapabilities={sessionCapabilities}

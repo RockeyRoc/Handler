@@ -1028,12 +1028,8 @@ impl DesktopState {
         run_id: Option<&str>,
     ) -> anyhow::Result<Vec<crate::state::SubagentSummaryDto>> {
         let store = handler_store::GraphStore::open(&self.orchestration_db_path())?;
-        let mut rows = store.list_dispatches_enriched(run_id)?;
-        // If caller filtered by a run with no subagents yet, fall back to all recent dispatches
-        // so Overview -> 子智能体 always surfaces historical subagents like Figure 3.
-        if rows.is_empty() && run_id.map(str::trim).is_some_and(|s| !s.is_empty()) {
-            rows = store.list_dispatches_enriched(None)?;
-        }
+        let filtered_run = run_id.map(str::trim).filter(|s| !s.is_empty());
+        let rows = store.list_dispatches_enriched(filtered_run)?;
         Ok(rows
             .into_iter()
             .map(|(d, objective, worker_id, session_id)| crate::state::SubagentSummaryDto {
