@@ -1325,10 +1325,27 @@ where
     let mut final_summary = String::new();
     let mut best_evidence: Option<String> = None;
     let mut worker_nudged = false;
+    let mut seen_injection_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for _iter in 0..8usize {
         if sub_cancel.is_cancelled() {
             break;
+        }
+        // Non-destructively observe mid-run user steering messages so active subagents also adapt immediately.
+        let fresh_injections: Vec<String> = state
+            .peek_injected_user_messages(run_id)
+            .into_iter()
+            .filter(|m| seen_injection_ids.insert(m.id.clone()))
+            .map(|m| m.content)
+            .collect();
+        if !fresh_injections.is_empty() {
+            messages.push(json!({
+                "role": "user",
+                "content": format!(
+                    "[用户在任务进行中实时补充的信息，请在当前子任务中立即参考调整]\n{}",
+                    fresh_injections.join("\n\n")
+                ),
+            }));
         }
         let mut noop_stream = |_ev: TaskStreamEvent| {};
         let turn_res = match call_openai_compat_stream(

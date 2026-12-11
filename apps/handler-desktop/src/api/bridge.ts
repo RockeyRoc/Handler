@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AboutInfoDto,
   BackgroundTaskDto,
+  InjectedUserMessageDto,
   JevGuardMode,
   RunObservabilityDto,
   SkillImportProgressEvent,
@@ -4326,6 +4327,55 @@ export async function subscribeBackgroundTasksUpdated(
       "handler://background-tasks-updated",
       (e) => handler(e.payload),
     );
+  }
+  return () => {};
+}
+
+export async function injectRunUserMessage(
+  workspacePath: string,
+  runId: string,
+  content: string,
+): Promise<InjectedUserMessageDto> {
+  if (isTauriRuntime()) {
+    return invoke<InjectedUserMessageDto>("inject_run_user_message", {
+      workspacePath,
+      runId,
+      content,
+    });
+  }
+  return {
+    id: `inj_${Date.now()}`,
+    run_id: runId,
+    content,
+    created_at: new Date().toISOString(),
+  };
+}
+
+export async function listPendingUserInjections(
+  runId: string,
+): Promise<InjectedUserMessageDto[]> {
+  if (!runId) return [];
+  if (isTauriRuntime()) {
+    return invoke<InjectedUserMessageDto[]>("list_pending_user_injections", {
+      runId,
+    });
+  }
+  return [];
+}
+
+export async function subscribeUserInjectionUpdated(
+  handler: (payload: {
+    run_id: string;
+    pending: InjectedUserMessageDto[];
+    consumed?: InjectedUserMessageDto | null;
+  }) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<{
+      run_id: string;
+      pending: InjectedUserMessageDto[];
+      consumed?: InjectedUserMessageDto | null;
+    }>("handler://user-injection-updated", (e) => handler(e.payload));
   }
   return () => {};
 }

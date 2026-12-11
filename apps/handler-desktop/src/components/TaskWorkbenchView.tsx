@@ -1117,7 +1117,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             })}
 
             {/* Live Streaming Assistant Turn */}
-            {running && (
+            {(running || liveStream.entries.length > 0 || Boolean(liveStream.contentText)) && (
               <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
                 {liveStream.entries.length > 0 ? (
                   renderWorkTimeline(

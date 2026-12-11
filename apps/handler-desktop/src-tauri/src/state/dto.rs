@@ -963,3 +963,18 @@ pub struct BackgroundTasksUpdatedEvent {
 pub struct SubagentsUpdatedEvent {
     pub run_id: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InjectedUserMessageDto {
+    pub id: String,
+    pub run_id: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserInjectionUpdatedEvent {
+    pub run_id: String,
+    pub pending: Vec<InjectedUserMessageDto>,
+    pub consumed: Option<InjectedUserMessageDto>,
+}

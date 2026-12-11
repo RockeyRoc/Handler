@@ -402,6 +402,8 @@ pub fn run() {
             commands::start_run_background_task,
             commands::get_background_task_output,
             commands::cancel_background_task,
+            commands::inject_run_user_message,
+            commands::list_pending_user_injections,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -2068,5 +2070,89 @@ mod tests {
         assert!(fresh_home.join("memory").is_dir());
         let err_log = fresh_home.join("startup_error.log");
         assert!(!err_log.exists() || std::fs::read_to_string(&err_log).unwrap_or_default().is_empty());
+    }
+
+    #[tokio::test]
+    async fn v061_mid_run_user_injection_and_cancel_preserves_records() {
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        let repo_cfg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../handler.toml");
+        std::fs::copy(&repo_cfg, &cfg_path).expect("copy config");
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"))
+            .with_user_home(temp.path().join("user_home"));
+
+        let ws = Workspace::init(temp.path(), "inject-cancel-test").expect("init ws");
+        let store = handler_store::GraphStore::open(&ws.graph_db_path()).expect("open db");
+        let run = handler_core::RunRecord::new(
+            "http://127.0.0.1:8000",
+            "Test mid-run injection",
+            RunMode::OfflineSolo,
+            "auto",
+        );
+        store.create_run(&run).expect("create run");
+        drop(store);
+
+        // 1. Mid-run user injection persists to SQLite chat_messages and supports peek + drain.
+        let inj = state
+            .inject_run_user_message(ws.root(), &run.id, "补充线索：直接检查 /backup.zip")
+            .expect("inject user msg");
+        assert_eq!(inj.run_id, run.id);
+        assert_eq!(state.peek_injected_user_messages(&run.id).len(), 1);
+
+        let msgs = state.list_chat_messages(ws.root(), &run.id).expect("list chat msgs");
+        assert!(msgs
+            .iter()
+            .any(|m| m.role == "user" && m.content.contains("/backup.zip")));
+
+        let drained = state.drain_injected_user_messages(&run.id);
+        assert_eq!(drained.len(), 1);
+        assert!(state.list_pending_user_injections(&run.id).is_empty());
+
+        // 2. Per-conversation multiple background tasks isolation.
+        let bg1 = state.register_background_task(
+            &run.id,
+            &ws.root().display().to_string(),
+            "ffuf scan",
+            "shell",
+            "ffuf -u http://127.0.0.1:8000/FUZZ",
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let bg2 = state.register_background_task(
+            &run.id,
+            &ws.root().display().to_string(),
+            "Recon Scout",
+            "subagent",
+            "Probe backup files",
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let other_bg = state.register_background_task(
+            "other_run_id",
+            &ws.root().display().to_string(),
+            "other chat task",
+            "shell",
+            "echo hi",
+            None,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        assert_ne!(bg1.id, bg2.id);
+        assert_ne!(bg1.id, other_bg.id);
+        let run_bgs = state.list_run_background_tasks(&run.id);
+        assert_eq!(run_bgs.len(), 2);
+        assert!(run_bgs.iter().all(|t| t.run_id == run.id));
+        state.cancel_background_task(&bg1.id).expect("cancel bg1");
+        let after_cancel = state.list_run_background_tasks(&run.id);
+        assert_eq!(
+            after_cancel.iter().find(|t| t.id == bg1.id).map(|t| t.status.as_str()),
+            Some("stopped")
+        );
+        assert_eq!(
+            after_cancel.iter().find(|t| t.id == bg2.id).map(|t| t.status.as_str()),
+            Some("running")
+        );
     }
 }

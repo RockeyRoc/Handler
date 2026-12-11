@@ -3219,7 +3219,13 @@ where
     }
 
     let resp = tokio::select! {
-        _ = cancel.cancelled() => return Err("请求已被用户中断。".to_string()),
+        _ = cancel.cancelled() => {
+            return Ok(StreamTurnOutput {
+                content: String::new(),
+                thinking: String::new(),
+                tool_calls: Vec::new(),
+            });
+        }
         res = req.send() => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
     };
 
@@ -3266,7 +3272,10 @@ where
 
     loop {
         let next_chunk = tokio::select! {
-            _ = cancel.cancelled() => return Err("任务已取消。".to_string()),
+            _ = cancel.cancelled() => {
+                // Preserve any partial thinking/content already streamed before interruption.
+                break;
+            }
             c = resp.chunk() => c.map_err(|e| format!("读取响应流失败: {e}"))?,
         };
         let Some(bytes) = next_chunk else {
@@ -3914,6 +3923,24 @@ where
         if cancel.is_cancelled() {
             break;
         }
+        // Drain any Antigravity-style mid-run user messages injected while previous step/turn was running
+        let injected_before = state.drain_injected_user_messages(run_id);
+        if !injected_before.is_empty() {
+            let joined = injected_before
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let notice = format!("💬 已实时吸收用户补充信息：{}", truncate_preview(&joined, 140));
+            on_stream_event(TaskStreamEvent::narration(run_id, notice.clone()));
+            timeline_entries.push(json!({ "kind": "narration", "text": notice }));
+            messages.push(json!({
+                "role": "user",
+                "content": format!(
+                    "[用户在任务进行中实时补充的信息/纠偏指令，请立即结合当前进展优先响应并调整后续动作]\n{joined}"
+                ),
+            }));
+        }
         // Emit live initial/per-turn context usage before calling LLM so the context ring updates immediately
         if let Ok(mut u) = store.lock().await.estimate_run_context_usage(run_id, ctx_budget) {
             let live_chars: usize = messages.iter().map(|m| m.to_string().len()).sum::<usize>()
@@ -3976,14 +4003,25 @@ where
                 );
                 on_stream_event(TaskStreamEvent::content_delta(run_id, err_reply.clone()));
                 on_stream_event(TaskStreamEvent::final_report(run_id, err_reply.clone(), None));
+                let elapsed_err = task_started.elapsed().as_millis() as u64;
                 let mut assistant_msg = ChatMessageRecord::new(run_id, "assistant", err_reply);
                 assistant_msg.thinking = if combined_thinking.is_empty() {
                     None
                 } else {
                     Some(combined_thinking)
                 };
+                if !collected_steps.is_empty() || !timeline_entries.is_empty() {
+                    assistant_msg.steps_json = Some(
+                        json!({
+                            "version": 2,
+                            "elapsed_ms": elapsed_err,
+                            "entries": timeline_entries,
+                        })
+                        .to_string(),
+                    );
+                }
                 assistant_msg.model_used = Some(format!("{}/{}", target.provider_id, target.model));
-                assistant_msg.elapsed_ms = Some(task_started.elapsed().as_millis() as u64);
+                assistant_msg.elapsed_ms = Some(elapsed_err);
                 let g = store.lock().await;
                 g.insert_chat_message(&assistant_msg)?;
                 let _ = g.update_run_status(run_id, RunStatus::Aborted);
@@ -4004,6 +4042,17 @@ where
         }
 
         let (xml_calls, cleaned_content) = extract_xml_tool_calls(&turn_res.content);
+        if cancel.is_cancelled() {
+            let partial = if cleaned_content.trim().is_empty() {
+                turn_res.content.trim().to_string()
+            } else {
+                cleaned_content.trim().to_string()
+            };
+            if !partial.is_empty() {
+                final_content = partial;
+            }
+            break;
+        }
         let calls = if !turn_res.tool_calls.is_empty() {
             turn_res.tool_calls
         } else {
@@ -4082,6 +4131,33 @@ where
             } else {
                 cleaned_content.clone()
             };
+
+            // If user injected steering message while this turn was finishing, do NOT stop—absorb & continue!
+            let injected_tail = state.drain_injected_user_messages(run_id);
+            if !injected_tail.is_empty() && iter + 1 < max_iters && !cancel.is_cancelled() {
+                let joined = injected_tail
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                if !candidate_content.trim().is_empty() {
+                    timeline_entries.push(json!({
+                        "kind": "narration",
+                        "text": candidate_content.clone(),
+                    }));
+                }
+                let notice = format!("💬 已实时吸收用户补充信息：{}", truncate_preview(&joined, 140));
+                on_stream_event(TaskStreamEvent::narration(run_id, notice.clone()));
+                timeline_entries.push(json!({ "kind": "narration", "text": notice }));
+                messages.push(json!({ "role": "assistant", "content": candidate_content }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": format!(
+                        "[用户在任务进行中实时补充的信息/纠偏指令，请立即结合当前进展优先响应并调整后续动作]\n{joined}"
+                    ),
+                }));
+                continue;
+            }
 
             // Anti-Premature-Stop Guard (CyberStrike autonomous loop)
             let unexecuted = core_state.unexecuted_scripts();
@@ -4211,7 +4287,11 @@ where
                 items_state.clone(),
             ));
 
+            let mut completed_in_group = 0usize;
             for (idx, call) in run_calls.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let args_val: Value =
                     serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
                 record_script_tracking(&mut core_state, &call.name, &args_val);
@@ -5020,21 +5100,33 @@ where
                     "content": tool_output,
                 }));
 
+                completed_in_group = idx + 1;
                 on_stream_event(TaskStreamEvent::step_group_updated(
                     run_id,
                     grp_id.clone(),
                     cat_label,
                     items_state.clone(),
                 ));
+                if cancel.is_cancelled() {
+                    break;
+                }
             }
 
-            timeline_entries.push(json!({
-                "kind": "step_group",
-                "group_id": grp_id,
-                "category": cat,
-                "label": cat_label,
-                "items": items_state,
-            }));
+            if completed_in_group < items_state.len() && cancel.is_cancelled() {
+                items_state.truncate(completed_in_group);
+            }
+            if !items_state.is_empty() {
+                timeline_entries.push(json!({
+                    "kind": "step_group",
+                    "group_id": grp_id,
+                    "category": cat,
+                    "label": cat_label,
+                    "items": items_state,
+                }));
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
         }
 
         // Anti-Stall Pivot + JEV Trigger ② (3 consecutive stalls -> record dead end, Lesson node, pivot)
@@ -5120,12 +5212,20 @@ where
     }
 
     let elapsed_ms = task_started.elapsed().as_millis() as u64;
+    let was_cancelled = cancel.is_cancelled();
     if final_content.trim().is_empty() {
         if !collected_steps.is_empty() {
-            let mut summary_lines = vec![format!(
-                "### 本轮执行进展汇总（已完成 {} 项操作）",
-                collected_steps.len()
-            )];
+            let mut summary_lines = vec![if was_cancelled {
+                format!(
+                    "### ⏹ 任务已由用户手动中断（已完整保留此前 {} 项执行记录）",
+                    collected_steps.len()
+                )
+            } else {
+                format!(
+                    "### 本轮执行进展汇总（已完成 {} 项操作）",
+                    collected_steps.len()
+                )
+            }];
             for st in collected_steps.iter().rev().take(6).rev() {
                 let preview = st
                     .output_preview
@@ -5142,8 +5242,16 @@ where
             }
             final_content = summary_lines.join("\n");
         } else if !combined_thinking.is_empty() {
-            final_content = "已完成思考与上下文分析，请展开上方思考过程查看详细推演，或继续追问。".to_string();
+            final_content = if was_cancelled {
+                "⏹ 任务已由用户手动中断（上方已保留此前的思考过程与上下文记录，可随时继续追问）。".to_string()
+            } else {
+                "已完成思考与上下文分析，请展开上方思考过程查看详细推演，或继续追问。".to_string()
+            };
+        } else if was_cancelled {
+            final_content = "⏹ 任务已由用户手动中断（已保留上下文记录）。".to_string();
         }
+    } else if was_cancelled {
+        final_content.push_str("\n\n> ⏹ 任务已由用户手动中断（上方已完整保留全部已完成步骤与输出）。");
     }
 
     on_stream_event(TaskStreamEvent::final_report(
@@ -5152,7 +5260,7 @@ where
         None,
     ));
 
-    let steps_json = if !collected_steps.is_empty() || timeline_entries.len() > 1 {
+    let steps_json = if !collected_steps.is_empty() || !timeline_entries.is_empty() {
         Some(
             json!({
                 "version": 2,

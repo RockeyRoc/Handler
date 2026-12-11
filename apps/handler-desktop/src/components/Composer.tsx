@@ -42,6 +42,7 @@ import type {
   GraphNode,
   GroupTelemetry,
   HostEnvironmentDto,
+  InjectedUserMessageDto,
   JevGuardMode,
   ProviderSummaryDto,
   ReasoningEffort,
@@ -86,6 +87,8 @@ interface ComposerProps {
   graphNodes?: GraphNode[];
   running: boolean;
   onSend: () => void;
+  onInjectMessage?: () => void;
+  pendingInjections?: InjectedUserMessageDto[];
   onCancel: () => void;
   onFileUploaded?: (file: WorkspaceFileDto) => void;
   onStatusToast?: (msg: string) => void;
@@ -215,6 +218,8 @@ export const Composer: React.FC<ComposerProps> = ({
   graphNodes = [],
   running,
   onSend,
+  onInjectMessage,
+  pendingInjections = [],
   onCancel,
   onFileUploaded,
   onStatusToast,
@@ -815,6 +820,19 @@ export const Composer: React.FC<ComposerProps> = ({
               </span>
             </div>
           )}
+          {running && pendingInjections.length > 0 && (
+            <div className="mb-2 flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
+              <span className="px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-mono text-[10px] shrink-0">
+                已排队插入 ({pendingInjections.length})
+              </span>
+              <span className="truncate flex-1 text-sky-100/90">
+                {pendingInjections[pendingInjections.length - 1]?.content}
+              </span>
+              <span className="text-[10px] text-sky-300/75 shrink-0">
+                将在下一步自动吸收
+              </span>
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             rows={compact ? 2 : 3}
@@ -823,12 +841,20 @@ export const Composer: React.FC<ComposerProps> = ({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (!running && (prompt.trim() || attachedFiles.length > 0)) {
+                if (running) {
+                  if (prompt.trim() && onInjectMessage) {
+                    onInjectMessage();
+                  }
+                } else if (prompt.trim() || attachedFiles.length > 0) {
                   handleSendWithAttachments();
                 }
               }
             }}
-            placeholder="输入研究目标、/ 选择 Skill、@ 引用图谱节点或 bash: 执行命令..."
+            placeholder={
+              running
+                ? "任务进行中，随时输入补充信息或纠偏指令，按 Enter 即可实时插入当前对话..."
+                : "输入研究目标、/ 选择 Skill、@ 引用图谱节点或 bash: 执行命令..."
+            }
             className="w-full resize-none bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none leading-relaxed"
           />
         </div>
@@ -1541,13 +1567,27 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
 
             {running ? (
-              <button
-                type="button"
-                onClick={onCancel}
-                className="h-8 px-3.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-1.5 hover:bg-rose-500/30 transition"
-              >
-                <Square className="w-3 h-3 fill-current" /> 停止
-              </button>
+              <div className="flex items-center gap-1.5">
+                {onInjectMessage && (
+                  <button
+                    type="button"
+                    disabled={!prompt.trim()}
+                    onClick={onInjectMessage}
+                    className="h-8 px-3 rounded-full bg-sky-500/20 border border-sky-500/45 text-sky-200 text-xs font-medium inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed hover:bg-sky-500/30 transition"
+                    title="在任务进行中实时插入补充信息（Enter）"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                    <span>插入</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="h-8 px-3.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-1.5 hover:bg-rose-500/30 transition"
+                >
+                  <Square className="w-3 h-3 fill-current" /> 停止
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

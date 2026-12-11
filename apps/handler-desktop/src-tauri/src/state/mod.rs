@@ -114,6 +114,7 @@ pub struct DesktopState {
     pub session_jev_guard_modes: Arc<StdMutex<HashMap<String, handler_core::JevGuardMode>>>,
     pub shared_http: reqwest::Client,
     pub run_background_tasks: Arc<StdMutex<HashMap<String, Vec<BackgroundTaskEntry>>>>,
+    pub pending_user_injections: Arc<StdMutex<HashMap<String, std::collections::VecDeque<InjectedUserMessageDto>>>>,
 }
 
 
@@ -409,6 +410,7 @@ impl DesktopState {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
+            pending_user_injections: Arc::new(StdMutex::new(HashMap::new())),
         })
     }
 
@@ -496,7 +498,102 @@ impl DesktopState {
             session_jev_guard_modes: Arc::clone(&self.session_jev_guard_modes),
             shared_http: self.shared_http.clone(),
             run_background_tasks: Arc::clone(&self.run_background_tasks),
+            pending_user_injections: Arc::clone(&self.pending_user_injections),
         }
+    }
+
+    pub fn emit_user_injection_updated(
+        &self,
+        run_id: &str,
+        consumed: Option<InjectedUserMessageDto>,
+    ) {
+        let pending = self.list_pending_user_injections(run_id);
+        if let Some(app) = lock_or_recover(&self.app_handle).clone() {
+            let _ = app.emit(
+                "handler://user-injection-updated",
+                UserInjectionUpdatedEvent {
+                    run_id: run_id.to_string(),
+                    pending,
+                    consumed,
+                },
+            );
+        }
+    }
+
+    pub fn list_pending_user_injections(&self, run_id: &str) -> Vec<InjectedUserMessageDto> {
+        let key = run_id.trim();
+        if key.is_empty() {
+            return Vec::new();
+        }
+        lock_or_recover(&self.pending_user_injections)
+            .get(key)
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn peek_injected_user_messages(&self, run_id: &str) -> Vec<InjectedUserMessageDto> {
+        self.list_pending_user_injections(run_id)
+    }
+
+    pub fn drain_injected_user_messages(&self, run_id: &str) -> Vec<InjectedUserMessageDto> {
+        let key = run_id.trim();
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let drained: Vec<InjectedUserMessageDto> = {
+            let mut guard = lock_or_recover(&self.pending_user_injections);
+            guard
+                .remove(key)
+                .map(|q| q.into_iter().collect())
+                .unwrap_or_default()
+        };
+        if !drained.is_empty() {
+            self.emit_user_injection_updated(key, drained.last().cloned());
+        }
+        drained
+    }
+
+    pub fn inject_run_user_message(
+        &self,
+        workspace_path: &Path,
+        run_id: &str,
+        content: &str,
+    ) -> anyhow::Result<InjectedUserMessageDto> {
+        let clean_run = run_id.trim();
+        let clean_text = content.trim();
+        if clean_run.is_empty() {
+            anyhow::bail!("当前没有活跃会话 ID");
+        }
+        if clean_text.is_empty() {
+            anyhow::bail!("插入的补充消息不能为空");
+        }
+        let dto = InjectedUserMessageDto {
+            id: format!("inj_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+            run_id: clean_run.to_string(),
+            content: clean_text.to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        };
+        // Persist immediately into SQLite chat_messages + session_messages so mid-run cancellation never loses it.
+        if !workspace_path.as_os_str().is_empty() {
+            if let Ok(ws) = Workspace::open(workspace_path) {
+                if let Ok(store) = GraphStore::open(&ws.graph_db_path()) {
+                    let user_msg = ChatMessageRecord::new(clean_run, "user", clean_text);
+                    let _ = store.insert_chat_message(&user_msg);
+                    let _ = store.append_session_message(
+                        &handler_core::SessionMessageRecord::new(clean_run, "user", clean_text),
+                    );
+                }
+            }
+        }
+        {
+            let mut guard = lock_or_recover(&self.pending_user_injections);
+            guard
+                .entry(clean_run.to_string())
+                .or_default()
+                .push_back(dto.clone());
+        }
+        self.emit_user_injection_updated(clean_run, None);
+        Ok(dto)
     }
 
     pub fn emit_subagents_updated(&self, run_id: &str) {

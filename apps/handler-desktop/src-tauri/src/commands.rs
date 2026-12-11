@@ -2210,3 +2210,23 @@ pub fn cancel_background_task(
 ) -> Result<(), String> {
     state.cancel_background_task(&task_id).map_err(err_str)
 }
+
+#[tauri::command]
+pub fn inject_run_user_message(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: String,
+    content: String,
+) -> Result<crate::state::InjectedUserMessageDto, String> {
+    state
+        .inject_run_user_message(&PathBuf::from(&workspace_path), &run_id, &content)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_pending_user_injections(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<Vec<crate::state::InjectedUserMessageDto>, String> {
+    Ok(state.list_pending_user_injections(&run_id))
+}

@@ -12,8 +12,10 @@ import {
   getRunContextUsage,
   getRunObservability,
   getTeamStatus,
+  injectRunUserMessage,
   launchTask,
   listChatMessages,
+  listPendingUserInjections,
   listRunBackgroundTasks,
   listRuns,
   listSubagents,
@@ -38,6 +40,7 @@ import {
   subscribeTaskStreamEvents,
   subscribeTeamEvents,
   subscribeUpdateProgress,
+  subscribeUserInjectionUpdated,
   toggleEgressLock,
   updateSessionModelState,
 } from "./api/bridge";
@@ -71,6 +74,7 @@ import type {
   DrawerTab,
   ExecutionMode,
   ExecutionStepRecord,
+  InjectedUserMessageDto,
   JevGuardMode,
   ProjectMetaDto,
   ReasoningEffort,
@@ -152,6 +156,7 @@ export function App() {
   );
   const [subagents, setSubagents] = useState<SubagentSummaryDto[]>([]);
   const [runBackgroundTasks, setRunBackgroundTasks] = useState<BackgroundTaskDto[]>([]);
+  const [pendingInjections, setPendingInjections] = useState<InjectedUserMessageDto[]>([]);
   const [sessionCapabilities, setSessionCapabilities] = useState<SessionCapabilityRecord[]>([]);
   const [executionSteps, setExecutionSteps] = useState<ExecutionStepRecord[]>([]);
   const [operatorName, setOperatorName] = useState("Captain");
@@ -255,6 +260,7 @@ export function App() {
     if (!selectedRunId) {
       setSubagents([]);
       setRunBackgroundTasks([]);
+      setPendingInjections([]);
       return;
     }
     const targetRid = selectedRunId;
@@ -266,6 +272,11 @@ export function App() {
     void listRunBackgroundTasks(targetRid)
       .then((rows) => {
         if (selectedRunIdRef.current === targetRid) setRunBackgroundTasks(rows);
+      })
+      .catch(() => {});
+    void listPendingUserInjections(targetRid)
+      .then((rows) => {
+        if (selectedRunIdRef.current === targetRid) setPendingInjections(rows);
       })
       .catch(() => {});
   }, [selectedRunId]);
@@ -868,6 +879,15 @@ export function App() {
     );
 
     register(
+      subscribeUserInjectionUpdated((payload) => {
+        const activeRid = selectedRunIdRef.current;
+        if (activeRid && payload.run_id === activeRid) {
+          setPendingInjections(payload.pending);
+        }
+      }),
+    );
+
+    register(
       subscribeRunWorkspaceBound((ev) => {
         const wsPath = ev.workspace_path?.trim();
         const rid = ev.run_id?.trim();
@@ -1289,16 +1309,49 @@ export function App() {
     }
   };
 
+  const handleInjectMessage = async () => {
+    const rid = selectedRunIdRef.current;
+    const text = prompt.trim();
+    if (!rid || !text) return;
+    setPrompt("");
+    const wsPath = selectedWorkspaceRef.current || selectedWorkspace || "";
+    const optimisticInjected: ChatMessageRecord = {
+      id: `optimistic_inj_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      run_id: rid,
+      role: "user",
+      content: text,
+      created_at: new Date().toISOString(),
+    };
+    setLiveStreamsByRunId((prev) => {
+      const cur = prev[rid] ?? {
+        running: true,
+        events: [],
+        optimisticMessages: [],
+      };
+      return {
+        ...prev,
+        [rid]: {
+          ...cur,
+          optimisticMessages: [...cur.optimisticMessages, optimisticInjected],
+        },
+      };
+    });
+    try {
+      const dto = await injectRunUserMessage(wsPath, rid, text);
+      setPendingInjections((prev) =>
+        prev.some((p) => p.id === dto.id) ? prev : [...prev, dto],
+      );
+      pushToast("已插入补充对话，Agent 将在下一步实时吸收");
+    } catch (e) {
+      pushToast(`插入对话失败: ${String(e)}`);
+    }
+  };
+
   const handleCancel = async () => {
     const rid = selectedRunIdRef.current;
     if (!rid) return;
     await cancelActiveTask(rid);
-    setLiveStreamsByRunId((prev) => {
-      const cur = prev[rid];
-      if (!cur) return prev;
-      return { ...prev, [rid]: { ...cur, running: false } };
-    });
-    pushToast("已向当前会话任务发送取消信号");
+    pushToast("正在安全中断并保存当前全部执行记录...");
   };
 
   const activeWsObj = useMemo(
@@ -1402,6 +1455,8 @@ export function App() {
       graphNodes={graph?.nodes ?? []}
       running={running}
       onSend={() => void handleLaunch()}
+      onInjectMessage={() => void handleInjectMessage()}
+      pendingInjections={pendingInjections}
       onCancel={() => void handleCancel()}
       onFileUploaded={(f) => setWorkspaceFiles((prev) => [f, ...prev])}
       onStatusToast={pushToast}

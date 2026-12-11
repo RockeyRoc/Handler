@@ -1720,3 +1720,10 @@ export interface BackgroundTaskDto {
   finished_at?: number | null;
   elapsed_ms: number;
 }
+
+export interface InjectedUserMessageDto {
+  id: string;
+  run_id: string;
+  content: string;
+  created_at: string;
+}
