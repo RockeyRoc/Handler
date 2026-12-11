@@ -174,13 +174,116 @@ function inferStepKind(rawKind: string, title: string): StepKind {
 function isNarrationNoise(title: string): boolean {
   const t = title.trim();
   if (!t) return true;
-  return (
+  if (
     t.startsWith("Worker 又早停") ||
     t.startsWith("我需要") ||
     t.startsWith("让我先") ||
     t.startsWith("接下来我") ||
     t.includes("误判登录")
-  );
+  ) {
+    return true;
+  }
+  const low = t.toLowerCase();
+  // Filter pure internal workspace housekeeping from Execution Plan
+  if (
+    low === "探索目录: ." ||
+    low === "探索目录: artifacts" ||
+    low === "探索目录: scratch" ||
+    low === "探索目录: reports" ||
+    low.startsWith("探索目录: artifacts/run_") ||
+    low.endsWith("workspace.toml") ||
+    (low.startsWith("读取文件:") && low.includes("worker_") && low.endsWith(".log")) ||
+    low.startsWith("查询后台任务:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const CANONICAL_PHASE_ORDER = [
+  "侦察与攻击面",
+  "分析与执行",
+  "漏洞利用与串联",
+  "验证与裁决",
+  "思路切换",
+  "报告汇总",
+];
+
+function stepBatchFamily(step: PlanStepEntry): { key: string; label: string } | null {
+  const t = step.title.trim();
+  const low = t.toLowerCase();
+  if (low.includes("kali_http_request") || /^http\s+(get|post|put|delete|head|options|patch)\b/i.test(t)) {
+    return { key: "http_probe", label: "HTTP 请求探测" };
+  }
+  if (low.startsWith("读取文件:") || low.startsWith("read:")) {
+    return { key: "file_read", label: "文件读取" };
+  }
+  if (low.startsWith("探索目录:") || low.startsWith("glob:") || low.startsWith("grep:")) {
+    return { key: "dir_search", label: "目录与检索" };
+  }
+  if (low.startsWith("执行命令:")) {
+    return { key: "shell_exec", label: "Shell 命令执行" };
+  }
+  return null;
+}
+
+type PlanDisplayRow =
+  | { kind: "single"; step: PlanStepEntry }
+  | {
+      kind: "batch";
+      id: string;
+      familyLabel: string;
+      steps: PlanStepEntry[];
+      doneCount: number;
+      errorCount: number;
+      runningCount: number;
+      avgMs: number | null;
+      stepKind: StepKind;
+    };
+
+function foldConsecutivePlanSteps(steps: PlanStepEntry[]): PlanDisplayRow[] {
+  const rows: PlanDisplayRow[] = [];
+  let i = 0;
+  while (i < steps.length) {
+    const fam = stepBatchFamily(steps[i]);
+    if (!fam) {
+      rows.push({ kind: "single", step: steps[i] });
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < steps.length) {
+      const nextFam = stepBatchFamily(steps[j]);
+      if (!nextFam || nextFam.key !== fam.key) break;
+      j += 1;
+    }
+    const slice = steps.slice(i, j);
+    if (slice.length === 1) {
+      rows.push({ kind: "single", step: slice[0] });
+    } else {
+      const doneCount = slice.filter((s) => s.status === "done").length;
+      const errorCount = slice.filter((s) => s.status === "error").length;
+      const runningCount = slice.filter((s) => s.status === "running").length;
+      const durations = slice.map((s) => s.elapsedMs).filter((ms): ms is number => typeof ms === "number");
+      const avgMs =
+        durations.length > 0
+          ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
+          : null;
+      rows.push({
+        kind: "batch",
+        id: `batch_${slice[0].id}_${slice.length}`,
+        familyLabel: fam.label,
+        steps: slice,
+        doneCount,
+        errorCount,
+        runningCount,
+        avgMs,
+        stepKind: slice[0].stepKind,
+      });
+    }
+    i = j;
+  }
+  return rows;
 }
 
 function phaseLabelZh(phase: string): string {
@@ -316,6 +419,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [creatingKind, setCreatingKind] = useState<"file" | "dir" | null>(null);
   const [createDraft, setCreateDraft] = useState("");
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+  const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
   const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
   const [showAllDeliverables, setShowAllDeliverables] = useState(false);
 
@@ -569,24 +673,30 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     return out;
   }, [executionSteps, taskStreamEvents, graph]);
 
-  // Group steps into chronological phase sections (early completed phases collapse by default)
+  // Aggregate steps into canonical ordered phases (each phase appears AT MOST ONCE — zero fragmented duplicate accordions!)
+  // and fold consecutive repetitive tool probes into expandable compact batch rows.
   const groupedPlanPhases = useMemo(() => {
-    const groups: Array<{ key: string; phase: string; steps: PlanStepEntry[]; allDone: boolean }> = [];
+    const bucketMap = new Map<string, PlanStepEntry[]>();
     for (const s of planSteps) {
-      const last = groups[groups.length - 1];
-      if (last && last.phase === s.phase) {
-        last.steps.push(s);
-        last.allDone = last.allDone && s.status === "done";
-      } else {
-        groups.push({
-          key: `${groups.length}_${s.phase}`,
-          phase: s.phase,
-          steps: [s],
-          allDone: s.status === "done",
-        });
-      }
+      const list = bucketMap.get(s.phase) ?? [];
+      list.push(s);
+      bucketMap.set(s.phase, list);
     }
-    return groups;
+    const orderedPhases = Array.from(bucketMap.keys()).sort((a, b) => {
+      const ia = CANONICAL_PHASE_ORDER.indexOf(a);
+      const ib = CANONICAL_PHASE_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+    return orderedPhases.map((phase) => {
+      const steps = bucketMap.get(phase) ?? [];
+      return {
+        key: `phase_${phase}`,
+        phase,
+        steps,
+        rows: foldConsecutivePlanSteps(steps),
+        allDone: steps.every((s) => s.status === "done"),
+      };
+    });
   }, [planSteps]);
 
   const completedStepsCount = useMemo(
@@ -898,7 +1008,107 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                                 </button>
                                 {isGroupOpen && (
                                   <div className="px-2 pb-2 pt-1 space-y-1 border-t border-[var(--border-subtle)]/60">
-                                    {grp.steps.map((s) => {
+                                    {grp.rows.map((row) => {
+                                      if (row.kind === "batch") {
+                                        const isBatchOpen = Boolean(expandedBatchIds[row.id]);
+                                        const kindBadge = STEP_KIND_META[row.stepKind] ?? STEP_KIND_META.action;
+                                        const hasRunning = row.runningCount > 0;
+                                        const hasErrOnly = row.errorCount === row.steps.length;
+                                        const previewSlice = isBatchOpen ? row.steps.slice(-30) : [];
+                                        const hiddenCount = Math.max(0, row.steps.length - previewSlice.length);
+                                        return (
+                                          <div
+                                            key={row.id}
+                                            className="rounded-lg bg-[var(--bg-card)]/45 border border-[var(--border-subtle)]/60 overflow-hidden"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setExpandedBatchIds((prev) => ({
+                                                  ...prev,
+                                                  [row.id]: !isBatchOpen,
+                                                }))
+                                              }
+                                              className="w-full px-2 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-card)]/80 transition"
+                                            >
+                                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                                {hasRunning ? (
+                                                  <span className="w-4 h-4 rounded-full bg-sky-500/20 border border-sky-400 flex items-center justify-center shrink-0">
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                                                  </span>
+                                                ) : hasErrOnly ? (
+                                                  <span className="w-4 h-4 rounded-full bg-rose-500/15 border border-rose-500/40 flex items-center justify-center shrink-0">
+                                                    <AlertCircle className="w-3 h-3 text-rose-400" />
+                                                  </span>
+                                                ) : (
+                                                  <span className="w-4 h-4 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                                                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                                  </span>
+                                                )}
+                                                <span className="text-[11px] font-medium text-[var(--text-primary)] truncate">
+                                                  {row.familyLabel}
+                                                </span>
+                                                <span className="px-1.5 py-0.2 rounded-full bg-sky-500/15 text-sky-300 text-[9.5px] font-mono shrink-0">
+                                                  ×{row.steps.length}
+                                                </span>
+                                                {row.errorCount > 0 && (
+                                                  <span className="px-1.5 py-0.2 rounded-full bg-rose-500/15 text-rose-300 text-[9.5px] font-mono shrink-0">
+                                                    {row.errorCount} 失败
+                                                  </span>
+                                                )}
+                                              </span>
+                                              <span className="inline-flex items-center gap-1 shrink-0">
+                                                <span
+                                                  className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-mono ${kindBadge.cls}`}
+                                                >
+                                                  {kindBadge.label}
+                                                </span>
+                                                {row.avgMs != null && (
+                                                  <span className="text-[9.5px] font-mono text-[var(--text-muted)]">
+                                                    ~{row.avgMs}ms
+                                                  </span>
+                                                )}
+                                                {isBatchOpen ? (
+                                                  <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
+                                                ) : (
+                                                  <ChevronRight className="w-3 h-3 text-[var(--text-muted)]" />
+                                                )}
+                                              </span>
+                                            </button>
+                                            {isBatchOpen && (
+                                              <div className="px-2 pb-1.5 pt-1 space-y-0.5 border-t border-[var(--border-subtle)]/50 max-h-56 overflow-y-auto">
+                                                {hiddenCount > 0 && (
+                                                  <div className="text-[9.5px] font-mono text-[var(--text-muted)] px-1 py-0.5">
+                                                    已省略较早的 {hiddenCount} 条同类型记录，仅展示最近 {previewSlice.length} 条
+                                                  </div>
+                                                )}
+                                                {previewSlice.map((s) => (
+                                                  <button
+                                                    key={s.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                      setExpandedStepId(expandedStepId === s.id ? null : s.id);
+                                                      if (s.nodeId) onFocusGraphNode?.(s.nodeId);
+                                                    }}
+                                                    className="w-full text-left px-1.5 py-0.5 rounded hover:bg-[var(--bg-card)]/70 flex items-center justify-between gap-1.5 text-[10px]"
+                                                  >
+                                                    <span className="truncate text-[var(--text-secondary)]">
+                                                      <span className="font-mono text-[9.5px] text-[var(--text-muted)] mr-1">
+                                                        #{s.globalSeq}
+                                                      </span>
+                                                      {s.title}
+                                                    </span>
+                                                    <span className="font-mono text-[9px] text-[var(--text-muted)] shrink-0">
+                                                      {s.status === "error" ? "ERR" : s.elapsedMs != null ? `${s.elapsedMs}ms` : "OK"}
+                                                    </span>
+                                                  </button>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      }
+                                      const s = row.step;
                                       const isExpanded = expandedStepId === s.id;
                                       const kindBadge = STEP_KIND_META[s.stepKind] ?? STEP_KIND_META.action;
                                       return (

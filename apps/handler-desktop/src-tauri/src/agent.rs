@@ -30,10 +30,10 @@ use tokio_util::sync::CancellationToken;
 use crate::agent_modes::{
     auto_extract_capabilities_and_findings, build_desktop_judge_router,
     build_workspace_artifact_index, detect_flag_candidate, execute_master_worker_delegation,
-    execute_observer_audit, execute_swarm_legion, is_operational_task,
-    list_available_external_cli_agents, looks_like_premature_stop,
+    execute_observer_audit, execute_swarm_legion, extract_concise_evidence_summary,
+    is_operational_task, list_available_external_cli_agents, looks_like_premature_stop,
     master_worker_extra_tools_for_state, phase_display, record_script_tracking,
-    run_jev_finding_validation, swarm_extra_tools,
+    run_jev_finding_validation, swarm_extra_tools_for_state,
 };
 use crate::state::{DesktopState, LaunchTaskRequest};
 
@@ -1045,22 +1045,32 @@ fn build_agent_system_prompt(
                 )
             }
         };
+        let mode_orchestration_rule = match exec_mode {
+            ExecutionMode::MasterWorker => {
+                "  10. **MasterWorker Delegation Discipline (MANDATORY)**: You are the Coordinator. Perform at most 1–2 quick initial read/probe calls to inspect the target, then **actively delegate** multi-step testing, scripting, parameter/filter testing, and deep analysis to specialist subagents (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) and installed external CLI agents via `delegate_to_worker` (you may issue multiple `delegate_to_worker` calls in one turn). NEVER grind through 5+ repetitive single-request `kali_http_request` calls yourself.\n"
+            }
+            ExecutionMode::Swarm => {
+                "  10. **Swarm Parallel Orchestration Discipline (MANDATORY)**: You are the Cluster Orchestrator. After at most 1 initial reconnaissance call, **immediately call `dispatch_swarm_legion`** with 2–3 non-overlapping parallel branches (combining built-in specialists and installed external CLI agents such as `cyberstrike` when available). Do NOT stay single-threaded calling `kali_http_request` repeatedly.\n"
+            }
+            _ => "",
+        };
         prompt.push_str(&format!(
-            "  4. For any target, CTF, penetration test, script, or workspace task, NEVER stop halfway after writing a script or stating a plan—immediately run it and keep driving CyberStrike phases until the goal is achieved or surfaces are exhausted.\n\
+            "  4. For any target, project, script, or workspace task, NEVER stop halfway after writing a script or stating a plan—immediately run it and keep progressing until the goal is achieved or options are exhausted.\n\
                5. Whenever you invoke any tool, first write one crisp sentence in the user's language (using backticks around filenames or commands) explaining what you are about to check, run, or edit.\n\
-               6. **Tool & MCP First Priority (MANDATORY)**:
-                  - **ALWAYS prefer structured MCP & dedicated tools BEFORE raw `run_shell`**: Use `mcp__kali_mcp__*` for HTTP/web/nmap/dirscan/sqlmap, `mcp__cyberchef__*` for ALL decoding/encoding/JWT/hash/crypto puzzles, `Read`/`Write`/`Edit`/`Glob`/`Grep` for file operations (never `cat`/`grep`/`sed` in shell), `cve_*` for CVE intel, `kb_*`/`memory_*` for Knowledge Base & Shared Memory, `container_*` for Docker toolchains, and `mcp_call_server` for external MCPs{}.
-                  - **Concurrent Background Tasks (`start_background_task`)**: Whenever a scan, directory fuzzing, or exploit script may take `>20s`, launch it with `start_background_task` (you may run multiple concurrent background tasks in the same conversation) and check progress via `check_background_task` instead of blocking.
-                  - Use `run_shell` ONLY when no dedicated MCP or native tool fits (e.g., running custom Python exploits in `scratch/`).\n\
-               7. **Specialist & External CLI Subagents**: When using `delegate_to_worker`, set `specialist` to the best choice from: {}.\n\
-               8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you obtain a credential/token, arbitrary file read/write, sensitive endpoint, secret/sign key, RCE, or verified vulnerability/flag, call `report_capability` or `report_finding` with a real `evidence_path` under `artifacts/`.\n\
-               9. **Efficiency & Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again. Combine related probes into a single clean script in `scratch/` and save raw proofs in `artifacts/`.\n",
+               6. **Tool Efficiency & Batch Scripting (MANDATORY)**:\n\
+                  - Use dedicated MCP & native tools for single focused actions: `mcp__kali_mcp__*` for 1–3 initial checks/fingerprinting/scans, `mcp__cyberchef__*` for encoding/decoding/hash/JWT transforms, `Read`/`Write`/`Edit`/`Glob`/`Grep` for file operations, `cve_*` for CVE lookup, `kb_*`/`memory_*` for Knowledge Base & Shared Memory, `container_*` for Docker toolchains, and `mcp_call_server` for external MCPs{}.\n\
+                  - **NO Single-Request Loops**: NEVER call `kali_http_request` more than 3–4 times in a row to test characters, filters, or multiple parameters! Write ONE concise Python (`urllib.request`) batch script under `scratch/` and run it once (or delegate to a specialist subagent / installed CLI) to evaluate dozens of cases in <2s.\n\
+                  - **Concurrent Background Tasks (`start_background_task`)**: Whenever a scan or script may take `>20s`, launch it with `start_background_task` (multiple concurrent tasks supported) and inspect progress via `check_background_task`.\n\
+               7. **Specialist & External CLI Subagents**: When using `delegate_to_worker` or `dispatch_swarm_legion`, choose the best fit from: {}.\n\
+               8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you confirm a real capability or verified finding, call `report_capability` or `report_finding` ONCE per distinct item with a real `evidence_path` under `artifacts/`.\n\
+               9. **Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again; avoid repeatedly reading `workspace.toml` or listing empty workspace folders.\n{}",
             if ext_mcp_names.is_empty() {
                 String::new()
             } else {
                 format!(", external MCPs via `mcp_call_server`: [{}]", ext_mcp_names.join(", "))
             },
-            installed_cli_summary
+            installed_cli_summary,
+            mode_orchestration_rule
         ));
     } else {
         prompt.push_str(
@@ -1192,6 +1202,24 @@ fn format_step_title(name: &str, args: &Value) -> String {
         return format!("MCP[cyberchef]: {tool}");
     }
     if let Some(tool) = name.strip_prefix("mcp__kali_mcp__") {
+        if tool == "kali_http_request" {
+            let method = args
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_ascii_uppercase();
+            let raw_url = args
+                .get("url")
+                .or_else(|| args.get("target"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let path_part = raw_url
+                .strip_prefix("http://")
+                .or_else(|| raw_url.strip_prefix("https://"))
+                .and_then(|rest| rest.find('/').map(|idx| &rest[idx..]))
+                .unwrap_or(if raw_url.is_empty() { "/" } else { raw_url });
+            return format!("HTTP {method} {}", truncate_preview(path_part, 46));
+        }
         let hint = args
             .get("url")
             .or_else(|| args.get("target"))
@@ -3871,6 +3899,8 @@ where
                             | "cve_search"
                             | "cve_enrich"
                             | "cve_prioritize"
+                            | "check_background_task"
+                            | "stop_background_task"
                     ) || n.starts_with("mcp__cyberchef__")
                         || matches!(
                             n,
@@ -3886,7 +3916,7 @@ where
         ExecutionMode::Solo => all_runtime_tools,
         ExecutionMode::Swarm => {
             let mut s = all_runtime_tools;
-            s.extend(swarm_extra_tools());
+            s.extend(swarm_extra_tools_for_state(state));
             if let Some(delegate_tool) = master_worker_extra_tools_for_state(state).into_iter().next() {
                 s.push(delegate_tool);
             }
@@ -3915,6 +3945,11 @@ where
     let mut stall_count = 0usize;
     let mut last_probe_sig = String::new();
     let mut swarm_legion_ran = false;
+    let mut http_probe_streak = 0usize;
+    let mut delegation_count = 0usize;
+    let mut http_spam_nudges = 0usize;
+    let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen_graph_stages.insert(core_state.phase.clone());
     let mut wp_step_index = {
         let g = store.lock().await;
         g.next_execution_step_seq(run_id).unwrap_or(1).max(1) as usize
@@ -4318,6 +4353,8 @@ where
 
                 let (tool_output, mut step_item) = match call.name.as_str() {
                     "delegate_to_worker" => {
+                        delegation_count += 1;
+                        http_probe_streak = 0;
                         let objective = args_val
                             .get("objective")
                             .and_then(Value::as_str)
@@ -4373,6 +4410,8 @@ where
                     }
                     "dispatch_swarm_legion" => {
                         swarm_legion_ran = true;
+                        delegation_count += 1;
+                        http_probe_streak = 0;
                         let branches: Vec<(String, String)> = args_val
                             .get("branches")
                             .and_then(Value::as_array)
@@ -4724,24 +4763,37 @@ where
                             let fid = f_node.id.clone();
                             {
                                 let g = store.lock().await;
-                                if g.insert_node(&f_node).is_ok() {
-                                    let _ = g.insert_edge(&GraphEdge::new(
-                                        run_id,
-                                        &milestone_id,
-                                        &fid,
-                                        handler_core::EdgeRelation::Verifies,
-                                    ));
-                                    for cap_parent in &req_caps {
+                                let existing_nodes = g.list_nodes(run_id).unwrap_or_default();
+                                let norm_f = truncate_preview(f_title, 28).to_ascii_lowercase();
+                                let duplicate_finding = existing_nodes.iter().find(|n| {
+                                    n.node_type == NodeType::Finding
+                                        && (n.title.to_ascii_lowercase().contains(&norm_f)
+                                            || n.evidence_path.as_deref() == Some(f_ev))
+                                });
+                                let effective_fid = if let Some(dup) = duplicate_finding {
+                                    // Reuse existing finding node ID instead of cluttering the attack graph with duplicates
+                                    dup.id.clone()
+                                } else {
+                                    if g.insert_node(&f_node).is_ok() {
                                         let _ = g.insert_edge(&GraphEdge::new(
                                             run_id,
-                                            cap_parent,
+                                            &milestone_id,
                                             &fid,
-                                            handler_core::EdgeRelation::Requires,
+                                            handler_core::EdgeRelation::Verifies,
                                         ));
+                                        for cap_parent in &req_caps {
+                                            let _ = g.insert_edge(&GraphEdge::new(
+                                                run_id,
+                                                cap_parent,
+                                                &fid,
+                                                handler_core::EdgeRelation::Requires,
+                                            ));
+                                        }
+                                        prev_milestone_id = Some(milestone_id.clone());
+                                        milestone_id = fid.clone();
                                     }
-                                    prev_milestone_id = Some(milestone_id.clone());
-                                    milestone_id = fid.clone();
-                                }
+                                    fid.clone()
+                                };
                                 let _ = g.upsert_execution_step(&ExecutionStepRecord {
                                     id: call.id.clone(),
                                     run_id: run_id.to_string(),
@@ -4752,7 +4804,7 @@ where
                                     detail: truncate_preview(f_summary, 180),
                                     status: "done".to_string(),
                                     evidence_path: Some(f_ev.to_string()),
-                                    node_id: Some(fid.clone()),
+                                    node_id: Some(effective_fid),
                                     elapsed_ms: Some(1),
                                     created_at: chrono::Utc::now().to_rfc3339(),
                                 });
@@ -4863,11 +4915,46 @@ where
                     let _ = g.upsert_core_state_block(&core_state);
                 }
 
-                // Persist typed execution step into `execution_steps` (filtering unstructured narration junk)
-                if !matches!(
+                // Track repetitive single-request HTTP probes for runtime efficiency guard
+                if call.name == "mcp__kali_mcp__kali_http_request" {
+                    http_probe_streak += 1;
+                } else if matches!(
                     call.name.as_str(),
-                    "record_wp_step" | "report_capability" | "report_finding" | "update_core_state"
+                    "delegate_to_worker" | "dispatch_swarm_legion" | "run_shell" | "Write" | "write_file"
                 ) {
+                    http_probe_streak = 0;
+                }
+
+                // Filter out pure internal housekeeping operations from Execution Plan & Attack Graph
+                let is_housekeeping_call = match call.name.as_str() {
+                    "read_file" | "Read" => {
+                        let p = args_val
+                            .get("file_path")
+                            .or_else(|| args_val.get("path"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        p.ends_with("workspace.toml") || p.contains("worker_") && p.ends_with(".log")
+                    }
+                    "list_dir" => {
+                        let p = args_val
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or(".")
+                            .trim();
+                        matches!(p, "." | "artifacts" | "scratch" | "reports" | "")
+                    }
+                    "check_background_task" => true,
+                    _ => false,
+                };
+
+                // Persist typed execution step into `execution_steps` (filtering unstructured narration & housekeeping noise)
+                if !is_housekeeping_call
+                    && !matches!(
+                        call.name.as_str(),
+                        "record_wp_step" | "report_capability" | "report_finding" | "update_core_state"
+                    )
+                {
                     wp_step_index += 1;
                     let skind = if call.name == "delegate_to_worker"
                         || call.name == "dispatch_swarm_legion"
@@ -4882,7 +4969,7 @@ where
                     {
                         StepKind::Recon
                     } else if current_wp_stage.contains("exploit")
-                        || call.name == "write_file"
+                        || matches!(call.name.as_str(), "write_file" | "Write")
                         || call.name.contains("sqlmap")
                     {
                         StepKind::Exploit
@@ -4932,17 +5019,31 @@ where
                     .await;
                 }
 
-                // Multi-hop Causal TDG Milestone Progression (structured tool milestones ONLY — ZERO raw narration leaks!)
-                if !matches!(
-                    call.name.as_str(),
-                    "record_wp_step" | "report_capability" | "report_finding" | "update_core_state"
-                ) {
+                // Multi-hop Causal TDG Milestone Progression (high-signal milestones ONLY — zero housekeeping or repetitive HTTP noise!)
+                if !is_housekeeping_call
+                    && !matches!(
+                        call.name.as_str(),
+                        "record_wp_step"
+                            | "report_capability"
+                            | "report_finding"
+                            | "update_core_state"
+                            | "read_file"
+                            | "Read"
+                            | "list_dir"
+                            | "Glob"
+                            | "Grep"
+                    )
+                {
                     steps_in_milestone += 1;
                     let cmd_lower = args_val
                         .get("command")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_ascii_lowercase();
+                    let write_path = args_val
+                        .get("file_path")
+                        .or_else(|| args_val.get("path"))
+                        .and_then(Value::as_str);
                     let inferred_stage = if cmd_lower.contains("sqlmap")
                         || cmd_lower.contains("exp")
                         || cmd_lower.contains("payload")
@@ -4953,27 +5054,21 @@ where
                         || cmd_lower.contains("bypass")
                     {
                         "exploitation_chain"
-                    } else if call.name == "write_file"
-                        && args_val
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .is_some_and(|p| p.ends_with(".py") || p.ends_with(".sh"))
+                    } else if matches!(call.name.as_str(), "write_file" | "Write")
+                        && write_path.is_some_and(|p| p.ends_with(".py") || p.ends_with(".sh"))
                     {
                         "exploitation_chain"
-                    } else if cmd_lower.contains("grep")
-                        || cmd_lower.contains("cat ")
-                        || call.name == "read_file"
-                        || call.name.starts_with("mcp__kali_mcp__")
+                    } else if call.name == "mcp__kali_mcp__kali_web_fingerprint"
+                        || call.name == "mcp__kali_mcp__kali_web_dir"
+                        || call.name == "mcp__kali_mcp__kali_nmap"
                     {
                         "surface_discovery"
                     } else {
                         current_wp_stage.as_str()
                     };
 
-                    let script_written = if call.name == "write_file" {
-                        args_val
-                            .get("path")
-                            .and_then(Value::as_str)
+                    let script_written = if matches!(call.name.as_str(), "write_file" | "Write") {
+                        write_path
                             .filter(|p| {
                                 p.ends_with(".py") || p.ends_with(".sh") || p.ends_with(".rb")
                             })
@@ -4982,15 +5077,16 @@ where
                         None
                     };
 
-                    // Only emit a new TDG core node on concrete script creation or real stage shift (never model narration!)
+                    // Only emit a new TDG core node on concrete script creation or FIRST entry into a new attack stage
                     let split_meta: Option<(NodeType, String, String)> = if let Some(script_path) = script_written {
                         Some((
                             NodeType::MicroTask,
                             format!("[脚本利用] 编写 {script_path}"),
                             format!("自动化探测/利用脚本 `{script_path}`"),
                         ))
-                    } else if inferred_stage != current_wp_stage {
+                    } else if inferred_stage != current_wp_stage && !seen_graph_stages.contains(inferred_stage) {
                         let inferred_owned = inferred_stage.to_string();
+                        seen_graph_stages.insert(inferred_owned.clone());
                         current_wp_stage = inferred_owned.clone();
                         let ntype = if inferred_owned == "surface_discovery" {
                             NodeType::Surface
@@ -5000,9 +5096,12 @@ where
                         Some((
                             ntype,
                             format!("[{}] {}", phase_display(&inferred_owned), truncate_preview(&step_item.title, 44)),
-                            truncate_preview(&tool_output, 160),
+                            extract_concise_evidence_summary(&tool_output, 160),
                         ))
                     } else {
+                        if inferred_stage != current_wp_stage {
+                            current_wp_stage = inferred_stage.to_string();
+                        }
                         None
                     };
 
@@ -5147,6 +5246,39 @@ where
             if cancel.is_cancelled() {
                 break;
             }
+        }
+
+        // Anti-HTTP-Spam & Mode-Delegation Efficiency Guard: stop single-request HTTP loops early!
+        let http_limit = match exec_mode {
+            ExecutionMode::MasterWorker | ExecutionMode::Swarm if delegation_count == 0 => 3,
+            _ => 5,
+        };
+        if http_probe_streak >= http_limit && http_spam_nudges < 3 && !cancel.is_cancelled() {
+            http_spam_nudges += 1;
+            http_probe_streak = 0;
+            let cli_ids: Vec<String> = list_available_external_cli_agents(state)
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .collect();
+            let cli_hint = if cli_ids.is_empty() {
+                String::new()
+            } else {
+                format!("（可用外部 CLI：`{}`）", cli_ids.join("`, `"))
+            };
+            let efficiency_nudge = match exec_mode {
+                ExecutionMode::MasterWorker => format!(
+                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【主从模式】，请立即停止逐条手工 HTTP 探测，改用 `delegate_to_worker` 将批量字符/规则探测、脚本编写或深入验证委派给专家子智能体（如 `web_auditor`、`exploit_builder`）或外部 CLI{cli_hint}（可并行委派多个子任务）！"
+                ),
+                ExecutionMode::Swarm => format!(
+                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-3 个专家/外部 CLI 分支{cli_hint}，让子智能体用批量 Python 脚本并发推进，不要继续单线程逐条发包！"
+                ),
+                _ => "效率守卫触发：你已连续发起多次单条 `kali_http_request`。请停止逐条发包，立即在 `scratch/` 编写一个简短的 Python (`urllib.request`) 批量探测脚本并用 `run_shell` 一次性测完所有候选字符/参数！".to_string(),
+            };
+            on_stream_event(TaskStreamEvent::narration(run_id, efficiency_nudge.clone()));
+            messages.push(json!({
+                "role": "user",
+                "content": efficiency_nudge,
+            }));
         }
 
         // Anti-Stall Pivot + JEV Trigger ② (3 consecutive stalls -> record dead end, Lesson node, pivot)

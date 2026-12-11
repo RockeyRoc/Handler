@@ -112,6 +112,34 @@ function nodeAccent(
   };
 }
 
+function formatConciseSummary(raw: string): string {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  if (s.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(s) as { output?: string; label?: string; exit_code?: number };
+      if (typeof parsed.output === "string" && parsed.output.trim()) {
+        return parsed.output
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 2)
+          .join(" · ");
+      }
+      if (parsed.label) {
+        return `${parsed.label}${parsed.exit_code != null ? ` (exit=${parsed.exit_code})` : ""}`;
+      }
+    } catch {
+      // Truncated JSON string from legacy nodes: extract "output": "..." snippet if present
+      const m = s.match(/"output"\s*:\s*"([^"]{2,180})/);
+      if (m?.[1]) {
+        return m[1].replace(/\\n/g, " · ").replace(/\\"/g, '"');
+      }
+    }
+  }
+  return s;
+}
+
 const ResearchNodeCard: React.FC<NodeProps<Node<ResearchNodeData>>> = React.memo(({
   data,
   selected,
@@ -246,7 +274,7 @@ const ResearchNodeCard: React.FC<NodeProps<Node<ResearchNodeData>>> = React.memo
         {n.title}
       </div>
       <div className="text-[11px] text-[var(--text-secondary)] line-clamp-3 mt-1 leading-snug">
-        {n.summary}
+        {formatConciseSummary(n.summary)}
       </div>
 
       <Handle

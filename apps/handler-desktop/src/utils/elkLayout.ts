@@ -118,11 +118,70 @@ export async function layoutResearchGraph(
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const claimMap = new Map(claimLocks.map((c) => [c.node_id, c]));
 
+  const isGraphNoiseNode = (n: GraphNode) => {
+    if (showRawActions) return false;
+    if (n.verdict_status === "confirmed" || n.is_stale) return false;
+    if (n.node_type === "action") return true;
+    const lowTitle = (n.title || "").toLowerCase();
+    // Collapse housekeeping reads & repetitive raw HTTP surface dumps into parent attachedTraces
+    if (
+      lowTitle.includes("workspace.toml") ||
+      (lowTitle.includes("worker_") && lowTitle.includes(".log")) ||
+      (n.node_type === "surface" &&
+        (lowTitle.includes("kali_http_request") ||
+          lowTitle.includes("执行命令: cd ")))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const normalizeDedupKey = (n: GraphNode) =>
+    `${n.node_type}:${(n.title || "")
+      .replace(/^#\d+\s*/, "")
+      .replace(/^\[[^\]]+\]\s*/, "")
+      .replace(/^jev verdict \([^)]+\):\s*/i, "")
+      .replace(/\([^)]*\)/g, "")
+      .replace(/[^\p{L}\p{N}]+/gu, "")
+      .toLowerCase()
+      .slice(0, 22)}`;
+
+  const verdictRank = (n: GraphNode) =>
+    n.verdict_status === "confirmed"
+      ? 3
+      : n.verdict_status === "needs_verify"
+        ? 2
+        : n.verdict_status === "rejected"
+          ? 1
+          : 0;
+
+  // Deduplicate redundant findings/verdicts/capabilities with the same core title in concise mode
+  const dedupDroppedIds = new Set<string>();
+  if (!showRawActions) {
+    const bestByKey = new Map<string, GraphNode>();
+    for (const n of graph.nodes) {
+      if (isGraphNoiseNode(n)) continue;
+      if (!["finding", "verdict", "capability", "surface"].includes(n.node_type)) continue;
+      const key = normalizeDedupKey(n);
+      if (key.length < 8) continue;
+      const prev = bestByKey.get(key);
+      if (!prev) {
+        bestByKey.set(key, n);
+      } else {
+        const prevRank = verdictRank(prev);
+        const curRank = verdictRank(n);
+        if (curRank > prevRank || (curRank === prevRank && (n.created_at || "") > (prev.created_at || ""))) {
+          dedupDroppedIds.add(prev.id);
+          bestByKey.set(key, n);
+        } else {
+          dedupDroppedIds.add(n.id);
+        }
+      }
+    }
+  }
+
   const isTrivialAction = (n: GraphNode) =>
-    !showRawActions &&
-    n.node_type === "action" &&
-    n.verdict_status !== "confirmed" &&
-    !n.is_stale;
+    isGraphNoiseNode(n) || dedupDroppedIds.has(n.id);
 
   const visibleNodes = graph.nodes.filter((n) => !isTrivialAction(n));
   const effectiveNodes = visibleNodes.length > 0 ? visibleNodes : graph.nodes;

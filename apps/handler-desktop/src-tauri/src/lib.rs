@@ -2177,4 +2177,31 @@ mod tests {
         assert_eq!(subs_b[0].status, "running", "actively tracked dispatch must stay running");
         state.mark_subagent_dispatch_inactive(&live_b.id);
     }
+
+    #[test]
+    fn v061_cyberstrike_host_cli_and_evidence_summary_hygiene() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = temp.path().join("handler.toml");
+        let state = DesktopState::initialize(Some(cfg_path)).expect("init desktop state");
+
+        // 1. CyberStrike defaults to host env (not hardcoded wsl_kali) and swarm/mw tools build cleanly
+        let agents = state.detect_external_agents();
+        let cs = agents
+            .iter()
+            .find(|a| a.id == "cyberstrike")
+            .expect("cyberstrike agent entry");
+        if cs.installed && cfg!(windows) {
+            assert_eq!(cs.exec_env, "host", "Windows-installed cyberstrike must run in host env");
+        }
+        let swarm_tools = crate::agent_modes::swarm_extra_tools_for_state(&state);
+        assert!(swarm_tools
+            .iter()
+            .any(|t| t["function"]["name"] == "dispatch_swarm_legion"));
+
+        // 2. Concise evidence summary unwraps raw MCP JSON envelopes cleanly
+        let raw_mcp = r#"{"exit_code":0,"label":"curl","mcp_server":"kali_mcp","output":"HTTP/1.1 200 OK\nServer: Werkzeug/3.0\n\nflag{demo}"}"#;
+        let clean = crate::agent_modes::extract_concise_evidence_summary(raw_mcp, 120);
+        assert!(clean.contains("HTTP/1.1 200 OK"), "clean summary={clean}");
+        assert!(!clean.contains("\"mcp_server\""), "should unwrap JSON envelope: {clean}");
+    }
 }

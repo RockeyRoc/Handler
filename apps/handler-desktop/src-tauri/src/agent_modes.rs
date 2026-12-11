@@ -318,7 +318,7 @@ pub async fn auto_extract_capabilities_and_findings(
         rec.source_step_id = source_step_id.map(ToString::to_string);
         rec.verified_by_jev = auto_jev_verified;
 
-        let saved = {
+        let (saved, was_new) = {
             let g = store.lock().await;
             let already_exists = g
                 .list_session_capabilities(run_id)
@@ -354,7 +354,7 @@ pub async fn auto_extract_capabilities_and_findings(
                     }
                 }
             }
-            res
+            (res, !already_exists)
         };
 
         if let Some(s) = saved {
@@ -362,9 +362,10 @@ pub async fn auto_extract_capabilities_and_findings(
             if !core_state.capabilities.contains(&summary_tag) {
                 core_state.capabilities.push(summary_tag);
             }
-            // High-value findings (RCE / /etc/passwd / Flag) also trigger Track-A JEV Finding confirmation
-            if matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
-                || label.starts_with("Flag:")
+            // High-value NEW findings (RCE / /etc/passwd / Flag) trigger Track-A JEV validation once (avoid repeated JEV spam)
+            if was_new
+                && (matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
+                    || label.starts_with("Flag:"))
             {
                 let _ = run_jev_finding_validation(
                     state,
@@ -628,16 +629,29 @@ pub async fn run_jev_finding_validation(
         }
     }?;
 
+    let v_title = format!(
+        "JEV Verdict ({}): {}",
+        verdict.status().as_str(),
+        truncate_preview(hypothesis, 42)
+    );
+    let clean_summary = extract_concise_evidence_summary(evidence_text, 240);
     let v_node = GraphNode::new(
         run_id,
         NodeType::Verdict,
-        format!("JEV Verdict ({}): {}", verdict.status().as_str(), truncate_preview(hypothesis, 42)),
-        truncate_preview(evidence_text, 240),
+        v_title.clone(),
+        clean_summary.clone(),
     )
     .with_verdict(&verdict);
 
     let g = store.lock().await;
-    if g.insert_node(&v_node).is_ok() {
+    let existing_nodes = g.list_nodes(run_id).unwrap_or_default();
+    let dup_verdict = existing_nodes.iter().any(|n| {
+        n.node_type == NodeType::Verdict
+            && n.verdict_status == Some(verdict.status())
+            && (n.title.eq_ignore_ascii_case(&v_title)
+                || n.title.to_ascii_lowercase().contains(&truncate_preview(hypothesis, 24).to_ascii_lowercase()))
+    });
+    if !dup_verdict && g.insert_node(&v_node).is_ok() {
         let _ = g.insert_edge(&GraphEdge::new(
             run_id,
             milestone_id,
@@ -645,25 +659,54 @@ pub async fn run_jev_finding_validation(
             handler_core::EdgeRelation::JudgedBy,
         ));
         if matches!(verdict, Verdict::Confirmed { .. }) {
-            let cap = GraphNode::new(
-                run_id,
-                NodeType::Capability,
-                format!("Capability: {}", truncate_preview(hypothesis, 40)),
-                truncate_preview(evidence_text, 200),
-            )
-            .with_evidence_path(evidence_path);
-            if g.insert_node(&cap).is_ok() {
-                let _ = g.insert_edge(&GraphEdge::new(
+            let cap_title = format!("Capability: {}", truncate_preview(hypothesis, 40));
+            let dup_cap = existing_nodes.iter().any(|n| {
+                n.node_type == NodeType::Capability
+                    && (n.title.eq_ignore_ascii_case(&cap_title)
+                        || n.title.to_ascii_lowercase().contains(&truncate_preview(hypothesis, 20).to_ascii_lowercase()))
+            });
+            if !dup_cap {
+                let cap = GraphNode::new(
                     run_id,
-                    &v_node.id,
-                    &cap.id,
-                    handler_core::EdgeRelation::Produces,
-                ));
+                    NodeType::Capability,
+                    cap_title,
+                    truncate_preview(&clean_summary, 200),
+                )
+                .with_evidence_path(evidence_path);
+                if g.insert_node(&cap).is_ok() {
+                    let _ = g.insert_edge(&GraphEdge::new(
+                        run_id,
+                        &v_node.id,
+                        &cap.id,
+                        handler_core::EdgeRelation::Produces,
+                    ));
+                }
             }
         }
     }
     let _ = ws;
     Some(verdict)
+}
+
+pub fn extract_concise_evidence_summary(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(out) = val.get("output").and_then(Value::as_str) {
+                let first_useful: String = out
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if !first_useful.is_empty() {
+                    return truncate_preview(&first_useful, max_chars);
+                }
+            }
+        }
+    }
+    truncate_preview(trimmed, max_chars)
 }
 
 pub fn list_available_external_cli_agents(state: &DesktopState) -> Vec<(String, String, String)> {
@@ -767,12 +810,33 @@ fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String
 }
 
 pub fn swarm_extra_tools() -> Vec<Value> {
+    swarm_extra_tools_with_clis(&[])
+}
+
+pub fn swarm_extra_tools_for_state(state: &DesktopState) -> Vec<Value> {
+    let clis = list_available_external_cli_agents(state);
+    swarm_extra_tools_with_clis(&clis)
+}
+
+fn swarm_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> Vec<Value> {
+    let role_hint = if installed_clis.is_empty() {
+        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer".to_string()
+    } else {
+        let cli_list: Vec<String> = installed_clis
+            .iter()
+            .map(|(id, label, env)| format!("{id} ({label} @ {env})"))
+            .collect();
+        format!(
+            "External CLI (installed NOW: {}), or builtin specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer",
+            cli_list.join(", ")
+        )
+    };
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": "dispatch_swarm_legion",
-                "description": "Spawn N parallel Specialist Swarm Workers (Scout / Soldier / General) to investigate non-overlapping attack surfaces concurrently via L3 AgentMailbox and Watchdog supervision.",
+                "description": format!("Spawn 2-4 parallel Specialist & External CLI Swarm Workers concurrently via L3 AgentMailbox and Watchdog supervision to investigate non-overlapping attack surfaces simultaneously. Available worker roles: {role_hint}."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -781,8 +845,14 @@ pub fn swarm_extra_tools() -> Vec<Value> {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "role": { "type": "string" },
-                                    "objective": { "type": "string" }
+                                    "role": {
+                                        "type": "string",
+                                        "description": format!("Specialist preset or installed external CLI agent id: {role_hint}.")
+                                    },
+                                    "objective": {
+                                        "type": "string",
+                                        "description": "Concrete non-overlapping sub-task and verification goal."
+                                    }
                                 },
                                 "required": ["role", "objective"]
                             }
@@ -1380,11 +1450,11 @@ where
     let worker_sys = format!(
         "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`).\n\
          {role_guidance}\n\
-         ## High-Speed Execution & Tool/MCP First Discipline (MANDATORY)\n\
-         1. **Tool & MCP First**: ALWAYS prefer structured MCP tools (`mcp__kali_mcp__*`, `mcp__cyberchef__*`, `cve_*`, `kb_*`, `container_*`, `mcp_call_server`) and dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) FIRST over raw `run_shell`. Emit multiple independent read-only/HTTP probes in ONE turn—Handler executes them in parallel.\n\
-         2. **Long Scans in Background**: For scans taking >20s (dir fuzzing, nmap, sqlmap), call `start_background_task` so they do not block, and inspect results via `check_background_task`.\n\
-         3. **Check Backpack & Artifact Index FIRST**: Review the Unlocked Capabilities Backpack and Existing Workspace Artifact Index below BEFORE calling `Read` so you never re-read identical files or repeat finished probes.\n\
-         4. **Batch & Execute Fast**: Keep reasoning terse and action-oriented. Combine related custom Python probes into one script under `scratch/` and save raw proofs under `artifacts/`.\n\
+         ## High-Speed Execution & Tool Efficiency Discipline (MANDATORY)\n\
+         1. **Pick the Fastest Tool**: Use `mcp__kali_mcp__*` for 1-3 quick probes/fingerprint/dirscan/sqlmap, `mcp__cyberchef__*` for decoding/crypto, and `Read`/`Write`/`Edit`/`Glob`/`Grep` for files. Emit independent read-only probes in ONE turn for parallel execution.\n\
+         2. **Batch Scripting over HTTP Spam**: NEVER call `kali_http_request` more than 3-4 times in a row for WAF character probing, fuzzing, or multi-payload testing! Immediately write ONE concise Python (`urllib.request`) script under `scratch/` and execute it once via `run_shell` to test 50-500 payloads in <2 seconds.\n\
+         3. **Long Scans in Background**: For scans taking >20s (dir fuzzing, nmap, sqlmap), call `start_background_task` so they do not block, and inspect results via `check_background_task`.\n\
+         4. **Check Backpack & Artifact Index FIRST**: Review the Unlocked Capabilities Backpack and Existing Workspace Artifact Index below BEFORE calling `Read` so you never re-read identical files or repeat finished probes.\n\
          5. **No Premature Handback**: Execute at least one concrete tool probe (unless strictly read-only Observer) before finishing.\n\
          6. **Structured JSON Handback**: End your final response with a concise factual summary PLUS a fenced JSON block:\n\
          ```json\n\
@@ -1877,17 +1947,24 @@ where
         None
     };
 
+    let mut external_cli_fallback_note: Option<String> = None;
+
     if let Some(cli) = installed_cli {
+        let cli_display = if cli.label.to_ascii_lowercase().ends_with("cli") {
+            cli.label.clone()
+        } else {
+            format!("{} CLI", cli.label)
+        };
         on_stream_event(TaskStreamEvent::narration(
             run_id,
-            format!("主指挥官正在委派外部 CLI 子智能体 `{}`：{}", cli.label, truncate_preview(objective, 80)),
+            format!("主指挥官正在委派外部 CLI 子智能体 `{}`：{}", cli_display, truncate_preview(objective, 80)),
         ));
         let cli_cancel = cancel.child_token();
         let cli_disp_id = start_subagent_dispatch_record(
             state,
             run_id,
             &cli.id,
-            &cli.label,
+            &cli_display,
             &cli.exec_env,
             cli.bound_model.as_deref().or(Some(&cli.binary)),
             objective,
@@ -1896,16 +1973,16 @@ where
         let cli_bg = state.register_background_task(
             run_id,
             &ws.root().display().to_string(),
-            &format!("{} CLI: {}", cli.label, truncate_preview(objective, 40)),
+            &format!("{}: {}", cli_display, truncate_preview(objective, 40)),
             "subagent",
-            &format!("{} (external CLI)", cli.binary),
+            &format!("{} (external CLI @ {})", cli.binary, cli.exec_env),
             cli_disp_id
                 .as_ref()
                 .map(|did| state.subagent_parts_dir().join(format!("{did}.json")).display().to_string()),
             cli_cancel.clone(),
         );
         let full_prompt = format!(
-            "{}\n\n## MasterWorker Micro-Task\nObjective: {}\n{}\nWorking directory: {}",
+            "{}\n\n## MasterWorker Micro-Task\nObjective: {}\n{}\nWorking directory: {}\nReturn a concise, grounded factual conclusion with concrete commands/payloads/evidence.",
             core_state.render_prompt_markdown(),
             objective,
             command_hint
@@ -1929,68 +2006,113 @@ where
         };
         match dispatch_outcome {
             Ok(res) if res.used_live_cli => {
-                let ev_path = ws
-                    .run_artifacts_dir(run_id)
-                    .join(format!("worker_{}.log", cli.id));
-                let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
-                let _ = fs::write(&ev_path, &res.output);
-                let ev_str = ev_path.display().to_string();
-
-                on_swarm_event(SwarmEvent::WorkerOutput {
-                    worker_id: cli.id.clone(),
-                    task_id: run_id.to_string(),
-                    chunk: format!("[CLI: {}]\n{}", cli.label, truncate_preview(&res.output, 2400)),
-                });
-
-                let msg = AgentMessageRecord::new(
-                    run_id,
-                    &cli.id,
-                    "commander",
-                    "finding",
-                    json!({ "summary": truncate_preview(&res.output, 1000), "evidence_path": ev_str }).to_string(),
-                );
-                let _ = store.lock().await.post_agent_message(&msg);
-
+                let trimmed_out = res.output.trim();
+                let looks_like_cli_error = trimmed_out.is_empty()
+                    || trimmed_out.chars().count() < 12
+                    || trimmed_out.starts_with("Error: Session not found")
+                    || trimmed_out.starts_with("调用 `");
+                let succeeded_with_conclusion = res.exit_code == Some(0) && !looks_like_cli_error;
                 let elapsed = started.elapsed().as_millis() as u64;
-                let ok_status = if res.exit_code == Some(0) { "completed" } else { "failed" };
-                let item = StepStreamItem {
-                    id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                    kind: format!("subagent:{}", cli.id),
-                    title: format!("{} CLI: {}", cli.label, truncate_preview(objective, 48)),
-                    detail: format!("exit={:?} · {}", res.exit_code, res.gateway_endpoint),
-                    status: Some(if res.exit_code == Some(0) { "done" } else { "error" }.to_string()),
-                    output_preview: Some(truncate_preview(&res.output, 1800)),
-                    exit_code: res.exit_code,
-                    verdict_status: None,
-                    evidence_path: Some(ev_str.clone()),
-                    elapsed_ms: Some(elapsed),
-                };
-                finish_subagent_dispatch_record(
-                    state,
-                    cli_disp_id.as_deref(),
-                    run_id,
-                    &cli.id,
-                    &cli.label,
-                    &cli.exec_env,
-                    cli.bound_model.as_deref().or(Some(&cli.binary)),
-                    objective,
-                    &res.output,
-                    Some(&ev_str),
-                    std::slice::from_ref(&item),
-                    elapsed as i64,
-                    ok_status,
-                    0,
-                );
-                cli_guard.mark_finished();
-                state.finish_background_task(
-                    run_id,
-                    &cli_bg.id,
-                    ok_status,
-                    res.exit_code,
-                    &truncate_preview(&res.output, 800),
-                    elapsed,
-                );
-                return (format!("External subagent `{}` output:\n{}\nArtifact: {}", cli.label, res.output, ev_str), item);
+
+                if succeeded_with_conclusion {
+                    let ev_path = ws
+                        .run_artifacts_dir(run_id)
+                        .join(format!("worker_{}.log", cli.id));
+                    let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
+                    let _ = fs::write(&ev_path, trimmed_out);
+                    let ev_str = ev_path.display().to_string();
+
+                    on_swarm_event(SwarmEvent::WorkerOutput {
+                        worker_id: cli.id.clone(),
+                        task_id: run_id.to_string(),
+                        chunk: format!("[{cli_display}]\n{}", truncate_preview(trimmed_out, 2400)),
+                    });
+
+                    let msg = AgentMessageRecord::new(
+                        run_id,
+                        &cli.id,
+                        "commander",
+                        "finding",
+                        json!({ "summary": truncate_preview(trimmed_out, 1000), "evidence_path": ev_str }).to_string(),
+                    );
+                    let _ = store.lock().await.post_agent_message(&msg);
+
+                    let item = StepStreamItem {
+                        id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                        kind: format!("subagent:{}", cli.id),
+                        title: format!("{}: {}", cli_display, truncate_preview(objective, 48)),
+                        detail: format!("exit=0 · {} · {}", cli.exec_env, res.gateway_endpoint),
+                        status: Some("done".to_string()),
+                        output_preview: Some(truncate_preview(trimmed_out, 1800)),
+                        exit_code: res.exit_code,
+                        verdict_status: None,
+                        evidence_path: Some(ev_str.clone()),
+                        elapsed_ms: Some(elapsed),
+                    };
+                    finish_subagent_dispatch_record(
+                        state,
+                        cli_disp_id.as_deref(),
+                        run_id,
+                        &cli.id,
+                        &cli_display,
+                        &cli.exec_env,
+                        cli.bound_model.as_deref().or(Some(&cli.binary)),
+                        objective,
+                        trimmed_out,
+                        Some(&ev_str),
+                        std::slice::from_ref(&item),
+                        elapsed as i64,
+                        "completed",
+                        0,
+                    );
+                    cli_guard.mark_finished();
+                    state.finish_background_task(
+                        run_id,
+                        &cli_bg.id,
+                        "completed",
+                        res.exit_code,
+                        &truncate_preview(trimmed_out, 800),
+                        elapsed,
+                    );
+                    return (format!("External subagent `{cli_display}` conclusion:\n{trimmed_out}\nArtifact: {ev_str}"), item);
+                } else {
+                    // External CLI returned empty output or non-zero exit: record diagnostic & auto-fallback to builtin specialist so a real conclusion is ALWAYS produced!
+                    let diag = if trimmed_out.is_empty() {
+                        format!("外部 CLI `{cli_display}` 退出码 {:?} 且未产出有效结论（空输出），自动由内置专家 `{preset_label}` 接力完成。", res.exit_code)
+                    } else {
+                        format!(
+                            "外部 CLI `{cli_display}` 未产出有效结论（exit={:?}: {}），自动由内置专家 `{preset_label}` 接力完成。",
+                            res.exit_code,
+                            truncate_preview(trimmed_out, 180)
+                        )
+                    };
+                    finish_subagent_dispatch_record(
+                        state,
+                        cli_disp_id.as_deref(),
+                        run_id,
+                        &cli.id,
+                        &cli_display,
+                        &cli.exec_env,
+                        cli.bound_model.as_deref().or(Some(&cli.binary)),
+                        objective,
+                        &diag,
+                        None,
+                        &[],
+                        elapsed as i64,
+                        "failed",
+                        0,
+                    );
+                    cli_guard.mark_finished();
+                    state.finish_background_task(
+                        run_id,
+                        &cli_bg.id,
+                        "failed",
+                        res.exit_code.or(Some(1)),
+                        &diag,
+                        elapsed,
+                    );
+                    external_cli_fallback_note = Some(diag);
+                }
             }
             Err(e) if cli_cancel.is_cancelled() => {
                 let elapsed = started.elapsed().as_millis() as u64;
@@ -1998,7 +2120,7 @@ where
                 let item = StepStreamItem {
                     id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
                     kind: format!("subagent:{}", cli.id),
-                    title: format!("{} CLI: {} (已中断)", cli.label, truncate_preview(objective, 44)),
+                    title: format!("{}: {} (已中断)", cli_display, truncate_preview(objective, 44)),
                     detail: "stopped".to_string(),
                     status: Some("error".to_string()),
                     output_preview: Some(msg.clone()),
@@ -2012,7 +2134,7 @@ where
                     cli_disp_id.as_deref(),
                     run_id,
                     &cli.id,
-                    &cli.label,
+                    &cli_display,
                     &cli.exec_env,
                     cli.bound_model.as_deref().or(Some(&cli.binary)),
                     objective,
@@ -2029,13 +2151,13 @@ where
             }
             _ => {
                 let elapsed = started.elapsed().as_millis() as u64;
-                let fallback_note = format!("外部 CLI `{}` 不可用，已自动回退至内置专家子智能体。", cli.label);
+                let fallback_note = format!("外部 CLI `{cli_display}` 不可用，已自动回退至内置专家 `{preset_label}` 接力完成。");
                 finish_subagent_dispatch_record(
                     state,
                     cli_disp_id.as_deref(),
                     run_id,
                     &cli.id,
-                    &cli.label,
+                    &cli_display,
                     &cli.exec_env,
                     cli.bound_model.as_deref().or(Some(&cli.binary)),
                     objective,
@@ -2048,6 +2170,7 @@ where
                 );
                 cli_guard.mark_finished();
                 state.finish_background_task(run_id, &cli_bg.id, "failed", Some(1), &fallback_note, elapsed);
+                external_cli_fallback_note = Some(fallback_note);
             }
         }
     }
@@ -2061,7 +2184,7 @@ where
         Some(h) if !h.trim().is_empty() => format!("{objective}\nSuggested starting probe: {h}"),
         _ => objective.to_string(),
     };
-    let (summary, sub_steps, ev_opt) = run_scoped_worker_subloop(
+    let (mut summary, sub_steps, ev_opt) = run_scoped_worker_subloop(
         state,
         ws,
         store,
@@ -2079,6 +2202,9 @@ where
         on_swarm_event,
     )
     .await;
+    if let Some(note) = external_cli_fallback_note {
+        summary = format!("> {note}\n\n{summary}");
+    }
 
     let item = StepStreamItem {
         id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -2157,8 +2283,49 @@ where
         let core_c = core_md.clone();
         let cancel_c = cancel.clone();
 
+        let core_block_c = core_state.clone();
         set.spawn(async move {
             let started = Instant::now();
+            // If this Swarm branch requests an installed external CLI (e.g. `cyberstrike`), execute via external CLI with automatic specialist fallback!
+            let matched_cli = list_available_external_cli_agents(&st)
+                .into_iter()
+                .find(|(cid, clabel, _)| {
+                    cid.eq_ignore_ascii_case(role.trim()) || clabel.eq_ignore_ascii_case(role.trim())
+                });
+            if let Some((cid, clabel, _)) = matched_cli {
+                let mut noop_swarm = |_ev: SwarmEvent| {};
+                let mut noop_stream = |_ev: TaskStreamEvent| {};
+                let (summary, item) = execute_master_worker_delegation(
+                    &st,
+                    &ws_c,
+                    &store_c,
+                    &run_c,
+                    &cfg_c,
+                    &tgt_c,
+                    &host_c,
+                    None,
+                    Some(&cid),
+                    &core_block_c,
+                    &obj,
+                    None,
+                    &cancel_c,
+                    task_started,
+                    &mut noop_swarm,
+                    &mut noop_stream,
+                )
+                .await;
+                return (
+                    worker_id,
+                    cid,
+                    clabel,
+                    obj,
+                    summary,
+                    1usize,
+                    item.evidence_path,
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+
             let (preset_id, preset_label, preset_guidance) =
                 resolve_preset_specialist(Some(&role), &obj);
             let mut noop_swarm = |_ev: SwarmEvent| {};

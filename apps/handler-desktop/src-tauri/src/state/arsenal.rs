@@ -294,7 +294,7 @@ impl DesktopState {
             ("cursor", "Cursor CLI", "cursor", "host", vec!["ide"], "unsupported", false),
             ("vscode", "VS Code", "code", "host", vec!["editor"], "account_only", false),
             ("jetbrains_air", "JetBrains Air", "air", "host", vec!["ide"], "account_only", false),
-            ("cyberstrike", "CyberStrike", "cyberstrike", "wsl_kali", vec!["recon", "web", "100_skills"], "full_gateway", false),
+            ("cyberstrike", "CyberStrike", "cyberstrike", "host", vec!["recon", "web", "100_skills"], "full_gateway", false),
             ("openclaw", "OpenClaw", "openclaw", "host", vec!["automation"], "full_gateway", false),
             ("grok", "Grok Build", "grok", "host", vec!["code_audit"], "full_gateway", false),
             ("gemini", "Gemini CLI", "gemini", "host", vec!["long_context", "audit"], "full_gateway", false),
@@ -304,19 +304,26 @@ impl DesktopState {
         for ca in custom.iter() {
             query_bins.push(ca.binary.as_str());
         }
-        let mut installed_set = scan_binaries_in_path(&query_bins);
-        // Also probe WSL2 Kali for WSL-scoped CLI agents (e.g. cyberstrike, opencode) with 60s cache.
+        let host_installed_set = scan_binaries_in_path(&query_bins);
+        let mut wsl_installed_set = HashSet::new();
+        // Probe WSL2 Kali as fallback for any CLI agent not installed on Windows host PATH (60s cached).
         if cfg!(windows) {
             let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
-            let wsl_bins: Vec<&str> = specs
+            let mut wsl_bins: Vec<&str> = specs
                 .iter()
-                .filter(|s| s.3 == "wsl_kali" && !installed_set.contains(s.2))
+                .filter(|s| {
+                    !matches!(s.0, "vscode" | "jetbrains_air" | "antigravity" | "claude_desktop")
+                        && !host_installed_set.contains(s.2)
+                })
                 .map(|s| s.2)
                 .collect();
-            if !wsl_bins.is_empty() {
-                for b in scan_binaries_in_wsl(&wsl_distro, &wsl_bins) {
-                    installed_set.insert(b);
+            for ca in custom.iter() {
+                if !host_installed_set.contains(ca.binary.as_str()) {
+                    wsl_bins.push(ca.binary.as_str());
                 }
+            }
+            if !wsl_bins.is_empty() {
+                wsl_installed_set = scan_binaries_in_wsl(&wsl_distro, &wsl_bins);
             }
         }
 
@@ -325,7 +332,16 @@ impl DesktopState {
         let stash = crate::agent_wiring::load_agent_stash(&handler_home);
         let mut out = Vec::with_capacity(specs.len() + custom.len());
         for (id, label, binary, env, tags, cap, is_custom) in specs.drain(..) {
-            let installed = installed_set.contains(binary);
+            let on_host = host_installed_set.contains(binary);
+            let on_wsl = wsl_installed_set.contains(binary);
+            let installed = on_host || on_wsl;
+            let resolved_env = if on_host {
+                "host"
+            } else if on_wsl {
+                "wsl_kali"
+            } else {
+                env
+            };
             let enabled = !disabled.contains(id);
             let binding = bindings.get(id);
             let gateway_bound = binding
@@ -351,7 +367,7 @@ impl DesktopState {
                 binary: binary.to_string(),
                 installed,
                 enabled,
-                exec_env: env.to_string(),
+                exec_env: resolved_env.to_string(),
                 specialties: tags.into_iter().map(ToString::to_string).collect(),
                 gateway_capability: cap.to_string(),
                 gateway_bound,
@@ -370,7 +386,16 @@ impl DesktopState {
         }
 
         for ca in custom.iter() {
-            let installed = installed_set.contains(ca.binary.as_str());
+            let on_host = host_installed_set.contains(ca.binary.as_str());
+            let on_wsl = wsl_installed_set.contains(ca.binary.as_str());
+            let installed = on_host || on_wsl;
+            let resolved_env = if on_host {
+                "host".to_string()
+            } else if on_wsl {
+                "wsl_kali".to_string()
+            } else {
+                ca.exec_env.clone()
+            };
             let enabled = !disabled.contains(&ca.id);
             let binding = bindings.get(&ca.id);
             let gateway_bound = binding.map(|b| b.bound).unwrap_or(true);
@@ -394,7 +419,7 @@ impl DesktopState {
                 binary: ca.binary.clone(),
                 installed,
                 enabled,
-                exec_env: ca.exec_env.clone(),
+                exec_env: resolved_env,
                 specialties: ca.specialties.clone(),
                 gateway_capability: "full_gateway".to_string(),
                 gateway_bound,
@@ -563,24 +588,42 @@ impl DesktopState {
 
         let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let endpoint = format!("http://{gw_listen}/v1");
-        let env_map = handler_swarm::unified_gateway_env(id, &endpoint, bound_model.as_deref());
+        let mut env_map = handler_swarm::unified_gateway_env(id, &endpoint, bound_model.as_deref());
+        let lower = id.to_ascii_lowercase();
+        if matches!(lower.as_str(), "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli") {
+            // Allow concurrent headless CyberStrike subagents without port 4096 lock or local Strata launch
+            env_map.insert("CYBERSTRIKE_ALLOW_MULTI".to_string(), "1".to_string());
+            env_map.insert("CYBERSTRIKE_SKIP_STRATA".to_string(), "1".to_string());
+        }
         let mut env_preview = BTreeMap::new();
         for (k, v) in &env_map {
             env_preview.insert(k.clone(), v.clone());
         }
 
-        let lower = id.to_ascii_lowercase();
         let uses_stdin_prompt = matches!(
             lower.as_str(),
             "claude" | "claude_code" | "claude_desktop" | "codex" | "codex_cli" | "gemini" | "gemini_cli"
         );
-        // Sanitize prompt for single-line CLI args when not piped via stdin (prevents Windows cmd.exe mangling).
+        // Sanitize prompt for single-line CLI args when not piped via stdin (prevents Windows cmd.exe batch mangling).
         let single_line_prompt: String = clean_prompt
-            .replace(['\r', '\n'], " ")
+            .replace(['\r', '\n', '\t'], " ")
             .chars()
-            .filter(|c| !matches!(c, '&' | '|' | '<' | '>'))
-            .take(3200)
-            .collect();
+            .map(|c| {
+                if matches!(c, '&' | '|' | '<' | '>' | '%' | '^' | '!' | '"') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .take(2800)
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let local_non_unc_dir = workspace_path
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().to_string())
+            .filter(|s| !(cfg!(windows) && s.starts_with("\\\\")));
         let args: Vec<String> = match lower.as_str() {
             "claude" | "claude_code" | "claude_desktop" => {
                 let mut a = vec![
@@ -603,7 +646,39 @@ impl DesktopState {
                 a.push("-".to_string());
                 a
             }
-            "opencode" => vec!["run".to_string(), single_line_prompt.clone()],
+            "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" => {
+                let port = pick_ephemeral_port();
+                let mut a = vec![
+                    "run".to_string(),
+                    "--port".to_string(),
+                    port.to_string(),
+                    "--format".to_string(),
+                    "default".to_string(),
+                ];
+                if let Some(ref m) = bound_model {
+                    if m.contains('/') {
+                        a.push("-m".to_string());
+                        a.push(m.clone());
+                    }
+                }
+                if let Some(ref dir) = local_non_unc_dir {
+                    a.push("--dir".to_string());
+                    a.push(dir.clone());
+                }
+                a.push(single_line_prompt.clone());
+                a
+            }
+            "opencode" => {
+                let mut a = vec!["run".to_string()];
+                if let Some(ref m) = bound_model {
+                    if m.contains('/') {
+                        a.push("-m".to_string());
+                        a.push(m.clone());
+                    }
+                }
+                a.push(single_line_prompt.clone());
+                a
+            }
             "gemini" | "gemini_cli" => {
                 let mut a = vec![
                     "-p".to_string(),
@@ -745,7 +820,7 @@ impl DesktopState {
                 } else {
                     format!("{stdout}\n{stderr}")
                 };
-                let parsed = handler_swarm::parse_sapper_envelope(&combined);
+                let parsed = clean_cli_output(&handler_swarm::parse_sapper_envelope(&combined));
                 Ok(AgentDispatchResultDto {
                     agent_id: id.to_string(),
                     command_preview,
@@ -1914,24 +1989,48 @@ pub(super) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
             }
         }
     }
-    // Check Claude Code Router wrapper fallbacks for claude / codex on Windows
-    if cfg!(windows) {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let ccr_bin = PathBuf::from(appdata).join("Claude Code Router").join("bin");
-            if target == "claude" {
-                let p = ccr_bin.join("ccr-claude-code-wrapper-default-claude-code.cmd");
-                if p.is_file() {
-                    return Some(p);
-                }
-            } else if target == "codex" {
-                let p = ccr_bin.join("ccr-codex-cli-stdio-default-codex.cmd");
-                if p.is_file() {
-                    return Some(p);
+    None
+}
+
+fn pick_ephemeral_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(14096)
+}
+
+fn clean_cli_output(raw: &str) -> String {
+    // Strip ANSI escape sequences and headless CLI server banners (e.g. CyberStrike "Server listening at ...")
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&n) = chars.peek() {
+                    chars.next();
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
                 }
             }
+            continue;
+        }
+        if c != '\r' {
+            cleaned.push(c);
         }
     }
-    None
+    cleaned
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            !t.starts_with("Server listening at http://127.0.0.1:")
+                && !t.starts_with("> cyberstrike · ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 pub(super) fn binary_in_path(binary: &str) -> bool {
@@ -1985,12 +2084,6 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
             break;
         }
     }
-    // Check CCR wrapper fallbacks if claude / codex requested
-    for b in ["claude", "codex"] {
-        if wanted.contains(b) && !found.contains(b) && resolve_cli_binary_path(b).is_some() {
-            found.insert(b.to_string());
-        }
-    }
     *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
     found
 }
@@ -2000,7 +2093,8 @@ fn scan_binaries_in_wsl(wsl_distro: &str, binaries: &[&str]) -> HashSet<String> 
         "kali-linux"
     } else {
         wsl_distro.trim()
-    };
+    }
+    .to_string();
     let mut keys: Vec<String> = binaries
         .iter()
         .map(|b| b.to_ascii_lowercase())
@@ -2012,33 +2106,51 @@ fn scan_binaries_in_wsl(wsl_distro: &str, binaries: &[&str]) -> HashSet<String> 
     static WSL_BIN_CACHE: std::sync::OnceLock<
         StdMutex<Option<(std::time::Instant, String, HashSet<String>)>>,
     > = std::sync::OnceLock::new();
+    static WSL_PROBE_INFLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
     let cache = WSL_BIN_CACHE.get_or_init(|| StdMutex::new(None));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((ts, ref cached_key, ref found_cached)) = *guard {
-        if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(60) {
-            return found_cached.clone();
+    let cached_snapshot = {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref cached_key, ref found_cached)) = *guard {
+            if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(60) {
+                return found_cached.clone();
+            }
+            Some(found_cached.clone())
+        } else {
+            None
         }
+    };
+
+    // Never block UI bootstrap or cold start on `wsl.exe` spawn: kick off a single background refresh thread.
+    if !WSL_PROBE_INFLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        let checks: String = keys
+            .iter()
+            .map(|b| format!("command -v '{b}' >/dev/null 2>&1 && echo '{b}'"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        std::thread::spawn(move || {
+            let mut found = HashSet::new();
+            if let Ok(out) = hidden_std_command("wsl.exe")
+                .args(["-d", &distro, "--", "bash", "-lc", &checks])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let trimmed = line.trim().to_ascii_lowercase();
+                    if !trimmed.is_empty() {
+                        found.insert(trimmed);
+                    }
+                }
+            }
+            if let Some(c) = WSL_BIN_CACHE.get() {
+                let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+                *g = Some((std::time::Instant::now(), cache_key, found));
+            }
+            WSL_PROBE_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+        });
     }
 
-    let mut found = HashSet::new();
-    let checks: String = keys
-        .iter()
-        .map(|b| format!("command -v '{b}' >/dev/null 2>&1 && echo '{b}'"))
-        .collect::<Vec<_>>()
-        .join("; ");
-    if let Ok(out) = hidden_std_command("wsl.exe")
-        .args(["-d", distro, "--", "bash", "-lc", &checks])
-        .output()
-    {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let trimmed = line.trim().to_ascii_lowercase();
-            if !trimmed.is_empty() {
-                found.insert(trimmed);
-            }
-        }
-    }
-    *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
-    found
+    cached_snapshot.unwrap_or_default()
 }
 
 fn arsenal_state_path(brain_db_path: &Path) -> PathBuf {
