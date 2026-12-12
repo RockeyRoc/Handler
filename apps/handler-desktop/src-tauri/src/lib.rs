@@ -1053,6 +1053,8 @@ mod tests {
         let idx_a = reordered_ws.iter().position(|w| w.path == ws_a.path).unwrap();
         assert!(idx_b < idx_a);
 
+        // Point test gateway_listen at an unreachable test port so unit tests never touch a live desktop instance
+        *state.gateway_listen.lock().unwrap() = "127.0.0.1:1".to_string();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dispatch = rt
             .block_on(state.dispatch_to_agent(

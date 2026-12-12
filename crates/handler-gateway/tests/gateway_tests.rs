@@ -983,4 +983,32 @@ async fn v062_active_target_and_sse_stream_passthrough_for_external_clis() {
             "auto/handler-primary-model".to_string()
         ]
     );
+
+    // 4. OpenAI Responses API (/v1/responses) bridge for Codex CLI (SSE + JSON) routes to active model!
+    let resp_sse = client
+        .post(format!("http://{gw_addr}/v1/responses"))
+        .json(&json!({
+            "model": "active",
+            "stream": true,
+            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "ping"}]}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_sse.status(), 200);
+    assert_eq!(
+        resp_sse
+            .headers()
+            .get("x-handler-model")
+            .and_then(|v| v.to_str().ok()),
+        Some("auto/handler-primary-model")
+    );
+    let sse_body = resp_sse.text().await.unwrap();
+    assert!(
+        sse_body.contains("event: response.created")
+            && sse_body.contains("event: response.output_text.delta")
+            && sse_body.contains("PONG_JSON")
+            && sse_body.contains("event: response.completed"),
+        "unexpected responses SSE body: {sse_body}"
+    );
 }

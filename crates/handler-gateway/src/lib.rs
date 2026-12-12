@@ -2,6 +2,7 @@ pub mod anthropic_bridge;
 pub mod client;
 pub mod error;
 pub mod masking;
+pub mod responses_bridge;
 pub mod router;
 pub mod secrets;
 pub mod server;

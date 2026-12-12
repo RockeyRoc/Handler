@@ -791,6 +791,10 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
         .route("/v1/privacy/preview", post(handle_privacy_preview))
         .route("/v1/chat/completions", post(handle_chat_completions))
         .route(
+            "/v1/responses",
+            post(crate::responses_bridge::handle_openai_responses),
+        )
+        .route(
             "/v1/messages",
             post(crate::anthropic_bridge::handle_anthropic_messages),
         )

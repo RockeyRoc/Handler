@@ -629,7 +629,7 @@ impl DesktopState {
                 },
                 "model": format!("handler/{gw_model_id}"),
                 "small_model": format!("handler/{gw_model_id}"),
-                "permission": "allow",
+                "permission": { "*": "allow" },
                 "lsp": false
             })
             .to_string();
@@ -671,19 +671,64 @@ impl DesktopState {
             .map(|p| p.to_string_lossy().to_string())
             .filter(|s| !(cfg!(windows) && s.starts_with("\\\\")));
         let args: Vec<String> = match lower.as_str() {
-            "claude" | "claude_code" | "claude_desktop" => vec![
-                "-p".to_string(),
-                "--output-format".to_string(),
-                "json".to_string(),
-                "--model".to_string(),
-                gw_model_id.clone(),
-            ],
-            "codex" | "codex_cli" => vec![
-                "exec".to_string(),
-                "--model".to_string(),
-                gw_model_id.clone(),
-                "-".to_string(),
-            ],
+            "claude" | "claude_code" | "claude_desktop" => {
+                // Override user's global ~/.claude/settings.json purely per-process via --settings
+                // so Claude Code routes 100% through Handler's local /v1/messages gateway safely.
+                let gw_root = endpoint.trim_end_matches('/').strip_suffix("/v1").unwrap_or(&endpoint);
+                let mut claude_env = serde_json::Map::new();
+                claude_env.insert("ANTHROPIC_BASE_URL".to_string(), serde_json::Value::String(gw_root.to_string()));
+                claude_env.insert("ANTHROPIC_API_KEY".to_string(), serde_json::Value::String("handler-local-gateway".to_string()));
+                claude_env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), serde_json::Value::String("handler-local-gateway".to_string()));
+                if gw_model_id != "active" {
+                    claude_env.insert(
+                        "ANTHROPIC_CUSTOM_HEADERS".to_string(),
+                        serde_json::Value::String(format!("X-Handler-Group: {gw_model_id}")),
+                    );
+                }
+                let settings_json = serde_json::json!({ "env": claude_env }).to_string();
+                // Use a Claude-recognized model alias so Claude Code CLI skips unrecognized_model warnings;
+                // Handler's /v1/messages gateway rewrites it to Handler's active model & main route.
+                vec![
+                    "-p".to_string(),
+                    "--output-format".to_string(),
+                    "json".to_string(),
+                    "--permission-mode".to_string(),
+                    "bypassPermissions".to_string(),
+                    "--model".to_string(),
+                    "claude-sonnet-4-5".to_string(),
+                    "--settings".to_string(),
+                    settings_json,
+                ]
+            }
+            "codex" | "codex_cli" => {
+                // Per-process isolated Codex CLI launch: ignore global ~/.codex/config.toml and route
+                // OpenAI Responses API (/v1/responses) directly into Handler's local gateway & active model.
+                let mut a = vec![
+                    "exec".to_string(),
+                    "--ignore-user-config".to_string(),
+                    "--skip-git-repo-check".to_string(),
+                    "--ephemeral".to_string(),
+                    "--dangerously-bypass-approvals-and-sandbox".to_string(),
+                    "-c".to_string(),
+                    "model_provider=\"handler\"".to_string(),
+                    "-c".to_string(),
+                    "model_providers.handler.name=\"Handler\"".to_string(),
+                    "-c".to_string(),
+                    format!("model_providers.handler.base_url=\"{endpoint}\""),
+                    "-c".to_string(),
+                    "model_providers.handler.env_key=\"OPENAI_API_KEY\"".to_string(),
+                    "-c".to_string(),
+                    "model_providers.handler.wire_api=\"responses\"".to_string(),
+                    "--model".to_string(),
+                    gw_model_id.clone(),
+                ];
+                if let Some(ref dir) = local_non_unc_dir {
+                    a.push("-C".to_string());
+                    a.push(dir.clone());
+                }
+                a.push("-".to_string());
+                a
+            }
             "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" => {
                 let port = pick_ephemeral_port();
                 let mut a = vec![
@@ -757,6 +802,27 @@ impl DesktopState {
                 exit_code: None,
                 output: format!(
                     "未在本机 PATH 检测到 `{binary}` 可执行文件。\n已按 Sapper-v2 协议生成启动参数与本地网关环境变量（{endpoint}）；安装 `{binary}` 后即可一键拉起协同推理。"
+                ),
+                used_live_cli: false,
+            });
+        }
+
+        // Fast fail (<150ms) if Handler's local gateway listener is unreachable instead of hanging the external CLI for 240s.
+        let gw_reachable = tokio::time::timeout(
+            Duration::from_millis(150),
+            tokio::net::TcpStream::connect(&gw_listen),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        if !gw_reachable {
+            return Ok(AgentDispatchResultDto {
+                agent_id: id.to_string(),
+                command_preview,
+                gateway_endpoint: endpoint.clone(),
+                env_preview,
+                exit_code: None,
+                output: format!(
+                    "Handler 本地网关（{gw_listen}）未就绪，已跳过拉起 `{binary}`；启动本地网关后即可自动路由外部 CLI。"
                 ),
                 used_live_cli: false,
             });
@@ -2107,6 +2173,101 @@ pub(super) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
             }
         }
     }
+    resolve_native_bundled_cli_path(&target)
+}
+
+/// Discovers native standalone / IDE-bundled CLI binaries when not directly on PATH:
+/// - `claude`: `%LOCALAPPDATA%\Claude-3p\claude-code\<ver>\<hash>\claude.exe`,
+///   `%LOCALAPPDATA%\Claude\claude-code\<ver>\<hash>\claude.exe`, `~/.claude/local/claude(.exe)`
+/// - `codex`: `~/.vscode|~/.cursor|~/.antigravity/extensions/openai.chatgpt-*/bin/<arch>/codex(.exe)`
+fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        format!("{target}.exe")
+    } else {
+        target.to_string()
+    };
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(PathBuf::from);
+
+    if target == "claude" {
+        if let Some(ref h) = home {
+            let local_bin = h.join(".claude").join("local").join(&exe_name);
+            if local_bin.is_file() {
+                return Some(local_bin);
+            }
+        }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app);
+            for folder in ["Claude-3p", "Claude"] {
+                let cc_root = base.join(folder).join("claude-code");
+                if let Ok(vers) = fs::read_dir(&cc_root) {
+                    let mut ver_dirs: Vec<PathBuf> = vers
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_dir())
+                        .collect();
+                    ver_dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+                    for vdir in ver_dirs {
+                        let direct = vdir.join(&exe_name);
+                        if direct.is_file() {
+                            return Some(direct);
+                        }
+                        if let Ok(sub) = fs::read_dir(&vdir) {
+                            let mut hashes: Vec<PathBuf> = sub
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|p| p.is_dir())
+                                .collect();
+                            hashes.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+                            for hdir in hashes {
+                                let bin = hdir.join(&exe_name);
+                                if bin.is_file() {
+                                    return Some(bin);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if target == "codex" {
+        if let Some(ref h) = home {
+            let arch_dirs: &[&str] = if cfg!(windows) {
+                &["windows-x86_64", "windows-aarch64"]
+            } else if cfg!(target_os = "macos") {
+                &["darwin-arm64", "darwin-x86_64"]
+            } else {
+                &["linux-x86_64", "linux-arm64"]
+            };
+            for ide_dir in [".vscode", ".cursor", ".antigravity"] {
+                let ext_root = h.join(ide_dir).join("extensions");
+                let Ok(entries) = fs::read_dir(&ext_root) else {
+                    continue;
+                };
+                let mut exts: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_dir()
+                            && p.file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.to_ascii_lowercase().starts_with("openai.chatgpt-"))
+                    })
+                    .collect();
+                exts.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+                for ext in exts {
+                    for arch in arch_dirs {
+                        let cand = ext.join("bin").join(arch).join(&exe_name);
+                        if cand.is_file() {
+                            return Some(cand);
+                        }
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
@@ -2200,6 +2361,12 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
         }
         if found.len() == wanted.len() {
             break;
+        }
+    }
+    // Also detect native desktop / IDE-bundled claude & codex binaries when not on PATH
+    for b in ["claude", "codex"] {
+        if wanted.contains(b) && !found.contains(b) && resolve_native_bundled_cli_path(b).is_some() {
+            found.insert(b.to_string());
         }
     }
     *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
