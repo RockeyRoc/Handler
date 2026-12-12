@@ -296,7 +296,7 @@ impl DesktopState {
             ("jetbrains_air", "JetBrains Air", "air", "host", vec!["ide"], "account_only", false),
             ("cyberstrike", "CyberStrike", "cyberstrike", "host", vec!["recon", "web", "100_skills"], "full_gateway", false),
             ("openclaw", "OpenClaw", "openclaw", "host", vec!["automation"], "full_gateway", false),
-            ("grok", "Grok Build", "grok", "host", vec!["code_audit"], "full_gateway", false),
+            ("grok", "Grok Build", "grok", "host", vec!["code_audit", "web", "exploit"], "full_gateway", false),
             ("gemini", "Gemini CLI", "gemini", "host", vec!["long_context", "audit"], "full_gateway", false),
         ];
 
@@ -641,6 +641,23 @@ impl DesktopState {
                 env_map.insert("OPENCODE_CONFIG_CONTENT".to_string(), inline_cfg);
             }
         }
+        let mut _temp_grok_home_guard: Option<TempDirCleanup> = None;
+        if matches!(lower.as_str(), "grok" | "gork" | "grok_cli" | "grok-cli") {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "handler_grok_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..10]
+            ));
+            if fs::create_dir_all(&tmp_dir).is_ok() {
+                let toml_body = format!(
+                    "[cli]\nauto_update = false\n\n[models]\ndefault = \"handler\"\nsession_summary = \"handler\"\n\n[model.\"handler\"]\nmodel = \"{}\"\nbase_url = \"{}\"\nname = \"Handler Unified Gateway\"\napi_backend = \"responses\"\ncontext_window = 128000\napi_key = \"handler-local-gateway\"\n",
+                    gw_model_id.replace('"', ""),
+                    endpoint.replace('"', "")
+                );
+                let _ = fs::write(tmp_dir.join("config.toml"), toml_body);
+                env_map.insert("GROK_HOME".to_string(), tmp_dir.to_string_lossy().to_string());
+                _temp_grok_home_guard = Some(TempDirCleanup(tmp_dir));
+            }
+        }
         let mut env_preview = BTreeMap::new();
         for (k, v) in &env_map {
             env_preview.insert(k.clone(), v.clone());
@@ -691,7 +708,10 @@ impl DesktopState {
                 vec![
                     "-p".to_string(),
                     "--output-format".to_string(),
-                    "json".to_string(),
+                    "stream-json".to_string(),
+                    "--verbose".to_string(),
+                    "--max-turns".to_string(),
+                    "10".to_string(),
                     "--permission-mode".to_string(),
                     "bypassPermissions".to_string(),
                     "--model".to_string(),
@@ -705,6 +725,7 @@ impl DesktopState {
                 // OpenAI Responses API (/v1/responses) directly into Handler's local gateway & active model.
                 let mut a = vec![
                     "exec".to_string(),
+                    "--json".to_string(),
                     "--ignore-user-config".to_string(),
                     "--skip-git-repo-check".to_string(),
                     "--ephemeral".to_string(),
@@ -719,6 +740,8 @@ impl DesktopState {
                     "model_providers.handler.env_key=\"OPENAI_API_KEY\"".to_string(),
                     "-c".to_string(),
                     "model_providers.handler.wire_api=\"responses\"".to_string(),
+                    "-c".to_string(),
+                    "model_reasoning_effort=\"medium\"".to_string(),
                     "--model".to_string(),
                     gw_model_id.clone(),
                 ];
@@ -727,6 +750,28 @@ impl DesktopState {
                     a.push(dir.clone());
                 }
                 a.push("-".to_string());
+                a
+            }
+            "grok" | "gork" | "grok_cli" | "grok-cli" => {
+                let mut a = vec![
+                    "-p".to_string(),
+                    single_line_prompt.clone(),
+                    "--output-format".to_string(),
+                    "stream-json".to_string(),
+                    "--always-approve".to_string(),
+                    "--max-turns".to_string(),
+                    "10".to_string(),
+                    "--no-memory".to_string(),
+                    "--disable-web-search".to_string(),
+                    "--sandbox".to_string(),
+                    "disabled".to_string(),
+                    "-m".to_string(),
+                    "handler".to_string(),
+                ];
+                if let Some(ref dir) = local_non_unc_dir {
+                    a.push("--cwd".to_string());
+                    a.push(dir.clone());
+                }
                 a
             }
             "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" => {
@@ -2143,6 +2188,7 @@ fn extra_cli_search_dirs() -> Vec<PathBuf> {
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         dirs.push(PathBuf::from(&home).join(".local").join("bin"));
+        dirs.push(PathBuf::from(&home).join(".grok").join("bin"));
         dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
         dirs.push(PathBuf::from(&home).join(".npm-global").join("bin"));
     }
@@ -2269,6 +2315,14 @@ fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+struct TempDirCleanup(PathBuf);
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn pick_ephemeral_port() -> u16 {
@@ -2470,10 +2524,13 @@ fn build_agent_gateway_snippet(agent_id: &str, endpoint: &str, model: Option<&st
     let m = model.unwrap_or("group/fast-triage");
     match agent_id {
         "claude" | "claude_desktop" => format!(
-            "export ANTHROPIC_BASE_URL=\"{endpoint}\"\nexport ANTHROPIC_AUTH_TOKEN=\"handler-local-gateway\"\nclaude -p \"<task>\" --output-format json --model {m}"
+            "export ANTHROPIC_BASE_URL=\"{endpoint}\"\nexport ANTHROPIC_AUTH_TOKEN=\"handler-local-gateway\"\nclaude -p \"<task>\" --output-format stream-json --verbose --max-turns 10 --model claude-sonnet-4-5"
         ),
         "codex" => format!(
-            "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\ncodex exec --model {m} \"<task>\""
+            "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\ncodex exec --json -c 'model_providers.handler.wire_api=\"responses\"' -c 'model_providers.handler.base_url=\"{endpoint}\"' -c 'model_provider=\"handler\"' --model {m} \"<task>\""
+        ),
+        "grok" | "gork" => format!(
+            "export XAI_API_KEY=\"handler-local-gateway\"\n# Isolated GROK_HOME config.toml -> base_url=\"{endpoint}\" (api_backend=\"responses\")\ngrok -p \"<task>\" --output-format stream-json --always-approve --max-turns 10 -m handler"
         ),
         "opencode" => format!(
             "export OPENAI_BASE_URL=\"{endpoint}\"\nexport OPENAI_API_KEY=\"handler-local-gateway\"\nopencode run \"<task>\""

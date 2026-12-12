@@ -322,6 +322,16 @@ fn render_native_agent_config(
             );
             Ok(merge_toml_text(&cleaned, &block))
         }
+        "grok" | "gork" | "grok_cli" | "grok-cli" => {
+            let cleaned = strip_handler_toml_block(existing_raw);
+            let m = bound_model
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("active");
+            let block = format!(
+                "# handler:begin\nmodel = \"handler\" # handler:model\n\n[models.handler]\nmodel = \"{m}\"\napi_backend = \"responses\"\nbase_url = \"{endpoint}\"\napi_key_env = \"XAI_API_KEY\"\n# handler:end\n"
+            );
+            Ok(merge_toml_text(&cleaned, &block))
+        }
         _ => {
             let cleaned = strip_handler_toml_block(existing_raw);
             let model_line = bound_model

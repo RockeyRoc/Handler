@@ -274,7 +274,8 @@ pub fn build_ephemeral_run_argv(
     cmd_args: &[String],
 ) -> Vec<String> {
     let clean_host = strip_unc_prefix(host_workdir);
-    let mount_spec = format!("{}:/work", clean_host.to_string_lossy());
+    let host_str = clean_host.to_string_lossy().replace('\\', "/");
+    let mount_spec = format!("{host_str}:/work");
     let mut argv = vec![
         "run".to_string(),
         "--rm".to_string(),
@@ -288,10 +289,53 @@ pub fn build_ephemeral_run_argv(
         mount_spec,
         "-w".to_string(),
         "/work".to_string(),
-        image.to_string(),
     ];
+    // Reset custom image ENTRYPOINT (e.g. denoland/deno, sagemath) when explicitly invoking sh/bash
+    if cmd_args
+        .first()
+        .is_some_and(|c| matches!(c.as_str(), "sh" | "bash" | "/bin/sh" | "/bin/bash"))
+    {
+        argv.push("--entrypoint".to_string());
+        argv.push(String::new());
+    }
+    argv.push(image.to_string());
     argv.extend(cmd_args.iter().cloned());
     argv
+}
+
+/// Automatically matches an already-installed local Docker image for a builtin tool slot
+/// when the default registry tag is not pulled locally (e.g. `ctf-workbench/*`, `denoland/deno:2.5.3`).
+fn match_local_image_for_slot(
+    slot_id: &str,
+    configured_image: &str,
+    local_images: &[DockerImageDto],
+) -> Option<String> {
+    if local_images
+        .iter()
+        .any(|i| i.full_ref == configured_image || i.repository == configured_image)
+    {
+        return Some(configured_image.to_string());
+    }
+    let patterns: &[&str] = match slot_id {
+        "pwn" => &["pwn-toolchain", "pwndocker", "pwn-"],
+        "forensics" => &["misc-forensics", "kali-rolling", "forensics"],
+        "iot" => &["blockchain-iot", "iot", "ubuntu"],
+        "sage" => &["sagemath", "sage"],
+        "java8" => &["temurin:8", "openjdk:8", "jdk8", "java-8"],
+        "java" => &["temurin:17", "reverse-java", "temurin:25", "openjdk"],
+        "deno" => &["denoland/deno", "deno"],
+        "python" => &["python-base", "python:3."],
+        _ => &[],
+    };
+    for pat in patterns {
+        if let Some(hit) = local_images
+            .iter()
+            .find(|i| i.full_ref.to_ascii_lowercase().contains(pat) && !i.full_ref.contains("<none>"))
+        {
+            return Some(hit.full_ref.clone());
+        }
+    }
+    None
 }
 
 /// Rust-native Docker Workbench & Container Sandbox Engine.
@@ -607,8 +651,13 @@ impl DockerEngine {
 
         let slot_statuses: Vec<DockerSlotStatusDto> = slots
             .into_iter()
-            .map(|slot| {
-                let present = local_refs.contains(&slot.image_ref);
+            .map(|mut slot| {
+                let matched_local =
+                    match_local_image_for_slot(&slot.slot_id, &slot.image_ref, &local_images);
+                let present = matched_local.is_some() || local_refs.contains(&slot.image_ref);
+                if let Some(resolved_img) = matched_local {
+                    slot.image_ref = resolved_img;
+                }
                 let active_session = sessions
                     .iter()
                     .find(|s| s.slot_id == slot.slot_id && s.status == "running")
@@ -653,7 +702,11 @@ impl DockerEngine {
             .get_docker_tool_slot(clean)
             .map_err(|e| McpError::Config(e.to_string()))?
         {
-            return Ok((slot.slot_id, slot.image_ref, slot.default_shell));
+            let local_imgs = self.list_local_images(&HashSet::new());
+            let effective_image =
+                match_local_image_for_slot(&slot.slot_id, &slot.image_ref, &local_imgs)
+                    .unwrap_or(slot.image_ref);
+            return Ok((slot.slot_id, effective_image, slot.default_shell));
         }
         Ok(("custom".to_string(), clean.to_string(), "sh".to_string()))
     }
@@ -805,7 +858,7 @@ impl DockerEngine {
         timeout_secs: Option<u64>,
         allow_network_approved: bool,
     ) -> McpResult<Value> {
-        let (_slot_id, image, _shell) = self.resolve_slot_or_image(slot_or_image)?;
+        let (slot_id, image, _shell) = self.resolve_slot_or_image(slot_or_image)?;
         let clean_args = validate_exec_args(cmd_args)?;
         let (net_mode, needs_gate) = validate_network_mode(network)?;
         if needs_gate && !allow_network_approved {
@@ -817,6 +870,71 @@ impl DockerEngine {
         let timeout = timeout_secs
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
+
+        // Fast-path warm reuse: if an active session container already matches (slot_id, workdir_rel, net_mode)
+        // AND its actual `/work` bind mount matches `host_workdir`, run via `docker exec` (~80ms)
+        // instead of cold-starting a brand new container (~2.5s)!
+        if let Ok(active_sessions) = self.list_active_sessions() {
+            let want_src = strip_unc_prefix(&host_workdir)
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            for warm in active_sessions.iter().filter(|s| {
+                s.status == "running"
+                    && s.slot_id == slot_id
+                    && s.workspace_rel == workdir_rel
+                    && s.network_mode == net_mode
+            }) {
+                let insp = docker_tokio_command()
+                    .args([
+                        "inspect",
+                        "--format",
+                        "{{.State.Running}}|{{range .Mounts}}{{if eq .Destination \"/work\"}}{{.Source}}{{end}}{{end}}",
+                        &warm.container_id,
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                    .await;
+                let (is_running, mount_matches) = match insp {
+                    Ok(o) if o.status.success() => {
+                        let raw = String::from_utf8_lossy(&o.stdout);
+                        let mut parts = raw.trim().splitn(2, '|');
+                        let running = parts.next().unwrap_or("") == "true";
+                        let src = parts
+                            .next()
+                            .unwrap_or("")
+                            .replace('\\', "/")
+                            .trim_end_matches('/')
+                            .to_ascii_lowercase();
+                        (running, running && !src.is_empty() && src == want_src)
+                    }
+                    _ => (false, false),
+                };
+                if !is_running {
+                    let _ = self.open_store().and_then(|st| {
+                        st.mark_docker_session_stopped(&warm.session_id)
+                            .map_err(|e| McpError::Config(e.to_string()))
+                    });
+                    continue;
+                }
+                if !mount_matches {
+                    continue;
+                }
+                if let Ok(mut exec_res) = self.session_exec(&warm.session_id, &clean_args, Some(timeout)).await {
+                    if let Some(obj) = exec_res.as_object_mut() {
+                        obj.insert("image".to_string(), json!(image));
+                        obj.insert("network".to_string(), json!(net_mode));
+                        obj.insert("workdir".to_string(), json!(workdir_rel));
+                        obj.insert("reused_session".to_string(), json!(true));
+                    }
+                    return Ok(exec_res);
+                }
+            }
+        }
+
         let cname = format!("handler_run_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let argv = build_ephemeral_run_argv(&cname, &image, &host_workdir, &net_mode, &clean_args);
 
@@ -881,7 +999,10 @@ impl DockerEngine {
         let host_workdir = resolve_safe_docker_workdir(&self.work_root(), workdir_rel)?;
         let session_id = format!("dsess_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let cname = format!("handler_sess_{}", &session_id[6..]);
-        let mount_spec = format!("{}:/work", strip_unc_prefix(&host_workdir).to_string_lossy());
+        let host_str = strip_unc_prefix(&host_workdir)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mount_spec = format!("{host_str}:/work");
 
         let out = docker_tokio_command()
             .args([
@@ -901,9 +1022,11 @@ impl DockerEngine {
                 &mount_spec,
                 "-w",
                 "/work",
+                "--entrypoint",
+                "/bin/sh",
                 &image,
-                "sleep",
-                "infinity",
+                "-c",
+                "trap : TERM INT; sleep 2147483647 & wait",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1150,16 +1273,22 @@ impl BuiltinMcpServer for DockerMcpServer {
                     .or_else(|| arguments.get("image"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let cmd: Vec<String> = arguments
+                let cmd: Vec<String> = if let Some(arr) = arguments.get("cmd").and_then(Value::as_array) {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                } else if let Some(s) = arguments
                     .get("cmd")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .or_else(|| arguments.get("command"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    vec!["sh".to_string(), "-lc".to_string(), s.to_string()]
+                } else {
+                    Vec::new()
+                };
                 let workdir = arguments
                     .get("workdir")
                     .and_then(Value::as_str)
@@ -1199,16 +1328,22 @@ impl BuiltinMcpServer for DockerMcpServer {
                     .get("session_id")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let cmd: Vec<String> = arguments
+                let cmd: Vec<String> = if let Some(arr) = arguments.get("cmd").and_then(Value::as_array) {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                } else if let Some(s) = arguments
                     .get("cmd")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .or_else(|| arguments.get("command"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    vec!["sh".to_string(), "-lc".to_string(), s.to_string()]
+                } else {
+                    Vec::new()
+                };
                 let timeout = arguments.get("timeout_secs").and_then(Value::as_u64);
                 self.engine.session_exec(session_id, &cmd, timeout).await
             }
@@ -1255,7 +1390,7 @@ mod tests {
             "none",
             &["id".to_string()],
         );
-        assert!(argv.iter().any(|a| a == r"C:\Workspaces\ctf_work:/work"));
+        assert!(argv.iter().any(|a| a == "C:/Workspaces/ctf_work:/work"));
         assert!(!argv.iter().any(|a| a.contains(r"\\?\")));
     }
 

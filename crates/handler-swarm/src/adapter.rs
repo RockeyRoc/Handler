@@ -488,17 +488,55 @@ pub fn parse_sapper_envelope(raw: &str) -> String {
             return format!("Agent error: {err}");
         }
     }
-    // Check last JSON line in NDJSON stream output
-    if let Some(last_json) = trimmed
-        .lines()
-        .rev()
-        .find(|line| line.trim_start().starts_with('{'))
-    {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(last_json.trim()) {
-            if let Some(s) = val.get("result").and_then(|v| v.as_str()) {
-                return s.to_string();
+    // Parse NDJSON streams from Claude Code (`stream-json`), Codex (`--json`), and Grok (`stream-json`)
+    let mut assistant_chunks: Vec<String> = Vec::new();
+    let mut final_result: Option<String> = None;
+    for line in trimmed.lines() {
+        let lt = line.trim();
+        if !lt.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(lt) else {
+            continue;
+        };
+        // Claude / Grok final result event
+        if let Some(s) = val.get("result").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+            final_result = Some(s.to_string());
+        }
+        // Claude / Grok assistant message event: {"type":"assistant","message":{"content":[{"type":"text","text":"..."}]}}
+        if val.get("type").and_then(|v| v.as_str()) == Some("assistant") {
+            if let Some(blocks) = val
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+            {
+                for b in blocks {
+                    if b.get("type").and_then(|v| v.as_str()) == Some("text") {
+                        if let Some(t) = b.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                            assistant_chunks.push(t.to_string());
+                        }
+                    }
+                }
+            } else if let Some(t) = val.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                assistant_chunks.push(t.to_string());
             }
         }
+        // Codex `--json` JSONL event: {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
+        if val.get("type").and_then(|v| v.as_str()) == Some("item.completed") {
+            if let Some(item) = val.get("item") {
+                if item.get("type").and_then(|v| v.as_str()) == Some("agent_message") {
+                    if let Some(t) = item.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                        assistant_chunks.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(res) = final_result {
+        return res;
+    }
+    if !assistant_chunks.is_empty() {
+        return assistant_chunks.join("\n\n");
     }
     trimmed.to_string()
 }

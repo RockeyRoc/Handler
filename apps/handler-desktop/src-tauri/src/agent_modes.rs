@@ -1936,6 +1936,7 @@ where
             "codex_cli" | "codex-cli" | "codex cli" => "codex",
             "gemini_cli" | "gemini-cli" | "gemini cli" => "gemini",
             "cyberstrike-cli" | "cyberstrike_cli" => "cyberstrike",
+            "gork" | "grok_cli" | "grok-cli" | "grok build" => "grok",
             other => other,
         };
         state

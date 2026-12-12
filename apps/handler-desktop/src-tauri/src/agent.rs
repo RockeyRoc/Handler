@@ -698,12 +698,12 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "container_run",
-                "description": "Run a one-shot command inside a Docker tool slot (pwn/forensics/iot/sage/java/deno) or local image (--rm, default --network none, array argv only, workdir relative to CTF_WORK_ROOT).",
+                "description": "Run a fast command inside a Docker tool slot (java8/java/pwn/forensics/iot/sage/deno/python) or any local image. Automatically mirrors the active conversation workspace (including WSL & non-ASCII paths) into `/work` and syncs artifacts back; reuses warm session containers when active.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "slot": { "type": "string" },
-                        "cmd": { "type": "array", "items": { "type": "string" } },
+                        "slot": { "type": "string", "description": "Tool slot (java8/java/pwn/forensics/iot/sage/deno/python) or local Docker image tag" },
+                        "cmd": { "type": "array", "items": { "type": "string" }, "description": "Command argv array, e.g. [\"bash\", \"-lc\", \"javac /work/Stage1.java && java -cp /work Stage1\"]" },
                         "workdir": { "type": "string" },
                         "network": { "type": "string", "enum": ["none", "bridge", "host"] },
                         "timeout_secs": { "type": "integer" }
@@ -2156,9 +2156,33 @@ pub(crate) async fn execute_agent_tool(
         | "container_session_stop" => {
             use handler_mcp::BuiltinMcpServer;
             let mut patched_args = args.clone();
+            // Auto-bridge WSL / non-ASCII / out-of-root workspaces to a clean ASCII Docker Desktop stage dir under CTF_WORK_ROOT!
+            let stage_sync = if call.name == "container_session_stop" {
+                None
+            } else {
+                prepare_docker_workspace_stage(ws, &state.docker_engine)
+            };
             if matches!(call.name.as_str(), "container_run" | "container_session_start") {
                 if let Some(obj) = patched_args.as_object_mut() {
-                    if obj.get("workdir").is_none() {
+                    if let Some((ref stage_rel, ref stage_abs)) = stage_sync {
+                        // Override missing/non-ASCII/WSL workdir with the guaranteed ASCII stage relpath
+                        let cur_wd = obj.get("workdir").and_then(Value::as_str).unwrap_or("").trim();
+                        if cur_wd.is_empty()
+                            || cur_wd == "."
+                            || cur_wd == ws.config().project_slug
+                            || !cur_wd.is_ascii()
+                            || cur_wd.starts_with('/')
+                            || cur_wd.starts_with('\\')
+                            || cur_wd.contains("..")
+                        {
+                            obj.insert("workdir".to_string(), Value::String(stage_rel.clone()));
+                        } else if !cur_wd.starts_with(stage_rel) && stage_abs.join(cur_wd).exists() {
+                            obj.insert(
+                                "workdir".to_string(),
+                                Value::String(format!("{stage_rel}/{}", cur_wd.trim_start_matches("./"))),
+                            );
+                        }
+                    } else if obj.get("workdir").is_none() {
                         obj.insert(
                             "workdir".to_string(),
                             Value::String(ws.config().project_slug.clone()),
@@ -2203,6 +2227,12 @@ pub(crate) async fn execute_agent_tool(
             let srv = handler_mcp::DockerMcpServer::new(Arc::clone(&state.docker_engine));
             match srv.call_tool(&call.name, patched_args).await {
                 Ok(res) => {
+                    // Sync newly generated/modified files from Docker ASCII stage back into the real conversation workspace
+                    if matches!(call.name.as_str(), "container_run" | "container_session_exec") {
+                        if let Some((_, ref stage_abs)) = stage_sync {
+                            sync_dir_incremental(stage_abs, ws.root());
+                        }
+                    }
                     let txt = res
                         .content
                         .iter()
@@ -3120,6 +3150,89 @@ fn shell_permission_reason(cmd: &str) -> Option<&'static str> {
         return Some("递归强制删除操作需要人工确认");
     }
     None
+}
+
+/// Bridges workspaces located in WSL (`\\wsl.localhost\...`), containing non-ASCII/Chinese characters,
+/// or outside `CTF_WORK_ROOT` into a deterministic pure-ASCII staging directory inside `CTF_WORK_ROOT`
+/// so Windows Docker Desktop bind mounts (`-v <host>:/work`) always succeed reliably.
+fn prepare_docker_workspace_stage(
+    ws: &Workspace,
+    engine: &handler_mcp::DockerEngine,
+) -> Option<(String, PathBuf)> {
+    let ws_root = ws.root();
+    let work_root = engine.work_root();
+    let ws_clean = handler_mcp::canonicalize_clean(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+    let root_clean = handler_mcp::canonicalize_clean(&work_root).unwrap_or(work_root);
+    if let Ok(rel) = ws_clean.strip_prefix(&root_clean) {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.is_empty() && rel_str.is_ascii() && !rel_str.starts_with('/') {
+            return None;
+        }
+    }
+    // Deterministic 12-hex FNV-1a directory name under CTF_WORK_ROOT
+    let key = ws_clean.to_string_lossy();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let stage_rel = format!("ws_{:012x}", hash & 0xffff_ffff_ffff);
+    let stage_abs = root_clean.join(&stage_rel);
+    if fs::create_dir_all(&stage_abs).is_err() {
+        return None;
+    }
+    sync_dir_incremental(&ws_clean, &stage_abs);
+    Some((stage_rel, stage_abs))
+}
+
+/// Incrementally mirrors files (`<= 64 MiB`) between `src` and `dst`, skipping heavy/VCS dirs
+/// and only copying files whose size or modification timestamp changed.
+fn sync_dir_incremental(src: &Path, dst: &Path) {
+    const MAX_SYNC_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_SYNC_DEPTH: usize = 6;
+    fn walk(src: &Path, dst: &Path, depth: usize) {
+        if depth > MAX_SYNC_DEPTH {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(src) else {
+            return;
+        };
+        let _ = fs::create_dir_all(dst);
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if matches!(
+                name_s.as_ref(),
+                ".git" | "node_modules" | "target" | ".venv" | "__pycache__" | "graph"
+            ) {
+                continue;
+            }
+            let sp = entry.path();
+            let dp = dst.join(&name);
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(&sp, &dp, depth + 1);
+            } else if meta.is_file() && meta.len() <= MAX_SYNC_FILE_BYTES {
+                let needs_copy = match fs::metadata(&dp) {
+                    Ok(dm) => {
+                        dm.len() != meta.len()
+                            || meta
+                                .modified()
+                                .ok()
+                                .zip(dm.modified().ok())
+                                .is_some_and(|(sm, dmod)| sm > dmod)
+                    }
+                    Err(_) => true,
+                };
+                if needs_copy {
+                    let _ = fs::copy(&sp, &dp);
+                }
+            }
+        }
+    }
+    walk(src, dst, 0);
 }
 
 fn glob_match_simple(pattern: &str, text: &str) -> bool {

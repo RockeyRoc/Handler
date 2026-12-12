@@ -1,13 +1,28 @@
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header::CONTENT_TYPE, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::Bytes;
+use futures_core::Stream;
 use serde_json::{json, Value};
 
 use crate::error::GatewayResult;
 use crate::server::GatewayState;
+
+struct SseByteStream(tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>);
+
+impl Stream for SseByteStream {
+    type Item = Result<Bytes, std::io::Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
 
 /// Converts an OpenAI Responses API (`POST /v1/responses`) request payload into standard
 /// OpenAI `/v1/chat/completions` format so Codex CLI (v0.171+ `wire_api = "responses"`) can run
@@ -88,10 +103,15 @@ pub fn responses_request_to_chat(payload: &Value) -> Value {
                             Some(other) => extract_responses_content(Some(other)),
                             None => String::new(),
                         };
+                        let safe_output = if output.trim().is_empty() {
+                            "(ok)".to_string()
+                        } else {
+                            output
+                        };
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": output
+                            "content": safe_output
                         }));
                     }
                     _ => {
@@ -123,7 +143,7 @@ pub fn responses_request_to_chat(payload: &Value) -> Value {
         .or_else(|| payload.get("max_tokens"))
         .and_then(Value::as_u64)
     {
-        out["max_tokens"] = json!(max_tok);
+        out["max_tokens"] = json!(max_tok.clamp(256, 16384));
     }
     if let Some(temp) = payload.get("temperature").and_then(Value::as_f64) {
         out["temperature"] = json!(temp);
@@ -258,22 +278,29 @@ pub fn chat_response_to_responses(chat_resp: &Value, requested_model: &str) -> V
         .and_then(Value::as_u64)
         .unwrap_or(in_tok + out_tok);
 
+    let now_ts = chrono::Utc::now().timestamp();
     json!({
         "id": resp_id,
         "object": "response",
+        "created_at": now_ts,
         "status": "completed",
+        "error": Value::Null,
+        "incomplete_details": Value::Null,
+        "instructions": Value::Null,
         "model": requested_model,
         "output": output_items,
         "output_text": output_text_joined,
         "usage": {
             "input_tokens": in_tok,
+            "input_tokens_details": { "cached_tokens": 0 },
             "output_tokens": out_tok,
+            "output_tokens_details": { "reasoning_tokens": 0 },
             "total_tokens": tot_tok
         }
     })
 }
 
-/// Renders a completed Responses API object as the exact SSE event stream expected by Codex CLI.
+/// Renders a completed Responses API object as the exact SSE event stream expected by Codex & Grok CLIs.
 pub fn format_responses_sse(resp_obj: &Value) -> String {
     let mut out = String::new();
     let resp_id = resp_obj
@@ -284,18 +311,45 @@ pub fn format_responses_sse(resp_obj: &Value) -> String {
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or("active");
+    let created_at = resp_obj
+        .get("created_at")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp());
 
-    let created = json!({
-        "type": "response.created",
-        "response": {
-            "id": resp_id,
-            "object": "response",
-            "status": "in_progress",
-            "model": model,
-            "output": []
+    let mut seq: u64 = 0;
+    let mut push_ev = |ev_type: &str, mut payload: Value| {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("sequence_number".to_string(), json!(seq));
         }
+        seq += 1;
+        out.push_str(&format!("event: {ev_type}\ndata: {payload}\n\n"));
+    };
+
+    let base_in_progress = json!({
+        "id": resp_id,
+        "object": "response",
+        "created_at": created_at,
+        "status": "in_progress",
+        "error": Value::Null,
+        "incomplete_details": Value::Null,
+        "instructions": Value::Null,
+        "model": model,
+        "output": []
     });
-    out.push_str(&format!("event: response.created\ndata: {created}\n\n"));
+    push_ev(
+        "response.created",
+        json!({
+            "type": "response.created",
+            "response": base_in_progress
+        }),
+    );
+    push_ev(
+        "response.in_progress",
+        json!({
+            "type": "response.in_progress",
+            "response": base_in_progress
+        }),
+    );
 
     if let Some(items) = resp_obj.get("output").and_then(Value::as_array) {
         for (out_idx, item) in items.iter().enumerate() {
@@ -312,105 +366,130 @@ pub fn format_responses_sse(resp_obj: &Value) -> String {
                         .and_then(|c| c.get("text"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let added = json!({
-                        "type": "response.output_item.added",
-                        "output_index": out_idx,
-                        "item": {
-                            "id": item_id,
-                            "type": "message",
-                            "status": "in_progress",
-                            "role": "assistant",
-                            "content": []
-                        }
-                    });
-                    let part_added = json!({
-                        "type": "response.content_part.added",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "content_index": 0,
-                        "part": { "type": "output_text", "text": "", "annotations": [] }
-                    });
-                    let delta = json!({
-                        "type": "response.output_text.delta",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "content_index": 0,
-                        "delta": text
-                    });
-                    let text_done = json!({
-                        "type": "response.output_text.done",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "content_index": 0,
-                        "text": text
-                    });
-                    let part_done = json!({
-                        "type": "response.content_part.done",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "content_index": 0,
-                        "part": { "type": "output_text", "text": text, "annotations": [] }
-                    });
-                    let item_done = json!({
-                        "type": "response.output_item.done",
-                        "output_index": out_idx,
-                        "item": item
-                    });
-                    out.push_str(&format!("event: response.output_item.added\ndata: {added}\n\n"));
-                    out.push_str(&format!("event: response.content_part.added\ndata: {part_added}\n\n"));
-                    out.push_str(&format!("event: response.output_text.delta\ndata: {delta}\n\n"));
-                    out.push_str(&format!("event: response.output_text.done\ndata: {text_done}\n\n"));
-                    out.push_str(&format!("event: response.content_part.done\ndata: {part_done}\n\n"));
-                    out.push_str(&format!("event: response.output_item.done\ndata: {item_done}\n\n"));
+                    push_ev(
+                        "response.output_item.added",
+                        json!({
+                            "type": "response.output_item.added",
+                            "output_index": out_idx,
+                            "item": {
+                                "id": item_id,
+                                "type": "message",
+                                "status": "in_progress",
+                                "role": "assistant",
+                                "content": []
+                            }
+                        }),
+                    );
+                    push_ev(
+                        "response.content_part.added",
+                        json!({
+                            "type": "response.content_part.added",
+                            "item_id": item_id,
+                            "output_index": out_idx,
+                            "content_index": 0,
+                            "part": { "type": "output_text", "text": "", "annotations": [], "logprobs": [] }
+                        }),
+                    );
+                    push_ev(
+                        "response.output_text.delta",
+                        json!({
+                            "type": "response.output_text.delta",
+                            "item_id": item_id,
+                            "output_index": out_idx,
+                            "content_index": 0,
+                            "delta": text,
+                            "logprobs": []
+                        }),
+                    );
+                    push_ev(
+                        "response.output_text.done",
+                        json!({
+                            "type": "response.output_text.done",
+                            "item_id": item_id,
+                            "output_index": out_idx,
+                            "content_index": 0,
+                            "text": text,
+                            "logprobs": []
+                        }),
+                    );
+                    push_ev(
+                        "response.content_part.done",
+                        json!({
+                            "type": "response.content_part.done",
+                            "item_id": item_id,
+                            "output_index": out_idx,
+                            "content_index": 0,
+                            "part": { "type": "output_text", "text": text, "annotations": [], "logprobs": [] }
+                        }),
+                    );
+                    push_ev(
+                        "response.output_item.done",
+                        json!({
+                            "type": "response.output_item.done",
+                            "output_index": out_idx,
+                            "item": item
+                        }),
+                    );
                 }
                 Some("function_call") => {
                     let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("call_0");
                     let name = item.get("name").and_then(Value::as_str).unwrap_or("tool");
                     let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-                    let added = json!({
-                        "type": "response.output_item.added",
-                        "output_index": out_idx,
-                        "item": {
-                            "id": item_id,
-                            "type": "function_call",
-                            "status": "in_progress",
-                            "call_id": call_id,
+                    push_ev(
+                        "response.output_item.added",
+                        json!({
+                            "type": "response.output_item.added",
+                            "output_index": out_idx,
+                            "item": {
+                                "id": item_id,
+                                "type": "function_call",
+                                "status": "in_progress",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": ""
+                            }
+                        }),
+                    );
+                    push_ev(
+                        "response.function_call_arguments.delta",
+                        json!({
+                            "type": "response.function_call_arguments.delta",
+                            "item_id": item_id,
+                            "output_index": out_idx,
+                            "delta": args
+                        }),
+                    );
+                    push_ev(
+                        "response.function_call_arguments.done",
+                        json!({
+                            "type": "response.function_call_arguments.done",
+                            "item_id": item_id,
+                            "output_index": out_idx,
                             "name": name,
-                            "arguments": ""
-                        }
-                    });
-                    let delta = json!({
-                        "type": "response.function_call_arguments.delta",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "delta": args
-                    });
-                    let args_done = json!({
-                        "type": "response.function_call_arguments.done",
-                        "item_id": item_id,
-                        "output_index": out_idx,
-                        "arguments": args
-                    });
-                    let item_done = json!({
-                        "type": "response.output_item.done",
-                        "output_index": out_idx,
-                        "item": item
-                    });
-                    out.push_str(&format!("event: response.output_item.added\ndata: {added}\n\n"));
-                    out.push_str(&format!("event: response.function_call_arguments.delta\ndata: {delta}\n\n"));
-                    out.push_str(&format!("event: response.function_call_arguments.done\ndata: {args_done}\n\n"));
-                    out.push_str(&format!("event: response.output_item.done\ndata: {item_done}\n\n"));
+                            "arguments": args
+                        }),
+                    );
+                    push_ev(
+                        "response.output_item.done",
+                        json!({
+                            "type": "response.output_item.done",
+                            "output_index": out_idx,
+                            "item": item
+                        }),
+                    );
                 }
                 _ => {}
             }
         }
     }
 
-    let completed = json!({
-        "type": "response.completed",
-        "response": resp_obj
-    });
-    out.push_str(&format!("event: response.completed\ndata: {completed}\n\n"));
+    push_ev(
+        "response.completed",
+        json!({
+            "type": "response.completed",
+            "response": resp_obj
+        }),
+    );
     out
 }
 
@@ -438,24 +517,87 @@ pub async fn handle_openai_responses(
         .map(ToString::to_string)
         .unwrap_or_else(|| requested_model.clone());
 
-    let specialty = headers
+    let specialty_owned = headers
         .get("x-handler-specialty")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     let chat_payload = responses_request_to_chat(&payload);
+
+    if want_stream {
+        // Stream SSE keepalive pings every 5s while waiting on upstream reasoning models so Codex/Grok never hit idle read timeouts!
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+        let state_c = Arc::clone(&state);
+        let req_model_c = requested_model.clone();
+        let active_model_hdr = state
+            .get_active_target()
+            .map(|t| t.model)
+            .unwrap_or_else(|| requested_model.clone());
+        tokio::spawn(async move {
+            let fut = state_c.forward_chat_completion(
+                &group_or_model,
+                specialty_owned.as_deref(),
+                chat_payload,
+            );
+            tokio::pin!(fut);
+            let mut ping = tokio::time::interval(Duration::from_secs(5));
+            ping.tick().await;
+            let result = loop {
+                tokio::select! {
+                    res = &mut fut => break res,
+                    _ = ping.tick() => {
+                        if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            match result {
+                Ok(res) => {
+                    let resp_obj = chat_response_to_responses(&res.response, &req_model_c);
+                    let sse = format_responses_sse(&resp_obj);
+                    let _ = tx.send(Ok(Bytes::from(sse))).await;
+                }
+                Err(err) => {
+                    let failed = json!({
+                        "type": "response.failed",
+                        "response": {
+                            "id": "resp_err",
+                            "object": "response",
+                            "created_at": chrono::Utc::now().timestamp(),
+                            "status": "failed",
+                            "model": req_model_c,
+                            "error": { "code": "gateway_error", "message": err.to_string() },
+                            "output": []
+                        }
+                    });
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("event: response.failed\ndata: {failed}\n\n"))))
+                        .await;
+                }
+            }
+        });
+        let mut resp = Response::new(Body::from_stream(SseByteStream(rx)));
+        let hdrs = resp.headers_mut();
+        hdrs.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        hdrs.insert("cache-control", HeaderValue::from_static("no-cache"));
+        if let Ok(v) = HeaderValue::from_str(&active_model_hdr) {
+            hdrs.insert("x-handler-model", v);
+        }
+        return Ok(resp);
+    }
+
     let res = state
-        .forward_chat_completion(&group_or_model, specialty, chat_payload)
+        .forward_chat_completion(&group_or_model, specialty_owned.as_deref(), chat_payload)
         .await?;
 
     let resp_obj = chat_response_to_responses(&res.response, &requested_model);
-    let mut resp = if want_stream {
-        let sse = format_responses_sse(&resp_obj);
-        ([(CONTENT_TYPE, "text/event-stream; charset=utf-8")], sse).into_response()
-    } else {
-        Json(resp_obj).into_response()
-    };
+    let mut resp = Json(resp_obj).into_response();
 
     let hdrs = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&res.group) {

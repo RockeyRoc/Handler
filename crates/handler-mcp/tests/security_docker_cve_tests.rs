@@ -56,6 +56,23 @@ fn docker_network_and_argv_guardrails() {
     assert!(argv.contains(&"--network".to_string()));
     assert!(argv.contains(&"none".to_string()));
     assert!(argv.contains(&"handler.managed=true".to_string()));
+
+    // Shell invocation resets custom image ENTRYPOINT and normalizes Windows slashes
+    let sh_args = validate_exec_args(&["sh".into(), "-lc".into(), "java -version".into()]).unwrap();
+    let sh_argv = build_ephemeral_run_argv(
+        "handler_java8",
+        "eclipse-temurin:8-jdk",
+        std::path::Path::new(r"C:\Users\demo\.handler\ctf_work\ws_01"),
+        "none",
+        &sh_args,
+    );
+    assert!(sh_argv.contains(&"--entrypoint".to_string()));
+    assert!(sh_argv.contains(&"C:/Users/demo/.handler/ctf_work/ws_01:/work".to_string()));
+
+    // Built-in slots include java8 and python
+    let slots = handler_store::default_docker_tool_slots();
+    assert!(slots.iter().any(|s| s.slot_id == "java8" && s.image_ref.contains("8-jdk")));
+    assert!(slots.iter().any(|s| s.slot_id == "python"));
 }
 
 #[test]

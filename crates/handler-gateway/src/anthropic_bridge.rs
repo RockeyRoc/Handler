@@ -1,13 +1,28 @@
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header::CONTENT_TYPE, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::Bytes;
+use futures_core::Stream;
 use serde_json::{json, Value};
 
 use crate::error::GatewayResult;
 use crate::server::GatewayState;
+
+struct AnthropicSseStream(tokio::sync::mpsc::Receiver<Result<Bytes, std::io::Error>>);
+
+impl Stream for AnthropicSseStream {
+    type Item = Result<Bytes, std::io::Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
 
 /// Translates an Anthropic Messages API request (`POST /v1/messages`) into an OpenAI Chat Completions JSON payload.
 pub fn anthropic_request_to_openai(anthropic_req: &Value) -> Value {
@@ -18,7 +33,8 @@ pub fn anthropic_request_to_openai(anthropic_req: &Value) -> Value {
     let max_tokens = anthropic_req
         .get("max_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or(4096);
+        .unwrap_or(4096)
+        .clamp(256, 16384);
 
     let mut messages: Vec<Value> = Vec::new();
 
@@ -101,10 +117,15 @@ pub fn anthropic_request_to_openai(anthropic_req: &Value) -> Value {
                                     .get("content")
                                     .map(extract_anthropic_text_blocks)
                                     .unwrap_or_default();
+                                let safe_result = if result_text.trim().is_empty() {
+                                    "(ok)".to_string()
+                                } else {
+                                    result_text
+                                };
                                 messages.push(json!({
                                     "role": "tool",
                                     "tool_call_id": tool_use_id,
-                                    "content": result_text,
+                                    "content": safe_result,
                                 }));
                             }
                             Some("text") => {
@@ -387,24 +408,72 @@ pub async fn handle_anthropic_messages(
         .map(ToString::to_string)
         .unwrap_or_else(|| requested_model.clone());
 
-    let specialty = headers
+    let specialty_owned = headers
         .get("x-handler-specialty")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     let openai_payload = anthropic_request_to_openai(&payload);
+
+    if want_stream {
+        // Stream SSE keepalive pings every 5s while waiting on upstream reasoning models so Claude Code never hits read-idle timeouts!
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+        let state_c = Arc::clone(&state);
+        let req_model_c = requested_model.clone();
+        tokio::spawn(async move {
+            let fut = state_c.forward_chat_completion(
+                &group_or_model,
+                specialty_owned.as_deref(),
+                openai_payload,
+            );
+            tokio::pin!(fut);
+            let mut ping = tokio::time::interval(Duration::from_secs(5));
+            ping.tick().await;
+            let result = loop {
+                tokio::select! {
+                    res = &mut fut => break res,
+                    _ = ping.tick() => {
+                        if tx.send(Ok(Bytes::from_static(b"event: ping\ndata: {\"type\":\"ping\"}\n\n"))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+            match result {
+                Ok(res) => {
+                    let anthropic_json = openai_response_to_anthropic(&res.response, &req_model_c);
+                    let sse = format_anthropic_sse(&anthropic_json);
+                    let _ = tx.send(Ok(Bytes::from(sse))).await;
+                }
+                Err(err) => {
+                    let err_ev = json!({
+                        "type": "error",
+                        "error": { "type": "api_error", "message": err.to_string() }
+                    });
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("event: error\ndata: {err_ev}\n\n"))))
+                        .await;
+                }
+            }
+        });
+        let mut resp = Response::new(Body::from_stream(AnthropicSseStream(rx)));
+        let hdrs = resp.headers_mut();
+        hdrs.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        hdrs.insert("cache-control", HeaderValue::from_static("no-cache"));
+        return Ok(resp);
+    }
+
     let res = state
-        .forward_chat_completion(&group_or_model, specialty, openai_payload)
+        .forward_chat_completion(&group_or_model, specialty_owned.as_deref(), openai_payload)
         .await?;
 
     let anthropic_json = openai_response_to_anthropic(&res.response, &requested_model);
-    let mut resp = if want_stream {
-        let sse = format_anthropic_sse(&anthropic_json);
-        ([(CONTENT_TYPE, "text/event-stream")], sse).into_response()
-    } else {
-        Json(anthropic_json).into_response()
-    };
+    let mut resp = Json(anthropic_json).into_response();
 
     let hdrs = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&res.group) {

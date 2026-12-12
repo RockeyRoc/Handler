@@ -1065,7 +1065,7 @@ mod tests {
             ))
             .expect("dispatch_to_agent");
         assert_eq!(dispatch.agent_id, "claude");
-        assert!(dispatch.command_preview.contains("--output-format json"));
+        assert!(dispatch.command_preview.contains("--output-format stream-json"));
         assert!(dispatch.env_preview.contains_key("ANTHROPIC_BASE_URL"));
     }
 
@@ -2372,5 +2372,262 @@ mod tests {
         );
         let sw_subs = state.list_subagents(Some(&sw_res.run_id)).expect("list sw subs");
         assert_eq!(sw_subs.len(), 6, "all 6 swarm branches must run (cap=16)");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_e2e_external_clis_tool_calls_and_docker_java8() {
+        use axum::{routing::post, Json, Router};
+        use handler_mcp::BuiltinMcpServer;
+        use serde_json::{json, Value};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        use tokio::net::TcpListener;
+
+        let tool_outputs_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&tool_outputs_seen);
+        let turn_counter = Arc::new(AtomicUsize::new(0));
+        let tc_clone = Arc::clone(&turn_counter);
+
+        let mock_upstream = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let seen = Arc::clone(&seen_clone);
+                let tc = Arc::clone(&tc_clone);
+                async move {
+                    let n = tc.fetch_add(1, Ordering::SeqCst);
+                    let msgs = body["messages"].as_array().cloned().unwrap_or_default();
+                    let tool_msgs: Vec<String> = msgs
+                        .iter()
+                        .filter(|m| m["role"] == "tool")
+                        .map(|m| m["content"].to_string())
+                        .collect();
+                    let tools = body["tools"].as_array().cloned().unwrap_or_default();
+                    let tool_names: Vec<String> = tools
+                        .iter()
+                        .filter_map(|t| t["function"]["name"].as_str().map(ToString::to_string))
+                        .collect();
+                    eprintln!(
+                        "[MOCK_UPSTREAM #{n}] tools_count={} tool_names={:?} tool_msgs_count={}",
+                        tools.len(),
+                        &tool_names[..tool_names.len().min(12)],
+                        tool_msgs.len()
+                    );
+                    if !tool_msgs.is_empty() {
+                        let joined = tool_msgs.join("\n");
+                        eprintln!("[MOCK_UPSTREAM #{n}] tool_result={}", &joined[..joined.len().min(300)]);
+                        seen.lock().unwrap().push(joined.clone());
+                        let tag = if joined.contains("GROK_REAL_TOOL_OK") {
+                            "GROK_E2E_VERIFIED"
+                        } else if joined.contains("CODEX_REAL_TOOL_OK") {
+                            "CODEX_E2E_VERIFIED"
+                        } else if joined.contains("CLAUDE_REAL_TOOL_OK") {
+                            "CLAUDE_E2E_VERIFIED"
+                        } else {
+                            "TOOL_E2E_VERIFIED"
+                        };
+                        return Json(json!({
+                            "id": format!("chatcmpl_final_{n}"),
+                            "choices": [{
+                                "message": { "role": "assistant", "content": format!("{tag}: observed tool output.") },
+                                "finish_reason": "stop"
+                            }],
+                            "usage": { "prompt_tokens": 30, "completion_tokens": 12 }
+                        }));
+                    }
+
+                    // Turn 1: Pick the CLI's real shell tool and request real execution!
+                    let prompt_str = msgs
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .map(|m| m["content"].to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let marker = if prompt_str.contains("GROK_TEST") {
+                        "GROK_REAL_TOOL_OK"
+                    } else if prompt_str.contains("CODEX_TEST") {
+                        "CODEX_REAL_TOOL_OK"
+                    } else {
+                        "CLAUDE_REAL_TOOL_OK"
+                    };
+
+                    // Pick shell tool & inspect its exact required parameter name from schema
+                    let shell_tool = tools.iter().find(|t| {
+                        let name = t["function"]["name"].as_str().unwrap_or("");
+                        matches!(
+                            name,
+                            "Bash" | "bash" | "exec_command" | "run_terminal_command" | "shell" | "run_command" | "execute_command" | "run_shell_command"
+                        )
+                    });
+                    if let Some(st) = shell_tool {
+                        let tname = st["function"]["name"].as_str().unwrap_or("bash");
+                        let props = st["function"]["parameters"]["properties"].as_object();
+                        let args_obj = if props.is_some_and(|p| p.contains_key("cmd")) {
+                            json!({ "cmd": format!("echo {marker}") })
+                        } else if props.is_some_and(|p| p.contains_key("command") && p.contains_key("description")) {
+                            json!({ "command": format!("echo {marker}"), "description": "verify shell tool" })
+                        } else if props.is_some_and(|p| p.contains_key("command")) {
+                            json!({ "command": format!("echo {marker}") })
+                        } else {
+                            json!({ "command": format!("echo {marker}") })
+                        };
+                        eprintln!("[MOCK_UPSTREAM #{n}] requesting tool={tname} args={args_obj}");
+                        return Json(json!({
+                            "id": format!("chatcmpl_tc_{n}"),
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": null,
+                                    "tool_calls": [{
+                                        "id": format!("call_live_{n}"),
+                                        "type": "function",
+                                        "function": {
+                                            "name": tname,
+                                            "arguments": args_obj.to_string()
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }],
+                            "usage": { "prompt_tokens": 25, "completion_tokens": 18 }
+                        }));
+                    }
+
+                    Json(json!({
+                        "id": format!("chatcmpl_notool_{n}"),
+                        "choices": [{
+                            "message": { "role": "assistant", "content": format!("NO_SHELL_TOOL_FOUND:{:?}", tool_names) },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                    }))
+                }
+            }),
+        );
+
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind up");
+        let up_addr = up_listener.local_addr().expect("up addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(up_listener, mock_upstream).await;
+        });
+
+        let temp = TempDir::new().expect("temp dir");
+        let cfg_path = temp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let work_dir = temp.path().join("测试_shiro_vault");
+        std::fs::create_dir_all(&work_dir).expect("mkdir");
+        std::fs::write(
+            work_dir.join("Probe.java"),
+            "public class Probe { public static void main(String[] a) { System.out.println(\"JDK_VERSION=\" + System.getProperty(\"java.version\")); } }\n",
+        )
+        .expect("write java");
+
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"));
+        state
+            .upsert_provider(crate::state::UpsertProviderRequest {
+                id: "mock_live".to_string(),
+                display_name: "Mock Live".to_string(),
+                base_url: format!("http://{up_addr}/v1"),
+                protocol: Some("openai_compat".to_string()),
+                is_local: true,
+                api_key: None,
+                api_key_ref: Some("local-no-key".to_string()),
+                models: vec!["live-m".to_string()],
+            })
+            .expect("upsert provider");
+        state.gateway.set_active_target(Some(handler_gateway::ActiveUpstreamTarget {
+            provider_id: "mock_live".to_string(),
+            base_url: format!("http://{up_addr}/v1"),
+            api_key: "local-no-key".to_string(),
+            model: "live-m".to_string(),
+            is_local: true,
+        }));
+
+        // Start real Handler local gateway on ephemeral port
+        let gw_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind gw");
+        let gw_addr = gw_listener.local_addr().expect("gw addr");
+        let gw_router = handler_gateway::build_router(Arc::clone(&state.gateway));
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, gw_router).await;
+        });
+        *state.gateway_listen.lock().unwrap() = gw_addr.to_string();
+
+        // 1. Live Grok CLI with REAL tool call
+        let grok_res = state
+            .dispatch_to_agent("grok", "GROK_TEST: run echo GROK_REAL_TOOL_OK", Some(&work_dir), None)
+            .await
+            .expect("grok dispatch");
+        eprintln!("[GROK] exit={:?} live={} out={:?}", grok_res.exit_code, grok_res.used_live_cli, grok_res.output);
+        assert_eq!(grok_res.exit_code, Some(0), "grok failed: out={}", grok_res.output);
+        assert!(grok_res.output.contains("GROK_E2E_VERIFIED"), "grok out={}", grok_res.output);
+
+        // 2. Live Codex CLI with REAL tool call
+        let codex_res = state
+            .dispatch_to_agent("codex", "CODEX_TEST: run echo CODEX_REAL_TOOL_OK", Some(&work_dir), None)
+            .await
+            .expect("codex dispatch");
+        eprintln!("[CODEX] exit={:?} live={} out={:?}", codex_res.exit_code, codex_res.used_live_cli, codex_res.output);
+        assert_eq!(codex_res.exit_code, Some(0), "codex failed: out={}", codex_res.output);
+        assert!(codex_res.output.contains("CODEX_E2E_VERIFIED"), "codex out={}", codex_res.output);
+
+        // 3. Live Claude Code CLI with REAL tool call
+        let claude_res = state
+            .dispatch_to_agent("claude", "CLAUDE_TEST: run echo CLAUDE_REAL_TOOL_OK", Some(&work_dir), None)
+            .await
+            .expect("claude dispatch");
+        eprintln!("[CLAUDE] exit={:?} live={} out={:?}", claude_res.exit_code, claude_res.used_live_cli, claude_res.output);
+        assert_eq!(claude_res.exit_code, Some(0), "claude failed: out={}", claude_res.output);
+        assert!(claude_res.output.contains("CLAUDE_E2E_VERIFIED"), "claude out={}", claude_res.output);
+
+        // 4. Live Docker java8 container_run + warm session reuse on staged ASCII dir
+        let ctf_root = temp.path().join("ctf_work");
+        state.docker_engine.set_work_root(ctf_root.clone()).expect("set work root");
+        let stage_dir = ctf_root.join("ws_live_java8");
+        std::fs::create_dir_all(&stage_dir).expect("stage");
+        std::fs::copy(work_dir.join("Probe.java"), stage_dir.join("Probe.java")).expect("copy java");
+        let srv = handler_mcp::DockerMcpServer::new(Arc::clone(&state.docker_engine));
+        let run_out = srv
+            .call_tool(
+                "container_run",
+                json!({
+                    "slot": "java8",
+                    "workdir": "ws_live_java8",
+                    "cmd": "javac Probe.java && java Probe"
+                }),
+            )
+            .await
+            .expect("docker java8 run");
+        let run_txt = run_out.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+        eprintln!("[DOCKER java8] is_error={} out={}", run_out.is_error, run_txt);
+        assert!(!run_out.is_error, "docker java8 error: {run_txt}");
+        assert!(run_txt.contains("JDK_VERSION=1.8."), "expected JDK 8, got: {run_txt}");
+
+        // Warm session start -> container_run fast reuse -> stop
+        let sess_start = srv
+            .call_tool("container_session_start", json!({ "slot": "java8", "workdir": "ws_live_java8" }))
+            .await
+            .expect("session start");
+        let sess_txt = sess_start.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+        eprintln!("[DOCKER session_start] {sess_txt}");
+        let sess_json: Value = serde_json::from_str(&sess_txt).expect("session json");
+        let sid = sess_json["session_id"].as_str().expect("session_id").to_string();
+        let warm_out = srv
+            .call_tool("container_run", json!({ "slot": "java8", "workdir": "ws_live_java8", "cmd": "java Probe" }))
+            .await
+            .expect("warm run");
+        let warm_txt = warm_out.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+        eprintln!("[DOCKER warm_reuse] {warm_txt}");
+        let _ = srv.call_tool("container_session_stop", json!({ "session_id": sid })).await;
+        assert!(warm_txt.contains("JDK_VERSION=1.8."));
+        assert!(warm_txt.contains("\"reused_session\": true"), "expected warm reuse metadata: {warm_txt}");
+        // Verify all 3 CLIs actually ran their real shell tools (no arg errors!)
+        let seen = tool_outputs_seen.lock().unwrap();
+        assert!(seen.iter().any(|s| s.contains("GROK_REAL_TOOL_OK") && !s.contains("Failed to parse")), "Grok tool output missing: {seen:?}");
+        assert!(seen.iter().any(|s| s.contains("CODEX_REAL_TOOL_OK")), "Codex tool output missing: {seen:?}");
+        assert!(seen.iter().any(|s| s.contains("CLAUDE_REAL_TOOL_OK")), "Claude tool output missing: {seen:?}");
     }
 }

@@ -864,21 +864,42 @@ impl DesktopState {
 
     /// Builds concise Layer 2 Dynamic Prompt summary of Docker Workbench state for the Agent.
     pub fn build_docker_prompt_summary(&self, workspace_slug: &str) -> String {
-        let (avail, ver, _) = self.docker_engine.check_daemon();
+        let overview = self.docker_engine.get_overview().ok();
+        let (avail, ver) = overview
+            .as_ref()
+            .map(|o| (o.available, o.version.clone()))
+            .unwrap_or_else(|| {
+                let (a, v, _) = self.docker_engine.check_daemon();
+                (a, v)
+            });
         let work_root = self.docker_engine.work_root();
-        let slots = self.docker_engine.list_slots().unwrap_or_default();
-        let active_sessions = self.docker_engine.list_active_sessions().unwrap_or_default();
         if !avail {
             return format!(
                 "- Docker Engine: 离线/未检测到守护进程（当前可直接走 Host/WSL 终端）\n- CTF_WORK_ROOT: `{}`",
                 work_root.display()
             );
         }
-        let slot_names: Vec<String> = slots
-            .iter()
-            .filter(|s| s.enabled)
-            .map(|s| format!("`{}` ({})", s.slot_id, s.image_ref))
-            .collect();
+        let slot_names: Vec<String> = overview
+            .as_ref()
+            .map(|o| {
+                o.slots
+                    .iter()
+                    .filter(|s| s.slot.enabled)
+                    .map(|s| {
+                        format!(
+                            "`{}` ({}{})",
+                            s.slot.slot_id,
+                            s.slot.image_ref,
+                            if s.image_present { ", ready" } else { "" }
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let active_sessions = overview
+            .as_ref()
+            .map(|o| o.active_sessions.clone())
+            .unwrap_or_default();
         let sess_str = if active_sessions.is_empty() {
             "无".to_string()
         } else {
@@ -889,7 +910,7 @@ impl DesktopState {
                 .join("; ")
         };
         format!(
-            "- Docker Engine: 在线 (v{})\n- CTF_WORK_ROOT: `{}` (当前会话桥接相对目录: `{}`)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 优先使用 `docker:container_run` / `docker:container_session_exec`（默认 `--network none`、参数数组、挂载 `/work`）。",
+            "- Docker Engine: 在线 (v{})\n- CTF_WORK_ROOT: `{}` (当前会话: `{}` — 任何 WSL/中文工作区文件均会自动双向同步挂载至容器 `/work`，请直接调用 `container_run` / `container_session_start` / `container_session_exec`，无需手工 `docker run -v` 或 stdin 管道)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 优先使用 `container_run` / `container_session_exec`（默认 `--network none`、自动复用温热会话容器）。",
             ver.unwrap_or_else(|| "ready".to_string()),
             work_root.display(),
             workspace_slug,
