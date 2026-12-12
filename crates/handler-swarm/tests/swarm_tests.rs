@@ -350,6 +350,7 @@ async fn phase6_acceptance_three_concurrent_experts_kill_one_watchdog_recovers_w
                 heartbeat_poll_ms: 60,
                 ..WatchdogConfig::default()
             },
+            early_wrap_up_on_confirmed: false,
         },
     ));
 
@@ -530,6 +531,7 @@ async fn watchdog_context_saturation_triggers_handoff_and_restarts_clean_worker(
                 max_handoffs: 2,
                 ..WatchdogConfig::default()
             },
+            early_wrap_up_on_confirmed: false,
         },
     );
 

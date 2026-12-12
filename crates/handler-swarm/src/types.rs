@@ -259,6 +259,47 @@ impl HandoffSummary {
     }
 }
 
+/// Canonical 7 built-in specialist IDs in Handler v0.6.4.
+pub const BUILTIN_SPECIALIST_IDS: [&str; 7] = [
+    "recon_scout",
+    "web_auditor",
+    "crypto_decoder",
+    "pwn_reverse",
+    "exploit_builder",
+    "forensics_observer",
+    "ai_security_auditor",
+];
+
+/// Deduplication key for Speculative Fan-Out (`(method, normalized_endpoint, hypothesis_key)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VisitedSurfaceKey {
+    pub method: String,
+    pub normalized_endpoint: String,
+    pub hypothesis_key: String,
+}
+
+impl VisitedSurfaceKey {
+    pub fn new(method: &str, endpoint: &str, hypothesis: &str) -> Self {
+        let m = method.trim().to_ascii_uppercase();
+        let ep = endpoint
+            .trim()
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let hyp: String = hypothesis
+            .trim()
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .take(10)
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            method: if m.is_empty() { "ANY".to_string() } else { m },
+            normalized_endpoint: ep,
+            hypothesis_key: hyp,
+        }
+    }
+}
+
 /// Broadcast events published by the Swarm scheduler & Watchdog for live UI / diagnostics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -297,6 +338,11 @@ pub enum SwarmEvent {
         task_id: String,
         from_adapter: String,
         to_adapter: String,
+    },
+    EarlyWrapUpBroadcast {
+        run_id: String,
+        winning_worker_id: String,
+        reason: String,
     },
     TaskJudged {
         task_id: String,

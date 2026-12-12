@@ -904,3 +904,79 @@ fn v061_six_dim_session_state_capabilities_steps_and_tdg_roundtrip() {
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].step_kind, StepKind::Recon);
 }
+
+#[test]
+fn v064_skill_registry_state_mcp_v2_and_call_logs_roundtrip() {
+    use handler_store::McpServerV2Record;
+    use std::collections::BTreeMap;
+
+    let store = GraphStore::open_in_memory().unwrap();
+
+    // 1. Builtin skill uninstall blacklist + audit state
+    store
+        .mark_skill_uninstalled("sqli-boolean-time-gate", true)
+        .unwrap();
+    let uninstalled = store.list_uninstalled_builtin_slugs().unwrap();
+    assert_eq!(uninstalled, vec!["sqli-boolean-time-gate".to_string()]);
+
+    store
+        .set_skill_audit_state(
+            "demo-skills-sh",
+            "skills_sh",
+            "warn",
+            Some("脚本包含环境变量读取"),
+        )
+        .unwrap();
+    let rec = store.get_skill_registry_state("demo-skills-sh").unwrap().unwrap();
+    assert_eq!(rec.audit_status, "warn");
+    assert!(rec.installed);
+    assert!(rec.enabled);
+
+    // Re-enabling clears uninstalled_builtin
+    store
+        .set_skill_enabled_state("sqli-boolean-time-gate", "builtin", true)
+        .unwrap();
+    assert!(store.list_uninstalled_builtin_slugs().unwrap().is_empty());
+
+    // 2. Default builtin MCPs + custom discover MCP + agent auth matrix
+    let seeded = store.seed_default_builtin_mcps().unwrap();
+    assert_eq!(seeded, 3);
+    assert_eq!(store.seed_default_builtin_mcps().unwrap(), 0);
+
+    let custom = McpServerV2Record {
+        id: "trivy-mcp".to_string(),
+        name: "trivy-mcp".to_string(),
+        source: "discover".to_string(),
+        transport: "stdio".to_string(),
+        command_or_url: "trivy".to_string(),
+        args: vec!["mcp".to_string()],
+        env: BTreeMap::new(),
+        enabled: true,
+        host_app_path: Some("/usr/local/bin/trivy".to_string()),
+        allowed_agents: vec!["claude".to_string(), "codex".to_string()],
+        last_probe_status: Some("ok".to_string()),
+        last_tool_count: 4,
+        updated_at: 0,
+    };
+    store.upsert_mcp_server_v2(&custom).unwrap();
+    store
+        .set_mcp_server_v2_allowed_agents("trivy-mcp", &["grok".to_string()])
+        .unwrap();
+    let loaded = store.get_mcp_server_v2("trivy-mcp").unwrap().unwrap();
+    assert_eq!(loaded.allowed_agents, vec!["grok".to_string()]);
+
+    // 3. MCP call logs & 7-day summary
+    store
+        .record_mcp_call_log("cve", "cve_lookup", "claude", 120, true, None)
+        .unwrap();
+    store
+        .record_mcp_call_log("cve", "cve_search", "grok", 240, false, Some("timeout"))
+        .unwrap();
+    let stats = store.summarize_mcp_call_logs(0).unwrap();
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].server_id, "cve");
+    assert_eq!(stats[0].total_calls, 2);
+    assert_eq!(stats[0].failed_calls, 1);
+    assert_eq!(stats[0].last_error.as_deref(), Some("timeout"));
+    assert_eq!(store.list_mcp_call_logs(0, 10).unwrap().len(), 2);
+}

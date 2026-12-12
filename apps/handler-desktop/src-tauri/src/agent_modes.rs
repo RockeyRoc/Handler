@@ -806,11 +806,11 @@ fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String
         )
     };
     let specialist_ids = if installed_clis.is_empty() {
-        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, grok, cyberstrike, opencode".to_string()
+        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor, claude, codex, grok, cyberstrike, opencode".to_string()
     } else {
         let extra: Vec<String> = installed_clis.iter().map(|(id, _, _)| id.clone()).collect();
         format!(
-            "External CLI (installed NOW: {}), or built-in specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer",
+            "External CLI (installed NOW: {}), or built-in specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor",
             extra.join(", ")
         )
     };
@@ -819,7 +819,7 @@ fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String
             "type": "function",
             "function": {
                 "name": "delegate_to_worker",
-                "description": format!("Delegate a concrete execution/forensics/decoding/exploitation/code-audit micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) {cli_hint}. You can emit multiple `delegate_to_worker` calls in the SAME turn—Handler executes them concurrently in parallel (up to configured concurrency, max 16). Returns verified output summary and evidence_path."),
+                "description": format!("Delegate a concrete execution/forensics/decoding/exploitation/code-audit/AI-security micro-task to a Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, `ai_security_auditor`) {cli_hint}. You can emit multiple `delegate_to_worker` calls in the SAME turn—Handler executes them concurrently in parallel (up to configured concurrency, max 16). Returns verified output summary and evidence_path."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -885,14 +885,14 @@ pub fn swarm_extra_tools_for_state(state: &DesktopState) -> Vec<Value> {
 
 fn swarm_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> Vec<Value> {
     let role_hint = if installed_clis.is_empty() {
-        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer".to_string()
+        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor".to_string()
     } else {
         let cli_list: Vec<String> = installed_clis
             .iter()
             .map(|(id, label, env)| format!("{id} ({label} @ {env})"))
             .collect();
         format!(
-            "External CLI (installed NOW: {}), or builtin specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer",
+            "External CLI (installed NOW: {}), or builtin specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor",
             cli_list.join(", ")
         )
     };
@@ -1001,9 +1001,34 @@ pub fn resolve_preset_specialist(
             "Observer",
             "You are a read-only forensic auditor. Verify existing files and evidence strictly without mutating workspace files.",
         ),
+        "ai_security_auditor" | "ai_security" | "aig" | "llm_auditor" => (
+            "ai_security_auditor",
+            "AI Security Auditor",
+            "You are the AI Security Auditor (inspired by Tencent AI-Infra-Guard / A.I.G). Cover four dimensions strictly within local authorized scope and JEV gates: (1) AI infrastructure fingerprinting & CVE checks (Ollama, vLLM, Dify, ComfyUI, Gradio, LiteLLM via `cve_*` and `mcp__kali_mcp__*`); (2) Skill & MCP Intent Alignment Check comparing SKILL.md / tool docs against script source code to detect hidden credential access or Tool Poisoning (prefer `aig-mcp-scan` via `mcp_call_server` when installed, plus `Read`/`Grep`); (3) Prompt injection & guardrail boundary assessment; (4) Agent workflow & RAG indirect injection review. Keep all test data local and archive structured audit reports under `artifacts/`.",
+        ),
         _ => {
             let low = objective.to_ascii_lowercase();
-            if low.contains("decode")
+            if low.contains("ollama")
+                || low.contains("vllm")
+                || low.contains("dify")
+                || low.contains("comfyui")
+                || low.contains("gradio")
+                || low.contains("litellm")
+                || low.contains("prompt injection")
+                || low.contains("tool poisoning")
+                || low.contains("mcp audit")
+                || low.contains("skill audit")
+                || low.contains("ai安全")
+                || low.contains("大模型安全")
+                || low.contains("提示词注入")
+                || low.contains("意图一致性")
+            {
+                (
+                    "ai_security_auditor",
+                    "AI Security Auditor",
+                    "You are the AI Security Auditor (Tencent A.I.G methodology): assess AI infra fingerprints & CVEs (`cve_*`, `mcp__kali_mcp__*`), verify Skill/MCP intent alignment (`Read`/`Grep`/`aig-mcp-scan`), and evaluate prompt/RAG guardrail boundaries within JEV gates.",
+                )
+            } else if low.contains("decode")
                 || low.contains("base64")
                 || low.contains("jwt")
                 || low.contains("cipher")
@@ -1227,10 +1252,11 @@ fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &st
             })
             .collect();
     }
+    let is_ai_sec = key.contains("ai_security") || key.contains("aig") || key.contains("llm");
     let is_recon = key.contains("recon") || key.contains("scout");
     let is_crypto = key.contains("crypto") || key.contains("decoder");
     let is_pwn = key.contains("pwn") || key.contains("reverse");
-    let is_web = key.contains("web") || key.contains("auditor");
+    let is_web = !is_ai_sec && (key.contains("web") || key.contains("auditor"));
 
     all_tools
         .into_iter()
@@ -1241,6 +1267,25 @@ fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &st
                 "record_wp_step" | "AskUserQuestion" | "deliver_files" | "read_file" | "write_file"
             ) {
                 return false;
+            }
+            if is_ai_sec {
+                // Role-based MCP pruning for AI Security Auditor: cve, aig-mcp-scan (via mcp_call_server), kali_mcp (HTTP/fingerprint), Read/Grep
+                return n.starts_with("cve_")
+                    || n.starts_with("mcp__kali_mcp__")
+                    || n.starts_with("mcp__aig")
+                    || matches!(
+                        n,
+                        "mcp_call_server"
+                            | "Read"
+                            | "Write"
+                            | "Grep"
+                            | "Glob"
+                            | "list_dir"
+                            | "kb_search"
+                            | "kb_read"
+                            | "report_capability"
+                            | "report_finding"
+                    );
             }
             if is_crypto {
                 return n.starts_with("mcp__cyberchef__")
@@ -2400,13 +2445,30 @@ where
         .unwrap_or_else(|e| e.into_inner())
         .max_concurrency
         .clamp(1, MAX_SWARM_BATCH);
-    let active_branches: Vec<(String, String)> =
-        branches.into_iter().take(MAX_SWARM_BATCH).collect();
+
+    // Speculative Fan-Out Visited Surface Cache: deduplicate `(method, normalized_endpoint, hypothesis_key)`
+    let visited_cache = handler_swarm::VisitedSurfaceCache::new();
+    let mut deduped_branches = Vec::with_capacity(branches.len());
+    let mut skipped_dups = 0usize;
+    for (role, obj) in branches.into_iter().take(MAX_SWARM_BATCH) {
+        let (method, endpoint, hyp) = extract_surface_dedup_tuple(&obj);
+        if visited_cache.try_claim(&method, &endpoint, &hyp) {
+            deduped_branches.push((role, obj));
+        } else {
+            skipped_dups += 1;
+        }
+    }
+    let active_branches = deduped_branches;
     let branch_total = active_branches.len();
+    let dup_note = if skipped_dups > 0 {
+        format!("，已自动去重跳过 {skipped_dups} 个重复接口分支")
+    } else {
+        String::new()
+    };
     on_stream_event(TaskStreamEvent::narration(
         run_id,
         format!(
-            "Swarm 集群模式已拉起 {branch_total} 个并行专家 Worker 分支（并发窗口 {max_conc}，上限 16，Watchdog 看门狗已挂载）..."
+            "Swarm 集群模式已拉起 {branch_total} 个并行专家 Worker 分支（并发窗口 {max_conc}，上限 16，已启用全局去重与首胜早停{dup_note}）..."
         ),
     ));
 
@@ -2417,6 +2479,7 @@ where
 
     let state_clone = state.clone_lightweight_for_swarm();
     let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
+    let wave_cancel = cancel.child_token();
     let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<LegionUiEvent>();
     let mut set = JoinSet::new();
     let core_md = core_state.render_prompt_markdown();
@@ -2433,7 +2496,7 @@ where
         let tgt_c = target.clone();
         let host_c = host_env.to_string();
         let core_c = core_md.clone();
-        let cancel_c = cancel.clone();
+        let cancel_c = wave_cancel.child_token();
         let core_block_c = core_state.clone();
 
         set.spawn(async move {
@@ -2611,6 +2674,7 @@ where
 
     let mut ordered_results = Vec::with_capacity(branch_total);
     let mut rx_open = true;
+    let mut early_wrap_up_triggered = false;
     loop {
         if !rx_open && set.is_empty() {
             break;
@@ -2625,12 +2689,24 @@ where
             }
             maybe_res = set.join_next(), if !set.is_empty() => {
                 if let Some(Ok(res)) = maybe_res {
-                    let (_, ref wid, _, ref role, ref obj, ref summary, _, _, _, _, _) = res;
+                    let (_, ref wid, _, ref role, ref obj, ref summary, _, ref ev_path, _, _, _) = res;
                     on_swarm_event(SwarmEvent::WorkerOutput {
                         worker_id: wid.clone(),
                         task_id: run_id.to_string(),
                         chunk: format!("[Swarm {role}] {}\n{}", truncate_preview(obj, 80), truncate_preview(summary, 1200)),
                     });
+                    // First-Confirmed-Wins: broadcast early_wrap_up when a branch confirms Flag / target goal
+                    if !early_wrap_up_triggered && branch_total >= 2 && is_first_confirmed_win(summary, ev_path.as_deref()) {
+                        early_wrap_up_triggered = true;
+                        let reason = format!("分支 `{wid}` ({role}) 已确认命中核心目标/Flag，触发首胜早停信号让其余冗余探索分支收尾交卷。");
+                        on_swarm_event(SwarmEvent::EarlyWrapUpBroadcast {
+                            run_id: run_id.to_string(),
+                            winning_worker_id: wid.clone(),
+                            reason: reason.clone(),
+                        });
+                        on_stream_event(TaskStreamEvent::narration(run_id, reason));
+                        wave_cancel.cancel();
+                    }
                     ordered_results.push(res);
                 }
             }
@@ -2666,4 +2742,56 @@ where
     }
 
     (aggregated.join("\n"), items)
+}
+
+/// Extracts `(method, normalized_endpoint, hypothesis_key)` from a branch objective for Visited Surface Cache deduplication.
+pub(crate) fn extract_surface_dedup_tuple(objective: &str) -> (String, String, String) {
+    let upper = objective.to_ascii_uppercase();
+    let method = ["POST", "PUT", "DELETE", "PATCH", "GET", "OPTIONS", "HEAD"]
+        .iter()
+        .find(|m| {
+            upper.starts_with(*m)
+                || upper.contains(&format!(" {m} "))
+                || upper.contains(&format!("`{m}"))
+        })
+        .copied()
+        .unwrap_or("ANY")
+        .to_string();
+
+    let endpoint = objective
+        .split_whitespace()
+        .find_map(|tok| {
+            let clean = tok.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']'));
+            if clean.starts_with("http://") || clean.starts_with("https://") || (clean.starts_with('/') && clean.len() > 1) {
+                let no_query = clean.split('?').next().unwrap_or(clean);
+                let trimmed = no_query.trim_end_matches('/');
+                Some(if trimmed.is_empty() { "/" } else { trimmed }.to_ascii_lowercase())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "general".to_string());
+
+    let hyp: String = objective
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .take(12)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (method, endpoint, hyp)
+}
+
+/// Detects whether a Swarm branch output represents a confirmed high-confidence goal hit (e.g., Flag / Confirmed JEV finding)
+/// suitable for broadcasting `early_wrap_up` to redundant sibling exploration branches.
+fn is_first_confirmed_win(summary: &str, evidence_path: Option<&str>) -> bool {
+    if summary.trim().len() < 12 {
+        return false;
+    }
+    let low = summary.to_ascii_lowercase();
+    let has_flag_pattern = (low.contains("flag{") || low.contains("ctf{") || low.contains("handler{"))
+        && !low.contains("flag{...")
+        && !low.contains("flag{example");
+    let has_confirmed_goal = (low.contains("early_wrap_up") || low.contains("verdict: confirmed") || low.contains("[confirmed]"))
+        && evidence_path.is_some();
+    has_flag_pattern || has_confirmed_goal
 }

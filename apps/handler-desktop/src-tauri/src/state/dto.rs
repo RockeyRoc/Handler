@@ -809,8 +809,10 @@ pub struct SkillListItemDto {
     pub stages: Vec<String>,
     pub summary: String,
     pub triggers: Vec<String>,
-    pub source: String, // "builtin" | "local" | "community"
+    pub source: String, // "builtin" | "local" | "community" | "skills_sh"
     pub author: String,
+    #[serde(default)]
+    pub author_avatar: Option<String>,
     pub license: String,
     pub version: String,
     pub os_support: Vec<String>,
@@ -824,6 +826,36 @@ pub struct SkillListItemDto {
     pub skill_dir: String,
     pub skill_md_path: String,
     pub script_count: usize,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default = "default_audit_status")]
+    pub audit_status: String, // "pass" | "warn" | "fail" | "unchecked"
+    #[serde(default)]
+    pub audit_summary: Option<String>,
+}
+
+fn default_audit_status() -> String {
+    "unchecked".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillsShCandidateDto {
+    pub id: String,
+    pub skill_id: String,
+    pub name: String,
+    pub source: String,
+    pub description: String,
+    pub installs: u64,
+    pub installed: bool,
+    pub author_avatar: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillSecurityAuditDto {
+    pub slug: String,
+    pub status: String, // "pass" | "warn" | "fail"
+    pub findings: Vec<String>,
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

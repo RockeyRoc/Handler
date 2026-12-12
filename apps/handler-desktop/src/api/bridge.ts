@@ -5,6 +5,13 @@ import type {
   AboutInfoDto,
   BackgroundTaskDto,
   InjectedUserMessageDto,
+  KaliToolPackDto,
+  McpBusStateDto,
+  McpInstallDiscoverRequest,
+  McpLibraryProbeResultDto,
+  McpPreflightCheckDto,
+  ToolInstallProgressEvent,
+  ToolInstallResultDto,
   JevGuardMode,
   RunObservabilityDto,
   SkillImportProgressEvent,
@@ -102,6 +109,8 @@ import type {
   SkillIndexEntry,
   SkillListItemDto,
   SkillListResponseDto,
+  SkillSecurityAuditDto,
+  SkillsShCandidateDto,
   SkillOptProposal,
   SkillSearchResult,
   SkillSyncReport,
@@ -3940,6 +3949,42 @@ export async function skillsSetEnabled(
   throw new Error("Tauri runtime required");
 }
 
+export async function skillsUninstall(slug: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("skills_uninstall", { slug });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function skillsAuditOne(slug: string): Promise<SkillSecurityAuditDto> {
+  if (isTauriRuntime()) {
+    return invoke<SkillSecurityAuditDto>("skills_audit_one", { slug });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function skillsShSearch(query: string): Promise<SkillsShCandidateDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<SkillsShCandidateDto[]>("skills_sh_search", { query });
+  }
+  return [];
+}
+
+export async function skillsShInstall(
+  source: string,
+  skillId: string,
+  displayName?: string | null,
+): Promise<SkillDetailDto> {
+  if (isTauriRuntime()) {
+    return invoke<SkillDetailDto>("skills_sh_install", {
+      source,
+      skillId,
+      displayName: displayName ?? null,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
 export async function skillsTriggerOpt(
   workspacePath: string,
   runId: string | null,
@@ -4378,4 +4423,132 @@ export async function subscribeUserInjectionUpdated(
     }>("handler://user-injection-updated", (e) => handler(e.payload));
   }
   return () => {};
+}
+
+// ---- v0.6.4 Kali Store Tool Packs & Tool Installer ----
+
+export async function listKaliToolPacks(): Promise<KaliToolPackDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<KaliToolPackDto[]>("list_kali_tool_packs");
+  }
+  return [];
+}
+
+export async function installSecurityTool(
+  toolId: string,
+  preferredChannel?: string | null,
+): Promise<ToolInstallResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInstallResultDto>("install_security_tool", {
+      toolId,
+      preferredChannel: preferredChannel ?? null,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function installKaliToolPack(
+  packId: string,
+  selectedIds: string[],
+): Promise<ToolInstallResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInstallResultDto>("install_kali_tool_pack", {
+      packId,
+      selectedIds,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function subscribeToolInstallProgress(
+  handler: (payload: ToolInstallProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<ToolInstallProgressEvent>("handler://tool-install-progress", (e) =>
+      handler(e.payload),
+    );
+  }
+  return () => {};
+}
+
+// ---- v0.6.4 Magpie-Style MCP Bus ----
+
+export async function mcpBusGetState(): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_bus_get_state");
+  }
+  return {
+    router_enabled: false,
+    router_mode: "global_write",
+    router_http_endpoint: "http://127.0.0.1:6520/mcp",
+    router_stdio_command: "handler-cli mcp-proxy --url http://127.0.0.1:6520/mcp",
+    wired_agents: [],
+    library: [],
+    discover: [],
+    call_stats_7d: [],
+    recent_logs: [],
+  };
+}
+
+export async function mcpRouterToggle(
+  enabled: boolean,
+  mode?: string | null,
+): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_router_toggle", {
+      enabled,
+      mode: mode ?? null,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpLibraryToggle(
+  id: string,
+  enabled: boolean,
+): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_library_toggle", { id, enabled });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpLibrarySetAgents(
+  id: string,
+  allowedAgents: string[],
+): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_library_set_agents", { id, allowedAgents });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpLibraryProbe(id: string): Promise<McpLibraryProbeResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpLibraryProbeResultDto>("mcp_library_probe", { id });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpLibraryDelete(id: string): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_library_delete", { id });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpPreflightDiscover(id: string): Promise<McpPreflightCheckDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpPreflightCheckDto>("mcp_preflight_discover", { id });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function mcpInstallDiscover(
+  req: McpInstallDiscoverRequest,
+): Promise<McpBusStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<McpBusStateDto>("mcp_install_discover", { req });
+  }
+  throw new Error("Tauri runtime required");
 }

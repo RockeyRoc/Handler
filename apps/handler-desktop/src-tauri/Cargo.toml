@@ -2,7 +2,7 @@
 
 [package]
 name = "handler-desktop"
-version = "0.6.3"
+version = "0.6.4"
 description = "Handler"
 edition = "2021"
 license = "Apache-2.0"
@@ -41,6 +41,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 anyhow = "1"
+async-trait = "0.1"
+url = "2"
 
 [dev-dependencies]
 axum = "0.8"

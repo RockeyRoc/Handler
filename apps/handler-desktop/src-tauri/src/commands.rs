@@ -1841,6 +1841,144 @@ pub fn skills_set_enabled(
 }
 
 #[tauri::command]
+pub fn skills_uninstall(
+    state: State<'_, DesktopState>,
+    slug: String,
+) -> Result<bool, String> {
+    state.skills_uninstall(&slug).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn skills_audit_one(
+    state: State<'_, DesktopState>,
+    slug: String,
+) -> Result<crate::state::SkillSecurityAuditDto, String> {
+    state.skills_audit_one(&slug).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn skills_sh_search(
+    state: State<'_, DesktopState>,
+    query: String,
+) -> Result<Vec<crate::state::SkillsShCandidateDto>, String> {
+    state.skills_sh_search(&query).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn skills_sh_install(
+    state: State<'_, DesktopState>,
+    source: String,
+    skill_id: String,
+    display_name: Option<String>,
+) -> Result<crate::state::SkillDetailDto, String> {
+    state
+        .skills_sh_install(&source, &skill_id, display_name.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_kali_tool_packs(
+    state: State<'_, DesktopState>,
+) -> Vec<crate::state::KaliToolPackDto> {
+    state.list_kali_tool_packs()
+}
+
+#[tauri::command]
+pub async fn install_security_tool(
+    state: State<'_, DesktopState>,
+    tool_id: String,
+    preferred_channel: Option<String>,
+) -> Result<crate::state::ToolInstallResultDto, String> {
+    state
+        .install_security_tool(&tool_id, preferred_channel.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn install_kali_tool_pack(
+    state: State<'_, DesktopState>,
+    pack_id: String,
+    selected_ids: Vec<String>,
+) -> Result<crate::state::ToolInstallResultDto, String> {
+    state
+        .install_kali_tool_pack(&pack_id, selected_ids)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_bus_get_state(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state.mcp_bus_get_state().map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_router_toggle(
+    state: State<'_, DesktopState>,
+    enabled: bool,
+    mode: Option<String>,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state
+        .mcp_router_toggle(enabled, mode.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_library_toggle(
+    state: State<'_, DesktopState>,
+    id: String,
+    enabled: bool,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state.mcp_library_toggle(&id, enabled).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_library_set_agents(
+    state: State<'_, DesktopState>,
+    id: String,
+    allowed_agents: Vec<String>,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state
+        .mcp_library_set_agents(&id, allowed_agents)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn mcp_library_probe(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<crate::state::McpLibraryProbeResultDto, String> {
+    state.mcp_library_probe(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_library_delete(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state.mcp_library_delete(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mcp_preflight_discover(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<crate::state::McpPreflightCheckDto, String> {
+    state.mcp_preflight_discover(&id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn mcp_install_discover(
+    state: State<'_, DesktopState>,
+    req: crate::state::McpInstallDiscoverRequest,
+) -> Result<crate::state::McpBusStateDto, String> {
+    state.mcp_install_discover(req).await.map_err(err_str)
+}
+
+#[tauri::command]
 pub fn skills_trigger_opt(
     state: State<'_, DesktopState>,
     workspace_path: String,

@@ -1557,8 +1557,9 @@ export interface SkillListItemDto {
   stages: string[];
   summary: string;
   triggers: string[];
-  source: "builtin" | "local" | "community" | string;
+  source: "builtin" | "local" | "community" | "skills_sh" | string;
   author: string;
+  author_avatar?: string | null;
   license: string;
   version: string;
   os_support: string[];
@@ -1572,6 +1573,27 @@ export interface SkillListItemDto {
   skill_dir: string;
   skill_md_path: string;
   script_count: number;
+  file_count?: number;
+  audit_status?: "pass" | "warn" | "fail" | "unchecked" | string;
+  audit_summary?: string | null;
+}
+
+export interface SkillsShCandidateDto {
+  id: string;
+  skill_id: string;
+  name: string;
+  source: string;
+  description: string;
+  installs: number;
+  installed: boolean;
+  author_avatar?: string | null;
+}
+
+export interface SkillSecurityAuditDto {
+  slug: string;
+  status: "pass" | "warn" | "fail" | string;
+  findings: string[];
+  summary: string;
 }
 
 export interface SkillListResponseDto {
@@ -1726,4 +1748,152 @@ export interface InjectedUserMessageDto {
   run_id: string;
   content: string;
   created_at: string;
+}
+
+// ---- v0.6.4 Kali Store Tool Packs & Tool Installer ----
+
+export interface KaliToolPackItemDto {
+  id: string;
+  label: string;
+  binary: string;
+  install_method: string;
+  install_target: string;
+  installed: boolean;
+}
+
+export interface KaliToolPackDto {
+  id: string;
+  name: string;
+  badge: string;
+  description: string;
+  scenario: string;
+  kali_metapackage?: string | null;
+  docker_fallback_slot: string;
+  items: KaliToolPackItemDto[];
+  installed_count: number;
+  total_count: number;
+  wsl_available: boolean;
+  docker_available: boolean;
+}
+
+export interface ToolInstallProgressEvent {
+  target_id: string;
+  stage: "starting" | "running" | "refreshing" | "done" | "error" | string;
+  line: string;
+  percent: number;
+}
+
+export interface ToolInstallResultDto {
+  target_id: string;
+  success: boolean;
+  channel: string;
+  message: string;
+  log_tail: string;
+  refreshed_tools: SecurityToolStatus[];
+}
+
+// ---- v0.6.4 Magpie-Style MCP Bus (Router + Library + Discover + Call Logs) ----
+
+export interface DockerEnvProbeDto {
+  wsl_available: boolean;
+  kali_available: boolean;
+  docker_available: boolean;
+  linux_native: boolean;
+  summary: string;
+}
+
+export interface McpLibraryItemDto {
+  id: string;
+  name: string;
+  source: "builtin" | "discover" | "custom" | string;
+  transport: string;
+  command_or_url: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  host_app_path?: string | null;
+  allowed_agents: string[];
+  last_probe_status: "ok" | "host_app_stopped" | "error" | string;
+  last_tool_count: number;
+  tools: string[];
+  summary_hint: string;
+  docker_env?: DockerEnvProbeDto | null;
+}
+
+export interface McpDiscoverItemDto {
+  id: string;
+  name: string;
+  author: string;
+  direction: string;
+  connection_badge: string;
+  dependency_badge: string;
+  description: string;
+  transport: string;
+  command_or_url: string;
+  args: string[];
+  download_url: string;
+  host_hint: string;
+  installed: boolean;
+}
+
+export interface McpPreflightCheckDto {
+  id: string;
+  name: string;
+  ready: boolean;
+  missing_runtime: string[];
+  missing_host_app: boolean;
+  detected_host_path?: string | null;
+  download_url: string;
+  host_hint: string;
+  message: string;
+}
+
+export interface McpInstallDiscoverRequest {
+  id: string;
+  host_app_path?: string | null;
+  install_disabled?: boolean;
+  use_docker_variant?: boolean;
+}
+
+export interface McpCallStatsRecord {
+  server_id: string;
+  total_calls: number;
+  success_calls: number;
+  failed_calls: number;
+  failure_rate: number;
+  avg_duration_ms: number;
+  last_error?: string | null;
+  last_called_at: number;
+}
+
+export interface McpCallLogRecord {
+  id: number;
+  server_id: string;
+  tool_name: string;
+  caller_agent: string;
+  duration_ms: number;
+  success: boolean;
+  error_msg?: string | null;
+  created_at: number;
+}
+
+export interface McpBusStateDto {
+  router_enabled: boolean;
+  router_mode: "global_write" | "single_process" | string;
+  router_http_endpoint: string;
+  router_stdio_command: string;
+  wired_agents: string[];
+  library: McpLibraryItemDto[];
+  discover: McpDiscoverItemDto[];
+  call_stats_7d: McpCallStatsRecord[];
+  recent_logs: McpCallLogRecord[];
+}
+
+export interface McpLibraryProbeResultDto {
+  id: string;
+  status: "ok" | "host_app_stopped" | "error" | string;
+  tool_count: number;
+  tools: string[];
+  latency_ms: number;
+  message: string;
 }

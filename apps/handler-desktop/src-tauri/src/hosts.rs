@@ -7,7 +7,7 @@ use chrono::Utc;
 use handler_core::{hidden_std_command, WindowsShellKind};
 use handler_gateway::SecretStore;
 use handler_runner::{
-    detect_windows_shells, is_wsl_distro_usable, probe_wsl_distros, resolve_cmd_binary,
+    detect_windows_shells, probe_wsl_distros, resolve_cmd_binary,
     resolve_git_bash_binary, resolve_powershell_binary, should_connect_on_launch,
     PersistentShellPool, SshConnectionSpec, SshShellPool, WindowsShellAvailability, WslProbeReport,
 };
@@ -257,11 +257,50 @@ pub fn load_wsl_hosts_with_db(handler_home: &Path) -> Vec<WslHostRecord> {
     merged
 }
 
+/// Non-blocking 30s-cached WSL distro probe so `bootstrap_state()` / `list_hosts_overview()`
+/// never stalls UI cold start (< 1.5s budget) waiting on `wsl.exe -l -v`.
+fn probe_wsl_distros_nonblocking() -> Option<handler_runner::WslProbeReport> {
+    if !cfg!(windows) {
+        return None;
+    }
+    static WSL_PROBE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::time::Instant, handler_runner::WslProbeReport)>>,
+    > = std::sync::OnceLock::new();
+    static WSL_PROBE_INFLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    let cache = WSL_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let stale_snapshot = {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref report)) = *guard {
+            if ts.elapsed() < std::time::Duration::from_secs(30) {
+                return Some(report.clone());
+            }
+            Some(report.clone())
+        } else {
+            None
+        }
+    };
+
+    if !WSL_PROBE_INFLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        std::thread::spawn(move || {
+            let report = probe_wsl_distros();
+            if let Some(cell) = WSL_PROBE_CACHE.get() {
+                let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some((std::time::Instant::now(), report));
+            }
+            WSL_PROBE_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+
+    stale_snapshot
+}
+
 pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOverviewDto> {
     let disk = load_hosts_disk_state(handler_home);
     let wsl_records = load_wsl_hosts_with_db(handler_home);
     let wsl_probe = if cfg!(windows) && disk.wsl_as_host_enabled {
-        Some(probe_wsl_distros())
+        probe_wsl_distros_nonblocking()
     } else {
         None
     };
@@ -329,8 +368,14 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
         }
 
         // Backward-compatible fallback: if configured wsl_distro exists on host and wasn't explicitly removed,
-        // only show it automatically when wsl_records is empty and distro is usable.
-        if wsl_records.is_empty() && !wsl_distro.trim().is_empty() && is_wsl_distro_usable(wsl_distro) {
+        // only show it automatically when wsl_records is empty and distro is confirmed by WSL probe.
+        let fallback_usable = wsl_probe.as_ref().is_some_and(|p| {
+            p.wsl_available
+                && p.distros
+                    .iter()
+                    .any(|d| d.name.eq_ignore_ascii_case(wsl_distro.trim()))
+        });
+        if wsl_records.is_empty() && !wsl_distro.trim().is_empty() && fallback_usable {
             let running = wsl_probe
                 .as_ref()
                 .and_then(|p| p.distros.iter().find(|d| d.name.eq_ignore_ascii_case(wsl_distro)))

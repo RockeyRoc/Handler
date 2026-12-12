@@ -1,0 +1,35 @@
+---
+name: speculative-fanout-planner
+title: "多攻击面并发扇出规划与去重编排"
+category: meta-orchestration
+stages: [recon, scanning]
+triggers: [fanout, swarm, parallel, orchestration, dedup]
+summary: "当侦察阶段发现多个独立高价值端点或组件时，自动拆分为互不重叠的并发验证分支并设置去重键与早停条件。"
+offline_ready: true
+author: Handler Official
+license: Apache-2.0
+version: "0.6.4"
+os_support: [windows, wsl, linux]
+requires_bins: [python3]
+examples:
+  - "使用 /speculative-fanout-planner 将当前已发现的多个独立接口拆分为 3-4 路互不重叠的并发子任务"
+  - "结合「多攻击面并发扇出规划与去重编排」协调内置专家与外部 CLI 分工并避免重复扫描"
+---
+
+# 多攻击面并发扇出规划与去重编排 (`speculative-fanout-planner`)
+
+> **分类**：`meta-orchestration` · **协议**：Apache-2.0 · **依赖工具**：`python3`
+
+## 技能目标
+当侦察阶段发现多个独立高价值端点或组件时，自动拆分为互不重叠的并发验证分支并设置去重键与早停条件。
+
+## 标准执行流程
+1. **授权与范围核对**：确认目标主机、路径或代码仓库位于当前工作区授权边界内（`AGENTS.md` / `scope.md`）。
+2. **只读基线采集**：优先执行低噪音、只读的基线探针或静态检查脚本（见 `scripts/audit_helper.py`），记录原始上下文与配置指纹。
+3. **对照清单逐项核验**：结合 `references/checklist.md` 中的判断准则进行基线/目标差分比对，杜绝仅凭状态码或关键字猜测结论。
+4. **证据归档与复核**：将可复现命令、原始输出与 SHA-256 校验摘要统一写入 `artifacts/`，便于 JEV 复核与报告引用。
+
+## 附属资源说明
+- `scripts/audit_helper.py`：参数化诊断与结构化报告辅助脚本（零破坏性、支持 JSON 输出）。
+- `references/checklist.md`：核查维度、误报排除规则与修复基线速查表。
+- `examples/walkthrough.md`：标准输入参数、输出结构与证据归档示例。

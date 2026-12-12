@@ -196,6 +196,16 @@ enum Commands {
         listen: Option<String>,
     },
 
+    /// Stdio-to-HTTP JSON-RPC bridge forwarding external CLI MCP clients to Handler's local MCP Router (`http://127.0.0.1:6520/mcp`).
+    McpProxy {
+        /// Handler MCP Router HTTP endpoint.
+        #[arg(long, default_value = "http://127.0.0.1:6520/mcp")]
+        url: String,
+        /// Caller agent identifier sent via X-Handler-Agent header (e.g. claude, codex, grok).
+        #[arg(long, default_value = "stdio")]
+        agent: String,
+    },
+
     /// Run concurrent /v1/models preflight health checks against configured LLM endpoints.
     Preflight {
         /// Path to global handler.toml configuration.
@@ -828,6 +838,7 @@ async fn async_main() -> anyhow::Result<()> {
             .await
         }
         Commands::Serve { config, listen } => cmd_serve(config, listen).await,
+        Commands::McpProxy { url, agent } => cmd_mcp_proxy(&url, &agent).await,
         Commands::Preflight {
             config,
             group,
@@ -1427,6 +1438,7 @@ async fn cmd_run(
                 max_concurrency: 2,
                 max_inline_bytes: cfg.runtime.max_inline_output_bytes,
                 watchdog: WatchdogConfig::default(),
+                early_wrap_up_on_confirmed: false,
             },
         );
         let report = scheduler
@@ -2013,6 +2025,7 @@ async fn cmd_swarm(
                 max_restarts,
                 ..WatchdogConfig::default()
             },
+            early_wrap_up_on_confirmed: true,
         },
     );
 
@@ -2467,5 +2480,71 @@ async fn cmd_team_status(host: String) -> anyhow::Result<()> {
         .json()
         .await?;
     println!("{}", serde_json::to_string_pretty(&status)?);
+    Ok(())
+}
+
+/// Bridges stdin/stdout JSON-RPC 2.0 lines to Handler's local Streamable HTTP MCP Router (`POST /mcp`).
+async fn cmd_mcp_proxy(url: &str, agent: &str) -> anyhow::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()?;
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut stdout = tokio::io::stdout();
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        let n = stdin.read_line(&mut line).await?;
+        if n == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req_json: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => {
+                let err_resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {err}") }
+                });
+                stdout.write_all(err_resp.to_string().as_bytes()).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+                continue;
+            }
+        };
+        let has_id = req_json.get("id").is_some();
+        let resp_val = match client
+            .post(url)
+            .header("X-Handler-Agent", agent)
+            .json(&req_json)
+            .send()
+            .await
+        {
+            Ok(resp) => match resp.json::<serde_json::Value>().await {
+                Ok(v) => v,
+                Err(err) => serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": req_json.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                    "error": { "code": -32603, "message": format!("Invalid MCP Router response: {err}") }
+                }),
+            },
+            Err(err) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req_json.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                "error": { "code": -32000, "message": format!("Failed to reach Handler MCP Router at {url}: {err}") }
+            }),
+        };
+        if has_id {
+            stdout.write_all(resp_val.to_string().as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+        }
+    }
     Ok(())
 }

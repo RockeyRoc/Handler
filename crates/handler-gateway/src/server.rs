@@ -68,6 +68,13 @@ pub struct GatewayChatResult {
     pub failovers: usize,
 }
 
+/// Delegate trait plugged into `GatewayState` so `POST /mcp` serves Handler's
+/// unified MCP Router (aggregating enabled builtin & external MCPs with agent auth matrix & call logging).
+#[async_trait::async_trait]
+pub trait McpRouterDelegate: Send + Sync {
+    async fn handle_mcp_jsonrpc(&self, caller_agent: &str, payload: Value) -> Value;
+}
+
 /// Shared state for the local `axum` gateway (`127.0.0.1:6520`).
 pub struct GatewayState {
     pub config: GlobalConfig,
@@ -80,6 +87,8 @@ pub struct GatewayState {
     pub privacy_masking_enabled: AtomicBool,
     pub kb_root: RwLock<Option<PathBuf>>,
     pub active_target: RwLock<Option<ActiveUpstreamTarget>>,
+    pub mcp_router: RwLock<Option<Arc<dyn McpRouterDelegate>>>,
+    pub mcp_router_enabled: AtomicBool,
 }
 
 impl GatewayState {
@@ -99,6 +108,10 @@ impl GatewayState {
         let timeout_secs = config.runtime.default_timeout_secs.max(120);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(16)
+            .tcp_keepalive(Duration::from_secs(30))
             .build()?;
 
         let initial_block = config.runtime.mode == RunMode::OfflineSolo
@@ -115,7 +128,22 @@ impl GatewayState {
             collab: Arc::new(CollabHub::new()),
             kb_root: RwLock::new(None),
             active_target: RwLock::new(None),
+            mcp_router: RwLock::new(None),
+            mcp_router_enabled: AtomicBool::new(false),
         })
+    }
+
+    pub fn set_mcp_router_delegate(&self, delegate: Arc<dyn McpRouterDelegate>) {
+        let mut guard = self.mcp_router.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(delegate);
+    }
+
+    pub fn set_mcp_router_enabled(&self, enabled: bool) {
+        self.mcp_router_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn is_mcp_router_enabled(&self) -> bool {
+        self.mcp_router_enabled.load(Ordering::Relaxed)
     }
 
     pub fn set_active_target(&self, target: Option<ActiveUpstreamTarget>) {
@@ -799,6 +827,7 @@ pub fn build_router(state: Arc<GatewayState>) -> Router {
             post(crate::anthropic_bridge::handle_anthropic_messages),
         )
         .route("/v1/systemone", post(handle_system_one))
+        .route("/mcp", post(handle_mcp_router_rpc).get(handle_mcp_router_info))
         .route("/api/kb/asset", get(handle_kb_asset))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -1279,4 +1308,79 @@ async fn handle_kb_asset(
     }
 
     (StatusCode::NOT_FOUND, "KB asset not found").into_response()
+}
+
+async fn handle_mcp_router_info(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    Json(json!({
+        "name": "handler-mcp-router",
+        "version": env!("CARGO_PKG_VERSION"),
+        "transport": "streamable_http",
+        "enabled": state.is_mcp_router_enabled(),
+        "endpoint": "/mcp"
+    }))
+}
+
+async fn handle_mcp_router_rpc(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    if !state.is_mcp_router_enabled() {
+        let req_id = payload.get("id").cloned().unwrap_or(Value::Null);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32001,
+                    "message": "Handler MCP Router is currently disabled. Enable it in Arsenal -> MCP Bus."
+                }
+            })),
+        );
+    }
+
+    let caller_agent = headers
+        .get("x-handler-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("external")
+        .to_string();
+
+    let delegate = state
+        .mcp_router
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    if let Some(d) = delegate {
+        let resp = d.handle_mcp_jsonrpc(&caller_agent, payload).await;
+        return (StatusCode::OK, Json(resp));
+    }
+
+    let req_id = payload.get("id").cloned().unwrap_or(Value::Null);
+    let method = payload
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let fallback = match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "handler-mcp-router", "version": env!("CARGO_PKG_VERSION") }
+            }
+        }),
+        "ping" => json!({ "jsonrpc": "2.0", "id": req_id, "result": {} }),
+        "tools/list" => json!({ "jsonrpc": "2.0", "id": req_id, "result": { "tools": [] } }),
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": { "code": -32601, "message": format!("MCP Router delegate unavailable for method '{method}'") }
+        }),
+    };
+    (StatusCode::OK, Json(fallback))
 }

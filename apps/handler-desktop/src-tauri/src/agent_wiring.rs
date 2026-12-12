@@ -387,3 +387,167 @@ fn merge_toml_text(cleaned: &str, block: &str) -> String {
         format!("{cleaned}\n\n{block}")
     }
 }
+
+/// Returns the MCP configuration file path for supported external CLI agents.
+pub fn mcp_config_path_for_agent(agent_id: &str, user_home: &Path) -> Option<PathBuf> {
+    match agent_id.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude_code" => Some(user_home.join(".claude.json")),
+        "codex" => Some(user_home.join(".codex").join("config.toml")),
+        "grok" | "gork" => Some(user_home.join(".grok").join("config.toml")),
+        "opencode" => Some(user_home.join(".config").join("opencode").join("opencode.json")),
+        "cyberstrike" => Some(user_home.join(".cyberstrike").join("config.toml")),
+        _ => None,
+    }
+}
+
+/// Writes the unified `"handler"` MCP Router entry into connected external Agents' global configs
+/// after stashing original bytes into `agent_stash.json` under `mcp_router:<agent_id>`.
+pub fn apply_mcp_router_to_external_agents(
+    agent_ids: &[String],
+    mcp_http_url: &str,
+    handler_cli_bin: &str,
+    handler_home: &Path,
+    user_home: &Path,
+) -> anyhow::Result<Vec<String>> {
+    let mut stash = load_agent_stash(handler_home);
+    let mut wired = Vec::new();
+
+    for raw_id in agent_ids {
+        let aid = raw_id.trim().to_ascii_lowercase();
+        let Some(cfg_path) = mcp_config_path_for_agent(&aid, user_home) else {
+            continue;
+        };
+        let stash_key = format!("mcp_router:{aid}");
+        if !stash.entries.contains_key(&stash_key) {
+            let existed = cfg_path.is_file();
+            let original_content = if existed {
+                fs::read_to_string(&cfg_path).ok()
+            } else {
+                None
+            };
+            stash.entries.insert(
+                stash_key,
+                StashedAgentConfig {
+                    agent_id: aid.clone(),
+                    config_path: cfg_path.display().to_string(),
+                    existed,
+                    original_content,
+                    stashed_at: Utc::now().to_rfc3339(),
+                },
+            );
+        }
+
+        if let Some(parent) = cfg_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let existing = fs::read_to_string(&cfg_path).unwrap_or_default();
+        let updated = match aid.as_str() {
+            "claude" | "claude_code" => {
+                let mut root: Value = serde_json::from_str(&existing).unwrap_or_else(|_| json!({}));
+                if !root.is_object() {
+                    root = json!({});
+                }
+                let obj = root.as_object_mut().unwrap();
+                let servers = obj.entry("mcpServers").or_insert_with(|| json!({}));
+                if !servers.is_object() {
+                    *servers = json!({});
+                }
+                servers.as_object_mut().unwrap().insert(
+                    "handler".to_string(),
+                    json!({
+                        "type": "http",
+                        "url": mcp_http_url,
+                        "headers": { "X-Handler-Agent": "claude" }
+                    }),
+                );
+                serde_json::to_string_pretty(&root)?
+            }
+            "opencode" => {
+                let mut root: Value = serde_json::from_str(&existing).unwrap_or_else(|_| json!({}));
+                if !root.is_object() {
+                    root = json!({});
+                }
+                let obj = root.as_object_mut().unwrap();
+                let mcp = obj.entry("mcp").or_insert_with(|| json!({}));
+                if !mcp.is_object() {
+                    *mcp = json!({});
+                }
+                mcp.as_object_mut().unwrap().insert(
+                    "handler".to_string(),
+                    json!({
+                        "type": "remote",
+                        "url": mcp_http_url,
+                        "enabled": true,
+                        "headers": { "X-Handler-Agent": "opencode" }
+                    }),
+                );
+                serde_json::to_string_pretty(&root)?
+            }
+            "codex" | "grok" | "gork" | "cyberstrike" => {
+                let cleaned = strip_handler_mcp_toml_block(&existing);
+                let escaped_bin = handler_cli_bin.replace('\\', "\\\\");
+                let block = format!(
+                    "# handler-mcp:begin\n[mcp_servers.handler]\nurl = \"{mcp_http_url}\"\ncommand = \"{escaped_bin}\"\nargs = [\"mcp-proxy\", \"--url\", \"{mcp_http_url}\", \"--agent\", \"{aid}\"]\n# handler-mcp:end\n"
+                );
+                merge_toml_text(&cleaned, &block)
+            }
+            _ => continue,
+        };
+        if fs::write(&cfg_path, updated).is_ok() {
+            wired.push(aid);
+        }
+    }
+
+    save_agent_stash(handler_home, &stash)?;
+    Ok(wired)
+}
+
+/// Losslessly restores every external Agent config modified by Handler MCP Router from `agent_stash.json`.
+pub fn restore_mcp_router_external_agents(
+    handler_home: &Path,
+) -> anyhow::Result<Vec<String>> {
+    let mut stash = load_agent_stash(handler_home);
+    let keys: Vec<String> = stash
+        .entries
+        .keys()
+        .filter(|k| k.starts_with("mcp_router:"))
+        .cloned()
+        .collect();
+    let mut restored = Vec::new();
+    for key in keys {
+        if let Some(entry) = stash.entries.remove(&key) {
+            let cfg_path = PathBuf::from(&entry.config_path);
+            if entry.existed {
+                if let Some(parent) = cfg_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&cfg_path, entry.original_content.unwrap_or_default());
+            } else if cfg_path.is_file() {
+                let _ = fs::remove_file(&cfg_path);
+            }
+            restored.push(entry.agent_id);
+        }
+    }
+    save_agent_stash(handler_home, &stash)?;
+    Ok(restored)
+}
+
+fn strip_handler_mcp_toml_block(raw: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t == "# handler-mcp:begin" {
+            skipping = true;
+            continue;
+        }
+        if skipping && t == "# handler-mcp:end" {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}

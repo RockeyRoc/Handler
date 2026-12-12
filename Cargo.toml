@@ -16,7 +16,7 @@ members = [
 exclude = ["apps/handler-desktop/src-tauri"]
 
 [workspace.package]
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 license = "Apache-2.0"
 

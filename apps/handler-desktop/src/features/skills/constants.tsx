@@ -116,6 +116,10 @@ export const SKILL_CATEGORY_LABEL_MAP: Record<string, string> = Object.fromEntri
   SKILL_CATEGORIES.map((c) => [c.id, c.label]),
 );
 
+export const SKILL_CATEGORY_ICON_MAP: Record<string, React.ReactNode> = Object.fromEntries(
+  SKILL_CATEGORIES.map((c) => [c.id, c.icon]),
+);
+
 export const PTES_STAGE_OPTIONS = [
   { value: "all", label: "全部环节" },
   { value: "recon", label: "信息收集" },
@@ -137,7 +141,9 @@ export const SKILL_ENV_OPTIONS = [
 export function sourceBadgeLabel(source: string): string {
   switch (source) {
     case "builtin":
-      return "Handler 官方";
+      return "Handler 精选";
+    case "skills_sh":
+      return "skills.sh";
     case "local":
       return "本地自定义";
     default:

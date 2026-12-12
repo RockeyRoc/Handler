@@ -14,11 +14,12 @@ pub use error::{SwarmError, SwarmResult};
 pub use pty_channel::{run_host_pty, PtyCommandSpec, PtyExecutionResult};
 pub use scheduler::{
     MasterWorkerConfig, SwarmRunReport, SwarmScheduler, SwarmSchedulerConfig, SwarmTaskReport,
+    VisitedSurfaceCache,
 };
 pub use types::{
     detect_rate_limit_signal, now_epoch_ms, strip_ansi, AgentTaskOutcome, CliAgentKind, ExecEnv,
-    HandoffSummary, StepStreamItem, SwarmEvent, SwarmTask, TaskStreamEvent, WorkerHeartbeat,
-    WorkerLifecycleState, WorkerOutputChunk,
+    HandoffSummary, StepStreamItem, SwarmEvent, SwarmTask, TaskStreamEvent, VisitedSurfaceKey,
+    WorkerHeartbeat, WorkerLifecycleState, WorkerOutputChunk, BUILTIN_SPECIALIST_IDS,
 };
 pub use watchdog::{SupervisionReport, WatchdogConfig, ZeroStrategyWatchdog};
 pub use wsl_tmux_channel::{run_wsl_tmux, WslTmuxCommandSpec, WslTmuxExecutionResult};

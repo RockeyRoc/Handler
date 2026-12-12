@@ -132,10 +132,10 @@ impl SkillRegistry {
                 continue;
             }
             let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-            if !seen_dirs.insert(canon_dir) {
+            if !seen_dirs.insert(canon_dir.clone()) {
                 continue;
             }
-            collect_skill_files(dir, &mut skill_files)?;
+            collect_skill_files(&canon_dir, &mut skill_files)?;
         }
         skill_files.sort();
 
@@ -144,20 +144,31 @@ impl SkillRegistry {
         let mut seen_names: HashMap<String, usize> = HashMap::new();
 
         for skill_md_path in skill_files {
-            let canon_file =
-                fs::canonicalize(&skill_md_path).unwrap_or_else(|_| skill_md_path.clone());
-            if !seen_files.insert(canon_file) {
+            if !seen_files.insert(skill_md_path.clone()) {
                 continue;
             }
-            let content = read_to_string_lossy_error(&skill_md_path)?;
-            let (mut meta, _) = split_frontmatter(&content, &skill_md_path)?;
-
             let skill_dir = skill_md_path
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
-            let scripts = discover_scripts(&skill_dir.join(SCRIPTS_DIR))?;
             let source_group = infer_source_group(&skill_dir);
+
+            // Fast-path: when deduplicating by priority, a duplicate `builtin` directory with the
+            // same folder slug can never outrank an already-indexed skill, so avoid reading/parsing it.
+            if dedup_by_priority && source_group == "builtin" {
+                if let Some(folder_slug) = skill_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(normalize_skill_slug)
+                {
+                    if seen_names.contains_key(&folder_slug) {
+                        continue;
+                    }
+                }
+            }
+
+            let content = read_to_string_lossy_error(&skill_md_path)?;
+            let (mut meta, _) = split_frontmatter(&content, &skill_md_path)?;
 
             if dedup_by_priority {
                 meta.name = normalize_skill_slug(&meta.name);
@@ -184,6 +195,7 @@ impl SkillRegistry {
                         .as_deref()
                         .unwrap_or("builtin");
                     if source_priority(&source_group) > source_priority(existing_group) {
+                        let scripts = discover_scripts(&skill_dir.join(SCRIPTS_DIR))?;
                         entries[existing_idx] = SkillIndexEntry {
                             meta,
                             skill_dir,
@@ -203,6 +215,7 @@ impl SkillRegistry {
                 meta.name = candidate;
             }
 
+            let scripts = discover_scripts(&skill_dir.join(SCRIPTS_DIR))?;
             let idx = entries.len();
             seen_names.insert(meta.name.clone(), idx);
             entries.push(SkillIndexEntry {
@@ -311,6 +324,11 @@ impl SkillRegistry {
 }
 
 fn collect_skill_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
+    let direct_md = dir.join(SKILL_MD_FILE);
+    if direct_md.is_file() {
+        out.push(direct_md);
+        return Ok(());
+    }
     let entries = fs::read_dir(dir).map_err(|source| CoreError::Io {
         path: dir.to_path_buf(),
         source,
@@ -323,13 +341,17 @@ fn collect_skill_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
         })?;
         let path = item.path();
         if path.is_dir() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with('.')
+                    || matches!(
+                        name,
+                        "scripts" | "references" | "examples" | "assets" | "node_modules" | "__pycache__"
+                    )
+                {
+                    continue;
+                }
+            }
             collect_skill_files(&path, out)?;
-        } else if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name == SKILL_MD_FILE)
-        {
-            out.push(path);
         }
     }
     Ok(())

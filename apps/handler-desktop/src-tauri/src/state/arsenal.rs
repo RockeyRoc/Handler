@@ -65,12 +65,10 @@ impl DesktopState {
             }
         }
         let mut deduped: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+        let mut seen_canon: HashSet<PathBuf> = HashSet::with_capacity(dirs.len());
         for dir in dirs {
             let canon = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-            let already = deduped
-                .iter()
-                .any(|existing| fs::canonicalize(existing).unwrap_or_else(|_| existing.clone()) == canon);
-            if !already {
+            if seen_canon.insert(canon) {
                 deduped.push(dir);
             }
         }
@@ -141,12 +139,16 @@ impl DesktopState {
     pub fn list_skills(&self, offline_only: bool) -> anyhow::Result<Vec<SkillIndexEntry>> {
         let dirs = self.collect_skill_dirs();
         let reg = SkillRegistry::scan_dirs_deduped(&dirs)?;
-        let entries = if offline_only {
+        let hidden = self.load_hidden_skill_slugs();
+        let entries: Vec<SkillIndexEntry> = if offline_only {
             reg.list_offline_ready().into_iter().cloned().collect()
         } else {
             reg.list().to_vec()
         };
-        Ok(entries)
+        Ok(entries
+            .into_iter()
+            .filter(|e| !hidden.contains(&handler_core::normalize_skill_slug(&e.meta.name)))
+            .collect())
     }
 
     pub fn show_skill(&self, name: &str) -> anyhow::Result<LoadedSkill> {
@@ -712,10 +714,71 @@ impl DesktopState {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let local_non_unc_dir = workspace_path
+        let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
+        let resolved_host_bin = resolve_cli_binary_path(&binary);
+        let ws_needs_ascii_stage = workspace_path
             .filter(|p| p.is_dir())
+            .is_some_and(workspace_needs_ascii_staging);
+        let ws_is_wsl_unc = workspace_path
+            .is_some_and(|p| {
+                let s = p.to_string_lossy();
+                s.starts_with("\\\\wsl.localhost\\") || s.starts_with("\\\\wsl$\\")
+            });
+        // If workspace is on WSL and the CLI binary is natively installed in WSL, execute natively in WSL Linux path
+        // to eliminate cross-WSL UNC I/O bottlenecks completely.
+        let cli_in_wsl = if cfg!(windows) && ws_is_wsl_unc {
+            scan_binaries_in_wsl(&wsl_distro, &[binary.as_str()]).contains(&binary.to_ascii_lowercase())
+        } else {
+            false
+        };
+        let is_wsl_agent = cfg!(windows)
+            && (cli_in_wsl
+                || (resolved_host_bin.is_none()
+                    && target_agent
+                        .as_ref()
+                        .is_some_and(|a| a.exec_env == "wsl_kali")));
+
+        // Short Pure-ASCII Staging Workspace (`~/.handler/tmp/w_<8hash>`) for Windows native CLIs
+        // when the workspace is on UNC \\wsl.localhost or contains non-ASCII / overly long paths.
+        let mut ascii_stage_pair: Option<(PathBuf, PathBuf)> = None;
+        let effective_local_dir: Option<PathBuf> = if !is_wsl_agent {
+            if let Some(ws_dir) = workspace_path.filter(|p| p.is_dir()) {
+                if ws_needs_ascii_stage {
+                    match prepare_cli_ascii_stage(&self.handler_home(), ws_dir) {
+                        Ok(staged) => {
+                            ascii_stage_pair = Some((ws_dir.to_path_buf(), staged.clone()));
+                            Some(staged)
+                        }
+                        Err(_) => Some(ws_dir.to_path_buf()),
+                    }
+                } else {
+                    Some(ws_dir.to_path_buf())
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let local_non_unc_dir = effective_local_dir
+            .as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .filter(|s| !(cfg!(windows) && s.starts_with("\\\\")));
+
+        let effective_timeout = timeout_secs.clamp(30, 300);
+        let explore_budget_secs = ((effective_timeout * 3) / 4).max(20);
+        let grace_period_secs = effective_timeout.saturating_sub(explore_budget_secs).max(10);
+        env_map.insert(
+            "HANDLER_SOFT_DEADLINE_SECS".to_string(),
+            explore_budget_secs.to_string(),
+        );
+        env_map.insert(
+            "HANDLER_GRACE_DEADLINE_SECS".to_string(),
+            grace_period_secs.to_string(),
+        );
+        if let Some(ref stage_dir) = local_non_unc_dir {
+            env_map.insert("HANDLER_STAGED_WORKSPACE".to_string(), stage_dir.clone());
+        }
         let args: Vec<String> = match lower.as_str() {
             "claude" | "claude_code" | "claude_desktop" => {
                 // Override user's global ~/.claude/settings.json purely per-process via --settings
@@ -858,14 +921,8 @@ impl DesktopState {
             .collect();
         let command_preview = format!("{binary} {}", preview_args.join(" "));
 
-        let resolved_host_bin = resolve_cli_binary_path(&binary);
-        let is_wsl_agent = cfg!(windows)
-            && resolved_host_bin.is_none()
-            && target_agent
-                .as_ref()
-                .is_some_and(|a| a.exec_env == "wsl_kali");
-        let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
         let installed = resolved_host_bin.is_some()
+            || cli_in_wsl
             || target_agent.as_ref().map(|a| a.installed).unwrap_or(false);
         if !installed {
             return Ok(AgentDispatchResultDto {
@@ -956,8 +1013,8 @@ impl DesktopState {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
         if !is_wsl_agent {
-            if let Some(ws_dir) = workspace_path.filter(|p| p.is_dir()) {
-                // Avoid UNC \\wsl.localhost cwd crash in cmd.exe; pass normal local dir when possible
+            if let Some(ref ws_dir) = effective_local_dir {
+                // Use short pure-ASCII staged directory when workspace had UNC or non-ASCII paths.
                 let ws_str = ws_dir.to_string_lossy();
                 if !(cfg!(windows) && ws_str.starts_with("\\\\")) {
                     cmd.current_dir(ws_dir);
@@ -997,22 +1054,27 @@ impl DesktopState {
         if uses_stdin_prompt {
             if let Some(mut stdin) = child.stdin.take() {
                 use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(clean_prompt.as_bytes()).await;
+                let deadline_note = format!(
+                    "{clean_prompt}\n\n[Handler Soft-Deadline Contract: Complete exploration within {explore_budget_secs}s and use the final {grace_period_secs}s grace window exclusively to finish writing output files and your concise conclusion.]\n"
+                );
+                let _ = stdin.write_all(deadline_note.as_bytes()).await;
                 let _ = stdin.shutdown().await;
             }
         }
 
-        // Stream stdout line-by-line to parse real-time NDJSON steps (Codex/Claude/Grok/CyberStrike)
+        // Stream stdout line-by-line to parse real-time NDJSON steps (Codex/Claude/Grok/CyberStrike/Responses API)
         // while accumulating full output so timeout preserves partial conclusions + live step trace.
         let stdout_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
         let stderr_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
         let live_steps = Arc::new(tokio::sync::Mutex::new(Vec::<StepStreamItem>::new()));
+        let step_cb_shared: Arc<StdMutex<Box<dyn FnMut(StepStreamItem) + Send>>> =
+            Arc::new(StdMutex::new(Box::new(on_step)));
         let cli_started = Instant::now();
         let stdout_reader = child.stdout.take().map(|pipe| {
             let buf = Arc::clone(&stdout_buf);
             let steps_arc = Arc::clone(&live_steps);
             let agent_tag = lower.clone();
-            let mut step_cb = on_step;
+            let step_cb_ref = Arc::clone(&step_cb_shared);
             tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut reader = BufReader::new(pipe);
@@ -1040,9 +1102,11 @@ impl DesktopState {
                             if !extracted.is_empty() {
                                 let mut sg = steps_arc.lock().await;
                                 for st in extracted {
-                                    if sg.len() < 48 {
+                                    if sg.len() < 64 {
                                         sg.push(st.clone());
-                                        step_cb(st);
+                                        if let Ok(mut cb) = step_cb_ref.lock() {
+                                            cb(st);
+                                        }
                                     }
                                 }
                             }
@@ -1068,8 +1132,35 @@ impl DesktopState {
             })
         });
 
-        let effective_timeout = timeout_secs.clamp(30, 300);
-        match tokio::time::timeout(Duration::from_secs(effective_timeout), child.wait()).await {
+        // Two-phase Soft-Deadline: wait `explore_budget_secs` (e.g. 90s), then enter `grace_period_secs` (e.g. 30s)
+        // write grace window so workers finishing file writes are never hard-killed on the last step.
+        let wait_result = match tokio::time::timeout(Duration::from_secs(explore_budget_secs), child.wait()).await {
+            Ok(res) => Ok(res),
+            Err(_) => {
+                let grace_step = StepStreamItem {
+                    id: format!("cli_{lower}_soft_deadline"),
+                    kind: "thought".to_string(),
+                    title: format!("进入 {grace_period_secs}s 软截止写入宽限期（等待结论文件落盘）"),
+                    detail: format!("已探索 {explore_budget_secs}s"),
+                    status: Some("running".to_string()),
+                    output_preview: None,
+                    exit_code: None,
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(cli_started.elapsed().as_millis() as u64),
+                };
+                {
+                    let mut sg = live_steps.lock().await;
+                    sg.push(grace_step.clone());
+                }
+                if let Ok(mut cb) = step_cb_shared.lock() {
+                    cb(grace_step);
+                }
+                tokio::time::timeout(Duration::from_secs(grace_period_secs), child.wait()).await
+            }
+        };
+
+        let result = match wait_result {
             Ok(Ok(status)) => {
                 if let Some(h) = stdout_reader {
                     let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
@@ -1128,11 +1219,11 @@ impl DesktopState {
                 let partial = clean_cli_output(&handler_swarm::parse_sapper_envelope(&partial_raw));
                 let output = if partial.chars().count() >= 40 {
                     format!(
-                        "[已达 {effective_timeout}s 超时，保留部分已产出结论]\n{partial}"
+                        "[已达 {explore_budget_secs}s+{grace_period_secs}s 软截止上限，保留部分已产出结论]\n{partial}"
                     )
                 } else {
                     format!(
-                        "调用 `{binary}` 超时（{effective_timeout}s），可在终端通过统一网关命令单独运行。"
+                        "调用 `{binary}` 超时（{explore_budget_secs}s 探索 + {grace_period_secs}s 收尾宽限），可在终端通过统一网关命令单独运行。"
                     )
                 };
                 Ok(AgentDispatchResultDto {
@@ -1146,7 +1237,14 @@ impl DesktopState {
                     steps: collected_steps,
                 })
             }
+        };
+
+        // Incrementally sync newly created/modified files from the short ASCII staging workspace back to original workspace.
+        if let Some((orig_ws, staged_ws)) = ascii_stage_pair {
+            let _ = sync_cli_stage_incremental(&staged_ws, &orig_ws);
         }
+
+        result
     }
 
     pub fn upsert_custom_external_agent(
@@ -2450,7 +2548,7 @@ fn short_cli_snippet(s: &str, max_chars: usize) -> String {
 
 /// Parses a single stdout line from Codex (`--json`), Claude (`--output-format stream-json`),
 /// Grok (`--output-format stream-json`), or plain headless CLI streams into live `StepStreamItem`s.
-fn extract_live_steps_from_cli_line(
+pub(crate) fn extract_live_steps_from_cli_line(
     agent_id: &str,
     line: &str,
     seq: &mut usize,
@@ -2636,6 +2734,137 @@ fn extract_live_steps_from_cli_line(
                     evidence_path: None,
                     elapsed_ms: Some(elapsed_ms),
                 });
+            }
+            return out;
+        }
+
+        // 3b. OpenAI Responses API live incremental events (`response.output_item.added`,
+        // `response.function_call_arguments.done`, `response.output_text.delta`, `response.output_item.done`)
+        if ev_type == "response.output_item.added" {
+            if let Some(item) = val.get("item") {
+                let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if itype == "function_call" {
+                    *seq += 1;
+                    let tname = item.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                    out.push(StepStreamItem {
+                        id: format!("cli_{agent_id}_{}", *seq),
+                        kind: if matches!(
+                            tname,
+                            "Bash" | "bash" | "run_terminal_command" | "exec_command" | "shell"
+                        ) {
+                            "shell".to_string()
+                        } else {
+                            "tool".to_string()
+                        },
+                        title: format!("开始调用工具: {tname}"),
+                        detail: format!("{agent_id} · responses"),
+                        status: Some("running".to_string()),
+                        output_preview: None,
+                        exit_code: None,
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(elapsed_ms),
+                    });
+                }
+            }
+            return out;
+        }
+        if ev_type == "response.function_call_arguments.done" {
+            *seq += 1;
+            let tname = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("function_call");
+            let args_raw = val.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
+            let arg_hint = serde_json::from_str::<serde_json::Value>(args_raw)
+                .ok()
+                .and_then(|v| {
+                    v.get("command")
+                        .or_else(|| v.get("cmd"))
+                        .or_else(|| v.get("path"))
+                        .or_else(|| v.get("file_path"))
+                        .or_else(|| v.get("query"))
+                        .and_then(|s| s.as_str())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| short_cli_snippet(args_raw, 54));
+            let title = if arg_hint.is_empty() {
+                format!("执行工具: {tname}")
+            } else {
+                format!("执行 {tname}: {}", short_cli_snippet(&arg_hint, 54))
+            };
+            out.push(StepStreamItem {
+                id: format!("cli_{agent_id}_{}", *seq),
+                kind: if matches!(
+                    tname,
+                    "Bash" | "bash" | "run_terminal_command" | "exec_command" | "shell"
+                ) {
+                    "shell".to_string()
+                } else {
+                    "tool".to_string()
+                },
+                title,
+                detail: format!("{agent_id} · {tname}"),
+                status: Some("done".to_string()),
+                output_preview: if args_raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(short_cli_snippet(args_raw, 600))
+                },
+                exit_code: Some(0),
+                verdict_status: None,
+                evidence_path: None,
+                elapsed_ms: Some(elapsed_ms),
+            });
+            return out;
+        }
+        if ev_type == "response.output_text.delta" {
+            if let Some(delta) = val
+                .get("delta")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| s.chars().count() >= 24)
+            {
+                *seq += 1;
+                out.push(StepStreamItem {
+                    id: format!("cli_{agent_id}_{}", *seq),
+                    kind: "thought".to_string(),
+                    title: format!("实时输出: {}", short_cli_snippet(delta, 60)),
+                    detail: format!("{agent_id} · delta"),
+                    status: Some("done".to_string()),
+                    output_preview: Some(delta.chars().take(800).collect()),
+                    exit_code: Some(0),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(elapsed_ms),
+                });
+            }
+            return out;
+        }
+        if ev_type == "response.output_item.done" {
+            if let Some(item) = val.get("item") {
+                let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if itype == "function_call" {
+                    let tname = item.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let args_raw = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
+                    *seq += 1;
+                    out.push(StepStreamItem {
+                        id: format!("cli_{agent_id}_{}", *seq),
+                        kind: "tool".to_string(),
+                        title: format!("完成工具调用: {tname}"),
+                        detail: format!("{agent_id} · {tname}"),
+                        status: Some("done".to_string()),
+                        output_preview: if args_raw.is_empty() {
+                            None
+                        } else {
+                            Some(short_cli_snippet(args_raw, 600))
+                        },
+                        exit_code: Some(0),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(elapsed_ms),
+                    });
+                }
             }
             return out;
         }
@@ -2863,6 +3092,94 @@ fn copy_dir_all(src: &Path, dst: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Returns `true` when a workspace path is a Windows UNC path (`\\wsl.localhost\...`),
+/// contains non-ASCII characters (e.g. Chinese directory names), or exceeds 90 characters.
+pub(crate) fn workspace_needs_ascii_staging(ws_dir: &Path) -> bool {
+    let s = ws_dir.to_string_lossy();
+    s.starts_with("\\\\") || !s.is_ascii() || s.len() > 90
+}
+
+fn short_path_hash8(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:08x}", (h & 0xffff_ffff) as u32)
+}
+
+/// Mirrors a workspace into a short pure-ASCII staging folder (`~/.handler/tmp/w_<8hash>`)
+/// to avoid cross-WSL UNC and Chinese-path I/O stalls for Windows external CLIs.
+pub(crate) fn prepare_cli_ascii_stage(
+    handler_home: &Path,
+    orig_ws: &Path,
+) -> anyhow::Result<PathBuf> {
+    let hash = short_path_hash8(&orig_ws.to_string_lossy());
+    let stage = handler_home.join("tmp").join(format!("w_{hash}"));
+    fs::create_dir_all(&stage)?;
+    sync_cli_stage_incremental(orig_ws, &stage)?;
+    Ok(stage)
+}
+
+/// Incrementally copies files newer/different in `src` to `dst` while skipping bulky VCS/build trees.
+pub(crate) fn sync_cli_stage_incremental(src: &Path, dst: &Path) -> anyhow::Result<usize> {
+    if !src.is_dir() {
+        return Ok(0);
+    }
+    fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf(), 0usize)];
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth > 6 {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&cur_src) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if matches!(
+                name_str.as_ref(),
+                ".git" | "node_modules" | "target" | ".venv" | "venv" | "__pycache__"
+            ) {
+                continue;
+            }
+            let sp = entry.path();
+            let dp = cur_dst.join(&name);
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                let _ = fs::create_dir_all(&dp);
+                stack.push((sp, dp, depth + 1));
+            } else if ft.is_file() {
+                let Ok(sm) = entry.metadata() else {
+                    continue;
+                };
+                if sm.len() > 20 * 1024 * 1024 {
+                    continue;
+                }
+                let need_copy = match fs::metadata(&dp) {
+                    Ok(dm) => {
+                        let s_mod = sm.modified().ok();
+                        let d_mod = dm.modified().ok();
+                        sm.len() != dm.len() || s_mod > d_mod
+                    }
+                    Err(_) => true,
+                };
+                if need_copy && fs::copy(&sp, &dp).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+    }
+    Ok(copied)
 }
 
 fn urlencoding_simple(s: &str) -> String {

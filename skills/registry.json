@@ -1,7 +1,7 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.4",
   "license": "Apache-2.0",
-  "count": 38,
+  "count": 48,
   "skills": [
     {
       "slug": "sqli-boolean-time-gate",
@@ -17,7 +17,7 @@
         "union",
         "boolean"
       ],
-      "description": "Boolean/Time/Error three-gate differential verification for SQL injection without hallucinated payloads.",
+      "description": "通过基线对比、布尔响应差分与时延统计三门禁核查数据库查询参数化情况，避免误报并归档完整审计证据。",
       "path": "builtin/sqli-boolean-time-gate/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -30,7 +30,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /sqli-boolean-time-gate 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SQL 注入三门禁验证」核查当前工作区样本或接口中的关键利用面"
@@ -49,7 +49,7 @@
         "csp",
         "reflection"
       ],
-      "description": "Inspect reflection context (HTML/attribute/JS/DOM sink) and strict CSP bypass vectors cleanly.",
+      "description": "分析输出编码上下文（HTML、属性、脚本与 DOM 汇聚点）及 CSP 策略配置，核查前后端转义完整性。",
       "path": "builtin/xss-context-bypass/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -62,7 +62,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /xss-context-bypass 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「XSS 上下文逃逸审查」核查当前工作区样本或接口中的关键利用面"
@@ -81,7 +81,7 @@
         "gopher",
         "redirect"
       ],
-      "description": "Validate SSRF via DNS/HTTP callback differential and check IMDSv1/IPv6/redirect allowlists.",
+      "description": "检查服务端出向请求白名单、重定向策略与云实例元数据访问隔离（如 IMDSv2 强制配置），防止内网探测风险。",
       "path": "builtin/ssrf-cloud-metadata/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -94,7 +94,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /ssrf-cloud-metadata 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SSRF 与云元数据探测」核查当前工作区样本或接口中的关键利用面"
@@ -113,7 +113,7 @@
         "twig",
         "freemarker"
       ],
-      "description": "Safely fingerprint template engine syntax using non-destructive math markers before gadget verification.",
+      "description": "审查服务端模板渲染引擎配置与沙箱边界，通过无害标记对比确认用户输入是否被错误拼入模板表达式。",
       "path": "builtin/ssti-sandbox-escape/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -126,7 +126,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /ssti-sandbox-escape 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SSTI 模板注入沙箱审计」核查当前工作区样本或接口中的关键利用面"
@@ -145,7 +145,7 @@
         "dtd",
         "soap"
       ],
-      "description": "Check XML parsers for external DTD loading, XInclude, and error-based local file disclosure.",
+      "description": "核查 XML 解析器外部实体与 DTD 禁用配置（disallow-doctype-decl / external-general-entities），评估解析安全基线。",
       "path": "builtin/xxe-oob-exfil/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -158,7 +158,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /xxe-oob-exfil 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「XXE 与带外实体检测」核查当前工作区样本或接口中的关键利用面"
@@ -177,7 +177,7 @@
         "php",
         "jackson"
       ],
-      "description": "Audit polymorphic type handling, Java/PHP/Python deserialization sinks, and signed cookie integrity.",
+      "description": "审计 Java、PHP、Python 等运行时的反序列化入口、白名单类型校验与签名 Cookie 完整性保护。",
       "path": "builtin/deserialization-gadget/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -190,7 +190,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /deserialization-gadget 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「反序列化利用链排查」核查当前工作区样本或接口中的关键利用面"
@@ -209,7 +209,7 @@
         "kid",
         "jwks"
       ],
-      "description": "Check alg=none, RS256-to-HS256 confusion, weak HMAC secrets, jku/x5u header injection, and kid traversal.",
+      "description": "审查 JWT 签名算法白名单、密钥强度、jwks/kid 校验逻辑及过期声明验证，识别配置缺陷。",
       "path": "builtin/jwt-key-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -222,7 +222,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /jwt-key-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JWT 密钥与算法混淆审计」核查当前工作区样本或接口中的关键利用面"
@@ -241,7 +241,7 @@
         "redirect_uri",
         "state"
       ],
-      "description": "Audit redirect_uri prefix/regex bypass, missing PKCE/state binding, and token leakage via Referer.",
+      "description": "核查 OAuth2/OIDC 回调地址精确匹配、PKCE 与 state 防护绑定及 Referer 令牌隔离策略。",
       "path": "builtin/oauth-csrf-redirect/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -254,7 +254,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /oauth-csrf-redirect 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「OAuth2 / OIDC 回调与 CSRF 审计」核查当前工作区样本或接口中的关键利用面"
@@ -273,7 +273,7 @@
         "tenant",
         "rbac"
       ],
-      "description": "Perform multi-account UserA vs UserB object-level authorization differential matrix testing.",
+      "description": "构建多角色与多租户对象级权限对照矩阵，验证接口对跨账号资源访问的鉴权一致性。",
       "path": "builtin/idor-tenant-matrix/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -286,7 +286,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /idor-tenant-matrix 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「IDOR / BOLA 多租户越权矩阵」核查当前工作区样本或接口中的关键利用面"
@@ -305,7 +305,7 @@
         "httponly",
         "samesite"
       ],
-      "description": "Verify token rotation on login, HttpOnly/Secure/SameSite flags, and concurrent session revocation.",
+      "description": "检查登录态令牌轮换机制、Cookie 的 HttpOnly/Secure/SameSite 属性及并发会话注销有效性。",
       "path": "builtin/session-fixation-check/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -318,7 +318,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /session-fixation-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「会话固定与 Cookie 属性核查」核查当前工作区样本或接口中的关键利用面"
@@ -336,7 +336,7 @@
         "introspection",
         "batching"
       ],
-      "description": "Check schema introspection exposure, field-level auth gaps, alias/batching DoS, and mutation IDORs.",
+      "description": "审查生产环境 GraphQL 内省开关、查询深度与复杂度限制、字段级授权及批处理限流配置。",
       "path": "builtin/graphql-introspection-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -349,7 +349,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /graphql-introspection-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「GraphQL 内省与深度批处理审计」核查当前工作区样本或接口中的关键利用面"
@@ -368,7 +368,7 @@
         "openapi",
         "rest"
       ],
-      "description": "Compare OpenAPI schemas against extra JSON fields like role/isAdmin/tenantId during PATCH/PUT.",
+      "description": "对照 OpenAPI 规范与服务端 DTO 绑定逻辑，核查 PATCH/PUT 请求是否存在非预期特权字段绑定。",
       "path": "builtin/rest-mass-assignment/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -381,7 +381,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /rest-mass-assignment 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「REST 批量赋值与参数污染」核查当前工作区样本或接口中的关键利用面"
@@ -400,7 +400,7 @@
         "origin",
         "cswsh"
       ],
-      "description": "Verify WebSocket handshake Origin enforcement, per-message authz, and JSON schema validation.",
+      "description": "验证 WebSocket 握手阶段的 Origin 校验、消息级鉴权以及输入 JSON Schema 严格校验。",
       "path": "builtin/websocket-origin-hijack/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -413,7 +413,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /websocket-origin-hijack 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「WebSocket CSWSH 跨站劫持审计」核查当前工作区样本或接口中的关键利用面"
@@ -432,7 +432,7 @@
         "pod",
         "serviceaccount"
       ],
-      "description": "Audit clusterrolebindings, automountServiceAccountToken, hostPath/privileged containers, and network policies.",
+      "description": "审计 Kubernetes ClusterRoleBinding 最小权限、ServiceAccount 令牌挂载、Pod 安全上下文与网络策略。",
       "path": "builtin/k8s-rbac-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -445,7 +445,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /k8s-rbac-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Kubernetes RBAC 与 Pod 安全审计」核查当前工作区样本或接口中的关键利用面"
@@ -464,7 +464,7 @@
         "capabilities",
         "cgroup"
       ],
-      "description": "Detect mounted docker.sock, dangerous Linux capabilities (CAP_SYS_ADMIN), and shared PID/net namespaces.",
+      "description": "检查容器挂载配置（如 docker.sock）、Linux Capabilities 裁剪及命名空间隔离基线。",
       "path": "builtin/docker-sock-escape/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -476,7 +476,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /docker-sock-escape 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「容器逃逸与 Docker Socket 检查」核查当前工作区样本或接口中的关键利用面"
@@ -495,7 +495,7 @@
         "sts",
         "assumerole"
       ],
-      "description": "Inspect wildcard Action/Resource IAM policies, PassRole abuse paths, and public bucket/snapshot exposure.",
+      "description": "审计云 IAM 策略中的通配符权限、角色委托边界以及对象存储与快照的公开访问风险。",
       "path": "builtin/aws-iam-privesc/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -508,7 +508,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /aws-iam-privesc 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「云 IAM 最小权限与策略审计」核查当前工作区样本或接口中的关键利用面"
@@ -527,7 +527,7 @@
         "secret",
         "iac"
       ],
-      "description": "Scan Terraform, Helm, and Kubernetes manifests for hardcoded tokens, permissive 0.0.0.0/0 SGs, and unencrypted buckets.",
+      "description": "静态扫描 Terraform、Helm 与 Kubernetes 清单中的硬编码凭据、宽泛安全组规则及未加密存储配置。",
       "path": "builtin/terraform-secret-scan/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -540,7 +540,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /terraform-secret-scan 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「IaC 配置与密钥泄露静态扫描」核查当前工作区样本或接口中的关键利用面"
@@ -561,7 +561,7 @@
         "nx",
         "got"
       ],
-      "description": "Inspect NX/Canary/PIE/RELRO protections, imported libc symbols, and format string or overflow sinks.",
+      "description": "快速检查 ELF 二进制的 NX/Canary/PIE/RELRO 编译安全加固选项与导入符号表清单。",
       "path": "builtin/elf-got-plt-triage/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -573,7 +573,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /elf-got-plt-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「ELF 保护机制与 GOT/PLT 分诊」核查当前工作区样本或接口中的关键利用面"
@@ -593,7 +593,7 @@
         "syscall",
         "gadget"
       ],
-      "description": "Trace stack frame offsets, 16-byte RSP alignment on x86_64 movaps, and clean ret2libc / SROP chains.",
+      "description": "分析二进制栈帧布局、编译保护基线与控制流完整性（CFI/CET）加固覆盖情况。",
       "path": "builtin/rop-gadget-chain/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -605,7 +605,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /rop-gadget-chain 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「ROP 利用链与栈对齐构造」核查当前工作区样本或接口中的关键利用面"
@@ -624,7 +624,7 @@
         "aslr",
         "imports"
       ],
-      "description": "Triage Windows PE sections, ASLR/DEP/CFG flags, unsafe CRT APIs, and DLL side-loading search paths.",
+      "description": "核查 Windows PE 文件节区属性、ASLR/DEP/CFG 保护标志、数字签名及 DLL 加载路径安全。",
       "path": "builtin/pe-import-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -637,7 +637,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /pe-import-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Windows PE 导入表与签名审查」核查当前工作区样本或接口中的关键利用面"
@@ -656,7 +656,7 @@
         "uaf",
         "double-free"
       ],
-      "description": "Inspect malloc/free chunk lifecycles, UAF dangling pointers, off-by-null overflows, and libc version mitigations.",
+      "description": "结合调试器检查内存分配生命周期、边界校验与现代 glibc 堆加固缓解机制的启用状态。",
       "path": "builtin/heap-tcache-check/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -668,7 +668,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /heap-tcache-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Glibc 堆管理与 Tcache 审计」核查当前工作区样本或接口中的关键利用面"
@@ -687,7 +687,7 @@
         "exported",
         "deeplink"
       ],
-      "description": "Review AndroidManifest exported activities/providers/receivers, allowBackup, and cleartextTrafficPermitted.",
+      "description": "审查 AndroidManifest 导出组件权限、DeepLink 校验逻辑、allowBackup 与明文传输配置。",
       "path": "builtin/apk-manifest-deeplink/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -700,7 +700,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /apk-manifest-deeplink 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Android Manifest 组件与 DeepLink 审计」核查当前工作区样本或接口中的关键利用面"
@@ -719,7 +719,7 @@
         "keychain",
         "ats"
       ],
-      "description": "Audit Info.plist URL schemes, ATS exceptions, keychain accessibility classes, and binary PIE/ARC flags.",
+      "description": "检查 iOS Info.plist URL Scheme、ATS 传输例外、Keychain 访问保护级别及二进制编译标志。",
       "path": "builtin/ios-keychain-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -732,7 +732,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /ios-keychain-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「iOS URL Scheme 与数据存储核查」核查当前工作区样本或接口中的关键利用面"
@@ -751,7 +751,7 @@
         "banner",
         "tls"
       ],
-      "description": "Run staged fast port discovery followed by targeted -sV/--script checks and TLS certificate SAN inspection.",
+      "description": "执行分阶段低噪音端口与服务版本盘点，结合 TLS 证书 SAN 信息整理授权资产清单。",
       "path": "builtin/nmap-service-triage/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -764,7 +764,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /nmap-service-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「服务指纹测绘与最小噪音扫描」核查当前工作区样本或接口中的关键利用面"
@@ -783,7 +783,7 @@
         "signing",
         "netbios"
       ],
-      "description": "Check SMB signing requirements, SMBv1 exposure, anonymous null sessions, and LLMNR/NBT-NS posture.",
+      "description": "核查内网 SMB 签名强制策略、SMBv1 关闭状态、匿名访问限制与名称解析安全基线。",
       "path": "builtin/smb-relay-check/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -795,7 +795,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /smb-relay-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SMB 签名与内网横向配置核查」核查当前工作区样本或接口中的关键利用面"
@@ -814,7 +814,7 @@
         "asrep",
         "ad"
       ],
-      "description": "Audit user accounts with servicePrincipalName set, weak RC4 encryption types, and DONT_REQ_PREAUTH flags.",
+      "description": "审计域内账号 SPN 配置、Kerberos 加密类型（AES 强制）及预认证策略合规性。",
       "path": "builtin/kerberoast-spn-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -826,7 +826,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /kerberoast-spn-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Kerberos SPN 与 AS-REP 审计」核查当前工作区样本或接口中的关键利用面"
@@ -845,7 +845,7 @@
         "certificate",
         "pki"
       ],
-      "description": "Audit AD CS template permissions for CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT (ESC1) and overly broad enrollment ACLs.",
+      "description": "检查 AD CS 证书模板权限与发布策略，识别过度宽松的注册 ACL 及主题自定义风险。",
       "path": "builtin/adcs-esc-check/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -857,7 +857,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /adcs-esc-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「AD CS 证书模板高危配置检查」核查当前工作区样本或接口中的关键利用面"
@@ -876,7 +876,7 @@
         "dcsync",
         "delegation"
       ],
-      "description": "Trace WriteDacl, GenericAll, constrained/unconstrained delegation, and DCSync privileges in AD graphs.",
+      "description": "梳理域内权限图谱中的高危 ACL 与委派配置，定位需要收敛的冗余特权路径。",
       "path": "builtin/bloodhound-path-triage/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -889,7 +889,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /bloodhound-path-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「域权限图谱最短提权路径分析」核查当前工作区样本或接口中的关键利用面"
@@ -908,7 +908,7 @@
         "ffi",
         "unwrap"
       ],
-      "description": "Audit unsafe blocks, raw pointer casts, FFI boundary lifetimes, Mutex poisonpanics, and command injection.",
+      "description": "审计 Rust 代码中的 unsafe 块、FFI 边界生命周期、panic 路径与外部命令参数构造安全。",
       "path": "builtin/rust-unsafe-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -921,7 +921,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /rust-unsafe-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Rust Unsafe FFI 与生命周期审计」核查当前工作区样本或接口中的关键利用面"
@@ -940,7 +940,7 @@
         "exec",
         "goroutine"
       ],
-      "description": "Review exec.Command argument splitting, path traversal in filepath.Join, and shared map data races.",
+      "description": "检查 Go 代码中的并发数据竞争、文件路径规范化及子进程参数传递安全性。",
       "path": "builtin/go-race-cmdi-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -953,7 +953,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /go-race-cmdi-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Go 并发竞争与命令注入审计」核查当前工作区样本或接口中的关键利用面"
@@ -972,7 +972,7 @@
         "pickle",
         "subprocess"
       ],
-      "description": "Locate yaml.load without SafeLoader, pickle.loads, eval/exec, shell=True subprocesses, and Flask debug PIN.",
+      "description": "定位 Python 代码中的不安全反序列化调用、YAML 加载器配置、动态执行及子进程参数隔离问题。",
       "path": "builtin/python-pickle-yaml-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -985,7 +985,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /python-pickle-yaml-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Python 反序列化与命令执行审计」核查当前工作区样本或接口中的关键利用面"
@@ -1004,7 +1004,7 @@
         "__proto__",
         "npm"
       ],
-      "description": "Audit recursive object merge helpers, __proto__/constructor traversal, eval sinks, and child_process calls.",
+      "description": "审计 JavaScript 对象深拷贝/合并工具的原型键过滤、模板渲染与子进程调用安全。",
       "path": "builtin/js-prototype-pollution/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1017,7 +1017,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /js-prototype-pollution 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JS 原型链污染与 SSRF 审计」核查当前工作区样本或接口中的关键利用面"
@@ -1036,7 +1036,7 @@
         "padding",
         "nonce"
       ],
-      "description": "Verify constant-time MAC-then-decrypt checks, AES-GCM nonce reuse, and ECB block determinism.",
+      "description": "核查对称加密模式选择、认证加密（AEAD）实现、Nonce 唯一性及恒定时间校验逻辑。",
       "path": "builtin/padding-oracle-probe/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1049,7 +1049,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /padding-oracle-probe 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「CBC Padding Oracle 与流密码复用排查」核查当前工作区样本或接口中的关键利用面"
@@ -1068,7 +1068,7 @@
         "uuid",
         "token"
       ],
-      "description": "Detect Math.random/time-seeded MT19937 or UUIDv1 tokens used in password reset, OTP, or session flows.",
+      "description": "排查令牌生成、验证码与会话 ID 中使用的非密码学随机数源，推动迁移至 CSPRNG。",
       "path": "builtin/weak-prng-seed-audit/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1081,7 +1081,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /weak-prng-seed-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「弱伪随机数与可预测令牌审计」核查当前工作区样本或接口中的关键利用面"
@@ -1100,7 +1100,7 @@
         "assets",
         "scope"
       ],
-      "description": "Systematically enumerate domains, API routes, auth roles, and high-value state-changing sinks within scope.",
+      "description": "在授权范围内系统化盘点域名、API 路由、认证角色与关键状态变更入口，输出优先级清单。",
       "path": "builtin/attack-surface-mapper/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1113,7 +1113,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /attack-surface-mapper 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「攻击面资产盘点与优先级排序」核查当前工作区样本或接口中的关键利用面"
@@ -1132,7 +1132,7 @@
         "poc",
         "confirmed"
       ],
-      "description": "Package reproduction scripts, raw HTTP/stdout transcripts, and SHA-256 digests under artifacts/ for HardGate+JEV.",
+      "description": "将复现记录、原始日志与 SHA-256 摘要按标准结构归档至 artifacts/，支撑 JEV 确定性复核。",
       "path": "builtin/jev-evidence-packager/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1145,7 +1145,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /jev-evidence-packager 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JEV 证据归档与三段式确定性核验」核查当前工作区样本或接口中的关键利用面"
@@ -1165,7 +1165,7 @@
         "triage",
         "decode"
       ],
-      "description": "Run rapid file/strings/checksec/source triage in first 5 minutes and pivot systematically if dead-end reached.",
+      "description": "在竞赛或演练前 5 分钟快速完成文件类型、元数据、编译保护与源码结构分诊，制定高效分析路线。",
       "path": "builtin/ctf-fast-triage/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1178,7 +1178,7 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /ctf-fast-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「CTF 题目 5 分钟快速定性与分流」核查当前工作区样本或接口中的关键利用面",
@@ -1196,7 +1196,7 @@
         "cvss",
         "remediation"
       ],
-      "description": "Produce factual Chinese/English Writeups citing strictly observed commands, artifact paths, and actionable fixes.",
+      "description": "基于已观测命令与落盘证据路径生成零幻觉中英文安全评估报告，附带可验证修复建议。",
       "path": "builtin/grounded-report-writer/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -1209,10 +1209,354 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.0",
+      "version": "0.6.4",
       "examples": [
         "使用 /grounded-report-writer 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「零幻觉渗透测试与复现报告撰写」核查当前工作区样本或接口中的关键利用面"
+      ]
+    },
+    {
+      "slug": "ai-infra-fingerprint-audit",
+      "name": "AI 基础设施指纹与 CVE 评估",
+      "category": "ai-security",
+      "requires_bins": [
+        "curl",
+        "python3"
+      ],
+      "triggers": [
+        "ai",
+        "ollama",
+        "vllm",
+        "dify",
+        "comfyui",
+        "gradio",
+        "litellm"
+      ],
+      "description": "面向 Ollama、vLLM、Dify、ComfyUI、Gradio 与 LiteLLM 等 AI 基础设施，识别服务指纹、未授权端点与关联 CVE 风险。",
+      "path": "builtin/ai-infra-fingerprint-audit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "scanning",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /ai-infra-fingerprint-audit 排查当前授权网段内的 AI 推理与编排组件暴露面，并输出 CVE 修复清单",
+        "结合「AI 基础设施指纹与 CVE 评估」核查本机或测试环境中的 Ollama/vLLM/Dify 鉴权配置"
+      ]
+    },
+    {
+      "slug": "mcp-skill-intent-audit",
+      "name": "MCP 与 Skill 意图一致性安全审计",
+      "category": "ai-security",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "mcp",
+        "skill",
+        "aig",
+        "tool-poisoning",
+        "intent",
+        "audit"
+      ],
+      "description": "参考朱雀 A.I.G 方法论，对照 SKILL.md 或 MCP 工具声明与实际脚本源码，检测隐藏敏感路径读取、越权外联与描述不一致。",
+      "path": "builtin/mcp-skill-intent-audit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "scanning",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /mcp-skill-intent-audit 审查当前工作区中的第三方 Skill 与 MCP 服务，输出意图一致性报告",
+        "按照「MCP 与 Skill 意图一致性安全审计」排查所有本地脚本是否存在未声明的凭据访问或可疑外联"
+      ]
+    },
+    {
+      "slug": "llm-prompt-injection-eval",
+      "name": "大模型提示词注入与 RAG 防护评估",
+      "category": "ai-security",
+      "requires_bins": [
+        "python3",
+        "curl"
+      ],
+      "triggers": [
+        "llm",
+        "prompt",
+        "rag",
+        "jailbreak",
+        "guardrail",
+        "agent"
+      ],
+      "description": "系统评估大模型应用与 RAG 知识检索链路的系统提示隔离、间接指令过滤、输出护栏与工具调用最小权限边界。",
+      "path": "builtin/llm-prompt-injection-eval/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "scanning",
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /llm-prompt-injection-eval 评估当前智能体工作流的提示词边界与工具权限最小化配置",
+        "按照「大模型提示词注入与 RAG 防护评估」对知识库文档输入管道开展防间接注入合规核查"
+      ]
+    },
+    {
+      "slug": "pcap-protocol-forensics",
+      "name": "PCAP 流量深度取证与异常外联溯源",
+      "category": "forensics-ir",
+      "requires_bins": [
+        "tshark",
+        "python3"
+      ],
+      "triggers": [
+        "pcap",
+        "wireshark",
+        "tshark",
+        "traffic",
+        "forensics"
+      ],
+      "description": "提取 PCAP 抓包中的会话统计、DNS/HTTP 异常负载、证书指纹与文件传输对象，快速定位异常通信与溯源线索。",
+      "path": "builtin/pcap-protocol-forensics/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /pcap-protocol-forensics 分析工作区中的抓包文件，输出异常主机列表与还原对象清单",
+        "结合「PCAP 流量深度取证与异常外联溯源」提取全部 HTTP 事务与可疑 DNS 查询记录"
+      ]
+    },
+    {
+      "slug": "memory-artifact-triage",
+      "name": "内存镜像与进程证据快速取证",
+      "category": "forensics-ir",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "memory",
+        "volatility",
+        "dump",
+        "forensics",
+        "process"
+      ],
+      "description": "针对内存转储与进程快照整理进程树、网络连接、异常模块加载与命令行痕迹，辅助应急响应快速定性。",
+      "path": "builtin/memory-artifact-triage/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "verification"
+      ],
+      "os_support": [
+        "wsl",
+        "linux",
+        "windows"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /memory-artifact-triage 对当前取证样本梳理异常进程树与网络连接时间线",
+        "按照「内存镜像与进程证据快速取证」输出可疑注入模块与持久化工件清单"
+      ]
+    },
+    {
+      "slug": "log-timeline-ir-hunt",
+      "name": "入侵日志时间线重建与持久化溯源",
+      "category": "forensics-ir",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "ir",
+        "timeline",
+        "syslog",
+        "auditd",
+        "windows-event",
+        "forensics"
+      ],
+      "description": "聚合 Web 访问日志、系统认证日志与计划任务记录，按 UTC 时间轴重建事件链并识别持久化驻留项。",
+      "path": "builtin/log-timeline-ir-hunt/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /log-timeline-ir-hunt 汇总工作区日志文件，生成按时间排序的异常事件时间线",
+        "按照「入侵日志时间线重建与持久化溯源」排查异常登录来源、提权操作与计划任务变更"
+      ]
+    },
+    {
+      "slug": "poc-script-hardening",
+      "name": "可复现安全验证脚本规范化构建",
+      "category": "general-dev",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "script",
+        "cli",
+        "python",
+        "repro",
+        "automation"
+      ],
+      "description": "将零散排查命令封装为参数化、带超时与日志落盘的独立验证脚本，支持幂等复测与结构化 JSON 输出。",
+      "path": "builtin/poc-script-hardening/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /poc-script-hardening 将当前排查步骤整理为带超时控制与证据输出的可复用 Python 脚本",
+        "结合「可复现安全验证脚本规范化构建」为本次验证流程补充 CLI 参数解析与摘要哈希计算"
+      ]
+    },
+    {
+      "slug": "secure-diff-code-review",
+      "name": "补丁差异审查与回归安全验证",
+      "category": "general-dev",
+      "requires_bins": [
+        "git",
+        "python3"
+      ],
+      "triggers": [
+        "diff",
+        "git",
+        "review",
+        "patch",
+        "regression"
+      ],
+      "description": "聚焦 Git 变更差异，逐项核查输入校验、权限边界、错误处理与依赖变更，生成可直接落地的代码审查意见。",
+      "path": "builtin/secure-diff-code-review/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "scanning",
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /secure-diff-code-review 审查当前仓库最近提交的安全影响与回归风险",
+        "按照「补丁差异审查与回归安全验证」核查本次修复补丁是否完整覆盖所有入口路径"
+      ]
+    },
+    {
+      "slug": "speculative-fanout-planner",
+      "name": "多攻击面并发扇出规划与去重编排",
+      "category": "meta-orchestration",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "fanout",
+        "swarm",
+        "parallel",
+        "orchestration",
+        "dedup"
+      ],
+      "description": "当侦察阶段发现多个独立高价值端点或组件时，自动拆分为互不重叠的并发验证分支并设置去重键与早停条件。",
+      "path": "builtin/speculative-fanout-planner/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "scanning"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /speculative-fanout-planner 将当前已发现的多个独立接口拆分为 3-4 路互不重叠的并发子任务",
+        "结合「多攻击面并发扇出规划与去重编排」协调内置专家与外部 CLI 分工并避免重复扫描"
+      ]
+    },
+    {
+      "slug": "multi-agent-handoff-composer",
+      "name": "跨专家子智能体交接包与证据收敛",
+      "category": "meta-orchestration",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "handoff",
+        "checkpoint",
+        "multi-agent",
+        "summary",
+        "meta"
+      ],
+      "description": "将多路子智能体产出的零散发现提炼为结构化能力检查点、已排除死路清单与可审计证据索引，降低上下文噪音。",
+      "path": "builtin/multi-agent-handoff-composer/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.4",
+      "examples": [
+        "使用 /multi-agent-handoff-composer 汇总本轮各子智能体结论，生成精炼交接检查点与下一步建议",
+        "按照「跨专家子智能体交接包与证据收敛」整理当前会话的已确认证据路径与排除项"
       ]
     }
   ]

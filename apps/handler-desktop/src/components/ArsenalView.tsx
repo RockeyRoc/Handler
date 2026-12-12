@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   AlertCircle,
   BookOpen,
   Bot,
@@ -11,18 +10,14 @@ import {
   ChevronUp,
   Copy,
   FolderGit2,
-  KeyRound,
   Loader2,
   Play,
   Plug,
   Plus,
-  RefreshCw,
   Search,
-  Shield,
   Sparkles,
   Star,
   Terminal,
-  Trash2,
   Unplug,
   Upload,
   Wand2,
@@ -35,15 +30,10 @@ import {
   cancelSkillImport,
   configureAgentGateway,
   createCustomSkill,
-  cveGetSettings,
-  cveSetSettings,
-  deleteMcpServer,
   disconnectAgentGateway,
   dispatchToAgent,
   importSkillSource,
-  listMcpTemplates,
   listSkillOptProposals,
-  probeMcpServer,
   proposeSkillOpt,
   refreshSecurityTools,
   rejectSkillOpt,
@@ -58,10 +48,8 @@ import {
 import type {
   AgentDispatchResultDto,
   ArsenalTab,
-  CveSettingsDto,
   ExternalAgentStatusDto,
   GroupTelemetry,
-  McpProbeResultDto,
   McpServerConfig,
   MissingSkillRecord,
   OnlineSkillCandidateDto,
@@ -76,11 +64,13 @@ import type {
   ToolCategory,
   WeaponScriptDto,
 } from "../types/handler";
-import { AgentBrandIcon, ToolBrandIcon } from "./BrandIcons";
+import { AgentBrandIcon } from "./BrandIcons";
 import { AddMcpServerModal } from "./AddMcpServerModal";
 import { CapsuleSelect } from "./CapsuleSelect";
 import { CapsuleSwitch } from "./CapsuleSwitch";
 import { DockerWorkbenchView } from "./DockerWorkbenchView";
+import { McpBusPanel } from "./McpBusPanel";
+import { ToolsStorePanel } from "./ToolsStorePanel";
 import { SkillsCenterPanel } from "../features/skills/SkillsCenterPanel";
 
 interface ArsenalViewProps {
@@ -147,12 +137,6 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   const [libState, setLibState] = useState<SkillLibraryState>(skillLibraryState);
   const [skillsReloadNonce, setSkillsReloadNonce] = useState(0);
 
-  // ---- Built-in Rust CVE MCP Settings State ----
-  const [cveSettings, setCveSettings] = useState<CveSettingsDto | null>(null);
-  const [nvdKeyDraft, setNvdKeyDraft] = useState("");
-  const [ghTokenDraft, setGhTokenDraft] = useState("");
-  const [savingCve, setSavingCve] = useState(false);
-
   // Add Skill Modal (Image 5)
   const [showAddSkillModal, setShowAddSkillModal] = useState(false);
   const [installHost, setInstallHost] = useState("local");
@@ -181,11 +165,8 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     useState<SkillOptProposal | null>(null);
   const [rejectReason, setRejectReason] = useState("");
 
-  // ---- Security Tools State (Image 3) ----
+  // ---- Security Tools State ----
   const [toolsList, setToolsList] = useState<SecurityToolStatus[]>(securityTools);
-  const [toolCatFilter, setToolCatFilter] = useState<"all" | ToolCategory>("all");
-  const [toolQuery, setToolQuery] = useState("");
-  const [toolKindFilter, setToolKindFilter] = useState<"all" | "ready" | "missing">("all");
   const [probingTools, setProbingTools] = useState(false);
   const [showAddToolModal, setShowAddToolModal] = useState(false);
   const [customToolForm, setCustomToolForm] = useState<SecurityToolSpec>({
@@ -198,11 +179,8 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   });
 
   // ---- MCP Bus State ----
-  const [mcpTemplates, setMcpTemplates] = useState<McpServerConfig[]>([]);
   const [showAddMcpModal, setShowAddMcpModal] = useState(false);
   const [editingMcpServer, setEditingMcpServer] = useState<McpServerConfig | null>(null);
-  const [mcpProbeResult, setMcpProbeResult] =
-    useState<McpProbeResultDto | null>(null);
 
   // ---- Agent Gateway State (Orca Installed/Uninstalled + Magpie Dual-Mode + Disconnect Confirm) ----
   const [uninstalledExpanded, setUninstalledExpanded] = useState(true);
@@ -246,17 +224,8 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   useEffect(() => {
     if (tab === "skill") {
       void reloadProposals();
-    } else if (tab === "mcp") {
-      if (mcpTemplates.length === 0) {
-        void listMcpTemplates()
-          .then(setMcpTemplates)
-          .catch(() => {});
-      }
-      void cveGetSettings()
-        .then(setCveSettings)
-        .catch(() => {});
     }
-  }, [tab, reloadProposals, mcpTemplates.length]);
+  }, [tab, reloadProposals]);
 
   // Debounced live online marketplace search (Image 5)
   useEffect(() => {
@@ -421,26 +390,6 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     }
   };
 
-  const handleSaveCveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingCve(true);
-    try {
-      const updated = await cveSetSettings({
-        enabled: cveSettings?.enabled ?? true,
-        nvd_api_key: nvdKeyDraft.trim() ? nvdKeyDraft.trim() : undefined,
-        github_token: ghTokenDraft.trim() ? ghTokenDraft.trim() : undefined,
-      });
-      setCveSettings(updated);
-      setNvdKeyDraft("");
-      setGhTokenDraft("");
-      onStatusToast("CVE MCP 密钥已加密保存至系统保险库 (DPAPI/Keyring)");
-    } catch (err) {
-      onStatusToast(`保存 CVE MCP 配置失败: ${String(err)}`);
-    } finally {
-      setSavingCve(false);
-    }
-  };
-
   const handleRejectProposal = async (id: string) => {
     try {
       await rejectSkillOpt(id, rejectReason.trim() || "操作员驳回");
@@ -452,41 +401,6 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
       onStatusToast(`驳回失败: ${String(e)}`);
     }
   };
-
-  // Security Tools counts & grouping (Image 3)
-  const toolCategoryCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const t of toolsList) {
-      map.set(t.category, (map.get(t.category) ?? 0) + 1);
-    }
-    return map;
-  }, [toolsList]);
-
-  const filteredTools = useMemo(() => {
-    const q = toolQuery.trim().toLowerCase();
-    return toolsList.filter((t) => {
-      if (toolCatFilter !== "all" && t.category !== toolCatFilter) return false;
-      if (toolKindFilter === "ready" && !t.installed) return false;
-      if (toolKindFilter === "missing" && t.installed) return false;
-      if (q) {
-        const hay = `${t.name} ${t.binary} ${t.description} ${t.category_label}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [toolsList, toolCatFilter, toolKindFilter, toolQuery]);
-
-  const groupedTools = useMemo(() => {
-    const order = TOOL_CATEGORY_META.filter((c) => c.id !== "all");
-    const out: { id: ToolCategory; label: string; items: SecurityToolStatus[] }[] = [];
-    for (const meta of order) {
-      const items = filteredTools.filter((t) => t.category === meta.id);
-      if (items.length > 0) {
-        out.push({ id: meta.id as ToolCategory, label: meta.label, items });
-      }
-    }
-    return out;
-  }, [filteredTools]);
 
   const handleRefreshTools = async () => {
     setProbingTools(true);
@@ -521,20 +435,6 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
       onStatusToast(`已注册自定义工具: ${customToolForm.binary.trim()}`);
     } catch (e) {
       onStatusToast(`注册失败: ${String(e)}`);
-    }
-  };
-
-  const handleProbeMcp = async (srv: McpServerConfig) => {
-    try {
-      const res = await probeMcpServer(srv);
-      setMcpProbeResult(res);
-      onStatusToast(
-        res.reachable
-          ? `✅ MCP ${res.server_name} 探测成功 (${res.tools.length} 工具)`
-          : `⚠ MCP ${res.server_name} 未连通: ${res.error || "failed"}`,
-      );
-    } catch (e) {
-      onStatusToast(`MCP 探测失败: ${String(e)}`);
     }
   };
 
@@ -775,414 +675,31 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
           </div>
         )}
 
-        {/* ================= Tab 2: Tools & Software (Image 3 Layout) ================= */}
+        {/* ================= Tab 2: Kali Tools Store & Scenario Packs (v0.6.4) ================= */}
         {tab === "tools" && (
-          <div className="flex flex-col md:flex-row gap-5 items-start">
-            {/* Left 7-Domain Sidebar Rail */}
-            <aside className="w-full md:w-56 shrink-0 space-y-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setToolCatFilter("all")}
-                className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full transition ${
-                  toolCatFilter === "all"
-                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/50 hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>全部</span>
-                </span>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  {toolsList.length}
-                </span>
-              </button>
-
-              <div className="px-3.5 pt-3 pb-1 text-[10px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-                安全域
-              </div>
-              {TOOL_CATEGORY_META.filter((c) => c.id !== "all").map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setToolCatFilter(c.id)}
-                  className={`w-full flex items-center justify-between px-3.5 py-1.5 rounded-full transition ${
-                    toolCatFilter === c.id
-                      ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)]"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/50 hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <span className="truncate">{c.label}</span>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                    {toolCategoryCounts.get(c.id) ?? 0}
-                  </span>
-                </button>
-              ))}
-            </aside>
-
-            {/* Right Main Tool Grid */}
-            <div className="flex-1 min-w-0 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] flex-1 min-w-[220px] max-w-md">
-                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                  <input
-                    value={toolQuery}
-                    onChange={(e) => setToolQuery(e.target.value)}
-                    placeholder="搜索软件与工具..."
-                    className="flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <CapsuleSelect
-                    size="xs"
-                    value={toolKindFilter}
-                    onChange={(v) => setToolKindFilter(v as "all" | "ready" | "missing")}
-                    options={[
-                      { value: "all", label: "全部状态" },
-                      { value: "ready", label: "仅显示已就绪" },
-                      { value: "missing", label: "仅显示未探测到" },
-                    ]}
-                  />
-                  <button
-                    type="button"
-                    disabled={probingTools}
-                    onClick={() => void handleRefreshTools()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${probingTools ? "animate-spin" : ""}`} />
-                    <span>{probingTools ? "探测中..." : "刷新探测"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddToolModal(true)}
-                    className="inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-medium"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>自定义工具</span>
-                  </button>
-                </div>
-              </div>
-
-              {groupedTools.length === 0 ? (
-                <div className="p-8 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-center text-xs text-[var(--text-muted)]">
-                  未匹配到工具，请切换分类或清除筛选条件。
-                </div>
-              ) : (
-                groupedTools.map((grp) => (
-                  <section key={grp.id} className="space-y-2.5">
-                    <div className="flex items-center justify-between px-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                          {grp.label}
-                        </h3>
-                        <span className="font-mono text-xs text-[var(--text-muted)]">
-                          {grp.items.length}
-                        </span>
-                      </div>
-                      {toolCatFilter === "all" && (
-                        <button
-                          type="button"
-                          onClick={() => setToolCatFilter(grp.id)}
-                          className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5"
-                        >
-                          查看全部 <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                      {grp.items.map((tool) => (
-                        <div
-                          key={tool.id}
-                          className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex flex-col justify-between gap-3 transition"
-                        >
-                          <div className="space-y-2 min-w-0">
-                            <div className="flex items-center gap-3">
-                              <ToolBrandIcon id={tool.binary || tool.id} size={32} />
-                              <div className="min-w-0">
-                                <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                                  {tool.name}
-                                </div>
-                                <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                                  {tool.version || `${tool.binary} · ${tool.exec_env}`}
-                                </div>
-                              </div>
-                            </div>
-                            <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
-                              {tool.description}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 pt-1">
-                            <span
-                              className={`inline-flex items-center gap-1.5 text-[11px] ${
-                                tool.installed ? "text-emerald-300" : "text-[var(--text-muted)]"
-                              }`}
-                            >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  tool.installed ? "bg-emerald-400" : "bg-zinc-500"
-                                }`}
-                              />
-                              <span>{tool.installed ? "已就绪" : "命令行工具"}</span>
-                            </span>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onInsertPrompt(`使用 ${tool.binary}: \`${tool.safe_args_template}\` `)
-                              }
-                              className="px-3.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
-                            >
-                              使用
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ))
-              )}
-
-              {weaponsScripts.length > 0 && (
-                <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
-                  <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Skill 附属武器脚本 ({weaponsScripts.length})</span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
-                    {weaponsScripts.map((w) => (
-                      <button
-                        key={w.path}
-                        type="button"
-                        onClick={() => onInsertPrompt(`执行武器脚本 \`${w.path}\` `)}
-                        className="px-3.5 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-mono flex items-center justify-between gap-2 text-left"
-                      >
-                        <span className="truncate text-[var(--text-primary)]">{w.name}</span>
-                        <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                          {w.category}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <ToolsStorePanel
+            toolsList={toolsList}
+            weaponsScripts={weaponsScripts}
+            probingTools={probingTools}
+            onRefreshTools={handleRefreshTools}
+            onToolsUpdated={setToolsList}
+            onOpenAddToolModal={() => setShowAddToolModal(true)}
+            onInsertPrompt={onInsertPrompt}
+            onStatusToast={onStatusToast}
+          />
         )}
 
-        {/* ================= Tab 3: Visual MCP Bus Add + Probe ================= */}
+        {/* ================= Tab 3: Magpie-Style MCP Bus (Router + Library + Discover, v0.6.4) ================= */}
         {tab === "mcp" && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-[var(--text-secondary)]">
-                支持 `stdio` 与 `HTTP/SSE` 工具实时探测与 `handler.toml` 热重载；`offline_solo` 自动屏蔽外部网络 MCP。
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingMcpServer(null);
-                  setShowAddMcpModal(true);
-                }}
-                className="inline-flex items-center gap-1 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium"
-              >
-                <Plus className="w-3.5 h-3.5" /> 添加服务器
-              </button>
-            </div>
-
-            {mcpTemplates.length > 0 && (
-              <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  推荐安全 MCP 模板:
-                </span>
-                {mcpTemplates.map((tpl) => (
-                  <button
-                    key={tpl.name}
-                    type="button"
-                    onClick={() => {
-                      setEditingMcpServer({ ...tpl });
-                      setShowAddMcpModal(true);
-                    }}
-                    className="px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] font-mono text-[11px]"
-                  >
-                    + {tpl.name}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Built-in Rust Native MCP Servers (CVE / KB / Docker) */}
-            <form
-              onSubmit={(e) => void handleSaveCveSettings(e)}
-              className="p-4 rounded-2xl bg-[var(--bg-card)] border border-emerald-500/30 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-emerald-400" />
-                    <span className="text-sm font-semibold text-[var(--text-primary)]">
-                      Built-in Rust CVE MCP (`cve:*`)
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-                      9 Tools · 零 Python 依赖 · 默认开启
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-[var(--text-secondary)]">
-                    支持 `cve_lookup` / `cve_search` / `cve_enrich` (NVD+EPSS+KEV+PoC) / `cve_prioritize` / `osv_batch` / `cve_trending` / 离线 `cvss_parse` / `cve_to_attack` / `cve_save_to_kb`。
-                  </div>
-                </div>
-                {renderTogglePill(cveSettings?.enabled ?? true, () => {
-                  const nextEnabled = !(cveSettings?.enabled ?? true);
-                  void cveSetSettings({ enabled: nextEnabled })
-                    .then((u) => {
-                      setCveSettings(u);
-                      onStatusToast(nextEnabled ? "已启用内置 CVE MCP" : "已停用内置 CVE MCP");
-                    })
-                    .catch((err) => onStatusToast(`切换失败: ${String(err)}`));
-                })}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
-                <div className="relative">
-                  <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    value={nvdKeyDraft}
-                    onChange={(e) => setNvdKeyDraft(e.target.value)}
-                    placeholder={
-                      cveSettings?.has_nvd_api_key
-                        ? "NVD_API_KEY 已配置（留空保持不变）"
-                        : "可选 NVD_API_KEY（提升速率上限）"
-                    }
-                    className="w-full pl-9 pr-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
-                  />
-                </div>
-                <div className="relative">
-                  <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    value={ghTokenDraft}
-                    onChange={(e) => setGhTokenDraft(e.target.value)}
-                    placeholder={
-                      cveSettings?.has_github_token
-                        ? "GITHUB_TOKEN 已配置（留空保持不变）"
-                        : "可选 GITHUB_TOKEN（PoC 检索防限流）"
-                    }
-                    className="w-full pl-9 pr-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
-                  />
-                </div>
-                <div className="flex items-center justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingCve || (!nvdKeyDraft.trim() && !ghTokenDraft.trim())}
-                    className="px-4 py-1.5 rounded-full bg-[var(--bg-popover)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-fg)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-45 transition"
-                  >
-                    {savingCve ? "加密保存中..." : "保存密钥至系统保险库"}
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            <div className="space-y-2.5">
-              {mcpServers.map((m) => {
-                const blocked = egressLocked && !m.offline_safe;
-                return (
-                  <div
-                    key={m.name}
-                    className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Plug className="w-4 h-4 text-sky-400" />
-                        <span className="text-sm font-semibold font-mono text-[var(--text-primary)]">
-                          {m.name}
-                        </span>
-                        <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] text-[10px] font-mono text-[var(--text-muted)]">
-                          {m.transport}
-                        </span>
-                      </div>
-                      <div className="text-xs font-mono text-[var(--text-secondary)] truncate">
-                        {m.command
-                          ? `${m.command} ${m.args.join(" ")}`
-                          : m.url || "configured"}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleProbeMcp(m)}
-                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px]"
-                      >
-                        <Activity className="w-3 h-3 text-emerald-400" /> 探测工具
-                      </button>
-                      <span
-                        className={`px-3 py-1 rounded-full text-[11px] font-medium border ${
-                          blocked
-                            ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                            : m.offline_safe
-                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                              : "bg-sky-500/15 border-sky-500/35 text-sky-300"
-                        }`}
-                      >
-                        {blocked
-                          ? "断网锁定已隔离"
-                          : m.offline_safe
-                            ? "Offline Safe"
-                            : "Online Only"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteMcpServer(m.name);
-                          await onRefreshBootstrap();
-                          onStatusToast(`已删除 MCP: ${m.name}`);
-                        }}
-                        className="p-1.5 rounded-full bg-rose-500/10 border border-rose-500/30 text-rose-300"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {mcpProbeResult && !showAddMcpModal && (
-              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-strong)] space-y-2 text-xs">
-                <div className="flex items-center justify-between font-mono">
-                  <span>
-                    {mcpProbeResult.reachable ? "✅" : "❌"} {mcpProbeResult.server_name} (
-                    {mcpProbeResult.latency_ms}ms · tools={mcpProbeResult.tools.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setMcpProbeResult(null)}
-                    className="text-[var(--text-muted)]"
-                  >
-                    关闭
-                  </button>
-                </div>
-                {mcpProbeResult.error ? (
-                  <div className="text-rose-300 font-mono text-[11px]">
-                    {mcpProbeResult.error}
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {mcpProbeResult.tools.map((t) => (
-                      <span
-                        key={t.qualified_name}
-                        className="px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] font-mono text-[11px] text-emerald-300"
-                      >
-                        {t.qualified_name}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <McpBusPanel
+            egressLocked={egressLocked}
+            onOpenAddCustomModal={() => {
+              setEditingMcpServer(null);
+              setShowAddMcpModal(true);
+            }}
+            onRefreshBootstrap={onRefreshBootstrap}
+            onStatusToast={onStatusToast}
+          />
         )}
 
         {/* ================= Tab 4: Docker Workbench (容器环境) ================= */}

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use handler_core::{
     CapabilityCheckpoint, EdgeRelation, GraphEdge, GraphNode, NodeType, RunRecord, RunStatus,
     Verdict, Workspace,
@@ -18,8 +18,42 @@ use tokio_util::sync::CancellationToken;
 
 use crate::adapter::AgentAdapter;
 use crate::error::{SwarmError, SwarmResult};
-use crate::types::{ExecEnv, SwarmEvent, SwarmTask, WorkerHeartbeat};
+use crate::types::{ExecEnv, SwarmEvent, SwarmTask, VisitedSurfaceKey, WorkerHeartbeat};
 use crate::watchdog::{WatchdogConfig, ZeroStrategyWatchdog};
+
+/// Global thread-safe deduplication cache shared across Speculative Fan-Out branches.
+#[derive(Debug, Default)]
+pub struct VisitedSurfaceCache {
+    seen: DashSet<VisitedSurfaceKey>,
+}
+
+impl VisitedSurfaceCache {
+    pub fn new() -> Self {
+        Self {
+            seen: DashSet::new(),
+        }
+    }
+
+    /// Returns `true` if the surface was newly inserted (should be explored),
+    /// or `false` if another worker already claimed/visited it.
+    pub fn try_claim(&self, method: &str, endpoint: &str, hypothesis: &str) -> bool {
+        self.seen
+            .insert(VisitedSurfaceKey::new(method, endpoint, hypothesis))
+    }
+
+    pub fn contains(&self, method: &str, endpoint: &str, hypothesis: &str) -> bool {
+        self.seen
+            .contains(&VisitedSurfaceKey::new(method, endpoint, hypothesis))
+    }
+
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+}
 
 /// Configuration for Master-Worker (`主从`) execution mode.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +70,8 @@ pub struct SwarmSchedulerConfig {
     pub max_concurrency: usize,
     pub max_inline_bytes: usize,
     pub watchdog: WatchdogConfig,
+    /// When `true`, the first Confirmed verdict triggers `early_wrap_up` to stop redundant exploration branches.
+    pub early_wrap_up_on_confirmed: bool,
 }
 
 impl Default for SwarmSchedulerConfig {
@@ -44,6 +80,7 @@ impl Default for SwarmSchedulerConfig {
             max_concurrency: 4,
             max_inline_bytes: 4096,
             watchdog: WatchdogConfig::default(),
+            early_wrap_up_on_confirmed: false,
         }
     }
 }
@@ -139,6 +176,8 @@ impl SwarmScheduler {
         }
 
         let semaphore = Arc::new(Semaphore::new(self.config.max_concurrency.max(1)));
+        let wave_cancel = self.cancel.child_token();
+        let early_wrap_up = self.config.early_wrap_up_on_confirmed;
         let mut join_set = JoinSet::new();
         let tasks_total = tasks.len();
 
@@ -149,7 +188,7 @@ impl SwarmScheduler {
             let judge_ref = Arc::clone(&self.judge);
             let event_tx = self.event_tx.clone();
             let heartbeats = Arc::clone(&self.heartbeats);
-            let cancel = self.cancel.child_token();
+            let cancel = wave_cancel.child_token();
             let watchdog = ZeroStrategyWatchdog::new(self.config.watchdog.clone());
             let scratch_dir = ws.scratch_dir();
             let artifacts_dir = ws.artifacts_dir();
@@ -380,11 +419,25 @@ impl SwarmScheduler {
 
         let mut task_results = Vec::with_capacity(tasks_total);
         let mut any_cancelled = false;
+        let mut early_stopped = false;
         while let Some(joined) = join_set.join_next().await {
             match joined {
-                Ok(Ok(report)) => task_results.push(report),
+                Ok(Ok(report)) => {
+                    if early_wrap_up && !early_stopped && report.verdict.is_confirmed() {
+                        early_stopped = true;
+                        let _ = self.event_tx.send(SwarmEvent::EarlyWrapUpBroadcast {
+                            run_id: run_id.clone(),
+                            winning_worker_id: report.task_id.clone(),
+                            reason: "首胜早停：已有分支获得 JEV Confirmed 结论，通知其余冗余分支收尾".to_string(),
+                        });
+                        wave_cancel.cancel();
+                    }
+                    task_results.push(report);
+                }
                 Ok(Err(SwarmError::Cancelled)) => {
-                    any_cancelled = true;
+                    if !early_stopped {
+                        any_cancelled = true;
+                    }
                 }
                 Ok(Err(err)) => return Err(err),
                 Err(join_err) => {

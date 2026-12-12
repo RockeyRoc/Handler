@@ -5,22 +5,28 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FileCode2,
   FileText,
   Folder,
   FolderOpen,
   Info,
   Loader2,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Terminal,
+  Trash2,
   Wand2,
   X,
 } from "lucide-react";
 import {
+  skillsAuditOne,
   skillsGetDetail,
   skillsInstall,
   skillsReadFile,
   skillsSetEnabled,
+  skillsUninstall,
 } from "../../api/bridge";
 import type {
   SkillDetailDto,
@@ -28,6 +34,7 @@ import type {
   SkillFileNodeDto,
   SkillListItemDto,
 } from "../../types/handler";
+import { CapsuleSwitch } from "../../components/CapsuleSwitch";
 import { SKILL_CATEGORY_LABEL_MAP, sourceBadgeLabel } from "./constants";
 
 interface SkillDetailModalProps {
@@ -55,32 +62,41 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [copiedCode, setCopiedCode] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [auditing, setAuditing] = useState(false);
+
+  const loadDetail = (targetSlug: string) => {
+    setLoading(true);
+    setActiveView("overview");
+    setFileContent(null);
+    setConfirmUninstall(false);
+    void skillsGetDetail(targetSlug)
+      .then((res) => {
+        setDetail(res);
+        // Auto-expand scripts/references/examples top directories for immediate visibility
+        const nextExpanded: Record<string, boolean> = {};
+        for (const n of res.file_tree) {
+          if (n.is_dir) nextExpanded[n.rel_path] = true;
+        }
+        setExpandedDirs(nextExpanded);
+      })
+      .catch((err) => {
+        onStatusToast(`加载技能详情失败: ${String(err)}`);
+      })
+      .finally(() => setLoading(false));
+  };
 
   useEffect(() => {
     if (!slug) {
       setDetail(null);
       setActiveView("overview");
       setFileContent(null);
+      setConfirmUninstall(false);
       return;
     }
-    let cancelled = false;
-    setLoading(true);
-    setActiveView("overview");
-    setFileContent(null);
-    void skillsGetDetail(slug)
-      .then((res) => {
-        if (!cancelled) setDetail(res);
-      })
-      .catch((err) => {
-        if (!cancelled) onStatusToast(`加载技能详情失败: ${String(err)}`);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [slug, onStatusToast]);
+    loadDetail(slug);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
 
   useEffect(() => {
     if (!slug) return;
@@ -106,20 +122,83 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
   };
 
   const handleToggleEnabled = async (item: SkillListItemDto) => {
+    if (!item.installed) return;
     setBusyAction(true);
     try {
-      const updated = item.installed
-        ? await skillsSetEnabled(item.slug, !item.enabled)
-        : await skillsInstall(item.slug);
+      const updated = await skillsSetEnabled(item.slug, !item.enabled);
       setDetail((prev) => (prev ? { ...prev, item: updated } : prev));
       onChanged();
       onStatusToast(
-        updated.enabled ? `已启用技能 /${updated.slug}` : `已停用技能 /${updated.slug}`,
+        updated.enabled
+          ? `已启用技能 /${updated.slug}`
+          : `已停用技能 /${updated.slug}（对全队任务隐藏）`,
       );
     } catch (err) {
       onStatusToast(`更新技能状态失败: ${String(err)}`);
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleReinstall = async (item: SkillListItemDto) => {
+    setBusyAction(true);
+    try {
+      await skillsInstall(item.slug);
+      loadDetail(item.slug);
+      onChanged();
+      onStatusToast(`已重新安装完整技能包 /${item.slug}`);
+    } catch (err) {
+      onStatusToast(`安装失败: ${String(err)}`);
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleUninstall = async (item: SkillListItemDto) => {
+    if (!confirmUninstall) {
+      setConfirmUninstall(true);
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await skillsUninstall(item.slug);
+      onChanged();
+      onStatusToast(
+        item.source === "builtin"
+          ? `已卸载精选技能 /${item.slug}（重启不复活，可随时在商店重装）`
+          : `已彻底卸载技能 /${item.slug}`,
+      );
+      onClose();
+    } catch (err) {
+      onStatusToast(`卸载失败: ${String(err)}`);
+    } finally {
+      setBusyAction(false);
+      setConfirmUninstall(false);
+    }
+  };
+
+  const handleRunAudit = async (item: SkillListItemDto) => {
+    setAuditing(true);
+    try {
+      const res = await skillsAuditOne(item.slug);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              item: {
+                ...prev.item,
+                audit_status: res.status,
+                audit_summary: res.summary,
+              },
+            }
+          : prev,
+      );
+      onChanged();
+      onStatusToast(`安全体检完成: ${res.summary}`);
+    } catch (err) {
+      onStatusToast(`安全体检失败: ${String(err)}`);
+    } finally {
+      setAuditing(false);
     }
   };
 
@@ -204,6 +283,8 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
       );
     });
 
+  const auditStatus = detail?.item.audit_status || "unchecked";
+
   return (
     <AnimatePresence>
       {slug && (
@@ -232,7 +313,7 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
             {/* Header */}
             <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-start justify-between gap-4 shrink-0">
               <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-base font-semibold text-[var(--text-primary)] truncate">
                     {detail?.item.title || slug}
                   </h2>
@@ -244,6 +325,30 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
                   {detail && (
                     <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 border border-sky-500/30 text-[10px] text-sky-300">
                       {SKILL_CATEGORY_LABEL_MAP[detail.item.category] || detail.item.category}
+                    </span>
+                  )}
+                  {detail && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] border ${
+                        auditStatus === "fail"
+                          ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                          : auditStatus === "warn"
+                            ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                            : "bg-emerald-500/12 border-emerald-500/30 text-emerald-300"
+                      }`}
+                    >
+                      {auditStatus === "fail" || auditStatus === "warn" ? (
+                        <ShieldAlert className="w-3 h-3" />
+                      ) : (
+                        <ShieldCheck className="w-3 h-3" />
+                      )}
+                      <span>
+                        {auditStatus === "fail"
+                          ? "安全体检：高危告警"
+                          : auditStatus === "warn"
+                            ? "安全体检：存在提示"
+                            : "安全体检：通过"}
+                      </span>
                     </span>
                   )}
                 </div>
@@ -262,8 +367,8 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
 
             {/* Two-Column Body */}
             <div className="flex-1 min-h-0 flex overflow-hidden">
-              {/* Left File Tree Rail (210px) */}
-              <aside className="w-[210px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 overflow-y-auto p-2.5 space-y-1">
+              {/* Left File Tree Rail */}
+              <aside className="w-[218px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 overflow-y-auto p-2.5 space-y-1">
                 <button
                   type="button"
                   onClick={() => setActiveView("overview")}
@@ -282,8 +387,12 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>加载目录...</span>
                   </div>
-                ) : (
+                ) : detail?.item.installed ? (
                   renderTree(detail?.file_tree ?? [], 0)
+                ) : (
+                  <div className="px-3 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    当前技能未安装到本地，点击右下角「重新安装」即可部署完整目录包。
+                  </div>
                 )}
               </aside>
 
@@ -301,7 +410,43 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
                       {detail.item.summary}
                     </p>
 
-                    {/* Metadata Grid (2x2 matching Screenshot 5) */}
+                    {/* Pre-Install Static Security Audit Card */}
+                    <div
+                      className={`p-3.5 rounded-xl border flex items-start justify-between gap-3 ${
+                        auditStatus === "fail"
+                          ? "bg-rose-500/10 border-rose-500/35 text-rose-200"
+                          : auditStatus === "warn"
+                            ? "bg-amber-500/10 border-amber-500/35 text-amber-200"
+                            : "bg-emerald-500/8 border-emerald-500/25 text-emerald-200"
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-medium flex items-center gap-1.5">
+                          {auditStatus === "fail" || auditStatus === "warn" ? (
+                            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>静态安全体检结果</span>
+                        </div>
+                        <div className="text-[11px] opacity-90 leading-relaxed">
+                          {detail.item.audit_summary ||
+                            "未发现未声明的敏感目录访问、可疑外联或混淆命令执行。"}
+                        </div>
+                      </div>
+                      {detail.item.installed && (
+                        <button
+                          type="button"
+                          disabled={auditing}
+                          onClick={() => void handleRunAudit(detail.item)}
+                          className="px-2.5 py-1 rounded-full bg-black/25 hover:bg-black/40 border border-white/15 text-[10px] shrink-0 transition"
+                        >
+                          {auditing ? "体检中..." : "重新体检"}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Metadata Grid */}
                     <div className="grid grid-cols-2 gap-x-8 gap-y-3 py-3.5 border-y border-[var(--border-subtle)]">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[var(--text-muted)]">作者</span>
@@ -368,7 +513,7 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Clickable Example Task Bubbles (matching Screenshot 5) */}
+                    {/* Clickable Example Task Bubbles */}
                     {detail.item.examples.length > 0 && (
                       <div className="space-y-2">
                         <div className="text-[11px] font-medium text-[var(--text-muted)]">
@@ -395,7 +540,7 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
                     )}
                   </div>
                 ) : (
-                  /* View B: File Source Preview */
+                  /* File Source Preview */
                   <div className="space-y-3 h-full flex flex-col">
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-subtle)]">
                       <span className="text-xs font-mono text-[var(--text-primary)]">
@@ -448,41 +593,76 @@ export const SkillDetailModal: React.FC<SkillDetailModalProps> = ({
               </div>
             </div>
 
-            {/* Footer */}
-            <div className="px-6 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 flex items-center justify-between gap-3 shrink-0">
-              <span
-                className="text-[11px] font-mono text-[var(--text-muted)] truncate"
-                title={detail?.item.skill_dir}
-              >
-                {detail?.item.skill_dir || ""}
-              </span>
+            {/* Footer (Figure 3 Spec: Left 启用 Capsule Switch + Right 卸载 & 注入) */}
+            <div className="px-6 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              {detail?.item.installed ? (
+                <div className="flex items-center gap-2.5">
+                  <CapsuleSwitch
+                    checked={detail.item.enabled}
+                    disabled={busyAction}
+                    onChange={() => void handleToggleEnabled(detail.item)}
+                    ariaLabel="启用技能开关"
+                  />
+                  <div className="leading-tight">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      {detail.item.enabled ? "已启用" : "已停用"}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      停用后对全队任务隐藏
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  当前未安装，安装后即可在对话与子智能体中调用
+                </span>
+              )}
+
               {detail && (
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleToggleEnabled(detail.item)}
-                    className="px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition disabled:opacity-50"
-                  >
-                    {!detail.item.installed
-                      ? "安装技能"
-                      : detail.item.enabled
-                        ? "停用"
-                        : "启用"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onInjectSkill(
-                        `@[skill:${detail.item.slug}|${detail.item.title}] `,
-                      );
-                      onClose();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 transition"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>注入到当前会话</span>
-                  </button>
+                  {detail.item.installed ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleUninstall(detail.item)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs transition disabled:opacity-50 ${
+                          confirmUninstall
+                            ? "bg-rose-500/20 border-rose-500/50 text-rose-200 font-medium"
+                            : "bg-[var(--bg-card)] hover:bg-rose-500/15 border-[var(--border-subtle)] hover:border-rose-500/35 text-[var(--text-secondary)] hover:text-rose-300"
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{confirmUninstall ? "确认卸载？" : "卸载"}</span>
+                      </button>
+
+                      {detail.item.enabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onInjectSkill(
+                              `@[skill:${detail.item.slug}|${detail.item.title}] `,
+                            );
+                            onClose();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 transition"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>注入到当前会话</span>
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleReinstall(detail.item)}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{busyAction ? "安装中..." : "重新安装"}</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

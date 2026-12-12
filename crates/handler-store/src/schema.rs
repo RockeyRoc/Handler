@@ -312,4 +312,46 @@ CREATE TABLE IF NOT EXISTS execution_steps (
 
 CREATE INDEX IF NOT EXISTS idx_session_caps_session ON session_capabilities(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_exec_steps_run ON execution_steps(run_id, global_seq);
+
+-- v0.6.4 Skill Registry State, MCP Servers v2 & MCP Call Logs
+CREATE TABLE IF NOT EXISTS skill_registry_state (
+    slug TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    installed INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    uninstalled_builtin INTEGER NOT NULL DEFAULT 0,
+    audit_status TEXT DEFAULT 'unchecked',
+    audit_summary TEXT,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers_v2 (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    command_or_url TEXT NOT NULL,
+    args_json TEXT NOT NULL DEFAULT '[]',
+    env_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    host_app_path TEXT,
+    allowed_agents_json TEXT NOT NULL DEFAULT '["*"]',
+    last_probe_status TEXT,
+    last_tool_count INTEGER DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_call_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    caller_agent TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    success INTEGER NOT NULL,
+    error_msg TEXT,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_call_logs_created ON mcp_call_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mcp_call_logs_server ON mcp_call_logs(server_id, created_at DESC);
 "#;

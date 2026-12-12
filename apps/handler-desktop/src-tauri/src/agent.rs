@@ -1033,24 +1033,24 @@ fn build_agent_system_prompt(
         let installed_cli_summary = {
             let clis = list_available_external_cli_agents(state);
             if clis.is_empty() {
-                "builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`)".to_string()
+                "builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, `ai_security_auditor`)".to_string()
             } else {
                 let list: Vec<String> = clis
                     .iter()
                     .map(|(id, label, env)| format!("`{id}` ({label} @ {env})"))
                     .collect();
                 format!(
-                    "**INSTALLED & ENABLED External CLI Subagents**: [{}] (actively invoke these via `delegate_to_worker(specialist=\"<id>\")` for code audit, exploit crafting, deep analysis, or when requested by the user!), plus builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`)",
+                    "**INSTALLED & ENABLED External CLI Subagents**: [{}] (actively invoke these via `delegate_to_worker(specialist=\"<id>\")` for code audit, exploit crafting, deep analysis, or when requested by the user!), plus builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, `ai_security_auditor`)",
                     list.join(", ")
                 )
             }
         };
         let mode_orchestration_rule = match exec_mode {
             ExecutionMode::MasterWorker => {
-                "  10. **MasterWorker Delegation Discipline (MANDATORY)**: You are the Coordinator. Perform at most 1–2 quick initial read/probe calls to inspect the target, then **actively delegate** multi-step testing, scripting, parameter/filter testing, and deep analysis to specialist subagents (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`) and installed external CLI agents via `delegate_to_worker` (you may emit up to 16 `delegate_to_worker` calls in ONE turn—Handler executes them concurrently in parallel!). NEVER grind through 5+ repetitive single-request `kali_http_request` calls yourself.\n"
+                "  10. **MasterWorker Delegation & Speculative Fan-Out Discipline (MANDATORY)**: You are the Coordinator. Perform at most 1–2 quick initial read/probe calls to inspect the target. Whenever recon or a `SURFACE` unlocks `>= 2` independent high-value endpoints/services/hypotheses, **immediately fan out** 3–4 concurrent `delegate_to_worker` calls in ONE turn across builtin specialists (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, `ai_security_auditor`) and installed external CLI agents—Handler executes them concurrently with deduplication! NEVER grind through 5+ repetitive single-request `kali_http_request` calls yourself.\n"
             }
             ExecutionMode::Swarm => {
-                "  10. **Swarm Parallel Orchestration Discipline (MANDATORY)**: You are the Cluster Orchestrator. After at most 1 initial reconnaissance call, **immediately call `dispatch_swarm_legion`** with 2–16 non-overlapping parallel branches (up to 16 concurrent workers per wave, combining built-in specialists and installed external CLI agents such as `cyberstrike` when available). Do NOT stay single-threaded calling `kali_http_request` repeatedly.\n"
+                "  10. **Swarm Speculative Fan-Out Discipline (MANDATORY)**: You are the Cluster Orchestrator. Whenever recon or a `SURFACE` unlocks `>= 2` independent high-value endpoints/services/hypotheses (e.g. `/graphql`, `/admin/`, RPC endpoints, multiple creds), **immediately call `dispatch_swarm_legion`** with 3–4 (up to 16) non-overlapping parallel branches combining built-in specialists (`ai_security_auditor`, `web_auditor`, `recon_scout`, etc.) and installed external CLIs (`grok`, `codex`, `claude`, `cyberstrike`). Handler enforces Visited Surface Cache deduplication and First-Confirmed-Wins early wrap-up automatically.\n"
             }
             _ => "",
         };
@@ -5715,7 +5715,21 @@ where
             && solo_commander_turns >= 4
             && solo_delegation_nudges < 6;
 
-        if (should_nudge_http || should_nudge_solo) && !cancel.is_cancelled() {
+        // Speculative Fan-Out Auto-Trigger: when recon / SURFACE unlocks >= 2 independent high-value endpoints
+        // in MasterWorker or Cluster mode and Coordinator hasn't fanned out this turn, prompt 3-4 parallel branches.
+        let discovered_surfaces: Vec<String> = if matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm)
+            && delegation_count == prev_delegation_count
+            && !should_nudge_http
+            && !should_nudge_solo
+            && solo_delegation_nudges < 6
+        {
+            extract_multi_surface_candidates_from_recent_messages(&messages)
+        } else {
+            Vec::new()
+        };
+        let should_nudge_fanout = discovered_surfaces.len() >= 2;
+
+        if (should_nudge_http || should_nudge_solo || should_nudge_fanout) && !cancel.is_cancelled() {
             let cli_ids: Vec<String> = list_available_external_cli_agents(state)
                 .into_iter()
                 .map(|(id, _, _)| id)
@@ -5725,7 +5739,27 @@ where
             } else {
                 format!("（可用外部 CLI：`{}`）", cli_ids.join("`, `"))
             };
-            let efficiency_nudge = if should_nudge_http {
+            let efficiency_nudge = if should_nudge_fanout {
+                solo_delegation_nudges += 1;
+                solo_commander_turns = 0;
+                let preview_list = discovered_surfaces
+                    .iter()
+                    .take(4)
+                    .map(|s| format!("`{s}`"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                match exec_mode {
+                    ExecutionMode::MasterWorker => format!(
+                        "Speculative Fan-Out 自动并发触发：刚刚解锁了 {} 个独立高价值攻击面（{preview_list}）。请立即在同一轮并发调用 3–4 个 `delegate_to_worker`（组合内置专家与外部 CLI{cli_hint}）分别推进这些独立接口，Handler 将自动去重并在首胜确认后触发早停！",
+                        discovered_surfaces.len()
+                    ),
+                    ExecutionMode::Swarm => format!(
+                        "Speculative Fan-Out 自动并发触发：刚刚解锁了 {} 个独立高价值攻击面（{preview_list}）。请立即调用 `dispatch_swarm_legion` 拉起 3–4 个互不重叠的并发分支（组合内置专家与外部 CLI{cli_hint}），Handler 将自动执行全局去重与首胜早停！",
+                        discovered_surfaces.len()
+                    ),
+                    _ => String::new(),
+                }
+            } else if should_nudge_http {
                 http_spam_nudges += 1;
                 http_probe_streak = 0;
                 solo_commander_turns = 0;
@@ -5938,4 +5972,56 @@ where
     }
 
     Ok(())
+}
+
+/// Inspects the latest tool outputs in the current turn to detect when reconnaissance or a `SURFACE`
+/// discovery exposes `>= 2` distinct high-value API/admin/RPC/service endpoints suitable for Speculative Fan-Out.
+fn extract_multi_surface_candidates_from_recent_messages(messages: &[Value]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let high_value_prefixes = [
+        "/api/",
+        "/graphql",
+        "/admin",
+        "/rpc",
+        "/daemon",
+        "/internal",
+        "/debug",
+        "/metrics",
+        "/oauth",
+        "/auth",
+        "/upload",
+        "/download",
+        "/webhook",
+        "/v1/",
+        "/v2/",
+    ];
+    for msg in messages.iter().rev().take(4) {
+        if msg.get("role").and_then(|v| v.as_str()) != Some("tool") {
+            continue;
+        }
+        let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        for raw_tok in content.split(|c: char| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`')
+        }) {
+            let tok = raw_tok.trim();
+            if tok.len() < 4 || tok.len() > 96 || !tok.starts_with('/') {
+                continue;
+            }
+            if tok.contains("//") || tok.contains("..") {
+                continue;
+            }
+            let low = tok.to_ascii_lowercase();
+            if high_value_prefixes.iter().any(|p| low.starts_with(p)) {
+                let norm = low.split('?').next().unwrap_or(&low).trim_end_matches('/').to_string();
+                if norm.len() >= 4 && seen.insert(norm.clone()) {
+                    found.push(norm);
+                    if found.len() >= 6 {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
+    found
 }

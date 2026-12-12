@@ -25,5 +25,6 @@ pub use secrets::{
 };
 pub use server::{
     bind_gateway_with_probe, build_router, probe_gateway_port, serve, serve_on,
-    ActiveUpstreamTarget, BoundGateway, GatewayChatResult, GatewayState, PortProbeResult,
+    ActiveUpstreamTarget, BoundGateway, GatewayChatResult, GatewayState, McpRouterDelegate,
+    PortProbeResult,
 };

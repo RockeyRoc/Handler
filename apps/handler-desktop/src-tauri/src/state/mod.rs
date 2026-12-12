@@ -48,9 +48,13 @@ use tokio_util::sync::CancellationToken;
 
 
 pub mod dto;
-mod arsenal;
-mod docker;
+pub mod mcp_bus;
+pub mod tools_store;
+pub(crate) mod arsenal;
+pub(crate) mod docker;
 mod settings;
+pub use mcp_bus::*;
+pub use tools_store::*;
 
 pub use dto::*;
 pub use settings::parse_semver_tuple;
@@ -130,23 +134,142 @@ pub mod builtin_skills_data {
     include!(concat!(env!("OUT_DIR"), "/builtin_skills.rs"));
 }
 
-pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usize> {
+/// Materializes all files (`SKILL.md`, `scripts/`, `references/`, `examples/`) for a single built-in skill.
+pub fn ensure_builtin_skill_bundle(skills_root: &Path, slug: &str) -> anyhow::Result<usize> {
+    let norm = handler_core::normalize_skill_slug(slug);
     let builtin_dir = skills_root.join("builtin");
-    fs::create_dir_all(&builtin_dir)?;
     let mut written = 0usize;
-    for (slug, body) in builtin_skills_data::BUILTIN_SKILLS {
-        let sdir = builtin_dir.join(slug);
-        fs::create_dir_all(&sdir)?;
-        let md = sdir.join("SKILL.md");
-        if !md.is_file() {
-            fs::write(&md, body)?;
+    for (s, rel_path, body) in builtin_skills_data::BUILTIN_SKILL_FILES {
+        if handler_core::normalize_skill_slug(s) != norm {
+            continue;
+        }
+        let target = builtin_dir.join(s).join(rel_path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let should_write = if !target.is_file() {
+            true
+        } else if *rel_path == "SKILL.md" {
+            fs::read_to_string(&target)
+                .map(|raw| raw.contains("version: \"0.6.0\"") && raw.contains("## Execution Workflow"))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if should_write {
+            fs::write(&target, body)?;
             written += 1;
         }
     }
+    Ok(written)
+}
+
+/// Fast cold-start bootstrap for built-in curated skills:
+/// - Honors `skill_registry_state.uninstalled_builtin = 1` (never resurrects uninstalled skills).
+/// - Uses a `.bundle_v064` marker for O(1) warm restarts.
+/// - Synchronously materializes `SKILL.md` + `registry.json` (<30ms) and writes auxiliary
+///   `scripts/`, `references/`, `examples/` asynchronously in background so Windows AV scans
+///   of `.py` files never stall UI cold start (<1.5s budget).
+pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usize> {
+    let builtin_dir = skills_root.join("builtin");
+    let md_stamp = builtin_dir.join(".md_v064");
+    if md_stamp.is_file() {
+        return Ok(0);
+    }
+    fs::create_dir_all(&builtin_dir)?;
+
+    let mut uninstalled_blacklist: HashSet<String> = HashSet::new();
+    if let Some(home_dir) = skills_root.parent() {
+        let orch_db = home_dir.join("orchestration.db");
+        if orch_db.is_file() {
+            if let Ok(store) = GraphStore::open(&orch_db) {
+                if let Ok(slugs) = store.list_uninstalled_builtin_slugs() {
+                    for s in slugs {
+                        uninstalled_blacklist.insert(handler_core::normalize_skill_slug(&s));
+                    }
+                }
+            }
+        }
+    }
+
+    let to_write: Vec<(&str, &str)> = builtin_skills_data::BUILTIN_SKILLS
+        .iter()
+        .copied()
+        .filter(|(slug, _)| {
+            let norm = handler_core::normalize_skill_slug(slug);
+            !uninstalled_blacklist.contains(&norm)
+        })
+        .collect();
+    let written = std::sync::atomic::AtomicUsize::new(0);
+    let chunk_size = (to_write.len() / 4).max(1);
+    std::thread::scope(|s| {
+        for chunk in to_write.chunks(chunk_size) {
+            let bdir = &builtin_dir;
+            let counter = &written;
+            s.spawn(move || {
+                for (slug, body) in chunk {
+                    let sdir = bdir.join(slug);
+                    let target = sdir.join("SKILL.md");
+                    let should_write = if !target.is_file() {
+                        true
+                    } else {
+                        fs::read_to_string(&target)
+                            .map(|raw| {
+                                raw.contains("version: \"0.6.0\"")
+                                    && raw.contains("## Execution Workflow")
+                            })
+                            .unwrap_or(false)
+                    };
+                    if should_write {
+                        let _ = fs::create_dir_all(&sdir);
+                        if fs::write(&target, body).is_ok() {
+                            counter.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let written = written.load(Ordering::Relaxed);
     let reg_path = skills_root.join("registry.json");
-    if !reg_path.is_file() {
+    let refresh_reg = !reg_path.is_file()
+        || fs::read_to_string(&reg_path)
+            .map(|r| !r.contains("\"version\": \"0.6.4\""))
+            .unwrap_or(true);
+    if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
+    let _ = fs::write(&md_stamp, b"0.6.4");
+
+    // Materialize scripts/, references/, examples/ off the critical cold-start path
+    // (short defer avoids NTFS / Windows Defender contention with initial SkillRegistry scan).
+    let bg_root = skills_root.to_path_buf();
+    let bg_blacklist = uninstalled_blacklist;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1600));
+        if !bg_root.is_dir() {
+            return;
+        }
+        let bdir = bg_root.join("builtin");
+        for (slug, rel_path, body) in builtin_skills_data::BUILTIN_SKILL_FILES {
+            if *rel_path == "SKILL.md" {
+                continue;
+            }
+            let norm = handler_core::normalize_skill_slug(slug);
+            if bg_blacklist.contains(&norm) {
+                continue;
+            }
+            let target = bdir.join(slug).join(rel_path);
+            if !target.is_file() {
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&target, body);
+            }
+        }
+        let _ = fs::write(bdir.join(".bundle_v064"), b"0.6.4");
+    });
+
     Ok(written)
 }
 const EMBEDDED_PROMPTS: &[(&str, &str)] = &[
@@ -367,7 +490,7 @@ impl DesktopState {
             )?,
         );
 
-        Ok(Self {
+        let state = Self {
             config_path,
             prompts_dir,
             skills_dir,
@@ -413,7 +536,9 @@ impl DesktopState {
             run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
             pending_user_injections: Arc::new(StdMutex::new(HashMap::new())),
             active_subagent_dispatches: Arc::new(StdMutex::new(HashSet::new())),
-        })
+        };
+        state.init_mcp_router_on_gateway();
+        Ok(state)
     }
 
     pub fn with_brain_paths(mut self, brain_db_path: PathBuf, user_skills_dir: PathBuf) -> Self {

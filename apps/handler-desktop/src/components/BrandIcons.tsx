@@ -296,7 +296,14 @@ export interface PresetSubagentMeta {
   shortRole: string;
   description: string;
   accent: string;
-  variant: "diamond" | "lattice" | "prism" | "hex" | "spark" | "shield";
+  variant:
+    | "diamond"
+    | "lattice"
+    | "prism"
+    | "hex"
+    | "spark"
+    | "shield"
+    | "neural_shield";
 }
 
 export const PRESET_SUBAGENTS: PresetSubagentMeta[] = [
@@ -347,6 +354,15 @@ export const PRESET_SUBAGENTS: PresetSubagentMeta[] = [
     description: "零修改复核证据路径、HardGate 结论与产物完整性",
     accent: "#818cf8",
     variant: "shield",
+  },
+  {
+    id: "ai_security_auditor",
+    label: "AI Security · AI 安全专家",
+    shortRole: "AI Security",
+    description:
+      "参考朱雀 A.I.G 方法论：AI 基础设施指纹与 CVE 评估、Skill/MCP 意图一致性审计、提示词与 RAG 注入防护评估",
+    accent: "#06b6d4",
+    variant: "neural_shield",
   },
 ];
 
@@ -405,7 +421,11 @@ export const SubagentGlyphIcon: React.FC<{
   let variant: PresetSubagentMeta["variant"] = "diamond";
   let c1 = "#a855f7";
   let c2 = "#6366f1";
-  if (norm.includes("recon") || norm.includes("scout")) {
+  if (norm.includes("ai_security") || norm.includes("aig") || norm.includes("llm_audit")) {
+    variant = "neural_shield";
+    c1 = "#22d3ee";
+    c2 = "#0284c7";
+  } else if (norm.includes("recon") || norm.includes("scout")) {
     variant = "diamond";
     c1 = "#38bdf8";
     c2 = "#6366f1";
@@ -483,6 +503,18 @@ export const SubagentGlyphIcon: React.FC<{
           <>
             <path d="M12 3L19.5 6.2V12.2C19.5 16.6 16.2 19.9 12 21.3C7.8 19.9 4.5 16.6 4.5 12.2V6.2L12 3Z" fill={c2} opacity="0.35" stroke={c1} strokeWidth="1.6" />
             <polygon points="12,7.5 15.5,11.5 12,15.5 8.5,11.5" fill={c1} />
+          </>
+        )}
+        {variant === "neural_shield" && (
+          <>
+            <path d="M12 2.5L20 5.8V12.1C20 16.9 16.5 20.3 12 21.6C7.5 20.3 4 16.9 4 12.1V5.8L12 2.5Z" fill={c2} opacity="0.28" stroke={c1} strokeWidth="1.6" />
+            <line x1="8.5" y1="9.5" x2="12" y2="12" stroke={c1} strokeWidth="1.2" />
+            <line x1="15.5" y1="9.5" x2="12" y2="12" stroke={c1} strokeWidth="1.2" />
+            <line x1="12" y1="12" x2="12" y2="16.2" stroke={c1} strokeWidth="1.2" />
+            <circle cx="8.5" cy="9.5" r="1.5" fill={c1} />
+            <circle cx="15.5" cy="9.5" r="1.5" fill={c1} />
+            <circle cx="12" cy="12" r="1.8" fill="#e0f2fe" />
+            <circle cx="12" cy="16.2" r="1.5" fill={c1} />
           </>
         )}
       </svg>
