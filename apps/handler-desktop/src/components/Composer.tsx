@@ -861,9 +861,9 @@ export const Composer: React.FC<ComposerProps> = ({
 
         {/* Bottom Controls: `+` (Upload File Only) + Unified Model Capsule (Screenshot 2/3/4) + Send */}
         <div className="relative flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3 pt-1">
-          <div className="flex items-center gap-2 relative">
+          <div className="flex items-center gap-2 relative min-w-0 flex-1">
             {/* + Button -> Screenshot 3 Upload File Menu */}
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -895,7 +895,7 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
 
             {/* Unified Summary Capsule -> Portal Side-by-Side Flyout */}
-            <div className="relative">
+            <div className="relative min-w-0 flex-1 max-w-full">
               <button
                 ref={configCapsuleRef}
                 type="button"
@@ -903,22 +903,22 @@ export const Composer: React.FC<ComposerProps> = ({
                   setConfigMenuOpen((v) => !v);
                   setUploadMenuOpen(false);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs transition ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs transition max-w-full overflow-hidden whitespace-nowrap ${
                   configMenuOpen
                     ? "bg-[var(--bg-popover)] border-[var(--border-strong)] text-[var(--text-primary)]"
                     : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 }`}
               >
                 <Atom className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
-                <span className="font-mono text-[var(--text-primary)] max-w-[190px] truncate">
+                <span className="font-mono text-[var(--text-primary)] min-w-0 flex-1 max-w-[180px] truncate">
                   {displayedModel}
                 </span>
-                <span className="text-[var(--text-muted)]">·</span>
-                <span>{modeOption.shortLabel}</span>
-                <span className="text-[var(--text-muted)]">·</span>
-                <span>{effortOption.label}</span>
-                <span className="text-[var(--text-muted)]">·</span>
-                <span className="font-mono">{contextBudget}</span>
+                <span className="text-[var(--text-muted)] shrink-0">·</span>
+                <span className="shrink-0 whitespace-nowrap">{modeOption.shortLabel}</span>
+                <span className="text-[var(--text-muted)] shrink-0">·</span>
+                <span className="shrink-0 whitespace-nowrap">{effortOption.label}</span>
+                <span className="text-[var(--text-muted)] shrink-0">·</span>
+                <span className="font-mono shrink-0 whitespace-nowrap">{contextBudget}</span>
               </button>
 
               <PortalPopover
@@ -1350,7 +1350,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* Right Side: Context Progress Ring + Send / Cancel Button */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <div className="relative">
               <button
                 ref={contextRingRef}

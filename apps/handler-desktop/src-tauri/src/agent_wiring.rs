@@ -66,9 +66,18 @@ pub fn native_config_path_for_agent(agent_id: &str, user_home: &Path) -> Option<
                 .join("opencode.json"),
         ),
         "gemini" | "gemini_cli" => Some(user_home.join(".gemini").join("settings.json")),
-        "grok" => Some(user_home.join(".grok").join("config.toml")),
+        "antigravity_cli" | "antigravity" | "agy" => {
+            Some(user_home.join(".gemini").join("antigravity").join("settings.json"))
+        }
+        "grok" | "gork" => Some(user_home.join(".grok").join("config.toml")),
         "openclaw" => Some(user_home.join(".openclaw").join("config.json")),
         "cyberstrike" => Some(user_home.join(".cyberstrike").join("config.toml")),
+        "vscode" | "code" => Some(user_home.join(".vscode").join("handler_gateway.json")),
+        "pi" => Some(user_home.join(".pi").join("agent").join("settings.json")),
+        "hermes" => Some(user_home.join(".hermes").join("config.toml")),
+        "deepseek_harness" | "deepseek" => {
+            Some(user_home.join(".deepseek").join("config.toml"))
+        }
         _ => None,
     }
 }
@@ -79,9 +88,14 @@ pub fn install_command_for_agent(agent_id: &str) -> Option<&'static str> {
         "codex" => Some("npm install -g @openai/codex"),
         "opencode" => Some("npm install -g opencode-ai"),
         "gemini" | "gemini_cli" => Some("npm install -g @google/gemini-cli"),
+        "antigravity_cli" | "agy" => Some("npm install -g @google/antigravity-cli"),
         "cyberstrike" => Some("npm install -g @cyberstrike-io/cyberstrike"),
         "openclaw" => Some("npm install -g openclaw"),
-        "grok" => Some("powershell -NoProfile -Command \"irm https://grok.com/install.ps1 | iex\""),
+        "grok" | "gork" => Some("powershell -NoProfile -Command \"irm https://grok.com/install.ps1 | iex\""),
+        "vscode" | "code" => Some("winget install Microsoft.VisualStudioCode"),
+        "pi" => Some("npm install -g @mariozechner/pi-coding-agent"),
+        "hermes" => Some("pip install hermes-agent"),
+        "deepseek_harness" | "deepseek" => Some("npm install -g deepseek-harness"),
         _ => None,
     }
 }
@@ -295,7 +309,7 @@ fn render_native_agent_config(
             }
             Ok(serde_json::to_string_pretty(&root)?)
         }
-        "gemini" | "gemini_cli" | "openclaw" => {
+        "gemini" | "gemini_cli" | "openclaw" | "antigravity_cli" | "vscode" | "pi" => {
             let mut root: Value = serde_json::from_str(existing_raw).unwrap_or_else(|_| json!({}));
             if !root.is_object() {
                 root = json!({});

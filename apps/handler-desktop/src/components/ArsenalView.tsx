@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Activity,
   AlertCircle,
-  AlertTriangle,
   BookOpen,
   Bot,
   Box,
@@ -51,7 +50,6 @@ import {
   searchOnlineSkills,
   skillsTriggerOpt,
   subscribeSkillImportProgress,
-  toggleExternalAgent,
   updateSkillLibraryConfig,
   uploadSkillArchive,
   upsertCustomExternalAgent,
@@ -206,9 +204,11 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   const [mcpProbeResult, setMcpProbeResult] =
     useState<McpProbeResultDto | null>(null);
 
-  // ---- Agent Gateway State (Image 4 + Sapper-v2 + Magpie Dual-Mode) ----
-  const [unconfiguredExpanded, setUnconfiguredExpanded] = useState(true);
+  // ---- Agent Gateway State (Orca Installed/Uninstalled + Magpie Dual-Mode + Disconnect Confirm) ----
+  const [uninstalledExpanded, setUninstalledExpanded] = useState(true);
   const [detailAgent, setDetailAgent] =
+    useState<ExternalAgentStatusDto | null>(null);
+  const [disconnectConfirmAgent, setDisconnectConfirmAgent] =
     useState<ExternalAgentStatusDto | null>(null);
   const [dispatchPrompt, setDispatchPrompt] = useState("");
   const [dispatching, setDispatching] = useState(false);
@@ -538,19 +538,13 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     }
   };
 
-  // External Agents split into Magpie "已接入" & "未设置" (Image 4)
-  const connectedAgents = useMemo(
-    () =>
-      externalAgents.filter(
-        (a) => a.gateway_bound && a.gateway_capability === "full_gateway",
-      ),
+  // External CLI Agents split strictly into "已安装" (top, stays here when toggled off & dimmed) & "未安装" (bottom, slightly dimmed)
+  const installedAgents = useMemo(
+    () => externalAgents.filter((a) => a.installed),
     [externalAgents],
   );
-  const unconfiguredAgents = useMemo(
-    () =>
-      externalAgents.filter(
-        (a) => !(a.gateway_bound && a.gateway_capability === "full_gateway"),
-      ),
+  const uninstalledAgents = useMemo(
+    () => externalAgents.filter((a) => !a.installed),
     [externalAgents],
   );
 
@@ -596,62 +590,41 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     [onStatusToast, onUpdateExternalAgents],
   );
 
-  const renderDriftBadge = (agent: ExternalAgentStatusDto) => {
-    const drift =
-      agent.drift_status ||
-      (agent.gateway_bound
-        ? agent.wiring_mode === "global_takeover"
-          ? "wired"
-          : "env_isolated"
-        : "unwired");
+  const renderDriftBadge = (agent: ExternalAgentStatusDto, isActive: boolean) => {
     const isPulsing = justSwitchedAgentId === agent.id;
     const basePulse = isPulsing ? "ring-2 ring-emerald-400/50 animate-pulse" : "";
-    switch (drift) {
-      case "wired":
-        return (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] ${basePulse}`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            已接管全局 (wired)
-          </span>
-        );
-      case "env_isolated":
-        return (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] ${basePulse}`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-            隔离环境变量 (env_isolated)
-          </span>
-        );
-      case "replaced_by_magpie":
-        return (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px] ${basePulse}`}
-          >
-            <AlertTriangle className="w-3 h-3" />
-            已被外部网关覆盖
-          </span>
-        );
-      case "unreachable":
-        return (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] ${basePulse}`}
-          >
-            <AlertCircle className="w-3 h-3" />
-            不可达 (unreachable)
-          </span>
-        );
-      default:
-        return (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/5 text-[var(--text-muted)] border border-[var(--border-subtle)] text-[10px] ${basePulse}`}
-          >
-            未接线 (unwired)
-          </span>
-        );
+    if (!agent.installed) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white/[0.04] text-[var(--text-muted)] border border-[var(--border-subtle)] text-[10px] whitespace-nowrap shrink-0">
+          未安装
+        </span>
+      );
     }
+    if (!isActive) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.05] text-[var(--text-muted)] border border-[var(--border-subtle)] text-[10px] whitespace-nowrap shrink-0">
+          已暂停接入
+        </span>
+      );
+    }
+    if (agent.wiring_mode === "global_takeover") {
+      return (
+        <span
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] whitespace-nowrap shrink-0 ${basePulse}`}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          已接管全局 (wired)
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] whitespace-nowrap shrink-0 ${basePulse}`}
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+        隔离环境变量 (env_isolated)
+      </span>
+    );
   };
 
   const builtinInstallCommands: Array<{
@@ -661,48 +634,17 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     cmd: string;
   }> = useMemo(() => {
     const known: Array<{ id: string; label: string; env: string; fallback: string }> = [
-      {
-        id: "claude",
-        label: "Claude Code",
-        env: "Host / WSL",
-        fallback: "npm install -g @anthropic-ai/claude-code",
-      },
-      {
-        id: "codex",
-        label: "Codex CLI",
-        env: "Host / WSL",
-        fallback: "npm install -g @openai/codex",
-      },
-      {
-        id: "opencode",
-        label: "OpenCode",
-        env: "Host / WSL",
-        fallback: "npm install -g opencode-ai",
-      },
-      {
-        id: "gemini",
-        label: "Gemini CLI",
-        env: "Host / WSL",
-        fallback: "npm install -g @google/gemini-cli",
-      },
-      {
-        id: "cyberstrike",
-        label: "CyberStrike",
-        env: "WSL2 / Docker",
-        fallback: "pip install cyberstrike-cli && cyberstrike init",
-      },
-      {
-        id: "openclaw",
-        label: "OpenClaw",
-        env: "Host / WSL",
-        fallback: "npm install -g openclaw",
-      },
-      {
-        id: "grok",
-        label: "Grok Build",
-        env: "Host / WSL",
-        fallback: "npm install -g @xai-official/grok-cli",
-      },
+      { id: "codex", label: "Codex CLI", env: "CLI", fallback: "npm install -g @openai/codex" },
+      { id: "claude", label: "Claude Code CLI", env: "CLI", fallback: "npm install -g @anthropic-ai/claude-code" },
+      { id: "cyberstrike", label: "CyberStrike", env: "CLI", fallback: "npm install -g @cyberstrike-io/cyberstrike" },
+      { id: "grok", label: "Grok", env: "CLI", fallback: 'powershell -NoProfile -Command "irm https://grok.com/install.ps1 | iex"' },
+      { id: "antigravity_cli", label: "Antigravity CLI", env: "CLI", fallback: "npm install -g @google/antigravity-cli" },
+      { id: "opencode", label: "OpenCode", env: "CLI", fallback: "npm install -g opencode-ai" },
+      { id: "vscode", label: "VS Code", env: "CLI", fallback: "winget install Microsoft.VisualStudioCode" },
+      { id: "openclaw", label: "OpenClaw", env: "CLI", fallback: "npm install -g openclaw" },
+      { id: "pi", label: "Pi", env: "CLI", fallback: "npm install -g @mariozechner/pi-coding-agent" },
+      { id: "hermes", label: "Hermes", env: "CLI", fallback: "pip install hermes-agent" },
+      { id: "deepseek_harness", label: "DeepSeek Harness", env: "CLI", fallback: "npm install -g deepseek-harness" },
     ];
     return known.map((k) => {
       const matched = externalAgents.find((a) => a.id === k.id);
@@ -1251,12 +1193,12 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
           />
         )}
 
-        {/* ================= Tab 5: Magpie + Sapper-v2 Unified Agent Gateway (Image 4) ================= */}
+        {/* ================= Tab 5: Unified CLI Agent Gateway (Orca Installed/Uninstalled + Magpie Modal) ================= */}
         {tab === "agent" && (
           <div className="space-y-4 max-w-4xl">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
               <span>
-                打开「接入」后，Handler 中配置的模型将作为 <code className="font-mono text-[var(--text-primary)]">handler</code> 供应商注入环境变量，并支持 Sapper-v2 协议直接拉起非交互多 Agent 协同。
+                仅支持 CLI 代理网关自动注入：开启右侧开关即自动为外部 CLI 注入 Handler 本地网关（<code className="font-mono text-[var(--text-primary)]">handler</code> 供应商），关闭后变暗但保留在「已安装」中。
               </span>
               <button
                 type="button"
@@ -1267,364 +1209,306 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
               </button>
             </div>
 
-            {/* Connected Section */}
-            <div className="rounded-2xl bg-[var(--bg-card)]/60 border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
-              {connectedAgents.map((agent) => {
-                const wiringMode =
-                  agent.wiring_mode === "global_takeover"
-                    ? "global_takeover"
-                    : "env_isolated";
-                const isSwitching = switchingAgentId === agent.id;
-                const justSwitched = justSwitchedAgentId === agent.id;
-                const showDisconnectRestore =
-                  Boolean(agent.has_stash) || wiringMode === "global_takeover";
-                return (
-                  <div
-                    key={agent.id}
-                    className={`px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 transition-all duration-300 ${
-                      justSwitched ? "bg-emerald-500/5" : ""
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <AgentBrandIcon id={agent.id} size={28} />
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-[var(--text-primary)]">
-                            {agent.label}
-                          </span>
-                          {agent.version && (
-                            <span className="text-[11px] text-[var(--text-muted)] font-mono">
-                              {agent.version}
-                            </span>
-                          )}
-                          {renderDriftBadge(agent)}
-                          {isSwitching && (
-                            <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                          <span>{agent.exec_env}</span>
-                          {!agent.installed && (
-                            <span className="text-amber-300/90">· 未检测到本地二进制</span>
-                          )}
-                          {agent.magpie_detected && (
-                            <span className="inline-flex items-center gap-1 text-amber-300">
-                              · 检测到外部本地网关配置
-                              {wiringMode === "env_isolated"
-                                ? "，当前隔离模式安全共存"
-                                : "，已备份原配置至 agent_stash.json"}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CapsuleSelect
-                        size="xs"
-                        value={wiringMode}
-                        onChange={(val) => {
-                          const mode =
-                            val === "global_takeover" ? "global_takeover" : "env_isolated";
-                          void runAgentGatewayAction(
-                            agent.id,
-                            () =>
-                              configureAgentGateway({
-                                agent_id: agent.id,
-                                gateway_bound: true,
-                                bound_model: agent.bound_model ?? null,
-                                enabled: true,
-                                wiring_mode: mode,
-                              }),
-                            mode === "global_takeover"
-                              ? `${agent.label} 已切换为接管全局配置（已备份原配置）`
-                              : `${agent.label} 已切换为隔离环境变量模式（不改动全局配置）`,
-                          );
-                        }}
-                        options={[
-                          {
-                            value: "env_isolated",
-                            label: "隔离环境变量 (默认·不改动全局配置)",
-                          },
-                          {
-                            value: "global_takeover",
-                            label: "接管全局配置",
-                          },
-                        ]}
-                        className="min-w-[205px]"
-                      />
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDetailAgent(agent);
-                          setDispatchResult(null);
-                        }}
-                        className="inline-flex items-center gap-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5"
-                      >
-                        详情 <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
-
-                      <CapsuleSelect
-                        size="xs"
-                        value={agent.bound_model ?? ""}
-                        onChange={(val) => {
-                          void runAgentGatewayAction(
-                            agent.id,
-                            () =>
-                              configureAgentGateway({
-                                agent_id: agent.id,
-                                gateway_bound: true,
-                                bound_model: val || null,
-                                enabled: agent.enabled,
-                                wiring_mode: wiringMode,
-                              }),
-                            `已绑定 ${agent.label} 模型: ${val || "跟随主路由"}`,
-                          );
-                        }}
-                        options={gatewayModelSelectOptions}
-                        className="min-w-[130px]"
-                      />
-
-                      {showDisconnectRestore && (
-                        <button
-                          type="button"
-                          disabled={isSwitching}
-                          onClick={() => {
-                            void runAgentGatewayAction(
-                              agent.id,
-                              () => disconnectAgentGateway(agent.id),
-                              `已断开 ${agent.label} 并无损还原备份配置`,
-                            );
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-200 hover:bg-amber-500/25 text-[11px] transition disabled:opacity-50"
-                          title="撤销全局配置接管并从 agent_stash.json 无损还原原配置"
-                        >
-                          <Unplug className="w-3 h-3" />
-                          <span>断开并还原</span>
-                        </button>
-                      )}
-
-                      {renderTogglePill(agent.enabled, () => {
-                        void runAgentGatewayAction(agent.id, () =>
-                          configureAgentGateway({
-                            agent_id: agent.id,
-                            gateway_bound: !agent.enabled,
-                            bound_model: agent.bound_model ?? null,
-                            enabled: !agent.enabled,
-                            wiring_mode: wiringMode,
-                          }),
-                        );
-                      })}
-                    </div>
+            {/* Top Section: 已安装 (Orca style: vibrant when ON, dimmed when OFF — never demoted to 未安装) */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 px-1">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">已安装</span>
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]">
+                  {installedAgents.length} 已检测
+                </span>
+              </div>
+              <div className="rounded-2xl bg-[var(--bg-card)]/65 border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
+                {installedAgents.length === 0 ? (
+                  <div className="px-4 py-5 text-xs text-[var(--text-muted)] text-center">
+                    暂未检测到已安装的外部 CLI，可从下方列表安装后刷新。
                   </div>
-                );
-              })}
-            </div>
-
-            {/* Collapsible Divider ("收起 ^" | "管理") */}
-            <div className="flex items-center justify-center relative py-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setUnconfiguredExpanded((v) => !v)}
-                className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-              >
-                <span>{unconfiguredExpanded ? "收起" : `展开 (${unconfiguredAgents.length})`}</span>
-                {unconfiguredExpanded ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAddAgentModal(true)}
-                className="absolute right-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                管理
-              </button>
-            </div>
-
-            {/* Unconfigured Section */}
-            {unconfiguredExpanded && (
-              <div className="space-y-1.5">
-                <div className="text-xs text-[var(--text-muted)] px-1">未设置</div>
-                <div className="rounded-2xl bg-[var(--bg-card)]/40 border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]/70">
-                  {unconfiguredAgents.map((agent) => {
-                    const canBind = agent.gateway_capability === "full_gateway";
-                    const accountOnly = agent.gateway_capability === "account_only";
+                  installedAgents.map((agent) => {
                     const wiringMode =
                       agent.wiring_mode === "global_takeover"
                         ? "global_takeover"
                         : "env_isolated";
+                    const isActive = Boolean(agent.enabled && agent.gateway_bound);
                     const isSwitching = switchingAgentId === agent.id;
                     const justSwitched = justSwitchedAgentId === agent.id;
-                    const showDisconnectRestore =
-                      Boolean(agent.has_stash) || wiringMode === "global_takeover";
                     return (
                       <div
                         key={agent.id}
-                        className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-all duration-300 ${
+                        className={`px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 transition-all duration-300 ${
                           justSwitched ? "bg-emerald-500/5" : ""
-                        }`}
+                        } ${isActive ? "opacity-100" : "opacity-50"}`}
                       >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <AgentBrandIcon id={agent.id} size={26} />
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-medium text-[var(--text-primary)] truncate">
+                        <div
+                          className={`flex items-center gap-3 min-w-0 flex-1 transition-all ${
+                            isActive ? "" : "grayscale-[55%]"
+                          }`}
+                        >
+                          <AgentBrandIcon id={agent.id} size={28} />
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-nowrap overflow-hidden">
+                              <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
                                 {agent.label}
                               </span>
-                              {agent.version && (
-                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                                  {agent.version}
-                                </span>
-                              )}
-                              {renderDriftBadge(agent)}
+                              {renderDriftBadge(agent, isActive)}
                               {isSwitching && (
-                                <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin shrink-0" />
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                              <span>
-                                {accountOnly
-                                  ? `未接入 · 仅支持账户模式`
-                                  : agent.gateway_capability === "unsupported"
-                                    ? `仅支持自身模型，网关暂不可接管`
-                                    : agent.installed
-                                      ? `已检测到二进制 · ${agent.exec_env}`
-                                      : `未安装本地二进制 · 可预置隔离环境`}
-                              </span>
-                              {agent.magpie_detected && (
-                                <span className="text-amber-300">· 检测到外部本地网关</span>
-                              )}
-                              {canBind && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDetailAgent(agent);
-                                    setDispatchResult(null);
-                                  }}
-                                  className="inline-flex items-center gap-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                >
-                                  详情 <ChevronRight className="w-3 h-3" />
-                                </button>
+                            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] truncate">
+                              <span>{agent.exec_env}</span>
+                              {agent.version && (
+                                <span className="font-mono opacity-80 truncate">
+                                  · {agent.version}
+                                </span>
                               )}
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                          {canBind && (
-                            <CapsuleSelect
-                              size="xs"
-                              value={wiringMode}
-                              onChange={(val) => {
-                                const mode =
-                                  val === "global_takeover"
-                                    ? "global_takeover"
-                                    : "env_isolated";
-                                void runAgentGatewayAction(
-                                  agent.id,
-                                  () =>
-                                    configureAgentGateway({
-                                      agent_id: agent.id,
-                                      gateway_bound: true,
-                                      bound_model: agent.bound_model ?? null,
-                                      enabled: true,
-                                      wiring_mode: mode,
-                                    }),
-                                  `已按「${mode === "global_takeover" ? "接管全局配置" : "隔离环境变量"}」接入 ${agent.label}`,
-                                );
-                              }}
-                              options={[
-                                {
-                                  value: "env_isolated",
-                                  label: "隔离环境变量 (默认·不改动全局配置)",
-                                },
-                                {
-                                  value: "global_takeover",
-                                  label: "接管全局配置",
-                                },
-                              ]}
-                              className="min-w-[205px]"
-                            />
-                          )}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <CapsuleSelect
+                            size="xs"
+                            value={wiringMode}
+                            onChange={(val) => {
+                              const mode =
+                                val === "global_takeover" ? "global_takeover" : "env_isolated";
+                              void runAgentGatewayAction(
+                                agent.id,
+                                () =>
+                                  configureAgentGateway({
+                                    agent_id: agent.id,
+                                    gateway_bound: true,
+                                    bound_model: agent.bound_model ?? null,
+                                    enabled: true,
+                                    wiring_mode: mode,
+                                  }),
+                                mode === "global_takeover"
+                                  ? `${agent.label} 已切换为接管全局配置（已备份原配置）`
+                                  : `${agent.label} 已切换为隔离环境变量模式（不改动全局配置）`,
+                              );
+                            }}
+                            options={[
+                              {
+                                value: "env_isolated",
+                                label: "隔离环境变量 (默认·不改动全局配置)",
+                              },
+                              {
+                                value: "global_takeover",
+                                label: "接管全局配置",
+                              },
+                            ]}
+                            className="min-w-[205px]"
+                          />
 
-                          {accountOnly ? (
-                            <span className="px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
-                              仅切换账号
-                            </span>
-                          ) : canBind ? (
-                            <CapsuleSelect
-                              size="xs"
-                              value={agent.bound_model ?? ""}
-                              onChange={(val) => {
-                                void runAgentGatewayAction(
-                                  agent.id,
-                                  () =>
-                                    configureAgentGateway({
-                                      agent_id: agent.id,
-                                      gateway_bound: true,
-                                      bound_model: val || null,
-                                      enabled: true,
-                                      wiring_mode: wiringMode,
-                                    }),
-                                  `已将 ${agent.label} 接入本地网关`,
-                                );
-                              }}
-                              options={gatewayModelSelectOptions.map((o) =>
-                                o.value === "" ? { ...o, label: "默认" } : o,
-                              )}
-                              className="min-w-[120px]"
-                            />
-                          ) : (
-                            <span className="text-xs text-[var(--text-muted)]">不能接入</span>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailAgent(agent);
+                              setDispatchResult(null);
+                            }}
+                            className="inline-flex items-center gap-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5 whitespace-nowrap"
+                          >
+                            详情 <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
 
-                          {showDisconnectRestore && (
-                            <button
-                              type="button"
-                              disabled={isSwitching}
-                              onClick={() => {
-                                void runAgentGatewayAction(
-                                  agent.id,
-                                  () => disconnectAgentGateway(agent.id),
-                                  `已断开 ${agent.label} 并还原原始配置`,
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-200 hover:bg-amber-500/25 text-[11px] transition disabled:opacity-50"
-                            >
-                              <Unplug className="w-3 h-3" />
-                              <span>断开并还原</span>
-                            </button>
-                          )}
+                          <CapsuleSelect
+                            size="xs"
+                            value={agent.bound_model ?? ""}
+                            onChange={(val) => {
+                              void runAgentGatewayAction(
+                                agent.id,
+                                () =>
+                                  configureAgentGateway({
+                                    agent_id: agent.id,
+                                    gateway_bound: isActive || true,
+                                    bound_model: val || null,
+                                    enabled: isActive || true,
+                                    wiring_mode: wiringMode,
+                                  }),
+                                `已绑定 ${agent.label} 模型: ${val || "跟随主路由"}`,
+                              );
+                            }}
+                            options={gatewayModelSelectOptions}
+                            className="min-w-[125px]"
+                          />
 
-                          {agent.gateway_capability !== "unsupported" &&
-                            renderTogglePill(false, () => {
-                              if (canBind) {
-                                void runAgentGatewayAction(
-                                  agent.id,
-                                  () =>
-                                    configureAgentGateway({
-                                      agent_id: agent.id,
-                                      gateway_bound: true,
-                                      bound_model: agent.bound_model ?? null,
-                                      enabled: true,
-                                      wiring_mode: wiringMode,
-                                    }),
-                                  `已将 ${agent.label} 接入 :6520 网关 (${wiringMode})`,
-                                );
-                              } else {
-                                void runAgentGatewayAction(agent.id, () =>
-                                  toggleExternalAgent(agent.id, !agent.enabled),
-                                );
-                              }
-                            })}
+                          {renderTogglePill(isActive, () => {
+                            if (isActive) {
+                              // Centered confirmation modal (Magpie style) before disconnecting & dimming
+                              setDisconnectConfirmAgent(agent);
+                            } else {
+                              // Auto-inject Handler gateway immediately on enable
+                              void runAgentGatewayAction(
+                                agent.id,
+                                () =>
+                                  configureAgentGateway({
+                                    agent_id: agent.id,
+                                    gateway_bound: true,
+                                    bound_model: agent.bound_model ?? null,
+                                    enabled: true,
+                                    wiring_mode: wiringMode,
+                                  }),
+                                `已为 ${agent.label} 自动注入 Handler 本地网关`,
+                              );
+                            }
+                          })}
                         </div>
                       </div>
                     );
-                  })}
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Section: 未安装 (Orca style: slightly dimmed, clean CLI list) */}
+            {uninstalledAgents.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between px-1">
+                  <button
+                    type="button"
+                    onClick={() => setUninstalledExpanded((v) => !v)}
+                    className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                  >
+                    <span className="font-semibold">未安装</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/[0.04] border border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)]">
+                      {uninstalledAgents.length} 个 CLI
+                    </span>
+                    {uninstalledExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    )}
+                  </button>
+                </div>
+
+                {uninstalledExpanded && (
+                  <div className="rounded-2xl bg-[var(--bg-card)]/35 border border-[var(--border-subtle)]/80 divide-y divide-[var(--border-subtle)]/60">
+                    {uninstalledAgents.map((agent) => {
+                      return (
+                        <div
+                          key={agent.id}
+                          className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 opacity-60 hover:opacity-85 transition-opacity"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="grayscale-[40%]">
+                              <AgentBrandIcon id={agent.id} size={26} />
+                            </div>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-nowrap overflow-hidden">
+                                <span className="text-sm font-medium text-[var(--text-primary)] truncate">
+                                  {agent.label}
+                                </span>
+                                {renderDriftBadge(agent, false)}
+                              </div>
+                              <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                                {agent.install_command || `${agent.binary} (CLI)`}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {agent.install_command && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(agent.install_command || "");
+                                  onStatusToast(`已复制 ${agent.label} 安装命令`);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                              >
+                                <Copy className="w-3 h-3" /> 复制安装命令
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailAgent(agent);
+                                setDispatchResult(null);
+                              }}
+                              className="inline-flex items-center gap-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-1.5"
+                            >
+                              详情 <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                            {renderTogglePill(false, () => {
+                              onStatusToast(
+                                `请先安装 ${agent.label} CLI（${agent.binary}），安装后即可自动注入 Handler 网关`,
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Centered Disconnect Confirmation Modal (Magpie Image 7 Style) */}
+            {disconnectConfirmAgent && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+                onClick={() => setDisconnectConfirmAgent(null)}
+              >
+                <div
+                  className="w-full max-w-md rounded-2xl bg-[#191b1f] border border-white/12 shadow-2xl p-5 space-y-4 text-left"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <AgentBrandIcon id={disconnectConfirmAgent.id} size={22} />
+                    <h3 className="text-sm font-semibold text-zinc-100">
+                      断开 {disconnectConfirmAgent.label} 和 Handler？
+                    </h3>
+                  </div>
+
+                  <div className="space-y-2.5 text-xs leading-relaxed text-zinc-300">
+                    <p>
+                      {disconnectConfirmAgent.wiring_mode === "global_takeover"
+                        ? `${disconnectConfirmAgent.label} 将恢复接入前的原始设置，并从 agent_stash.json 无损还原：`
+                        : `将停止为 ${disconnectConfirmAgent.label} 注入 Handler 本地网关环境变量，并暂停自动多 Agent 调度。`}
+                    </p>
+                    {disconnectConfirmAgent.wiring_mode === "global_takeover" &&
+                      disconnectConfirmAgent.config_path && (
+                        <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 font-mono text-[11px] text-zinc-400 break-all">
+                          {disconnectConfirmAgent.config_path}
+                        </div>
+                      )}
+                    <div className="space-y-1 text-zinc-400 pt-1">
+                      <p>武器库的 MCP 服务器、技能和历史记录会保留</p>
+                      <p>取消后卡片会变暗，但仍保留在「已安装」列表中，随时可重新开启</p>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3">
+                    <span className="text-[11px] text-zinc-500">
+                      正在运行的 {disconnectConfirmAgent.label} 重开后生效
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDisconnectConfirmAgent(null)}
+                        className="px-3.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs text-zinc-200 transition"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetAgent = disconnectConfirmAgent;
+                          setDisconnectConfirmAgent(null);
+                          void runAgentGatewayAction(
+                            targetAgent.id,
+                            () => disconnectAgentGateway(targetAgent.id),
+                            `已断开 ${targetAgent.label} 网关注入${
+                              targetAgent.wiring_mode === "global_takeover" ? "并无损还原配置" : ""
+                            }`,
+                          );
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-rose-400 hover:bg-rose-300 text-xs font-semibold text-zinc-950 transition"
+                      >
+                        断开并还原
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -2201,7 +2085,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
                 Endpoint: {detailAgent.gateway_endpoint || `http://${gatewayListen}/v1`} · Model:{" "}
                 {detailAgent.bound_model || "跟随主路由"}
               </span>
-              {renderDriftBadge(detailAgent)}
+              {renderDriftBadge(detailAgent, Boolean(detailAgent.enabled && detailAgent.gateway_bound))}
             </div>
             {detailAgent.config_path && (
               <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">

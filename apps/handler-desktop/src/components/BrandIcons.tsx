@@ -142,9 +142,14 @@ const AGENT_ICON_MAP: Record<string, string> = {
   air: "/icons/air.svg",
   openclaw: "/icons/openclaw.svg",
   grok: "/icons/grok.svg",
+  gork: "/icons/grok.svg",
   gemini: "/icons/geminicli-color.svg",
   gemini_cli: "/icons/geminicli-color.svg",
   cyberstrike: "/icons/cyberstrike.png",
+  pi: "/icons/pi.svg",
+  hermes: "/icons/hermes.png",
+  deepseek_harness: "/icons/deepseek-color.svg",
+  deepseek: "/icons/deepseek-color.svg",
 };
 
 /**
@@ -365,6 +370,11 @@ export const SubagentGlyphIcon: React.FC<{
     norm.includes("cyberstrike") ||
     norm.includes("openclaw") ||
     norm.includes("grok") ||
+    norm.includes("gork") ||
+    norm.includes("hermes") ||
+    norm.includes("deepseek") ||
+    norm === "pi" ||
+    norm.startsWith("pi_") ||
     norm.includes("antigravity")
   ) {
     const brandId = norm.includes("claude")
@@ -377,11 +387,17 @@ export const SubagentGlyphIcon: React.FC<{
             ? "opencode"
             : norm.includes("cyberstrike")
               ? "cyberstrike"
-              : norm.includes("grok")
+              : norm.includes("grok") || norm.includes("gork")
                 ? "grok"
                 : norm.includes("openclaw")
                   ? "openclaw"
-                  : "antigravity";
+                  : norm.includes("hermes")
+                    ? "hermes"
+                    : norm.includes("deepseek")
+                      ? "deepseek_harness"
+                      : norm === "pi" || norm.startsWith("pi_")
+                        ? "pi"
+                        : "antigravity";
     return <AgentBrandIcon id={brandId} size={size} className={className} />;
   }
 

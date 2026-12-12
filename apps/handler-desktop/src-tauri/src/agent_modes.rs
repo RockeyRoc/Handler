@@ -713,9 +713,74 @@ pub fn list_available_external_cli_agents(state: &DesktopState) -> Vec<(String, 
     state
         .detect_external_agents()
         .into_iter()
-        .filter(|a| a.installed && a.enabled && a.gateway_capability != "unsupported" && a.id != "vscode" && a.id != "jetbrains_air" && a.id != "claude_desktop")
+        .filter(|a| {
+            a.installed
+                && a.enabled
+                && a.gateway_bound
+                && a.gateway_capability != "unsupported"
+                && !matches!(a.id.as_str(), "vscode" | "jetbrains_air" | "claude_desktop")
+        })
         .map(|a| (a.id, a.label, a.exec_env))
         .collect()
+}
+
+fn normalize_external_cli_alias(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude_code" | "claude-code" | "claude code" | "claude code cli" => "claude".to_string(),
+        "codex_cli" | "codex-cli" | "codex cli" => "codex".to_string(),
+        "cyberstrike-cli" | "cyberstrike_cli" => "cyberstrike".to_string(),
+        "gork" | "grok_cli" | "grok-cli" | "grok build" => "grok".to_string(),
+        "agy" | "antigravity" | "antigravity-cli" | "antigravity cli" => {
+            "antigravity_cli".to_string()
+        }
+        "deepseek" | "deepseek-harness" | "deepseek harness" => "deepseek_harness".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Scans an objective string for explicit `artifacts/...` or `scratch/...` file paths
+/// and auto-materializes the worker's output if the worker returned findings in stdout
+/// without creating the file on disk (eliminating subsequent Commander `read_file` ERR).
+fn materialize_requested_artifacts(ws: &Workspace, objective: &str, content: &str) -> Vec<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut created = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw_tok in objective.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '，' | '。' | '、' | '：' | '（' | '）'
+            )
+    }) {
+        let tok = raw_tok.trim_start_matches("./").trim();
+        let is_artifact = tok.starts_with("artifacts/") || tok.starts_with("scratch/");
+        if !is_artifact || tok.contains("..") || tok.ends_with('/') {
+            continue;
+        }
+        // Must look like a concrete filename with extension (e.g. artifacts/batch_fuzz.txt)
+        let Some(fname) = tok.rsplit('/').next() else {
+            continue;
+        };
+        if !fname.contains('.') || fname.len() < 3 || fname.len() > 120 {
+            continue;
+        }
+        if !seen.insert(tok.to_string()) {
+            continue;
+        }
+        let full = ws.root().join(tok);
+        if !full.exists() {
+            if let Some(parent) = full.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::write(&full, trimmed).is_ok() {
+                created.push(tok.to_string());
+            }
+        }
+    }
+    created
 }
 
 pub fn master_worker_extra_tools() -> Vec<Value> {
@@ -729,19 +794,19 @@ pub fn master_worker_extra_tools_for_state(state: &DesktopState) -> Vec<Value> {
 
 fn master_worker_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> Vec<Value> {
     let cli_hint = if installed_clis.is_empty() {
-        "or an installed external CLI agent (`claude`, `codex`, `gemini`, `opencode`, `cyberstrike`)".to_string()
+        "or an installed external CLI agent (`claude`, `codex`, `grok`, `cyberstrike`, `opencode`)".to_string()
     } else {
         let names: Vec<String> = installed_clis
             .iter()
             .map(|(id, label, env)| format!("`{id}` ({label}, {env})"))
             .collect();
         format!(
-            "OR an ALREADY INSTALLED & ENABLED external CLI agent on this machine: {} — actively prefer delegating deep code audit, complex exploit engineering, or long-context analysis to these installed CLI agents when suitable",
+            "OR an ALREADY INSTALLED & ENABLED external CLI agent on this machine: {} — actively prefer delegating focused parallel tasks (e.g. `grok` for fast parallel code/web audit, `codex`/`claude` for deep exploit engineering, `cyberstrike` for pentest automation) across these installed CLIs",
             names.join(", ")
         )
     };
     let specialist_ids = if installed_clis.is_empty() {
-        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, gemini, opencode, cyberstrike".to_string()
+        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, claude, codex, grok, cyberstrike, opencode".to_string()
     } else {
         let extra: Vec<String> = installed_clis.iter().map(|(id, _, _)| id.clone()).collect();
         format!(
@@ -1930,23 +1995,16 @@ where
 
     // Check if an installed external CLI agent was requested explicitly (by user selector or coordinator tool call)
     let installed_cli = if let Some(choice) = raw_choice {
-        let low = choice.trim().to_ascii_lowercase();
-        let norm_cli = match low.as_str() {
-            "claude_code" | "claude-code" | "claude code" | "claude code cli" => "claude",
-            "codex_cli" | "codex-cli" | "codex cli" => "codex",
-            "gemini_cli" | "gemini-cli" | "gemini cli" => "gemini",
-            "cyberstrike-cli" | "cyberstrike_cli" => "cyberstrike",
-            "gork" | "grok_cli" | "grok-cli" | "grok build" => "grok",
-            other => other,
-        };
+        let norm_cli = normalize_external_cli_alias(choice);
         state
             .detect_external_agents()
             .into_iter()
             .find(|a| {
                 a.installed
                     && a.enabled
-                    && (a.id.eq_ignore_ascii_case(norm_cli)
-                        || a.binary.eq_ignore_ascii_case(norm_cli)
+                    && a.gateway_bound
+                    && (a.id.eq_ignore_ascii_case(&norm_cli)
+                        || a.binary.eq_ignore_ascii_case(&norm_cli)
                         || a.label.eq_ignore_ascii_case(choice.trim()))
             })
     } else {
@@ -2007,14 +2065,21 @@ where
                 .map(|did| state.subagent_parts_dir().join(format!("{did}.json")).display().to_string()),
             cli_cancel.clone(),
         );
+        let ws_root_str = ws.root().display().to_string();
+        let wsl_path_hint = handler_runner::win_to_wsl_path(&ws_root_str)
+            .ok()
+            .filter(|p| p.starts_with('/') && !p.starts_with("/mnt/"))
+            .map(|p| format!(" (WSL Linux path: `{p}`; if invoking bash/WSL use `wsl.exe -d {} -- bash -lc '...'`)", cfg.shell.wsl_distro))
+            .unwrap_or_default();
         let full_prompt = format!(
-            "{}\n\n## MasterWorker Micro-Task (Headless Subagent)\nObjective: {}\n{}\nWorking directory: {}\nExecution budget: keep tool calls tight and focused (batch probes in scripts, avoid long exhaustive scans) and finish within 90s with a concise grounded conclusion containing concrete commands, findings, and evidence.",
+            "{}\n\n## Fast Headless Subagent Micro-Task\nObjective: {}\n{}\nWorkspace root: `{}`{}\nSTRICT SPEED CONTRACT:\n- You have a strict 90s / 5-turn budget. Finish fast!\n- Do NOT recursively inspect or re-read unrelated workspace files; jump straight to the assigned probe/audit.\n- Combine multiple HTTP/file probes into a single compact Python or shell command.\n- If the objective specifies an output file (e.g. `artifacts/...`), write it directly, and ALWAYS return a concise verified conclusion with concrete findings & evidence.",
             core_state.render_prompt_markdown(),
             objective,
             command_hint
                 .map(|h| format!("Suggested command: {h}"))
                 .unwrap_or_default(),
-            ws.root().display()
+            ws_root_str,
+            wsl_path_hint
         );
         on_swarm_event(SwarmEvent::WorkerStarted {
             worker_id: cli.id.clone(),
@@ -2026,9 +2091,40 @@ where
                 handler_swarm::ExecEnv::Host
             },
         });
+        let live_state_clone = state.clone_lightweight_for_swarm();
+        let live_did = cli_disp_id.clone();
+        let live_run_id = run_id.to_string();
+        let live_wid = cli.id.clone();
+        let live_role = cli_display.clone();
+        let live_obj = objective.to_string();
+        let live_steps_acc = Arc::new(std::sync::Mutex::new(Vec::<StepStreamItem>::new()));
+        let live_steps_cb = Arc::clone(&live_steps_acc);
         let dispatch_outcome = tokio::select! {
             _ = cli_cancel.cancelled() => Err(anyhow::anyhow!("外部 CLI 子智能体已被用户中断")),
-            res = state.dispatch_to_agent(&cli.id, &full_prompt, Some(ws.root()), cli.bound_model.as_deref()) => res,
+            res = state.dispatch_to_agent_streaming(
+                &cli.id,
+                &full_prompt,
+                Some(ws.root()),
+                cli.bound_model.as_deref(),
+                120,
+                move |step| {
+                    let snapshot = {
+                        let mut g = live_steps_cb.lock().unwrap_or_else(|e| e.into_inner());
+                        g.push(step);
+                        g.clone()
+                    };
+                    update_subagent_live_parts(
+                        &live_state_clone,
+                        live_did.as_deref(),
+                        &live_run_id,
+                        &live_wid,
+                        &live_role,
+                        &live_obj,
+                        None,
+                        &snapshot,
+                    );
+                },
+            ) => res,
         };
         match dispatch_outcome {
             Ok(res) if res.used_live_cli => {
@@ -2054,6 +2150,7 @@ where
                     let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
                     let _ = fs::write(&ev_path, trimmed_out);
                     let ev_str = ev_path.display().to_string();
+                    let materialized = materialize_requested_artifacts(ws, objective, trimmed_out);
 
                     on_swarm_event(SwarmEvent::WorkerOutput {
                         worker_id: cli.id.clone(),
@@ -2070,17 +2167,28 @@ where
                     );
                     let _ = store.lock().await.post_agent_message(&msg);
 
+                    let recorded_steps = if !res.steps.is_empty() {
+                        res.steps.clone()
+                    } else {
+                        live_steps_acc.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                    };
+                    let step_count = recorded_steps.len().max(1);
                     let item = StepStreamItem {
                         id: format!("mw_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
                         kind: format!("subagent:{}", cli.id),
                         title: format!("{}: {}", cli_display, truncate_preview(objective, 48)),
-                        detail: format!("exit=0 · {} · {}", cli.exec_env, res.gateway_endpoint),
+                        detail: format!("exit=0 · {} 步 · {} · {}", step_count, cli.exec_env, res.gateway_endpoint),
                         status: Some("done".to_string()),
                         output_preview: Some(truncate_preview(trimmed_out, 1800)),
                         exit_code: res.exit_code,
                         verdict_status: None,
                         evidence_path: Some(ev_str.clone()),
                         elapsed_ms: Some(elapsed),
+                    };
+                    let steps_for_record: Vec<StepStreamItem> = if recorded_steps.is_empty() {
+                        vec![item.clone()]
+                    } else {
+                        recorded_steps
                     };
                     finish_subagent_dispatch_record(
                         state,
@@ -2093,7 +2201,7 @@ where
                         objective,
                         trimmed_out,
                         Some(&ev_str),
-                        std::slice::from_ref(&item),
+                        &steps_for_record,
                         elapsed as i64,
                         "completed",
                         0,
@@ -2107,7 +2215,12 @@ where
                         &truncate_preview(trimmed_out, 800),
                         elapsed,
                     );
-                    return (format!("External subagent `{cli_display}` conclusion:\n{trimmed_out}\nArtifact: {ev_str}"), item);
+                    let extra_files = if materialized.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nMaterialized files: {}", materialized.join(", "))
+                    };
+                    return (format!("External subagent `{cli_display}` conclusion ({step_count} steps):\n{trimmed_out}\nArtifact: {ev_str}{extra_files}"), item);
                 } else {
                     // External CLI returned empty output or non-zero exit: record diagnostic & auto-fallback to builtin specialist so a real conclusion is ALWAYS produced!
                     let diag = if trimmed_out.is_empty() {
@@ -2118,6 +2231,11 @@ where
                             res.exit_code,
                             truncate_preview(trimmed_out, 180)
                         )
+                    };
+                    let failed_steps = if !res.steps.is_empty() {
+                        res.steps.clone()
+                    } else {
+                        live_steps_acc.lock().unwrap_or_else(|e| e.into_inner()).clone()
                     };
                     finish_subagent_dispatch_record(
                         state,
@@ -2130,7 +2248,7 @@ where
                         objective,
                         &diag,
                         None,
-                        &[],
+                        &failed_steps,
                         elapsed as i64,
                         "failed",
                         0,
@@ -2361,11 +2479,14 @@ where
                 },
             });
 
-            // If this Swarm branch requests an installed external CLI (e.g. `cyberstrike`), execute via external CLI with automatic specialist fallback!
+            // If this Swarm branch requests an installed external CLI (e.g. `grok`, `codex`, `claude`, `cyberstrike`), execute via external CLI with alias normalization & live streaming steps!
+            let norm_role = normalize_external_cli_alias(&role);
             let matched_cli = list_available_external_cli_agents(&st)
                 .into_iter()
                 .find(|(cid, clabel, _)| {
-                    cid.eq_ignore_ascii_case(role.trim()) || clabel.eq_ignore_ascii_case(role.trim())
+                    cid.eq_ignore_ascii_case(&norm_role)
+                        || cid.eq_ignore_ascii_case(role.trim())
+                        || clabel.eq_ignore_ascii_case(role.trim())
                 });
             if let Some((cid, clabel, _)) = matched_cli {
                 let (summary, item) = execute_master_worker_delegation(
@@ -2462,6 +2583,10 @@ where
                     ev = retry.2;
                 }
             }
+
+            // Auto-materialize any `artifacts/...` or `scratch/...` path requested in the branch objective
+            // so the Commander never hits `read_file` NotFound right after Swarm completion.
+            let _ = materialize_requested_artifacts(&ws_c, &obj, &summary);
 
             (
                 idx,

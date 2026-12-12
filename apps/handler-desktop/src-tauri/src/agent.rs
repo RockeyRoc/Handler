@@ -1699,7 +1699,14 @@ pub(crate) async fn execute_agent_tool(
                 .or_else(|| args.get("path"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let mut target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let mut fallback_note = String::new();
+            if !target_path.is_file() {
+                if let Some((alt_path, alt_rel)) = find_workspace_file_fallback(ws, run_id, raw_path) {
+                    target_path = alt_path;
+                    fallback_note = format!(" · 自动定位自 `{alt_rel}`");
+                }
+            }
             match fs::read(&target_path) {
                 Ok(raw_bytes) => {
                     let non_utf8 = std::str::from_utf8(&raw_bytes).is_err();
@@ -1757,10 +1764,11 @@ pub(crate) async fn execute_agent_tool(
                         kind: "read_file".to_string(),
                         title: format!("读取文件: {}", raw_path),
                         detail: format!(
-                            "{} ({} lines read{})",
+                            "{} ({} lines read{}{})",
                             target_path.display(),
                             end.saturating_sub(start),
-                            if non_utf8 { ", lossy-utf8" } else { "" }
+                            if non_utf8 { ", lossy-utf8" } else { "" },
+                            fallback_note
                         ),
                         status: Some("done".to_string()),
                         output_preview: Some(truncate_preview(&slice, 1800)),
@@ -1769,10 +1777,15 @@ pub(crate) async fn execute_agent_tool(
                         evidence_path: Some(target_path.display().to_string()),
                         elapsed_ms: Some(started.elapsed().as_millis() as u64),
                     };
-                    (format!("File: {}\n```\n{}\n```", target_path.display(), slice), item)
+                    (format!("File: {}{}\n```\n{}\n```", target_path.display(), fallback_note, slice), item)
                 }
                 Err(e) => {
-                    let err_str = e.to_string();
+                    let avail = list_existing_workspace_artifact_hints(ws, run_id);
+                    let err_str = if avail.is_empty() {
+                        e.to_string()
+                    } else {
+                        format!("{e} (当前工作区已有产物: {avail})")
+                    };
                     let item = StepStreamItem {
                         id: call.id.clone(),
                         kind: "read_file".to_string(),
@@ -1785,7 +1798,7 @@ pub(crate) async fn execute_agent_tool(
                         evidence_path: None,
                         elapsed_ms: Some(started.elapsed().as_millis() as u64),
                     };
-                    (format!("Error reading {}: {e}", target_path.display()), item)
+                    (format!("Error reading {}: {err_str}", target_path.display()), item)
                 }
             }
         }
@@ -3141,6 +3154,108 @@ pub(crate) async fn execute_agent_tool(
     }
 }
 
+fn find_workspace_file_fallback(
+    ws: &Workspace,
+    run_id: &str,
+    raw_path: &str,
+) -> Option<(PathBuf, String)> {
+    let norm_raw = raw_path.trim().replace('\\', "/");
+    let fname = Path::new(norm_raw.as_str())
+        .file_name()
+        .and_then(|n| n.to_str())?
+        .trim();
+    if fname.is_empty() {
+        return None;
+    }
+    let fname_low = fname.to_ascii_lowercase();
+    let roots = [
+        ws.run_artifacts_dir(run_id),
+        ws.artifacts_dir(),
+        ws.scratch_dir(),
+        ws.root().to_path_buf(),
+    ];
+    for base in &roots {
+        let direct = base.join(fname);
+        if direct.is_file() {
+            let rel = direct
+                .strip_prefix(ws.root())
+                .unwrap_or(&direct)
+                .to_string_lossy()
+                .replace('\\', "/");
+            return Some((direct, rel));
+        }
+        if let Ok(entries) = fs::read_dir(base) {
+            for ent in entries.flatten().take(120) {
+                let p = ent.path();
+                if p.is_file()
+                    && ent
+                        .file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        == fname_low
+                {
+                    let rel = p
+                        .strip_prefix(ws.root())
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    return Some((p, rel));
+                }
+                if p.is_dir() {
+                    if let Ok(sub) = fs::read_dir(&p) {
+                        for sent in sub.flatten().take(120) {
+                            let sp = sent.path();
+                            if sp.is_file()
+                                && sent
+                                    .file_name()
+                                    .to_string_lossy()
+                                    .to_ascii_lowercase()
+                                    == fname_low
+                            {
+                                let rel = sp
+                                    .strip_prefix(ws.root())
+                                    .unwrap_or(&sp)
+                                    .to_string_lossy()
+                                    .replace('\\', "/");
+                                return Some((sp, rel));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn list_existing_workspace_artifact_hints(ws: &Workspace, run_id: &str) -> String {
+    let mut names = Vec::new();
+    for dir in [ws.artifacts_dir(), ws.run_artifacts_dir(run_id), ws.scratch_dir()] {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for ent in entries.flatten().take(32) {
+                let p = ent.path();
+                if p.is_file() {
+                    let rel = p
+                        .strip_prefix(ws.root())
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if !names.contains(&rel) {
+                        names.push(rel);
+                    }
+                    if names.len() >= 14 {
+                        break;
+                    }
+                }
+            }
+        }
+        if names.len() >= 14 {
+            break;
+        }
+    }
+    names.join(", ")
+}
+
 fn shell_permission_reason(cmd: &str) -> Option<&'static str> {
     let low = cmd.to_ascii_lowercase();
     if low.contains("sudo ") || low.contains("chmod 777") {
@@ -4072,6 +4187,8 @@ where
     let mut http_probe_streak = 0usize;
     let mut delegation_count = 0usize;
     let mut http_spam_nudges = 0usize;
+    let mut solo_commander_turns = 0usize;
+    let mut solo_delegation_nudges = 0usize;
     let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen_graph_stages.insert(core_state.phase.clone());
     let mut wp_step_index = {
@@ -4099,6 +4216,7 @@ where
         std::collections::HashMap::new();
 
     for iter in 0..max_iters {
+        let prev_delegation_count = delegation_count;
         if cancel.is_cancelled() {
             break;
         }
@@ -5581,14 +5699,23 @@ where
             }
         }
 
-        // Anti-HTTP-Spam & Mode-Delegation Efficiency Guard: stop single-request HTTP loops early!
+        // Anti-HTTP-Spam & Periodic Multi-Agent Orchestration Efficiency Guard
+        if delegation_count > prev_delegation_count {
+            solo_commander_turns = 0;
+        } else if matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm) {
+            solo_commander_turns += 1;
+        }
+
         let http_limit = match exec_mode {
             ExecutionMode::MasterWorker | ExecutionMode::Swarm if delegation_count == 0 => 3,
             _ => 5,
         };
-        if http_probe_streak >= http_limit && http_spam_nudges < 3 && !cancel.is_cancelled() {
-            http_spam_nudges += 1;
-            http_probe_streak = 0;
+        let should_nudge_http = http_probe_streak >= http_limit && http_spam_nudges < 3;
+        let should_nudge_solo = matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm)
+            && solo_commander_turns >= 4
+            && solo_delegation_nudges < 6;
+
+        if (should_nudge_http || should_nudge_solo) && !cancel.is_cancelled() {
             let cli_ids: Vec<String> = list_available_external_cli_agents(state)
                 .into_iter()
                 .map(|(id, _, _)| id)
@@ -5598,20 +5725,39 @@ where
             } else {
                 format!("（可用外部 CLI：`{}`）", cli_ids.join("`, `"))
             };
-            let efficiency_nudge = match exec_mode {
-                ExecutionMode::MasterWorker => format!(
-                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【主从模式】，请立即停止逐条手工 HTTP 探测，改用 `delegate_to_worker` 将批量字符/规则探测、脚本编写或深入验证委派给专家子智能体（如 `web_auditor`、`exploit_builder`）或外部 CLI{cli_hint}（支持同轮并发最多 16 个子任务）！"
-                ),
-                ExecutionMode::Swarm => format!(
-                    "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-16 个专家/外部 CLI 分支{cli_hint}，让子智能体用批量 Python 脚本并发推进，不要继续单线程逐条发包！"
-                ),
-                _ => "效率守卫触发：你已连续发起多次单条 `kali_http_request`。请停止逐条发包，立即在 `scratch/` 编写一个简短的 Python (`urllib.request`) 批量探测脚本并用 `run_shell` 一次性测完所有候选字符/参数！".to_string(),
+            let efficiency_nudge = if should_nudge_http {
+                http_spam_nudges += 1;
+                http_probe_streak = 0;
+                solo_commander_turns = 0;
+                match exec_mode {
+                    ExecutionMode::MasterWorker => format!(
+                        "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【主从模式】，请立即停止逐条手工 HTTP 探测，改用 `delegate_to_worker` 将批量探测、代码审计或利用构造并行委派给内置专家或外部 CLI{cli_hint}（同轮支持并发最多 16 个子任务）！"
+                    ),
+                    ExecutionMode::Swarm => format!(
+                        "效率守卫触发：你已连续发起多次单条 `kali_http_request`。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-16 个专家/外部 CLI 分支{cli_hint}，让多智能体并发推进，不要继续单线程逐条发包！"
+                    ),
+                    _ => "效率守卫触发：你已连续发起多次单条 `kali_http_request`。请停止逐条发包，立即在 `scratch/` 编写简短 Python 批量探测脚本并用 `run_shell` 一次性测完所有候选！".to_string(),
+                }
+            } else {
+                solo_delegation_nudges += 1;
+                solo_commander_turns = 0;
+                match exec_mode {
+                    ExecutionMode::MasterWorker => format!(
+                        "多 Agent 协同守卫触发：你已连续 {solo_delegation_nudges} 个阶段单线程自己执行命令/脚本。当前处于【主从模式】，请立即把并行的漏洞假设、代码审计、WAF 绕过或 PoC 验证拆分，在同轮并行调用多个 `delegate_to_worker`（内置专家 + 外部 CLI{cli_hint}，例如用 `grok`/`codex`/`claude`/`cyberstrike` 并行审计与验证），发挥多智能体并发加速效果！"
+                    ),
+                    ExecutionMode::Swarm => format!(
+                        "多 Agent 协同守卫触发：你已连续多个轮次单线程推进（未拉起新集群波次）。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 拉起新一波 2-8 个互不重叠的并行分支（组合内置专家与外部 CLI{cli_hint}，积极调度 `grok`、`codex`、`claude`、`cyberstrike` 等），不要把所有脚本试错都堆在主线程！"
+                    ),
+                    _ => String::new(),
+                }
             };
-            on_stream_event(TaskStreamEvent::narration(run_id, efficiency_nudge.clone()));
-            messages.push(json!({
-                "role": "user",
-                "content": efficiency_nudge,
-            }));
+            if !efficiency_nudge.is_empty() {
+                on_stream_event(TaskStreamEvent::narration(run_id, efficiency_nudge.clone()));
+                messages.push(json!({
+                    "role": "user",
+                    "content": efficiency_nudge,
+                }));
+            }
         }
 
         // Anti-Stall Pivot + JEV Trigger ② (3 consecutive stalls -> record dead end, Lesson node, pivot)

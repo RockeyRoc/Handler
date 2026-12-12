@@ -106,7 +106,9 @@ export const SubagentDetailView: React.FC<SubagentDetailViewProps> = ({
   onBack,
   onStatusToast,
 }) => {
-  const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [stepsExpanded, setStepsExpanded] = useState(
+    () => summary?.status === "running" || (parts?.steps.length ?? 0) > 1,
+  );
   const [copied, setCopied] = useState(false);
 
   const roleKind = parts?.role || summary?.worker_kind || parts?.worker_id || "specialist";

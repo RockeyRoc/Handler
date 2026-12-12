@@ -284,20 +284,19 @@ impl DesktopState {
         let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let endpoint = format!("http://{gw_listen}/v1");
 
+        // Curated 11 CLI agents for Handler Unified Gateway injection (CLI-first, zero clutter).
         let mut specs: Vec<(&str, &str, &str, &str, Vec<&str>, &str, bool)> = vec![
-            ("claude", "Claude Code CLI", "claude", "host", vec!["code_audit", "web"], "full_gateway", false),
-            ("claude_desktop", "Claude Desktop", "claude", "host", vec!["ide", "mcp"], "full_gateway", false),
             ("codex", "Codex CLI", "codex", "host", vec!["code_audit", "pwn"], "full_gateway", false),
-            ("antigravity_cli", "Antigravity CLI", "agy", "host", vec!["agent", "ide"], "account_only", false),
-            ("antigravity", "Antigravity", "antigravity", "host", vec!["ide"], "account_only", false),
-            ("opencode", "OpenCode", "opencode", "wsl_kali", vec!["recon", "exploit"], "full_gateway", false),
-            ("cursor", "Cursor CLI", "cursor", "host", vec!["ide"], "unsupported", false),
-            ("vscode", "VS Code", "code", "host", vec!["editor"], "account_only", false),
-            ("jetbrains_air", "JetBrains Air", "air", "host", vec!["ide"], "account_only", false),
+            ("claude", "Claude Code CLI", "claude", "host", vec!["code_audit", "web"], "full_gateway", false),
             ("cyberstrike", "CyberStrike", "cyberstrike", "host", vec!["recon", "web", "100_skills"], "full_gateway", false),
+            ("grok", "Grok", "grok", "host", vec!["code_audit", "web", "exploit"], "full_gateway", false),
+            ("antigravity_cli", "Antigravity CLI", "agy", "host", vec!["agent", "code_audit"], "full_gateway", false),
+            ("opencode", "OpenCode", "opencode", "host", vec!["recon", "exploit"], "full_gateway", false),
+            ("vscode", "VS Code", "code", "host", vec!["cli", "editor"], "full_gateway", false),
             ("openclaw", "OpenClaw", "openclaw", "host", vec!["automation"], "full_gateway", false),
-            ("grok", "Grok Build", "grok", "host", vec!["code_audit", "web", "exploit"], "full_gateway", false),
-            ("gemini", "Gemini CLI", "gemini", "host", vec!["long_context", "audit"], "full_gateway", false),
+            ("pi", "Pi", "pi", "host", vec!["code_audit", "exploit"], "full_gateway", false),
+            ("hermes", "Hermes", "hermes", "host", vec!["agent", "automation"], "full_gateway", false),
+            ("deepseek_harness", "DeepSeek Harness", "deepseek-harness", "host", vec!["reasoning", "exploit"], "full_gateway", false),
         ];
 
         let mut query_bins: Vec<&str> = specs.iter().map(|s| s.2).collect();
@@ -386,6 +385,13 @@ impl DesktopState {
         }
 
         for ca in custom.iter() {
+            // Skip stale custom typo aliases (e.g. `gork`) that collide with built-in CLI specs.
+            if matches!(
+                ca.id.to_ascii_lowercase().as_str(),
+                "gork" | "grok" | "claude" | "codex" | "cyberstrike"
+            ) {
+                continue;
+            }
             let on_host = host_installed_set.contains(ca.binary.as_str());
             let on_wsl = wsl_installed_set.contains(ca.binary.as_str());
             let installed = on_host || on_wsl;
@@ -541,9 +547,14 @@ impl DesktopState {
             &self.user_home_dir,
         )?;
         {
+            let mut disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner());
+            disabled.insert(id.to_string());
+        }
+        {
             let mut bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
             let entry = bindings.entry(id.to_string()).or_default();
             entry.bound = false;
+            entry.enabled = Some(false);
             entry.wiring_mode = Some("env_isolated".to_string());
         }
         self.save_arsenal_disk_state();
@@ -552,7 +563,7 @@ impl DesktopState {
 
 
     /// Magpie + Sapper-v2 unified multi-agent dispatcher: injects gateway endpoint env vars
-    /// and invokes non-interactive CLI (`claude -p --output-format json`, `codex exec`, etc.)
+    /// and invokes non-interactive CLI (`claude -p --output-format stream-json`, `codex exec --json`, `grok -p --output-format stream-json`, etc.)
     /// when installed, or returns exact Magpie/Sapper invocation preview when uninstalled.
     pub async fn dispatch_to_agent(
         &self,
@@ -561,6 +572,24 @@ impl DesktopState {
         workspace_path: Option<&Path>,
         model_override: Option<&str>,
     ) -> anyhow::Result<AgentDispatchResultDto> {
+        self.dispatch_to_agent_streaming(agent_id, prompt, workspace_path, model_override, 120, |_| {})
+            .await
+    }
+
+    /// Streaming variant of `dispatch_to_agent`: parses live NDJSON tool calls & reasoning progress
+    /// line-by-line as stdout arrives and invokes `on_step` immediately so the UI shows real subagent steps in real time.
+    pub async fn dispatch_to_agent_streaming<F>(
+        &self,
+        agent_id: &str,
+        prompt: &str,
+        workspace_path: Option<&Path>,
+        model_override: Option<&str>,
+        timeout_secs: u64,
+        on_step: F,
+    ) -> anyhow::Result<AgentDispatchResultDto>
+    where
+        F: FnMut(StepStreamItem) + Send + 'static,
+    {
         let id = agent_id.trim();
         if id.is_empty() {
             anyhow::bail!("agent_id cannot be empty");
@@ -711,7 +740,7 @@ impl DesktopState {
                     "stream-json".to_string(),
                     "--verbose".to_string(),
                     "--max-turns".to_string(),
-                    "10".to_string(),
+                    "6".to_string(),
                     "--permission-mode".to_string(),
                     "bypassPermissions".to_string(),
                     "--model".to_string(),
@@ -741,7 +770,7 @@ impl DesktopState {
                     "-c".to_string(),
                     "model_providers.handler.wire_api=\"responses\"".to_string(),
                     "-c".to_string(),
-                    "model_reasoning_effort=\"medium\"".to_string(),
+                    "model_reasoning_effort=\"low\"".to_string(),
                     "--model".to_string(),
                     gw_model_id.clone(),
                 ];
@@ -760,7 +789,7 @@ impl DesktopState {
                     "stream-json".to_string(),
                     "--always-approve".to_string(),
                     "--max-turns".to_string(),
-                    "10".to_string(),
+                    "6".to_string(),
                     "--no-memory".to_string(),
                     "--disable-web-search".to_string(),
                     "--sandbox".to_string(),
@@ -849,10 +878,11 @@ impl DesktopState {
                     "未在本机 PATH 检测到 `{binary}` 可执行文件。\n已按 Sapper-v2 协议生成启动参数与本地网关环境变量（{endpoint}）；安装 `{binary}` 后即可一键拉起协同推理。"
                 ),
                 used_live_cli: false,
+                steps: Vec::new(),
             });
         }
 
-        // Fast fail (<150ms) if Handler's local gateway listener is unreachable instead of hanging the external CLI for 240s.
+        // Fast fail (<150ms) if Handler's local gateway listener is unreachable instead of hanging the external CLI for 120s.
         let gw_reachable = tokio::time::timeout(
             Duration::from_millis(150),
             tokio::net::TcpStream::connect(&gw_listen),
@@ -870,6 +900,7 @@ impl DesktopState {
                     "Handler 本地网关（{gw_listen}）未就绪，已跳过拉起 `{binary}`；启动本地网关后即可自动路由外部 CLI。"
                 ),
                 used_live_cli: false,
+                steps: Vec::new(),
             });
         }
 
@@ -958,6 +989,7 @@ impl DesktopState {
                     exit_code: None,
                     output: format!("调用 `{binary}` 失败: {err}"),
                     used_live_cli: true,
+                    steps: Vec::new(),
                 });
             }
         };
@@ -970,21 +1002,51 @@ impl DesktopState {
             }
         }
 
-        // Stream stdout & stderr incrementally so timeout preserves partial output & kills the entire process tree cleanly.
+        // Stream stdout line-by-line to parse real-time NDJSON steps (Codex/Claude/Grok/CyberStrike)
+        // while accumulating full output so timeout preserves partial conclusions + live step trace.
         let stdout_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
         let stderr_buf = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
-        let stdout_reader = child.stdout.take().map(|mut pipe| {
+        let live_steps = Arc::new(tokio::sync::Mutex::new(Vec::<StepStreamItem>::new()));
+        let cli_started = Instant::now();
+        let stdout_reader = child.stdout.take().map(|pipe| {
             let buf = Arc::clone(&stdout_buf);
+            let steps_arc = Arc::clone(&live_steps);
+            let agent_tag = lower.clone();
+            let mut step_cb = on_step;
             tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let mut chunk = [0u8; 4096];
-                while let Ok(n) = pipe.read(&mut chunk).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut g = buf.lock().await;
-                    if g.len() < 512 * 1024 {
-                        g.extend_from_slice(&chunk[..n]);
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut reader = BufReader::new(pipe);
+                let mut line_bytes = Vec::new();
+                let mut step_seq = 0usize;
+                loop {
+                    line_bytes.clear();
+                    match reader.read_until(b'\n', &mut line_bytes).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            {
+                                let mut g = buf.lock().await;
+                                if g.len() < 512 * 1024 {
+                                    g.extend_from_slice(&line_bytes);
+                                }
+                            }
+                            let line_str = String::from_utf8_lossy(&line_bytes);
+                            let elapsed_ms = cli_started.elapsed().as_millis() as u64;
+                            let extracted = extract_live_steps_from_cli_line(
+                                &agent_tag,
+                                line_str.trim(),
+                                &mut step_seq,
+                                elapsed_ms,
+                            );
+                            if !extracted.is_empty() {
+                                let mut sg = steps_arc.lock().await;
+                                for st in extracted {
+                                    if sg.len() < 48 {
+                                        sg.push(st.clone());
+                                        step_cb(st);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             })
@@ -1006,8 +1068,8 @@ impl DesktopState {
             })
         });
 
-        let timeout_secs = 240u64;
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+        let effective_timeout = timeout_secs.clamp(30, 300);
+        match tokio::time::timeout(Duration::from_secs(effective_timeout), child.wait()).await {
             Ok(Ok(status)) => {
                 if let Some(h) = stdout_reader {
                     let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
@@ -1017,6 +1079,7 @@ impl DesktopState {
                 }
                 let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
                 let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
+                let collected_steps = live_steps.lock().await.clone();
                 let combined = if stdout.trim().is_empty() {
                     stderr
                 } else if stderr.trim().is_empty() || status.success() {
@@ -1033,10 +1096,12 @@ impl DesktopState {
                     exit_code: status.code(),
                     output: parsed,
                     used_live_cli: true,
+                    steps: collected_steps,
                 })
             }
             Ok(Err(err)) => {
                 handler_gateway::kill_process_tree(&mut child).await;
+                let collected_steps = live_steps.lock().await.clone();
                 Ok(AgentDispatchResultDto {
                     agent_id: id.to_string(),
                     command_preview,
@@ -1045,6 +1110,7 @@ impl DesktopState {
                     exit_code: None,
                     output: format!("调用 `{binary}` 失败: {err}"),
                     used_live_cli: true,
+                    steps: collected_steps,
                 })
             }
             Err(_) => {
@@ -1057,15 +1123,16 @@ impl DesktopState {
                 }
                 let stdout = String::from_utf8_lossy(&stdout_buf.lock().await).to_string();
                 let stderr = String::from_utf8_lossy(&stderr_buf.lock().await).to_string();
+                let collected_steps = live_steps.lock().await.clone();
                 let partial_raw = if stdout.trim().is_empty() { stderr } else { stdout };
                 let partial = clean_cli_output(&handler_swarm::parse_sapper_envelope(&partial_raw));
                 let output = if partial.chars().count() >= 40 {
                     format!(
-                        "[已达 {timeout_secs}s 超时，保留部分已产出结论]\n{partial}"
+                        "[已达 {effective_timeout}s 超时，保留部分已产出结论]\n{partial}"
                     )
                 } else {
                     format!(
-                        "调用 `{binary}` 超时（{timeout_secs}s），可在终端通过统一网关命令单独运行。"
+                        "调用 `{binary}` 超时（{effective_timeout}s），可在终端通过统一网关命令单独运行。"
                     )
                 };
                 Ok(AgentDispatchResultDto {
@@ -1076,6 +1143,7 @@ impl DesktopState {
                     exit_code: None,
                     output,
                     used_live_cli: true,
+                    steps: collected_steps,
                 })
             }
         }
@@ -2186,9 +2254,14 @@ fn extra_cli_search_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(&appdata).join("npm"));
         dirs.push(PathBuf::from(&appdata).join("Claude Code Router").join("bin"));
     }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(&local_app).join("Programs").join("Antigravity").join("bin"));
+        dirs.push(PathBuf::from(&local_app).join("Programs").join("Microsoft VS Code").join("bin"));
+    }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
         dirs.push(PathBuf::from(&home).join(".local").join("bin"));
         dirs.push(PathBuf::from(&home).join(".grok").join("bin"));
+        dirs.push(PathBuf::from(&home).join(".deepseek").join("bin"));
         dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
         dirs.push(PathBuf::from(&home).join(".npm-global").join("bin"));
     }
@@ -2364,6 +2437,240 @@ fn clean_cli_output(raw: &str) -> String {
         .join("\n")
         .trim()
         .to_string()
+}
+
+fn short_cli_snippet(s: &str, max_chars: usize) -> String {
+    let single = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = single.chars().take(max_chars).collect();
+    if single.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Parses a single stdout line from Codex (`--json`), Claude (`--output-format stream-json`),
+/// Grok (`--output-format stream-json`), or plain headless CLI streams into live `StepStreamItem`s.
+fn extract_live_steps_from_cli_line(
+    agent_id: &str,
+    line: &str,
+    seq: &mut usize,
+    elapsed_ms: u64,
+) -> Vec<StepStreamItem> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        let ev_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        // 1. Codex `--json` events
+        if ev_type == "item.completed" || ev_type == "item.started" {
+            if let Some(item) = val.get("item") {
+                let itype = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if ev_type == "item.completed" && itype == "command_execution" {
+                    *seq += 1;
+                    let cmd = item.get("command").and_then(|v| v.as_str()).unwrap_or("shell");
+                    let code = item.get("exit_code").and_then(|v| v.as_i64()).map(|c| c as i32);
+                    let agg = item
+                        .get("aggregated_output")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    out.push(StepStreamItem {
+                        id: format!("cli_{agent_id}_{}", *seq),
+                        kind: "shell".to_string(),
+                        title: format!("执行命令: {}", short_cli_snippet(cmd, 64)),
+                        detail: format!("exit={}", code.unwrap_or(0)),
+                        status: Some(if code.unwrap_or(0) == 0 { "done" } else { "error" }.to_string()),
+                        output_preview: if agg.trim().is_empty() {
+                            None
+                        } else {
+                            Some(agg.chars().take(1200).collect())
+                        },
+                        exit_code: code,
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(elapsed_ms),
+                    });
+                } else if ev_type == "item.completed" && itype == "file_change" {
+                    *seq += 1;
+                    let paths = item
+                        .get("changes")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|c| c.get("path").and_then(|p| p.as_str()))
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_else(|| "workspace file".to_string());
+                    out.push(StepStreamItem {
+                        id: format!("cli_{agent_id}_{}", *seq),
+                        kind: "edit_file".to_string(),
+                        title: format!("修改文件: {}", short_cli_snippet(&paths, 56)),
+                        detail: "file_change".to_string(),
+                        status: Some("done".to_string()),
+                        output_preview: None,
+                        exit_code: Some(0),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(elapsed_ms),
+                    });
+                } else if ev_type == "item.completed" && itype == "agent_message" {
+                    if let Some(txt) = item.get("text").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                        *seq += 1;
+                        out.push(StepStreamItem {
+                            id: format!("cli_{agent_id}_{}", *seq),
+                            kind: "thought".to_string(),
+                            title: format!("分析进展: {}", short_cli_snippet(txt, 60)),
+                            detail: format!("{agent_id} step #{}", *seq),
+                            status: Some("done".to_string()),
+                            output_preview: Some(txt.chars().take(1000).collect()),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(elapsed_ms),
+                        });
+                    }
+                }
+            }
+            return out;
+        }
+
+        // 2. Claude Code / Grok `stream-json` assistant tool_use & text blocks
+        if ev_type == "assistant" {
+            if let Some(blocks) = val
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.as_array())
+            {
+                for b in blocks {
+                    let bt = b.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if bt == "tool_use" {
+                        *seq += 1;
+                        let tname = b.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                        let inp = b.get("input").unwrap_or(&serde_json::Value::Null);
+                        let arg_hint = inp
+                            .get("command")
+                            .or_else(|| inp.get("cmd"))
+                            .or_else(|| inp.get("file_path"))
+                            .or_else(|| inp.get("path"))
+                            .or_else(|| inp.get("pattern"))
+                            .or_else(|| inp.get("query"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let title = if arg_hint.is_empty() {
+                            format!("调用工具: {tname}")
+                        } else {
+                            format!("调用 {tname}: {}", short_cli_snippet(arg_hint, 54))
+                        };
+                        out.push(StepStreamItem {
+                            id: format!("cli_{agent_id}_{}", *seq),
+                            kind: if matches!(tname, "Bash" | "bash" | "run_terminal_command" | "exec_command") {
+                                "shell".to_string()
+                            } else {
+                                "tool".to_string()
+                            },
+                            title,
+                            detail: format!("{agent_id} · {tname}"),
+                            status: Some("done".to_string()),
+                            output_preview: Some(short_cli_snippet(&inp.to_string(), 600)),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(elapsed_ms),
+                        });
+                    } else if bt == "text" {
+                        if let Some(txt) = b.get("text").and_then(|v| v.as_str()).filter(|s| s.trim().len() >= 12) {
+                            *seq += 1;
+                            out.push(StepStreamItem {
+                                id: format!("cli_{agent_id}_{}", *seq),
+                                kind: "thought".to_string(),
+                                title: format!("分析进展: {}", short_cli_snippet(txt, 60)),
+                                detail: format!("{agent_id} step #{}", *seq),
+                                status: Some("done".to_string()),
+                                output_preview: Some(txt.chars().take(1000).collect()),
+                                exit_code: Some(0),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(elapsed_ms),
+                            });
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        // 3. Claude / Grok tool_result events
+        if ev_type == "tool_result" || ev_type == "user" {
+            let content_preview = val
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .or_else(|| {
+                    val.get("message")
+                        .and_then(|m| m.get("content"))
+                        .and_then(|c| c.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find_map(|b| {
+                                if b.get("type").and_then(|v| v.as_str()) == Some("tool_result") {
+                                    b.get("content").and_then(|v| v.as_str()).map(ToString::to_string)
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                });
+            if let Some(res_txt) = content_preview.filter(|s| !s.trim().is_empty()) {
+                *seq += 1;
+                out.push(StepStreamItem {
+                    id: format!("cli_{agent_id}_{}", *seq),
+                    kind: "tool".to_string(),
+                    title: format!("工具返回: {}", short_cli_snippet(&res_txt, 58)),
+                    detail: format!("{agent_id} result"),
+                    status: Some("done".to_string()),
+                    output_preview: Some(res_txt.chars().take(1200).collect()),
+                    exit_code: Some(0),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(elapsed_ms),
+                });
+            }
+            return out;
+        }
+        return out;
+    }
+
+    // 4. Plain text CLI progress lines (CyberStrike / OpenCode / Hermes / Pi / DeepSeek Harness)
+    let clean = clean_cli_output(trimmed);
+    if clean.len() >= 10
+        && !clean.starts_with('{')
+        && (clean.contains('$')
+            || clean.contains("http")
+            || clean.contains("Tool")
+            || clean.contains("tool")
+            || clean.contains("bash")
+            || clean.contains("python")
+            || clean.contains("curl")
+            || clean.contains("Found")
+            || clean.contains("发现"))
+    {
+        *seq += 1;
+        out.push(StepStreamItem {
+            id: format!("cli_{agent_id}_{}", *seq),
+            kind: "tool".to_string(),
+            title: short_cli_snippet(&clean, 68),
+            detail: format!("{agent_id} live"),
+            status: Some("done".to_string()),
+            output_preview: Some(clean.chars().take(800).collect()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(elapsed_ms),
+        });
+    }
+    out
 }
 
 pub(super) fn binary_in_path(binary: &str) -> bool {

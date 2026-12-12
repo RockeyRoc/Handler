@@ -1369,7 +1369,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.6.2 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.6.3 工作台与 6520 本地路由网关...
       </div>
     );
   }

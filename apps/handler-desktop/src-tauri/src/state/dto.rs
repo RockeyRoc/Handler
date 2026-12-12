@@ -13,6 +13,7 @@ use handler_judge::HttpDiffEvidence;
 use handler_mcp::NamespacedTool;
 use handler_runner::{SecurityToolSpec, SecurityToolStatus};
 use handler_store::MissingSkillRecord;
+use handler_swarm::StepStreamItem;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +66,8 @@ pub struct AgentDispatchResultDto {
     pub exit_code: Option<i32>,
     pub output: String,
     pub used_live_cli: bool,
+    #[serde(default)]
+    pub steps: Vec<StepStreamItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
