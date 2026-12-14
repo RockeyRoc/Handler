@@ -1,0 +1,8 @@
+skill_id: rust-unsafe-audit
+version: "0.6.6"
+tech_stack: ["code-audit", "ffi", "rust", "unsafe", "unwrap"]
+keywords: ["Rust Unsafe FFI 与生命周期审计", "audit", "ffi", "rust", "unsafe", "unwrap"]
+file_magic: []
+stages: ["scanning", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

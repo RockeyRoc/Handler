@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "elf-got-plt-triage",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "elf-checksec",
+      "risk": "info",
+      "purpose": "Record NX/PIE/Canary/RELRO mitigations via kali_binary_triage"
+    },
+    {
+      "id": "elf-symbols",
+      "risk": "info",
+      "purpose": "Inspect imported dangerous functions via kali_disasm_symbols"
+    }
+  ]
+}

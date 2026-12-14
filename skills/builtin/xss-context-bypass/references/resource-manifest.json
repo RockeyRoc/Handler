@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "xss-context-bypass",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 1925
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 346
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 961
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 1389
+    },
+    {
+      "path": "scripts/audit_helper.py",
+      "kind": "script",
+      "size_bytes": 2028
+    }
+  ]
+}

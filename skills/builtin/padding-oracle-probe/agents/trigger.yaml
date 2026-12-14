@@ -1,0 +1,8 @@
+skill_id: padding-oracle-probe
+version: "0.6.6"
+tech_stack: ["aes", "cbc", "crypto-web3", "nonce", "padding"]
+keywords: ["CBC Padding Oracle 与流密码复用排查", "aes", "cbc", "nonce", "oracle", "padding", "probe"]
+file_magic: []
+stages: ["exploitation", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

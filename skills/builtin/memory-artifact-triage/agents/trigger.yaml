@@ -1,0 +1,8 @@
+skill_id: memory-artifact-triage
+version: "0.6.6"
+tech_stack: ["dump", "forensics", "forensics-ir", "memory", "volatility"]
+keywords: ["artifact", "dump", "forensics", "memory", "process", "triage", "volatility", "内存镜像与进程证据快速取证"]
+file_magic: []
+stages: ["recon", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

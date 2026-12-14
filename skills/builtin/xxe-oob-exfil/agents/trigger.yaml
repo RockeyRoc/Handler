@@ -1,0 +1,8 @@
+skill_id: xxe-oob-exfil
+version: "0.6.6"
+tech_stack: ["dtd", "soap", "web-api", "xml", "xxe"]
+keywords: ["XXE 与带外实体检测", "dtd", "exfil", "oob", "soap", "xml", "xxe"]
+file_magic: []
+stages: ["exploitation", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

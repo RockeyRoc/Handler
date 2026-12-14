@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "mcp-skill-intent-audit",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "intent-diff",
+      "risk": "info",
+      "purpose": "Compare declared SKILL.md description against actual script behaviors"
+    },
+    {
+      "id": "secret-env-check",
+      "risk": "info",
+      "purpose": "Ensure scripts do not read host credential files or env vars"
+    }
+  ]
+}

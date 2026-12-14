@@ -2312,33 +2312,141 @@ Add-Type -TypeDefinition $code -Language CSharp
         Ok(updated)
     }
 
+    /// v0.6.6 §7.1: Strictly verifies `ws_root` is a managed standalone conversation directory
+    /// under Handler's managed roots (NEVER a user's custom project directory or root folder).
+    pub(crate) fn is_safe_managed_standalone_dir(&self, ws_root: &Path) -> bool {
+        let strip_unc = |p: &Path| -> PathBuf {
+            let s = p.display().to_string();
+            PathBuf::from(s.trim_start_matches(r"\\?\"))
+        };
+        let Ok(canon_target_raw) = fs::canonicalize(ws_root) else {
+            return false;
+        };
+        let canon_target = strip_unc(&canon_target_raw);
+
+        // Must explicitly contain `.handler/workspace.toml` marked `is_standalone = true`
+        let Ok(ws) = Workspace::open(&canon_target) else {
+            return false;
+        };
+        if !ws.config().is_standalone {
+            return false;
+        }
+
+        // Collect all allowed managed standalone parent roots
+        let mut allowed_roots: Vec<PathBuf> = vec![
+            self.handler_home().join("workspaces").join("standalone"),
+            self.handler_home().join("handler-work"),
+        ];
+        {
+            let cfg = lock_or_recover(&self.config);
+            let wsl_distro = cfg.shell.wsl_distro.clone();
+            if !cfg.runtime.default_work_dir.trim().is_empty() {
+                allowed_roots.push(resolve_host_path_for_os(&cfg.runtime.default_work_dir, &wsl_distro));
+            }
+            if !cfg.runtime.workspace_root.trim().is_empty() {
+                allowed_roots.push(resolve_host_path_for_os(&cfg.runtime.workspace_root, &wsl_distro));
+            }
+            let gs_work = lock_or_recover(&self.general_settings).default_work_dir.clone();
+            if !gs_work.trim().is_empty() {
+                allowed_roots.push(resolve_host_path_for_os(&gs_work, &wsl_distro));
+            }
+        }
+
+        let under_managed_root = allowed_roots.iter().any(|root| {
+            let Ok(canon_root_raw) = fs::canonicalize(root) else {
+                return false;
+            };
+            let canon_root = strip_unc(&canon_root_raw);
+            canon_target != canon_root && canon_target.starts_with(&canon_root)
+        });
+        if !under_managed_root {
+            return false;
+        }
+
+        // Ensure no non-standalone registered project workspace points to or resides within this folder
+        if let Ok(workspaces) = self.list_workspaces() {
+            for w in workspaces {
+                if w.is_standalone {
+                    continue;
+                }
+                if let Ok(canon_reg_raw) = fs::canonicalize(&w.path) {
+                    let canon_reg = strip_unc(&canon_reg_raw);
+                    if canon_reg == canon_target || canon_reg.starts_with(&canon_target) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     pub fn delete_run(
         &self,
         workspace_path: &Path,
         run_id: &str,
     ) -> anyhow::Result<Vec<RunRecord>> {
+        // 1. Ensure no surviving active run / background child subprocess holds files open (H-06)
+        if let Some(tok) = lock_or_recover(&self.active_cancels).remove(run_id) {
+            tok.cancel();
+        }
+        for bg in self.list_run_background_tasks(run_id) {
+            if bg.status == "running" {
+                let _ = self.cancel_background_task(&bg.id);
+            }
+        }
+
         let ws = Workspace::open(workspace_path)?;
-        let store = GraphStore::open(&ws.graph_db_path())?;
-        store.delete_run(run_id)?;
-        let updated = store.list_runs()?;
-        if ws.config().is_standalone {
-            let ws_str = ws.root().display().to_string();
-            let mut cache = lock_or_recover(&self.cached_standalone_runs);
+        let is_standalone = ws.config().is_standalone;
+        let ws_root = ws.root().to_path_buf();
+        let run_artifacts = ws.run_artifacts_dir(run_id);
+        let run_meta_dir = ws.root().join(".handler").join("runs").join(run_id);
+
+        let updated = {
+            let store = GraphStore::open(&ws.graph_db_path())?;
+            store.delete_run(run_id)?;
+            store.list_runs()?
+            // `store` drops here so SQLite closes its file lock before directory removal on Windows!
+        };
+
+        if is_standalone {
+            let ws_str = ws_root.display().to_string();
+            {
+                let mut cache = lock_or_recover(&self.cached_standalone_runs);
+                if updated.is_empty() {
+                    cache.remove(&ws_str.to_ascii_lowercase());
+                } else {
+                    cache.insert(
+                        ws_str.to_ascii_lowercase(),
+                        updated
+                            .iter()
+                            .cloned()
+                            .map(|r| StandaloneRunItemDto {
+                                run: r,
+                                workspace_path: ws_str.clone(),
+                            })
+                            .collect(),
+                    );
+                }
+            }
             if updated.is_empty() {
-                cache.remove(&ws_str.to_ascii_lowercase());
                 unregister_workspace_path(&self.brain_db_path, &ws_str);
-            } else {
-                cache.insert(
-                    ws_str.to_ascii_lowercase(),
-                    updated
-                        .iter()
-                        .cloned()
-                        .map(|r| StandaloneRunItemDto {
-                            run: r,
-                            workspace_path: ws_str.clone(),
-                        })
-                        .collect(),
-                );
+                if self.is_safe_managed_standalone_dir(&ws_root) {
+                    if let Err(err) = fs::remove_dir_all(&ws_root) {
+                        anyhow::bail!(
+                            "已删除任务记录，但清理独立任务目录 `{}` 失败（目录或文件可能正被占用）: {err}",
+                            ws_root.display()
+                        );
+                    }
+                }
+            }
+        } else {
+            // Project Task: NEVER delete the user's custom project directory!
+            // Clean ONLY run-specific artifacts/run-meta directories.
+            if run_artifacts.is_dir() {
+                let _ = fs::remove_dir_all(&run_artifacts);
+            }
+            if run_meta_dir.is_dir() {
+                let _ = fs::remove_dir_all(&run_meta_dir);
             }
         }
         Ok(updated)

@@ -1,0 +1,8 @@
+skill_id: sqli-boolean-time-gate
+version: "0.6.6"
+tech_stack: ["mysql", "postgresql", "sqlite", "mssql", "oracle", "sql"]
+keywords: ["sqli", "sql", "boolean", "differential", "database", "query", "参数化", "数据库"]
+file_magic: [".sql"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "cve_search_latest", "semgrep_scan"]
+permission_ceiling: jev_auto

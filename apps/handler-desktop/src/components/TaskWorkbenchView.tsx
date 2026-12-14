@@ -613,18 +613,41 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     const k = (item.kind || "").trim();
     const kl = k.toLowerCase();
     if (kl.startsWith("mcp:")) {
-      const srv = k.slice(4) || "mcp";
+      const rawSrv = k.slice(4) || "mcp";
+      const srvLow = rawSrv.toLowerCase();
+      // v0.6.6 §4.1: Normalize kali_mcp / kali-mcp display badge into single `kali-mcp`
+      const srv =
+        srvLow === "kali_mcp" || srvLow === "kali-mcp"
+          ? "kali-mcp"
+          : srvLow === "cyberchef" || srvLow === "cyberchef_mcp"
+            ? "cyberchef-mcp"
+            : srvLow === "memory" || srvLow === "memory_mcp"
+              ? "memory-mcp"
+              : rawSrv;
       const tone =
-        srv === "cyberchef"
+        srvLow.includes("cyberchef")
           ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-          : srv === "kali_mcp"
+          : srvLow.includes("kali")
             ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-            : "bg-violet-500/15 text-violet-300 border-violet-500/35";
+            : srvLow.includes("yakit")
+              ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+              : srvLow.includes("osint") || srvLow.includes("playwright")
+                ? "bg-sky-500/15 text-sky-300 border-sky-500/35"
+                : srvLow.includes("cve") || srvLow.includes("trivy") || srvLow.includes("semgrep")
+                  ? "bg-orange-500/15 text-orange-300 border-orange-500/35"
+                  : srvLow.includes("memory")
+                    ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                    : srvLow.includes("aig") || srvLow.includes("jadx") || srvLow.includes("ida") || srvLow.includes("rea")
+                      ? "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35"
+                      : "bg-violet-500/15 text-violet-300 border-violet-500/35";
       return { label: `MCP · ${srv}`, tone };
     }
     if (kl.startsWith("skill:")) {
+      const rawSkill = k.slice(6);
+      const isAuto = rawSkill.includes("(自动激活)") || rawSkill.startsWith("auto:");
+      const cleanName = rawSkill.replace(/^auto:/, "");
       return {
-        label: `Skill · ${k.slice(6)}`,
+        label: isAuto && !cleanName.includes("自动激活") ? `Skill · ${cleanName} (自动激活)` : `Skill · ${cleanName}`,
         tone: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35",
       };
     }

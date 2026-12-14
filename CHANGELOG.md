@@ -1,5 +1,32 @@
 # Changelog
 
+## [v0.6.6] - 2026-12-14
+
+### Practical Performance, Anti-Pollution & UX Upgrades
+- **Unified Built-in Rust `memory-mcp` (`builtin://memory`) & 3-Stage Relaxed Hybrid Retrieval (`handler-brain`, `handler-mcp`, `handler-store`, `state/mcp_bus.rs`, `agent.rs`)**:
+  - Replaced legacy `npx @modelcontextprotocol/server-memory` (with automatic migration of existing server records) with zero-dependency native Rust `MemoryMcpServer` exposing `memory_search`, `memory_upsert_entity`, `memory_link_relation`, and `memory_read_graph`.
+  - Upgraded `SharedMemoryEngine` with Stage 1 mixed CN/EN entity + technical token + CJK 2-gram extraction with stopword stripping, Stage 2 FTS5 strict→OR BM25 relaxation + lexical overlap + optional `/v1/embeddings` RRF (`k=60`), and Stage 3 1–2 hop `[[slug]]` spreading + structured offline KB fallback (never returning silent empty `[]`).
+  - Added post-JEV A-MEM automatic write-back (`record_verified_finding`) strictly gated on `Confirmed` + non-empty `evidence_path`.
+- **Target Health Backpressure (`TargetBackpressureController`) & Gentle Efficiency Guard (`handler-swarm/src/orchestrator.rs`, `agent.rs`)**:
+  - Implemented per-origin 30s sliding-window health monitoring (`Healthy` / `Throttled` / `CircuitOpen`): drops active scan cap to 1 on `>=2` 502/503/429 or `>=3` timeouts, blocks new scan spawns with `TARGET_OVERLOADED_BACKOFF` + 500ms–2000ms backoff when 502/503 ratio `>=50%`.
+  - Converged `MasterWorker` default concurrency cap to **3** (`Solo=0`, `Cluster=5` / max `8`) and refactored `EfficiencyGuardState` into at most 2 gentle soft hints with 3 silent exemptions (active/idle subagents, target overload, single-surface focus).
+- **Non-Kali MCP First-Class Promotion & 5-Source Real-Time `cve-mcp` (`handler-mcp/src/cve_server.rs`, `agent.rs`, `TaskWorkbenchView.tsx`)**:
+  - Normalized `kali-mcp` across backend and UI badges; promoted 9 high-frequency cross-server tools (`cyberchef_magic`, `cyberchef_bake`, `cve_search_latest`, `cve_enrich`, `kb_search`, `memory_search`, `osint_recon`, `aig_audit`, `semgrep_scan`) to first-class schemas and added Zero-LLM runtime feature hints (`inject_runtime_feature_hints`).
+  - Upgraded `cve-mcp` (`cve_search_latest` + `cve_enrich`) to 5-source real-time federation (`cvelistV5` CVE Services API + OSV.dev + GitHub Advisory GHSA + CISA KEV + FIRST EPSS + NVD 2.0) with 15-minute short TTL.
+- **`CapabilitySanitizer`, Unified 4-State Trust Counts & JEV Dual Locks (`handler-core/src/trust.rs`, `handler-judge`, `agent_modes.rs`, `agent.rs`, `RightDrawer.tsx`)**:
+  - Abolished loose stdout credential regex scraping and enforced `CapabilitySanitizer` across extraction and `report_capability` (rejecting newlines, CJK punctuation, code snippets, repeated separators; normalizing & deduplicating endpoints).
+  - Unified 4-state mutually exclusive trust counters (`Total == Confirmed + Verify + Stale + Raw`) across backend and `RightDrawer.tsx` with clickable state filters and collapsed `原始线索 (Raw)` drafts excluded from Motivation Graph & JEV.
+  - Added Pre-JEV `<untrusted_target_artifact sha256="...">` anti-indirect-prompt-injection framing and Post-JEV Rust deterministic verbatim `evidence_quotes` verification (`JevHallucinationRejected`).
+- **Industrial Skill Bundles, Store Completeness & Zero-LLM `SkillRouter` (`skills/builtin/*`, `handler-core/src/skills.rs`, `state/arsenal.rs`, `agent.rs`, `prompts/*.md`)**:
+  - Upgraded 15 core built-in skills to complete multi-asset bundles (`agents/trigger.yaml`, `assets/{icon.svg,payloads.json,patterns.json}`, `references/{workflow.md,bypass-matrix.md,verification-rules.md,resource-manifest.json}`, `scripts/{probe_check.py,verify_evidence.py,render_finding.py}`) and added `agents/trigger.yaml` + `references/resource-manifest.json` across all remaining 33 built-in skills.
+  - Upgraded GitHub/`skills.sh` installer to recursively download complete skill directories via GitHub Trees API into `~/.handler/skills/installed/<slug>/`, auto-normalize via `SkillBundleNormalizer` (`.handler/resource-manifest.json` + `.handler/auto-trigger.yaml` + WSL path mapping + missing link/runtime checks), run A.I.G intent audit, and feed `<2ms` `SkillRouter` auto-activation.
+  - Hardened `prompts/master_system.md` (compact 36 lines) and specialist contracts (`coordinator.md`, `worker.md`, `solo_operator.md`, `observer.md`).
+- **Safe Standalone Task Directory Cleanup & 3-Pillar Home UI (`state/mod.rs`, `Sidebar.tsx`, `WelcomeView.tsx`, `PracticeGalleryView.tsx`, `HandlerGuidesView.tsx`, `HandoffView.tsx`, `App.tsx`)**:
+  - Enhanced `delete_run` to terminate active run processes, close SQLite handles, validate canonical managed standalone directory containment, and remove standalone directories cleanly while 100% preserving user project roots.
+  - Refactored home welcome view into **实战（SCENARIOS）**, **指南（GUIDES）**, and **接力（HANDOFF）** interactive pillars with preview/guide/SSH modals and native local folder handoff.
+- **Expanded Regression Suite (`crates/handler-bench/tests/regression_t12_t16.rs`, `docs/BENCHMARK_v0.6.6.md`)**:
+  - Added T12–T16 acceptance gates alongside T01–T11 + 5 micro-benchmarks (16/16 PASS).
+
 ## [v0.6.5] - 2026-12-14
 
 ### Architecture & Reliability Defect Zeroing (`H-01` – `H-08`)

@@ -1,0 +1,8 @@
+skill_id: secure-diff-code-review
+version: "0.6.6"
+tech_stack: ["diff", "general-dev", "git", "patch", "review"]
+keywords: ["code", "diff", "git", "patch", "regression", "review", "secure", "补丁差异审查与回归安全验证"]
+file_magic: []
+stages: ["scanning", "verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

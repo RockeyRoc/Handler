@@ -1,0 +1,8 @@
+skill_id: mcp-skill-intent-audit
+version: "0.6.6"
+tech_stack: ["mcp", "skill", "llm-agent", "prompt-security"]
+keywords: ["mcp", "skill", "poisoning", "prompt injection", "tool shadowing", "intent", "投毒", "意图一致性"]
+file_magic: ["SKILL.md", "mcp.json", "claude_desktop_config.json"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["aig_audit", "semgrep_scan"]
+permission_ceiling: read_only

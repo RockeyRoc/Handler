@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "jwt-key-audit",
+  "patterns": [
+    {
+      "id": "jwt-prefix",
+      "indicator": "eyJ",
+      "category": "jwt_token"
+    },
+    {
+      "id": "jwks-uri",
+      "indicator": "/.well-known/jwks.json",
+      "category": "oidc_discovery"
+    }
+  ]
+}

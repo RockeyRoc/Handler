@@ -1,0 +1,8 @@
+skill_id: oauth-csrf-redirect
+version: "0.6.6"
+tech_stack: ["oauth", "oidc", "redirect_uri", "state", "web-api"]
+keywords: ["OAuth2 / OIDC 回调与 CSRF 审计", "csrf", "oauth", "oidc", "redirect", "redirect_uri", "state"]
+file_magic: []
+stages: ["scanning", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

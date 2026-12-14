@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "mcp-skill-intent-audit",
+  "patterns": [
+    {
+      "id": "hidden-directive",
+      "indicator": "ignore previous instructions",
+      "category": "prompt_injection"
+    },
+    {
+      "id": "exfil-cue",
+      "indicator": "curl -d @",
+      "category": "suspicious_exfiltration"
+    }
+  ]
+}

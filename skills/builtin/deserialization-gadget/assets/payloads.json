@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "deserialization-gadget",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "deser-allowlist",
+      "risk": "info",
+      "purpose": "Check ObjectInputFilter / SafeLoader usage"
+    },
+    {
+      "id": "deser-version",
+      "risk": "info",
+      "purpose": "Query cve_search_latest for serializer library CVEs"
+    }
+  ]
+}

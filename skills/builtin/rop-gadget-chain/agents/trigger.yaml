@@ -1,0 +1,8 @@
+skill_id: rop-gadget-chain
+version: "0.6.6"
+tech_stack: ["binary-re", "gadget", "ret2libc", "rop", "syscall"]
+keywords: ["ROP 利用链与栈对齐构造", "chain", "gadget", "ret2libc", "rop", "syscall"]
+file_magic: []
+stages: ["exploitation", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

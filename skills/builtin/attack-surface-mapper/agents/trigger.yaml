@@ -1,0 +1,8 @@
+skill_id: attack-surface-mapper
+version: "0.6.6"
+tech_stack: ["spring-boot", "spring", "actuator", "java", "nginx", "tomcat"]
+keywords: ["spring boot", "actuator", "heapdump", "env", "mappings", "swagger", "openapi", "暴露面", "接口映射"]
+file_magic: ["pom.xml", "application.yml", "application.properties"]
+stages: ["recon", "tech_profiling", "surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "cve_search_latest", "osint_recon", "kb_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "apk-manifest-deeplink",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "apk-manifest",
+      "risk": "info",
+      "purpose": "Audit exported activities/providers/receivers"
+    },
+    {
+      "id": "apk-deeplink",
+      "risk": "info",
+      "purpose": "Verify URI scheme validation and WebView settings"
+    }
+  ]
+}

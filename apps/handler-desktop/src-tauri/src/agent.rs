@@ -473,27 +473,96 @@ pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
     let mut tools = Vec::new();
 
     // Prioritize structured MCP tools FIRST so both main agent and subagents prefer MCP over raw shell.
+    // v0.6.6 §4.1: Normalize `kali-mcp` display label and promote 9 high-frequency cross-server tools to first-class schemas.
     for info in state.kali_server.list_tools() {
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": format!("mcp__kali_mcp__{}", info.name),
-                "description": format!("[MCP·优先] [kali_mcp] {}", info.description),
+                "description": format!("[MCP·优先] [kali-mcp] {}", info.description),
                 "parameters": info.input_schema,
             }
         }));
     }
 
+    // Promoted First-Class Cross-Server Tools (`design-v0-6-6.md` §4.1, ~420 tokens total):
+    // 1-2. cyberchef_magic / cyberchef_bake (plus full cyberchef direct aliases)
     for info in state.cyberchef_server.list_tools() {
         tools.push(json!({
             "type": "function",
             "function": {
-                "name": format!("mcp__cyberchef__{}", info.name),
-                "description": format!("[MCP·优先] [cyberchef] {}", info.description),
+                "name": info.name,
+                "description": format!("[MCP·优先] [cyberchef-mcp] {}", info.description),
                 "parameters": info.input_schema,
             }
         }));
     }
+    // 3. cve_search_latest (5-source real-time federation: cvelistV5 + OSV + GHSA + KEV/EPSS + NVD)
+    tools.push(json!({
+        "type": "function",
+        "function": {
+            "name": "cve_search_latest",
+            "description": "[MCP·优先] [cve-mcp] 五源实时联邦检索组件最新 CVE/PoC（cvelistV5 + OSV + GHSA + KEV/EPSS + NVD 2.0，15m短缓存，识别到组件版本号时优先直调）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "product": { "type": "string", "description": "产品或框架名（如 Spring Boot, Nginx, Ollama, Fastjson）" },
+                    "version": { "type": "string", "description": "可选精确版本号（如 2.7.18）" },
+                    "days": { "type": "integer", "default": 90 },
+                    "force_refresh": { "type": "boolean", "default": false }
+                },
+                "required": ["product"]
+            }
+        }
+    }));
+    // 7. osint_recon (passive subdomain / RDAP / security headers / HTTP fingerprint)
+    tools.push(json!({
+        "type": "function",
+        "function": {
+            "name": "osint_recon",
+            "description": "[MCP·优先] [osint-mcp-server] 被动子域名枚举(crt.sh)、RDAP/WHOIS、DNS 解析与 HTTP 安全头指纹侦察。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "目标 URL 或域名（如 https://example.com 或 example.com）" },
+                    "mode": { "type": "string", "enum": ["http_fingerprint", "subdomains", "rdap", "dns", "robots"], "default": "http_fingerprint" }
+                },
+                "required": ["target"]
+            }
+        }
+    }));
+    // 8. aig_audit (AI infra / Skill / MCP poisoning & prompt-injection audit)
+    tools.push(json!({
+        "type": "function",
+        "function": {
+            "name": "aig_audit",
+            "description": "[MCP·优先] [aig-mcp-scan] AI 基础设施端口指纹、SKILL.md 意图一致性审计、MCP 配置投毒检测与提示词注入扫描。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["ai_infra", "skill_md", "mcp_config", "prompt_injection", "secrets"], "default": "ai_infra" },
+                    "target": { "type": "string", "description": "目标主机/文件路径/待检文本" }
+                },
+                "required": ["target"]
+            }
+        }
+    }));
+    // 9. semgrep_scan (local fast SAST for path or code snippet)
+    tools.push(json!({
+        "type": "function",
+        "function": {
+            "name": "semgrep_scan",
+            "description": "[MCP·优先] [semgrep-mcp] 本地极速白盒 SAST 安全规则扫描（支持目录路径或代码片段，零外部依赖内置 OWASP Top 10 规则）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "待扫描本地文件或目录路径" },
+                    "code": { "type": "string", "description": "可选：直接扫描源码片段" },
+                    "language": { "type": "string", "description": "代码语言（如 python, java, javascript, go, php）" }
+                }
+            }
+        }
+    }));
 
     // Include ALL enabled MCP servers from `mcp_servers_v2` (both builtin Rust & external stdio/Docker/SSE)
     // plus any legacy `handler.toml` entries so every configured MCP is reachable via `mcp_call_server`.
@@ -1323,7 +1392,8 @@ fn build_agent_system_prompt(
                 } else {
                     m.last_tool_count.max(0) as usize
                 };
-                format!("`{}`({}/{cnt}t)", m.id, m.transport)
+                let tag = mcp_server_capability_tag(&m.id, &m.notes);
+                format!("`{}`({tag}, {cnt}t)", m.id)
             })
             .collect();
         let ready_tools_summary: Vec<String> = crate::state::lock_or_recover(&state.cached_security_tools)
@@ -1360,7 +1430,7 @@ fn build_agent_system_prompt(
         };
         let mode_orchestration_rule = match exec_mode {
             ExecutionMode::MasterWorker => {
-                "  10. **MasterWorker (`legion` Commander + Soldier)**: You are Commander. Only split across built-in specialists (`spawn_agent` / `followup_task` / `interrupt_agent` / `wait_agent`) when multiple independent surfaces exist. Use `fork_turns='all'` for same-surface deep dives and `fork_turns='none'` for independent review. External CLIs are disabled in MasterWorker.\n"
+                "  10. **MasterWorker (Commander + Built-in Specialists)**: You are the **Commander** (planner & orchestrator). Run at most 1–2 quick recon probes directly; once multiple endpoints, hypotheses, or fuzzing/audit angles appear, **immediately parallelize 2–4 built-in specialists** (`delegate_to_worker` / `spawn_agent` / `followup_task` / `wait_agent`) instead of grinding solo loops. Use `fork_turns='all'` for same-surface deep dives and `fork_turns='none'` for independent review. Subagents inherit the active main model route (using the `Soldier` slot only when a Handler routing group is selected). External CLIs are disabled in MasterWorker.\n"
             }
             ExecutionMode::Swarm => {
                 "  10. **Cluster (Swarm) Orchestration**: Only mode permitted to spawn external CLIs (`codex`/`claude`/`grok`/`cyberstrike`/`opencode`) alongside built-in specialists via `spawn_agent` / `spawn_agent_lane`. Reuse idle agents with `followup_task`, deliver passive hints via `send_message`, soft-interrupt off-track agents via `interrupt_agent`, and wait event-driven via `wait_agent`.\n"
@@ -1371,11 +1441,11 @@ fn build_agent_system_prompt(
             "  4. For any target, project, script, or workspace task, NEVER stop halfway after writing a script, stating a plan, or spawning background subagents—immediately execute and keep progressing until JEV-verified completion or all high-priority surfaces are exhausted.\n\
                5. Whenever you invoke any tool, first write one crisp sentence in the user's language (using backticks around filenames or commands) explaining what you are about to check, run, or edit.\n\
                6. **Active Handler Arsenal Inventory & Progressive Efficiency (MANDATORY)**:\n\
-                  - **All Enabled MCP Servers** (call direct tools `mcp__kali_mcp__*`/`mcp__cyberchef__*`/`cve_*`/`kb_*`/`container_*` OR call ANY server via `mcp_call_server`): {}\n\
+                  - **All Enabled MCP Servers** (pick the best-fit server — do NOT default only to `kali-mcp`! Call direct tools `mcp__kali_mcp__*`/`mcp__cyberchef__*`/`cve_*`/`kb_*`/`container_*` OR discover+call ANY server via `mcp_discover_tools` + `mcp_call_server`): {}\n\
                   - **Docker Workbench**: {}\n\
                   - **Ready Kali CLI Tools**: [{}]\n\
                   - **Skills & Knowledge Base**: Mount domain playbooks on demand with `Skill` (e.g. web/sqli/ssrf/jwt/pwn/crypto/forensics/ai-security) and ALWAYS query `kb_search` / `memory_search` for prior writeups & recipes before brute-forcing!\n\
-                  - **NO Single-Request Loops**: NEVER call `kali_http_request` >3–4 times in a row; write ONE compact Python batch script in `scratch/` and run it once, or use `start_background_task` for >20s scans.\n\
+                  - **NO Single-Request Loops / Foreground Blocking**: NEVER chain >3 single `kali_http_raw_replay` or `kali_host_exec` calls in a row; batch into ONE compact Python script in `scratch/` or delegate to specialists. NEVER block >20s in `kali_host_exec` (use `start_background_task` or `kali_dir_fuzz`).\n\
                7. **Specialist & External CLI Subagents**: When using `spawn_agent_lane`, `delegate_to_worker`, or `dispatch_swarm_legion`, choose the best fit from: {}.\n\
                8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you confirm a real capability or verified finding, call `report_capability` or `report_finding` ONCE per distinct item with a real `evidence_path` under `artifacts/`.\n\
                9. **Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again.\n{}",
@@ -1479,7 +1549,344 @@ pub(crate) fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// v0.6.6 §3.2: Gentle Efficiency Guard State (replaces noisy L3 enforcement & 24-nudge cap).
+/// - Max 2 gentle soft hints per task.
+/// - 3 strict silent exemptions:
+///   1. `active_or_idle_subagents >= 1`
+///   2. `target_overloaded` (`Throttled` or `CircuitOpen`)
+///   3. `single_surface_focused` (focused single-PoC / single-surface debugging)
+#[derive(Debug, Clone)]
+pub(crate) struct EfficiencyGuardState {
+    pub solo_commander_turns: usize,
+    pub consecutive_ignored_nudges: usize,
+    pub total_guard_nudges: usize,
+    pub turns_since_last_nudge: usize,
+}
+
+impl EfficiencyGuardState {
+    pub const MAX_GENTLE_NUDGES: usize = 2;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            solo_commander_turns: 0,
+            consecutive_ignored_nudges: 0,
+            total_guard_nudges: 0,
+            turns_since_last_nudge: 2,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_turn_v066(
+        &mut self,
+        exec_mode: ExecutionMode,
+        delegated_this_turn: bool,
+        http_probe_streak: &mut usize,
+        discovered_surfaces: &[String],
+        cli_hint: &str,
+        active_or_idle_subagents: usize,
+        target_overloaded: bool,
+        single_surface_focused: bool,
+    ) -> Option<String> {
+        const COOLDOWN_TURNS: usize = 3;
+
+        if delegated_this_turn {
+            self.solo_commander_turns = 0;
+            self.consecutive_ignored_nudges = 0;
+            *http_probe_streak = 0;
+            self.turns_since_last_nudge = self.turns_since_last_nudge.saturating_add(1);
+            return None;
+        }
+
+        // Three strict silent exemptions (`design-v0-6-6.md` §3.2):
+        if active_or_idle_subagents >= 1 || target_overloaded || single_surface_focused {
+            self.turns_since_last_nudge = self.turns_since_last_nudge.saturating_add(1);
+            return None;
+        }
+
+        self.turns_since_last_nudge = self.turns_since_last_nudge.saturating_add(1);
+        let is_multi_agent = matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm);
+        if is_multi_agent {
+            self.solo_commander_turns += 1;
+        }
+
+        if self.total_guard_nudges >= Self::MAX_GENTLE_NUDGES
+            || self.turns_since_last_nudge < COOLDOWN_TURNS
+        {
+            return None;
+        }
+
+        let http_limit = if is_multi_agent { 4 } else { 6 };
+        let should_nudge_fanout = is_multi_agent && discovered_surfaces.len() >= 2;
+        let should_nudge_http = *http_probe_streak >= http_limit;
+        let should_nudge_solo = is_multi_agent && self.solo_commander_turns >= 4;
+
+        if !should_nudge_fanout && !should_nudge_http && !should_nudge_solo {
+            return None;
+        }
+
+        self.total_guard_nudges += 1;
+        self.consecutive_ignored_nudges += 1;
+        self.turns_since_last_nudge = 0;
+        let hint_idx = self.total_guard_nudges;
+
+        let msg = if should_nudge_fanout {
+            self.solo_commander_turns = 0;
+            let preview_list = discovered_surfaces
+                .iter()
+                .take(3)
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join("、");
+            match exec_mode {
+                ExecutionMode::MasterWorker => format!(
+                    "温和提示（{hint_idx}/2）：已发现 {} 个独立攻击面（{preview_list}），可按需派发最多 2–3 个内置专家并行探索（注意靶机健康度，避免高频扫崩）。",
+                    discovered_surfaces.len()
+                ),
+                ExecutionMode::Swarm => format!(
+                    "温和提示（{hint_idx}/2）：已发现 {} 个独立攻击面（{preview_list}），可按需通过 `dispatch_swarm_legion` 拆分 2–5 个并发分支{cli_hint}。",
+                    discovered_surfaces.len()
+                ),
+                _ => String::new(),
+            }
+        } else if should_nudge_http {
+            let streak = *http_probe_streak;
+            *http_probe_streak = 0;
+            self.solo_commander_turns = 0;
+            match exec_mode {
+                ExecutionMode::MasterWorker => format!(
+                    "温和提示（{hint_idx}/2）：连续执行了 {streak} 次单步探测；若有独立分支可拆出 1–2 个子智能体并行，或合并为一个轻量 `scratch/` 探测脚本以降低往返轮次。"
+                ),
+                ExecutionMode::Swarm => format!(
+                    "温和提示（{hint_idx}/2）：连续执行了 {streak} 次单步探测；可按需通过 `dispatch_swarm_legion` 分担独立探测任务{cli_hint}。"
+                ),
+                _ => format!(
+                    "温和提示（{hint_idx}/2）：连续执行了 {streak} 次单条探测，可考虑将批量探测合并到 `scratch/` 脚本一次执行。"
+                ),
+            }
+        } else {
+            let solo_turns = self.solo_commander_turns;
+            self.solo_commander_turns = 0;
+            match exec_mode {
+                ExecutionMode::MasterWorker => format!(
+                    "温和提示（{hint_idx}/2）：主线程已推进 {solo_turns} 轮；若存在多个独立假设，可适度委派最多 3 路子智能体并行（如仍聚焦单一 PoC 调试可忽略此提示）。"
+                ),
+                ExecutionMode::Swarm => format!(
+                    "温和提示（{hint_idx}/2）：主线程已推进 {solo_turns} 轮；如存在独立分支，可适度使用集群并发分担{cli_hint}。"
+                ),
+                _ => String::new(),
+            }
+        };
+
+        if msg.is_empty() {
+            None
+        } else {
+            Some(msg)
+        }
+    }
+
+    pub(crate) fn evaluate_turn(
+        &mut self,
+        exec_mode: ExecutionMode,
+        delegated_this_turn: bool,
+        http_probe_streak: &mut usize,
+        discovered_surfaces: &[String],
+        cli_hint: &str,
+    ) -> Option<String> {
+        self.evaluate_turn_v066(
+            exec_mode,
+            delegated_this_turn,
+            http_probe_streak,
+            discovered_surfaces,
+            cli_hint,
+            0,
+            false,
+            false,
+        )
+    }
+}
+
+/// v0.6.6 §4.1: Zero-LLM Runtime Feature Hint Injector.
+/// Inspects tool outputs in < 0.5 ms and appends a concise 1-line hint when encoded/token blobs
+/// or versioned components are observed, breaking non-Kali MCP zero-invocation.
+pub(crate) fn inject_runtime_feature_hints(tool_name: &str, output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty()
+        || tool_name.contains("cyberchef")
+        || tool_name == "cve_search_latest"
+        || tool_name == "cve_enrich"
+    {
+        return None;
+    }
+    let mut hints: Vec<&'static str> = Vec::new();
+
+    // 1. Encoded / token / hex data detection -> suggest cyberchef_magic / cyberchef_bake
+    let has_jwt = trimmed.contains("eyJ")
+        && regex::Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b")
+            .ok()
+            .is_some_and(|re| re.is_match(trimmed));
+    let has_b64_or_hex = regex::Regex::new(
+        r"(?:[A-Za-z0-9+/]{28,}={1,2}|\\x[0-9a-fA-F]{2}(?:\\x[0-9a-fA-F]{2}){5,}|\b[0-9a-fA-F]{32,}\b)",
+    )
+    .ok()
+    .is_some_and(|re| re.is_match(trimmed));
+    if has_jwt || has_b64_or_hex {
+        hints.push("[Hint: 检测到疑似编码/令牌数据，优先使用 cyberchef_magic 或 cyberchef_bake 解析]");
+    }
+
+    // 2. Concrete component + version detection -> suggest cve_search_latest
+    let has_versioned_component = regex::Regex::new(
+        r"(?i)\b(?:Spring\s*Boot|Nginx|Apache|Tomcat|Ollama|vLLM|OpenSSH|PHP|WordPress|Struts|Fastjson|Log4j|Jetty|Werkzeug|Flask|Django|Express|Grafana|Jenkins|Redis|MySQL|PostgreSQL|MinIO|ComfyUI|Dify)[\s/_:-]+v?\d+\.\d+(?:\.\d+)?",
+    )
+    .ok()
+    .is_some_and(|re| re.is_match(trimmed));
+    if has_versioned_component {
+        hints.push("[Hint: 识别到组件版本，建议调用 cve_search_latest 检索最新公开漏洞与利用链]");
+    }
+
+    if hints.is_empty() {
+        None
+    } else {
+        Some(hints.join("\n"))
+    }
+}
+
+/// Extracts HTTP status code (e.g. 502/503/429/200) and timeout cues from tool output for `TargetBackpressureController`.
+pub(crate) fn detect_http_status_for_backpressure(output: &str) -> (Option<u16>, bool) {
+    let low = output.to_ascii_lowercase();
+    let timed_out = low.contains("timed out")
+        || low.contains("connection timeout")
+        || low.contains("operation timed out")
+        || low.contains("read timeout")
+        || low.contains("请求超时");
+    if let Ok(re) = regex::Regex::new(r#"(?i)(?:HTTP/\d(?:\.\d)?\s+|"status"\s*:\s*|status_code["']?\s*[:=]\s*)([1-5]\d{2})\b"#) {
+        if let Some(cap) = re.captures(output) {
+            if let Some(code) = cap.get(1).and_then(|m| m.as_str().parse::<u16>().ok()) {
+                return (Some(code), timed_out);
+            }
+        }
+    }
+    if low.contains("502 bad gateway") {
+        return (Some(502), timed_out);
+    }
+    if low.contains("503 service unavailable") {
+        return (Some(503), timed_out);
+    }
+    if low.contains("429 too many requests") {
+        return (Some(429), timed_out);
+    }
+    (None, timed_out)
+}
+
+fn mcp_server_capability_tag(id: &str, notes: &str) -> String {
+    let key = id.trim().to_ascii_lowercase();
+    let static_tag = match key.as_str() {
+        "kali-mcp" | "kali_mcp" => "native HTTP/fingerprint/fuzz/SQLi/Pwn/Kali",
+        "yakit-mcp" | "yakit_mcp" => "HTTP proxy/MITM/fuzz/audit",
+        "osint-mcp-server" | "osint_mcp_server" | "osint" => "DNS/headers/crt.sh/OSINT",
+        "playwright-mcp" | "playwright_mcp" | "playwright" => "browser/DOM/JS/XSS",
+        "cyberchef-mcp" | "cyberchef_mcp" | "cyberchef" => "decode/crypto/encoding",
+        "cve" | "cve-mcp" => "CVE/EPSS/KEV intel",
+        "kb" | "kb-mcp" => "writeups/playbooks",
+        "docker" | "docker-mcp" => "containers",
+        "aig-mcp-scan" | "aig_mcp_scan" => "AI/Skill/MCP security audit",
+        "semgrep-mcp" | "semgrep_mcp" => "SAST code scan",
+        "trivy-mcp" | "trivy_mcp" => "CVE/IaC/container scan",
+        "cloud-audit-mcp" | "cloud_audit_mcp" => "K8s/Docker/cloud audit",
+        "jadx-mcp" | "jadx_mcp" => "APK/Java decompile",
+        "ida-pro-mcp" | "ida_pro_mcp" | "rea-mcp" | "re-mcp" => "binary reverse",
+        "memory-mcp" | "memory_mcp" => "knowledge graph",
+        _ => "",
+    };
+    if !static_tag.is_empty() {
+        return static_tag.to_string();
+    }
+    let clean = notes.trim();
+    if !clean.is_empty() {
+        clean.chars().take(28).collect()
+    } else {
+        "MCP".to_string()
+    }
+}
+
+pub(crate) fn normalize_tool_call_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    for prefix in [
+        "mcp__kali-mcp__",
+        "mcp_kali_mcp_",
+        "mcp_kali-mcp_",
+        "kali-mcp__",
+        "kali_mcp__",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let tool = if rest.starts_with("kali_") {
+                rest.to_string()
+            } else {
+                format!("kali_{rest}")
+            };
+            return format!("mcp__kali_mcp__{tool}");
+        }
+    }
+    for prefix in [
+        "mcp__cyberchef-mcp__",
+        "mcp__cyberchef_mcp__",
+        "mcp_cyberchef_mcp_",
+        "mcp_cyberchef_",
+        "cyberchef-mcp__",
+        "cyberchef__",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return format!("mcp__cyberchef__{rest}");
+        }
+    }
+    if trimmed.starts_with("kali_") && !trimmed.contains("__") {
+        return format!("mcp__kali_mcp__{trimmed}");
+    }
+    if trimmed.starts_with("cyberchef_") && !trimmed.contains("__") {
+        return format!("mcp__cyberchef__{trimmed}");
+    }
+    trimmed.to_string()
+}
+
+fn canonical_mcp_key(s: &str) -> String {
+    s.trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+}
+
+fn resolve_dynamic_mcp_alias(name: &str, state: &DesktopState) -> Option<(String, String)> {
+    if name.starts_with("mcp__kali_mcp__") || name.starts_with("mcp__cyberchef__") {
+        return None;
+    }
+    let (raw_srv, raw_tool) = if let Some(rest) = name.strip_prefix("mcp__") {
+        rest.split_once("__")?
+    } else if let Some((s, t)) = name.split_once("__") {
+        (s, t)
+    } else {
+        return None;
+    };
+    if raw_srv.trim().is_empty() || raw_tool.trim().is_empty() {
+        return None;
+    }
+    let want_key = canonical_mcp_key(raw_srv);
+    let servers = state.load_mcp_v2_servers();
+    if let Some(matched) = servers.into_iter().find(|s| {
+        s.enabled
+            && (canonical_mcp_key(&s.id) == want_key || canonical_mcp_key(&s.name) == want_key)
+    }) {
+        return Some((matched.id, raw_tool.trim().to_string()));
+    }
+    if state.resolve_builtin_mcp_server(raw_srv).is_some() {
+        return Some((raw_srv.trim().to_string(), raw_tool.trim().to_string()));
+    }
+    None
+}
+
 fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
+    let norm = normalize_tool_call_name(name);
+    let name = norm.as_str();
     if name.starts_with("mcp__cyberchef__") {
         return ("mcp", "MCP · CyberChef 解码");
     }
@@ -1497,6 +1904,15 @@ fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
     }
     if name.starts_with("cve_") || name == "osv_batch" || name == "cvss_parse" {
         return ("mcp", "MCP · CVE 情报");
+    }
+    if name == "osint_recon" {
+        return ("mcp", "MCP · OSINT 侦察");
+    }
+    if name == "aig_audit" {
+        return ("mcp", "MCP · AIG 安全审计");
+    }
+    if name == "semgrep_scan" {
+        return ("mcp", "MCP · Semgrep SAST");
     }
     match name {
         "read_file" | "list_dir" | "Read" | "Glob" | "Grep" => ("explore", "探索文件"),
@@ -1531,11 +1947,13 @@ fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
 }
 
 fn format_step_title(name: &str, args: &Value) -> String {
+    let norm = normalize_tool_call_name(name);
+    let name = norm.as_str();
     if let Some(tool) = name.strip_prefix("mcp__cyberchef__") {
         return format!("MCP[cyberchef]: {tool}");
     }
     if let Some(tool) = name.strip_prefix("mcp__kali_mcp__") {
-        if tool == "kali_http_request" {
+        if matches!(tool, "kali_http_request" | "kali_http_raw_replay") {
             let method = args
                 .get("method")
                 .and_then(Value::as_str)
@@ -1560,7 +1978,12 @@ fn format_step_title(name: &str, args: &Value) -> String {
             .and_then(Value::as_str)
             .map(|s| format!(" ({})", truncate_preview(s, 36)))
             .unwrap_or_default();
-        return format!("MCP[kali_mcp]: {tool}{hint}");
+        return format!("MCP[kali-mcp]: {tool}{hint}");
+    }
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        if let Some((srv, tool)) = rest.split_once("__") {
+            return format!("MCP[{srv}]: {tool}");
+        }
     }
     if name == "mcp_call_server" {
         let srv = args.get("server_name").and_then(Value::as_str).unwrap_or("mcp");
@@ -1667,30 +2090,44 @@ fn format_step_title(name: &str, args: &Value) -> String {
 
 fn build_pending_step_item(call: &ParsedToolCall) -> StepStreamItem {
     let args: Value = serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
-    let kind: String = if call.name.starts_with("mcp__cyberchef__") {
-        "mcp:cyberchef".to_string()
-    } else if call.name.starts_with("mcp__kali_mcp__") {
-        "mcp:kali_mcp".to_string()
-    } else if call.name == "mcp_call_server" {
+    let norm = normalize_tool_call_name(&call.name);
+    let kind: String = if norm.starts_with("mcp__cyberchef__") {
+        "mcp:cyberchef-mcp".to_string()
+    } else if norm.starts_with("mcp__kali_mcp__") {
+        "mcp:kali-mcp".to_string()
+    } else if norm == "osint_recon" {
+        "mcp:osint-mcp-server".to_string()
+    } else if norm == "aig_audit" {
+        "mcp:aig-mcp-scan".to_string()
+    } else if norm == "semgrep_scan" {
+        "mcp:semgrep-mcp".to_string()
+    } else if norm.starts_with("cve_") {
+        "mcp:cve".to_string()
+    } else if norm == "memory_search" {
+        "mcp:memory-mcp".to_string()
+    } else if let Some(rest) = norm.strip_prefix("mcp__") {
+        let srv = rest.split_once("__").map(|(s, _)| s).unwrap_or("external");
+        format!("mcp:{srv}")
+    } else if norm == "mcp_call_server" {
         let srv = args.get("server_name").and_then(Value::as_str).unwrap_or("external");
         format!("mcp:{srv}")
-    } else if call.name.starts_with("container_") {
-        format!("docker:{}", call.name)
-    } else if call.name == "Skill" {
+    } else if norm.starts_with("container_") {
+        format!("docker:{}", norm)
+    } else if norm == "Skill" {
         let slug = args.get("slug").and_then(Value::as_str).unwrap_or("skill");
         format!("skill:{slug}")
-    } else if call.name == "delegate_to_worker" {
+    } else if norm == "delegate_to_worker" {
         let sp = args.get("specialist").and_then(Value::as_str).unwrap_or("specialist");
         format!("subagent:{sp}")
-    } else if call.name == "run_shell" {
+    } else if norm == "run_shell" {
         "bash".to_string()
     } else {
-        call.name.clone()
+        norm.clone()
     };
     StepStreamItem {
         id: call.id.clone(),
         kind,
-        title: format_step_title(&call.name, &args),
+        title: format_step_title(&norm, &args),
         detail: "正在执行...".to_string(),
         status: Some("running".to_string()),
         output_preview: None,
@@ -1739,9 +2176,23 @@ pub(crate) async fn execute_agent_tool(
     on_swarm_event: &mut (dyn FnMut(SwarmEvent) + Send),
 ) -> (String, StepStreamItem) {
     let started = Instant::now();
-    let args: Value = serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+    let normalized_name = normalize_tool_call_name(&call.name);
+    let mut args: Value = serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+    let effective_name = if let Some((srv_id, tool_name)) =
+        resolve_dynamic_mcp_alias(&normalized_name, state)
+    {
+        args = json!({
+            "server_name": srv_id,
+            "action": "call_tool",
+            "tool_name": tool_name,
+            "arguments": args,
+        });
+        "mcp_call_server".to_string()
+    } else {
+        normalized_name
+    };
 
-    match call.name.as_str() {
+    match effective_name.as_str() {
         "run_shell" => {
             let cmd_str = args
                 .get("command")
@@ -2624,6 +3075,7 @@ pub(crate) async fn execute_agent_tool(
         }
         "cve_lookup"
         | "cve_search"
+        | "cve_search_latest"
         | "cve_enrich"
         | "cve_prioritize"
         | "osv_batch"
@@ -2790,24 +3242,37 @@ pub(crate) async fn execute_agent_tool(
             }
         }
         "memory_search" => {
+            use handler_mcp::BuiltinMcpServer;
             let q = args.get("query").and_then(Value::as_str).unwrap_or("");
-            let sc = args.get("scope").and_then(Value::as_str);
-            let kd = args.get("kind").and_then(Value::as_str);
-            let lim = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
-            match state
-                .memory_search(q, sc, kd, Some(&ws.config().project_slug), lim)
-                .await
-            {
-                Ok(hits) => {
-                    let txt = serde_json::to_string_pretty(&hits).unwrap_or_default();
+            let mem_srv = handler_mcp::MemoryMcpServer::new(Arc::clone(&state.shared_memory))
+                .with_kb_fallback(Arc::clone(&state.kb_engine))
+                .with_defaults(Some(ws.config().project_slug.clone()), None);
+            match mem_srv.call_tool("memory_search", args.clone()).await {
+                Ok(res) => {
+                    let txt = res
+                        .content
+                        .iter()
+                        .filter_map(|c| c.text.as_deref())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let parsed = serde_json::from_str::<Value>(&txt).ok();
+                    let mem_cnt = parsed.as_ref().and_then(|v| v.get("count")).and_then(Value::as_u64).unwrap_or(0);
+                    let kb_cnt = parsed.as_ref().and_then(|v| v.get("fallback_kb_hits")).and_then(Value::as_u64).unwrap_or(0);
+                    let detail = if mem_cnt > 0 {
+                        format!("{mem_cnt} memory hits")
+                    } else if kb_cnt > 0 {
+                        format!("0 memory hits · fallback {kb_cnt} KB hits")
+                    } else {
+                        "memory_store_empty (structured)".to_string()
+                    };
                     let item = StepStreamItem {
                         id: call.id.clone(),
-                        kind: "memory".to_string(),
+                        kind: "mcp:memory-mcp".to_string(),
                         title: format!("记忆检索: {q}"),
-                        detail: format!("{} hits", hits.len()),
-                        status: Some("done".to_string()),
+                        detail,
+                        status: Some(if res.is_error { "error" } else { "done" }.to_string()),
                         output_preview: Some(truncate_preview(&txt, 1800)),
-                        exit_code: Some(0),
+                        exit_code: Some(if res.is_error { 1 } else { 0 }),
                         verdict_status: None,
                         evidence_path: None,
                         elapsed_ms: Some(started.elapsed().as_millis() as u64),
@@ -2818,7 +3283,7 @@ pub(crate) async fn execute_agent_tool(
                     format!("memory_search error: {e}"),
                     StepStreamItem {
                         id: call.id.clone(),
-                        kind: "memory".to_string(),
+                        kind: "mcp:memory-mcp".to_string(),
                         title: format!("记忆检索失败: {q}"),
                         detail: e.to_string(),
                         status: Some("error".to_string()),
@@ -2829,6 +3294,206 @@ pub(crate) async fn execute_agent_tool(
                         elapsed_ms: Some(started.elapsed().as_millis() as u64),
                     },
                 ),
+            }
+        }
+        "cyberchef_magic" | "cyberchef_bake" | "cyberchef_jwt_inspect" | "cyberchef_hash_analyze" => {
+            use handler_mcp::BuiltinMcpServer;
+            let tool_name = call.name.as_str();
+            match state.cyberchef_server.call_tool(tool_name, args.clone()).await {
+                Ok(res) => {
+                    let txt = res
+                        .content
+                        .iter()
+                        .filter_map(|c| c.text.as_deref())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let capped = truncate_preview(&txt, handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES);
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:cyberchef-mcp".to_string(),
+                        title: format!("MCP[cyberchef-mcp]: {tool_name}"),
+                        detail: if res.is_error { "error".to_string() } else { "CyberChef 解码完成".to_string() },
+                        status: Some(if res.is_error { "error" } else { "done" }.to_string()),
+                        output_preview: Some(truncate_preview(&capped, 1800)),
+                        exit_code: Some(if res.is_error { 1 } else { 0 }),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (capped, item)
+                }
+                Err(e) => {
+                    let err_s = format!("cyberchef-mcp error: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:cyberchef-mcp".to_string(),
+                        title: format!("MCP[cyberchef-mcp]: {tool_name} 失败"),
+                        detail: err_s.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(err_s.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (err_s, item)
+                }
+            }
+        }
+        "osint_recon" => {
+            use handler_mcp::BuiltinMcpServer;
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("").trim();
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("http_fingerprint");
+            let (inner_tool, inner_args) = match mode {
+                "subdomains" => ("osint_subdomains_crtsh", json!({ "domain": target })),
+                "rdap" => ("osint_whois_rdap", json!({ "domain": target })),
+                "dns" => ("osint_dns_lookup", json!({ "domain": target })),
+                "robots" => ("osint_robots_sitemap", json!({ "url": target })),
+                _ => {
+                    if target.starts_with("http://") || target.starts_with("https://") {
+                        ("osint_http_fingerprint", json!({ "url": target }))
+                    } else {
+                        ("osint_dns_lookup", json!({ "domain": target }))
+                    }
+                }
+            };
+            let osint_srv = handler_mcp::OsintMcpServer::new();
+            match osint_srv.call_tool(inner_tool, inner_args).await {
+                Ok(res) => {
+                    let txt = res.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+                    let capped = truncate_preview(&txt, handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES);
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:osint-mcp-server".to_string(),
+                        title: format!("MCP[osint-mcp-server]: {inner_tool}"),
+                        detail: truncate_preview(target, 60),
+                        status: Some(if res.is_error { "error" } else { "done" }.to_string()),
+                        output_preview: Some(truncate_preview(&capped, 1800)),
+                        exit_code: Some(if res.is_error { 1 } else { 0 }),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (capped, item)
+                }
+                Err(e) => {
+                    let err_s = format!("osint_recon error: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:osint-mcp-server".to_string(),
+                        title: format!("MCP[osint-mcp-server]: {inner_tool} 失败"),
+                        detail: err_s.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(err_s.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (err_s, item)
+                }
+            }
+        }
+        "aig_audit" => {
+            use handler_mcp::BuiltinMcpServer;
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("").trim();
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("ai_infra");
+            let (inner_tool, inner_args) = match mode {
+                "skill_md" => ("aig_audit_skill_md", json!({ "path": target })),
+                "mcp_config" => ("aig_audit_mcp_config", json!({ "path": target })),
+                "prompt_injection" => ("aig_scan_prompt_injection", json!({ "text": target })),
+                "secrets" => ("aig_scan_secrets", json!({ "path": target })),
+                _ => ("aig_detect_ai_infra", json!({ "host": target })),
+            };
+            let aig_srv = handler_mcp::AigMcpServer::new();
+            match aig_srv.call_tool(inner_tool, inner_args).await {
+                Ok(res) => {
+                    let txt = res.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+                    let capped = truncate_preview(&txt, handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES);
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:aig-mcp-scan".to_string(),
+                        title: format!("MCP[aig-mcp-scan]: {inner_tool}"),
+                        detail: truncate_preview(target, 60),
+                        status: Some(if res.is_error { "error" } else { "done" }.to_string()),
+                        output_preview: Some(truncate_preview(&capped, 1800)),
+                        exit_code: Some(if res.is_error { 1 } else { 0 }),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (capped, item)
+                }
+                Err(e) => {
+                    let err_s = format!("aig_audit error: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:aig-mcp-scan".to_string(),
+                        title: format!("MCP[aig-mcp-scan]: {inner_tool} 失败"),
+                        detail: err_s.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(err_s.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (err_s, item)
+                }
+            }
+        }
+        "semgrep_scan" => {
+            use handler_mcp::BuiltinMcpServer;
+            let distro = state.kali_server.distro().to_string();
+            let sem_srv = handler_mcp::SemgrepMcpServer::new(distro);
+            let (inner_tool, inner_args) = if let Some(code) = args.get("code").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                ("semgrep_scan_snippet", json!({
+                    "code": code,
+                    "language": args.get("language").and_then(Value::as_str).unwrap_or("python")
+                }))
+            } else {
+                let p = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| ws.root().display().to_string());
+                ("semgrep_scan_path", json!({ "path": p }))
+            };
+            match sem_srv.call_tool(inner_tool, inner_args).await {
+                Ok(res) => {
+                    let txt = res.content.iter().filter_map(|c| c.text.as_deref()).collect::<Vec<_>>().join("\n");
+                    let capped = truncate_preview(&txt, handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES);
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:semgrep-mcp".to_string(),
+                        title: format!("MCP[semgrep-mcp]: {inner_tool}"),
+                        detail: "SAST 静态安全审计".to_string(),
+                        status: Some(if res.is_error { "error" } else { "done" }.to_string()),
+                        output_preview: Some(truncate_preview(&capped, 1800)),
+                        exit_code: Some(if res.is_error { 1 } else { 0 }),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (capped, item)
+                }
+                Err(e) => {
+                    let err_s = format!("semgrep_scan error: {e}");
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "mcp:semgrep-mcp".to_string(),
+                        title: format!("MCP[semgrep-mcp]: {inner_tool} 失败"),
+                        detail: err_s.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(err_s.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    (err_s, item)
+                }
             }
         }
         "memory_read" => {
@@ -3476,13 +4141,13 @@ pub(crate) async fn execute_agent_tool(
                         .join("\n");
                     let capped = truncate_preview(&txt, handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES);
                     on_swarm_event(SwarmEvent::WorkerOutput {
-                        worker_id: "mcp:kali_mcp".to_string(),
+                        worker_id: "mcp:kali-mcp".to_string(),
                         task_id: run_id.to_string(),
-                        chunk: format!("[MCP: kali_mcp:{tool_name}]\n{}", truncate_preview(&capped, 1600)),
+                        chunk: format!("[MCP: kali-mcp:{tool_name}]\n{}", truncate_preview(&capped, 1600)),
                     });
                     let item = StepStreamItem {
                         id: call.id.clone(),
-                        kind: "mcp:kali_mcp".to_string(),
+                        kind: "mcp:kali-mcp".to_string(),
                         title: format_step_title(other, &args),
                         detail: format!("Kali WSL ({})", state.kali_server.distro()),
                         status: Some(if res.is_error { "error" } else { "done" }.to_string()),
@@ -3495,11 +4160,11 @@ pub(crate) async fn execute_agent_tool(
                     (capped, item)
                 }
                 Err(e) => {
-                    let err_s = format!("kali_mcp error: {e}");
+                    let err_s = format!("kali-mcp error: {e}");
                     let item = StepStreamItem {
                         id: call.id.clone(),
-                        kind: "mcp:kali_mcp".to_string(),
-                        title: format!("MCP[kali_mcp]: {tool_name} 失败"),
+                        kind: "mcp:kali-mcp".to_string(),
+                        title: format!("MCP[kali-mcp]: {tool_name} 失败"),
                         detail: err_s.clone(),
                         status: Some("error".to_string()),
                         output_preview: Some(err_s.clone()),
@@ -4637,6 +5302,8 @@ where
                         n,
                         "Read"
                             | "read_file"
+                            | "Write"
+                            | "write_file"
                             | "Glob"
                             | "Grep"
                             | "list_dir"
@@ -4659,9 +5326,11 @@ where
                             | "cve_search"
                             | "cve_enrich"
                             | "cve_prioritize"
+                            | "start_background_task"
                             | "check_background_task"
                             | "stop_background_task"
                     ) || n.starts_with("mcp__cyberchef__")
+                        || n.starts_with("container_")
                         || matches!(
                             n,
                             "mcp__kali_mcp__kali_env_capabilities"
@@ -4669,6 +5338,9 @@ where
                                 | "mcp__kali_mcp__kali_web_fingerprint"
                                 | "mcp__kali_mcp__kali_http_raw_replay"
                                 | "mcp__kali_mcp__kali_http_request"
+                                | "mcp__kali_mcp__kali_dir_fuzz"
+                                | "mcp__kali_mcp__kali_sqli_three_gate"
+                                | "mcp__kali_mcp__kali_jwt_cookie_audit"
                                 | "mcp__kali_mcp__kali_binary_triage"
                         )
                 })
@@ -4712,9 +5384,9 @@ where
     let mut swarm_legion_ran = false;
     let mut http_probe_streak = 0usize;
     let mut delegation_count = 0usize;
-    let mut http_spam_nudges = 0usize;
-    let mut solo_commander_turns = 0usize;
-    let mut solo_delegation_nudges = 0usize;
+    let mut efficiency_guard = EfficiencyGuardState::new();
+    let backpressure = Arc::new(handler_swarm::TargetBackpressureController::new());
+    let mut backpressure_warned = false;
     let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen_graph_stages.insert(core_state.phase.clone());
     let mut wp_step_index = {
@@ -4740,12 +5412,17 @@ where
     };
     let mut stage_hub_ids: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
+    let mode_lane_upper = match exec_mode {
+        ExecutionMode::Solo | ExecutionMode::Fast => 1,
+        ExecutionMode::MasterWorker => 3,
+        ExecutionMode::Swarm => 8,
+    };
     let lane_concurrency = state
         .general_settings
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .max_concurrency
-        .clamp(2, 16);
+        .clamp(1, mode_lane_upper);
     let lane_manager = AsyncLaneManager::new_with_mode(
         run_id,
         exec_mode,
@@ -4755,11 +5432,91 @@ where
         Some(Arc::clone(store)),
     );
     let mut lane_wait_nudges = 0usize;
+    let skill_dirs_for_router = state.collect_skill_dirs();
+    let mut activated_skill_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut observed_fingerprints: Vec<String> = Vec::new();
+    if !req.target.trim().is_empty() {
+        observed_fingerprints.push(req.target.trim().to_string());
+    }
+    let workspace_file_names: Vec<String> = fs::read_dir(ws.root())
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .take(40)
+                .collect()
+        })
+        .unwrap_or_default();
 
     for iter in 0..max_iters {
         let prev_delegation_count = delegation_count;
         if cancel.is_cancelled() {
             break;
+        }
+        // v0.6.6 §6.3: Zero-LLM fingerprint-driven SkillRouter (< 2ms).
+        // Matches both builtin (`agents/trigger.yaml`) and store-installed (`.handler/auto-trigger.yaml`) skills.
+        if exec_mode != ExecutionMode::Fast {
+            let matched_cards = handler_core::SkillRouter::match_skills(
+                &skill_dirs_for_router,
+                trimmed_prompt,
+                &observed_fingerprints,
+                &workspace_file_names,
+                2,
+            );
+            let mut newly_activated_cards = Vec::new();
+            for card in matched_cards {
+                if activated_skill_slugs.insert(card.slug.clone()) {
+                    let step_item = StepStreamItem {
+                        id: format!("skill_auto_{}_{}", iter, card.slug),
+                        kind: format!("skill:auto:{}", card.slug),
+                        title: format!("自动激活技能: {} ({})", card.title, card.slug),
+                        detail: format!(
+                            "命中信号: {} · 推荐 MCP: {}",
+                            card.matched_signals.join(", "),
+                            card.recommended_mcp.join(", ")
+                        ),
+                        status: Some("done".to_string()),
+                        output_preview: Some(truncate_preview(&card.render_activation_card(), 1000)),
+                        exit_code: Some(0),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(1),
+                    };
+                    collected_steps.push(step_item.clone());
+                    let sg_id = format!("grp_skill_{}_{}", iter, card.slug);
+                    on_stream_event(TaskStreamEvent::step_group_updated(
+                        run_id,
+                        sg_id.clone(),
+                        "SkillRouter 自动激活",
+                        vec![step_item.clone()],
+                    ));
+                    timeline_entries.push(json!({
+                        "kind": "step_group",
+                        "group_id": sg_id,
+                        "label": "SkillRouter 自动激活",
+                        "items": [step_item],
+                    }));
+                    newly_activated_cards.push(card.render_activation_card());
+                }
+            }
+            if !newly_activated_cards.is_empty() {
+                let skill_msg = json!({
+                    "role": "system",
+                    "content": format!(
+                        "## SkillRouter 自动激活卡片（请优先按以下 Skill 工作流与脚本执行）\n\n{}",
+                        newly_activated_cards.join("\n")
+                    ),
+                });
+                // Insert BEFORE the trailing user/tool turn (after static Layer-1 system prefix at index 0)
+                // so strict Anthropic/DeepSeek/OpenAI chat APIs never see a trailing `system` message.
+                let insert_pos = messages
+                    .iter()
+                    .position(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+                    .unwrap_or(messages.len())
+                    .max(1)
+                    .min(messages.len());
+                messages.insert(insert_pos, skill_msg);
+            }
         }
         // Drain reactive Codex-style async Swarm lane completions & JEV verdicts into Main Agent context
         let lane_notifs = lane_manager.drain_notifications();
@@ -5253,9 +6010,19 @@ where
                     Stream(TaskStreamEvent),
                 }
 
-                let max_conc = crate::state::lock_or_recover(&state.general_settings)
+                // v0.6.6 §3.2: Converge MasterWorker default concurrency to 3 (Cluster default 5, max 8),
+                // and drop scan concurrency to 1 under TargetBackpressure Throttled/CircuitOpen.
+                let mode_default_cap = match exec_mode {
+                    ExecutionMode::Solo | ExecutionMode::Fast => 1,
+                    ExecutionMode::MasterWorker => 3,
+                    ExecutionMode::Swarm => 8,
+                };
+                let cfg_conc = crate::state::lock_or_recover(&state.general_settings)
                     .max_concurrency
-                    .clamp(1, 16);
+                    .clamp(1, mode_default_cap);
+                let max_conc = backpressure
+                    .effective_scan_cap(cfg_conc, None)
+                    .max(1);
                 let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
                 let (ev_tx, mut ev_rx) =
                     tokio::sync::mpsc::unbounded_channel::<ParallelDelegationUiEvent>();
@@ -5447,7 +6214,7 @@ where
                 if cancel.is_cancelled() && parallel_slots.is_none() {
                     break;
                 }
-                let (args_val, tool_output, mut step_item) =
+                let (args_val, mut tool_output, mut step_item) =
                     if let Some(precomputed) = parallel_slots.as_mut().and_then(|s| s[idx].take()) {
                         precomputed
                     } else {
@@ -6058,11 +6825,13 @@ where
                     "report_capability" => {
                         let kind_str = args_val.get("kind").and_then(Value::as_str).unwrap_or("endpoint");
                         let cap_kind = CapabilityKind::parse(kind_str).unwrap_or(CapabilityKind::Endpoint);
-                        let label = args_val
+                        let raw_label = args_val
                             .get("label")
                             .and_then(Value::as_str)
                             .unwrap_or("已解锁能力")
                             .trim();
+                        let sanitized_opt = handler_core::CapabilitySanitizer::sanitize_capability(cap_kind, raw_label);
+                        let label = sanitized_opt.as_deref().unwrap_or(raw_label);
                         let target_location = args_val
                             .get("target_location")
                             .and_then(Value::as_str)
@@ -6088,7 +6857,24 @@ where
                             .and_then(|p| handler_core::sha256_file_hex(p).ok())
                             .filter(|(_, size)| *size > 0);
 
-                        if ev_path.is_empty() || sha_check.is_none() {
+                        if sanitized_opt.is_none() {
+                            let err_msg = format!(
+                                "CapabilitySanitizer 拒绝 (v0.6.6): `{raw_label}` 含非法换行、中文标点、代码片段或重复分隔符，请上报规范化的真实能力标签"
+                            );
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "verify".to_string(),
+                                title: format!("能力清洗拦截: {}", truncate_preview(raw_label, 36)),
+                                detail: err_msg.clone(),
+                                status: Some("failed".to_string()),
+                                output_preview: Some(err_msg.clone()),
+                                exit_code: None,
+                                verdict_status: Some("rejected".to_string()),
+                                evidence_path: None,
+                                elapsed_ms: Some(1),
+                            };
+                            (err_msg, item)
+                        } else if ev_path.is_empty() || sha_check.is_none() {
                             let err_msg = if ev_path.is_empty() {
                                 "Zero-Schrödinger 拒绝 (H-05): report_capability 必须提供真实可读的 evidence_path（双坐标依据）".to_string()
                             } else {
@@ -6565,17 +7351,41 @@ where
                     let _ = g.upsert_core_state_block(&core_state);
                 }
 
-                // Track repetitive single-request HTTP probes for runtime efficiency guard
-                if call.name == "mcp__kali_mcp__kali_http_request" {
+                // Track repetitive single-request HTTP / serial kali_host_exec probes for runtime efficiency guard
+                let norm_call_name = normalize_tool_call_name(&call.name);
+                let is_serial_kali_probe = matches!(
+                    norm_call_name.as_str(),
+                    "mcp__kali_mcp__kali_http_raw_replay"
+                        | "mcp__kali_mcp__kali_http_request"
+                        | "mcp__kali_mcp__kali_host_exec"
+                ) || (norm_call_name == "mcp_call_server"
+                    && matches!(
+                        args_val
+                            .get("server_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "kali-mcp" | "kali_mcp"
+                    )
+                    && matches!(
+                        args_val
+                            .get("tool_name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        "kali_http_raw_replay" | "kali_http_request" | "kali_host_exec"
+                    ));
+                if is_serial_kali_probe {
                     http_probe_streak += 1;
                 } else if matches!(
-                    call.name.as_str(),
+                    norm_call_name.as_str(),
                     "delegate_to_worker"
                     | "dispatch_swarm_legion"
                     | "spawn_agent"
                     | "followup_task"
                     | "spawn_agent_lane"
                     | "run_shell"
+                    | "start_background_task"
                     | "Write"
                     | "write_file"
                 ) {
@@ -6872,6 +7682,53 @@ where
                     last_probe_sig = sig;
                 }
 
+                // v0.6.6 §3.1: Feed HTTP 502/503/429 & timeout telemetry into TargetBackpressureController
+                let target_origin_hint = args_val
+                    .get("url")
+                    .or_else(|| args_val.get("target"))
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        if !req.target.trim().is_empty() {
+                            Some(req.target.trim())
+                        } else {
+                            None
+                        }
+                    });
+                let (obs_status, obs_timeout) = detect_http_status_for_backpressure(&tool_output);
+                if let Some(orig) = target_origin_hint {
+                    if obs_timeout {
+                        backpressure.record_timeout(orig);
+                    } else if let Some(code) = obs_status {
+                        backpressure.record_http_status(orig, code);
+                    }
+                    let backoff_ms = backpressure.recommended_backoff_ms(orig);
+                    if backoff_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms.min(2000))).await;
+                    }
+                }
+                if backpressure.any_origin_overloaded() && !backpressure_warned {
+                    if let Some(adv) = backpressure.commander_advisory() {
+                        backpressure_warned = true;
+                        on_stream_event(TaskStreamEvent::narration(run_id, adv.clone()));
+                        tool_output.push_str("\n\n");
+                        tool_output.push_str(&adv);
+                    }
+                } else if !backpressure.any_origin_overloaded() {
+                    backpressure_warned = false;
+                }
+
+                // v0.6.6 §4.1: Zero-LLM Runtime Feature Hint Injector + feed fingerprints into SkillRouter
+                if !tool_output.trim().is_empty() {
+                    observed_fingerprints.push(truncate_preview(&tool_output, 320));
+                    if observed_fingerprints.len() > 16 {
+                        observed_fingerprints.remove(0);
+                    }
+                }
+                if let Some(hint) = inject_runtime_feature_hints(&call.name, &tool_output) {
+                    tool_output.push('\n');
+                    tool_output.push_str(&hint);
+                }
+
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id,
@@ -6907,92 +7764,45 @@ where
             }
         }
 
-        // Anti-HTTP-Spam & Periodic Multi-Agent Orchestration Efficiency Guard
-        if delegation_count > prev_delegation_count {
-            solo_commander_turns = 0;
-        } else if matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm) {
-            solo_commander_turns += 1;
-        }
-
-        let http_limit = match exec_mode {
-            ExecutionMode::MasterWorker | ExecutionMode::Swarm if delegation_count == 0 => 3,
-            _ => 5,
-        };
-        let should_nudge_http = http_probe_streak >= http_limit && http_spam_nudges < 3;
-        let should_nudge_solo = matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm)
-            && solo_commander_turns >= 4
-            && solo_delegation_nudges < 6;
-
-        // Speculative Fan-Out Auto-Trigger: when recon / SURFACE unlocks >= 2 independent high-value endpoints
-        // in MasterWorker or Cluster mode and Coordinator hasn't fanned out this turn, prompt 3-4 parallel branches.
+        // Resettable, 3-Tier Escalating Efficiency & Multi-Agent Delegation Guard
+        let delegated_this_turn = delegation_count > prev_delegation_count;
         let discovered_surfaces: Vec<String> = if matches!(exec_mode, ExecutionMode::MasterWorker | ExecutionMode::Swarm)
-            && delegation_count == prev_delegation_count
-            && !should_nudge_http
-            && !should_nudge_solo
-            && solo_delegation_nudges < 6
+            && !delegated_this_turn
+            && !cancel.is_cancelled()
         {
             extract_multi_surface_candidates_from_recent_messages(&messages)
         } else {
             Vec::new()
         };
-        let should_nudge_fanout = discovered_surfaces.len() >= 2;
 
-        if (should_nudge_http || should_nudge_solo || should_nudge_fanout) && !cancel.is_cancelled() {
-            let cli_ids: Vec<String> = list_available_external_cli_agents(state)
+        let cli_ids: Vec<String> = if exec_mode == ExecutionMode::Swarm {
+            list_available_external_cli_agents(state)
                 .into_iter()
                 .map(|(id, _, _)| id)
-                .collect();
-            let cli_hint = if cli_ids.is_empty() {
-                String::new()
-            } else {
-                format!("（可用外部 CLI：`{}`）", cli_ids.join("`, `"))
-            };
-            let efficiency_nudge = if should_nudge_fanout {
-                solo_delegation_nudges += 1;
-                solo_commander_turns = 0;
-                let preview_list = discovered_surfaces
-                    .iter()
-                    .take(4)
-                    .map(|s| format!("`{s}`"))
-                    .collect::<Vec<_>>()
-                    .join("、");
-                match exec_mode {
-                    ExecutionMode::MasterWorker => format!(
-                        "Speculative Fan-Out 自动并发触发：刚刚解锁了 {} 个独立高价值攻击面（{preview_list}）。请立即在同一轮并发调用 2–4 个 `delegate_to_worker`（内置专家子智能体 + legion Soldier 槽位）分别推进这些独立接口，Handler 将自动去重并在首胜确认后触发早停！",
-                        discovered_surfaces.len()
-                    ),
-                    ExecutionMode::Swarm => format!(
-                        "Speculative Fan-Out 自动并发触发：刚刚解锁了 {} 个独立高价值攻击面（{preview_list}）。请立即调用 `dispatch_swarm_legion` 拉起 3–4 个互不重叠的并发分支（组合内置专家与外部 CLI{cli_hint}），Handler 将自动执行全局去重与首胜早停！",
-                        discovered_surfaces.len()
-                    ),
-                    _ => String::new(),
-                }
-            } else if should_nudge_http {
-                http_spam_nudges += 1;
-                http_probe_streak = 0;
-                solo_commander_turns = 0;
-                match exec_mode {
-                    ExecutionMode::MasterWorker =>
-                        "效率守卫触发：你已连续发起多次单条 HTTP 探测。当前处于【主从模式】，请停止逐条手工发包，改用 `delegate_to_worker` 将批量探测或分析并行委派给内置专家子智能体（或编写单次批量脚本）！".to_string(),
-                    ExecutionMode::Swarm => format!(
-                        "效率守卫触发：你已连续发起多次单条 HTTP 探测。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 并行拉起 2-16 个专家/外部 CLI 分支{cli_hint}，让多智能体并发推进！"
-                    ),
-                    _ => "效率守卫触发：你已连续发起多次单条 HTTP 探测。请停止逐条发包，立即在 `scratch/` 编写简短 Python 批量探测脚本并用 `run_shell` 一次性测完所有候选！".to_string(),
-                }
-            } else {
-                solo_delegation_nudges += 1;
-                solo_commander_turns = 0;
-                match exec_mode {
-                    ExecutionMode::MasterWorker => format!(
-                        "多 Agent 协同守卫触发：你已连续 {solo_delegation_nudges} 个阶段单线程自己执行命令/脚本。当前处于【主从模式】，请将独立假设与核验任务拆分，通过 `delegate_to_worker` / `spawn_agent` / `followup_task` 委派给内置专家子智能体（`legion` Soldier 槽位）并发推进！"
-                    ),
-                    ExecutionMode::Swarm => format!(
-                        "多 Agent 协同守卫触发：你已连续多个轮次单线程推进（未拉起新集群波次）。当前处于【集群模式】，请立即调用 `dispatch_swarm_legion` 或 `spawn_agent` 拉起新一波互不重叠的并行分支（组合内置专家与外部 CLI{cli_hint}），不要把所有试错都堆在主线程！"
-                    ),
-                    _ => String::new(),
-                }
-            };
-            if !efficiency_nudge.is_empty() {
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cli_hint = if cli_ids.is_empty() {
+            String::new()
+        } else {
+            format!("（可用外部 CLI：`{}`）", cli_ids.join("`, `"))
+        };
+
+        if !cancel.is_cancelled() {
+            let active_or_idle_subagents = delegation_count;
+            let target_overloaded = backpressure.any_origin_overloaded();
+            let single_surface_focused = discovered_surfaces.len() <= 1 && !core_state.created_scripts.is_empty();
+            if let Some(efficiency_nudge) = efficiency_guard.evaluate_turn_v066(
+                exec_mode,
+                delegated_this_turn,
+                &mut http_probe_streak,
+                &discovered_surfaces,
+                &cli_hint,
+                active_or_idle_subagents,
+                target_overloaded,
+                single_surface_focused,
+            ) {
                 on_stream_event(TaskStreamEvent::narration(run_id, efficiency_nudge.clone()));
                 messages.push(json!({
                     "role": "user",

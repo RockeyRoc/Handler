@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use handler_core::{JudgeSource, Verdict};
+use handler_core::{EvidenceQuote, JudgeSource, Verdict};
 use serde::{Deserialize, Serialize};
 
 use crate::error::JudgeResult;
@@ -70,7 +70,7 @@ pub enum JevChoice {
     Reject,
 }
 
-/// Isomorphic JEV response schema (`design_v0_1.md` §3.7.3).
+/// Isomorphic JEV response schema (`design_v0_1.md` §3.7.3 + `design-v0-6-6.md` §5.3 verbatim quotes).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JevDecision {
     pub noul: f32,
@@ -80,6 +80,9 @@ pub struct JevDecision {
     #[serde(default)]
     pub next_probe_hint: String,
     pub reason: String,
+    /// Post-JEV Rust deterministic verbatim evidence anchors (`design-v0-6-6.md` §5.3).
+    #[serde(default)]
+    pub evidence_quotes: Vec<EvidenceQuote>,
 }
 
 #[async_trait]

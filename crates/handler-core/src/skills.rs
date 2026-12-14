@@ -528,7 +528,9 @@ pub fn parse_skill_markdown_lenient(raw: &str, path: &Path) -> CoreResult<(Skill
 
 fn infer_source_group(skill_dir: &Path) -> String {
     let norm = skill_dir.to_string_lossy().replace('\\', "/").to_lowercase();
-    if norm.contains("/skills/builtin/") || norm.ends_with("/skills/builtin") {
+    if norm.contains("/skills/installed/") || norm.contains("/.handler/skills/installed") {
+        "local".to_string()
+    } else if norm.contains("/skills/builtin/") || norm.ends_with("/skills/builtin") {
         "builtin".to_string()
     } else if norm.contains("/cyberstrike") {
         "cyberstrike".to_string()
@@ -539,4 +541,580 @@ fn infer_source_group(skill_dir: &Path) -> String {
     } else {
         "builtin".to_string()
     }
+}
+
+// ============================================================================
+// v0.6.6 Module 5: SkillTriggerSpec, SkillBundleNormalizer & Zero-LLM SkillRouter
+// ============================================================================
+
+/// Trigger specification parsed from `agents/trigger.yaml` or `.handler/auto-trigger.yaml` (`design-v0-6-6.md` §6.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillTriggerSpec {
+    #[serde(default)]
+    pub skill_id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub tech_stack: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub file_magic: Vec<String>,
+    #[serde(default)]
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub recommended_mcp: Vec<String>,
+    #[serde(default)]
+    pub permission_ceiling: Option<String>,
+}
+
+/// Completeness, dependency, and cross-host exec report produced by `SkillBundleNormalizer` (`design-v0-6-6.md` §6.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NormalizedSkillBundleReport {
+    pub skill_id: String,
+    pub skill_dir: String,
+    pub exec_dir_linux: String,
+    pub resource_manifest_path: String,
+    pub auto_trigger_path: Option<String>,
+    pub file_count: usize,
+    pub script_paths: Vec<String>,
+    pub script_exec_paths_linux: Vec<String>,
+    pub missing_referenced_files: Vec<String>,
+    pub detected_runtimes: Vec<String>,
+    pub has_requirements_txt: bool,
+    pub complete: bool,
+}
+
+/// Normalizes any third-party store-installed Skill directory without mutating original upstream files.
+/// Generates `<skill-dir>/.handler/resource-manifest.json` and `<skill-dir>/.handler/auto-trigger.yaml`,
+/// checks `SKILL.md` relative links, and maps script paths for WSL/Docker cross-host execution.
+pub struct SkillBundleNormalizer;
+
+impl SkillBundleNormalizer {
+    pub fn normalize_installed_skill_dir(
+        skill_dir: &Path,
+    ) -> CoreResult<NormalizedSkillBundleReport> {
+        let skill_md = skill_dir.join(SKILL_MD_FILE);
+        if !skill_md.is_file() {
+            return Err(CoreError::SkillNotFound(format!(
+                "missing SKILL.md under {}",
+                skill_dir.display()
+            )));
+        }
+        let raw_md = read_to_string_lossy_error(&skill_md)?;
+        let (meta, body) = parse_skill_markdown_lenient(&raw_md, &skill_md)?;
+        let skill_id = normalize_skill_slug(
+            skill_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&meta.name),
+        );
+
+        let managed_dir = skill_dir.join(".handler");
+        fs::create_dir_all(&managed_dir).map_err(|source| CoreError::Io {
+            path: managed_dir.clone(),
+            source,
+        })?;
+
+        // 1. Recursively index all non-hidden files into `.handler/resource-manifest.json`
+        let mut resources = Vec::new();
+        let mut script_paths = Vec::new();
+        let mut script_exec_paths_linux = Vec::new();
+        let mut detected_runtimes_set: HashSet<String> = HashSet::new();
+        let mut has_requirements_txt = false;
+
+        collect_bundle_resources(skill_dir, skill_dir, &mut resources)?;
+        resources.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut manifest_entries = Vec::with_capacity(resources.len());
+        for (rel, full_path, size_bytes) in &resources {
+            let kind = if rel.starts_with("scripts/") {
+                "script"
+            } else if rel.starts_with("assets/") {
+                "asset"
+            } else if rel.starts_with("agents/") {
+                "trigger"
+            } else if rel.starts_with("references/") {
+                "reference"
+            } else {
+                "doc"
+            };
+            let low = rel.to_ascii_lowercase();
+            if low.ends_with("requirements.txt") {
+                has_requirements_txt = true;
+                detected_runtimes_set.insert("python3".to_string());
+            }
+            if low.ends_with(".py") {
+                detected_runtimes_set.insert("python3".to_string());
+            } else if low.ends_with(".js") || low.ends_with(".mjs") || low.ends_with(".ts") {
+                detected_runtimes_set.insert("node".to_string());
+            } else if low.ends_with(".sh") {
+                detected_runtimes_set.insert("bash".to_string());
+            }
+            if kind == "script" {
+                let host_s = full_path.display().to_string();
+                let linux_s = crate::trust::HostExecContext::map_host_path_to_linux(&host_s);
+                script_paths.push(rel.clone());
+                script_exec_paths_linux.push(linux_s);
+            }
+            manifest_entries.push(serde_json::json!({
+                "path": rel,
+                "kind": kind,
+                "size_bytes": size_bytes,
+            }));
+        }
+
+        let manifest_path = managed_dir.join("resource-manifest.json");
+        let manifest_json = serde_json::json!({
+            "schema_version": "0.6.6",
+            "skill_id": skill_id,
+            "file_count": manifest_entries.len(),
+            "resources": manifest_entries,
+        });
+        fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&manifest_json).unwrap_or_default(),
+        )
+        .map_err(|source| CoreError::Io {
+            path: manifest_path.clone(),
+            source,
+        })?;
+
+        // 2. Check every relative path referenced in `SKILL.md` (`scripts/...`, `references/...`, `assets/...`)
+        let missing_referenced_files = find_missing_relative_refs(skill_dir, &raw_md);
+
+        // 3. Auto-synthesize `.handler/auto-trigger.yaml` if upstream lacks `agents/trigger.yaml`
+        let upstream_trigger = skill_dir.join("agents").join("trigger.yaml");
+        let auto_trigger_path = if upstream_trigger.is_file() {
+            None
+        } else {
+            let spec = synthesize_trigger_spec(&skill_id, &meta, &body);
+            let yaml = serde_yaml::to_string(&spec).unwrap_or_default();
+            let auto_path = managed_dir.join("auto-trigger.yaml");
+            fs::write(&auto_path, yaml).map_err(|source| CoreError::Io {
+                path: auto_path.clone(),
+                source,
+            })?;
+            Some(auto_path.display().to_string())
+        };
+
+        let mut detected_runtimes: Vec<String> = detected_runtimes_set.into_iter().collect();
+        detected_runtimes.sort();
+        let host_dir_str = skill_dir.display().to_string();
+        let exec_dir_linux = crate::trust::HostExecContext::map_host_path_to_linux(&host_dir_str);
+
+        Ok(NormalizedSkillBundleReport {
+            skill_id,
+            skill_dir: host_dir_str,
+            exec_dir_linux,
+            resource_manifest_path: manifest_path.display().to_string(),
+            auto_trigger_path,
+            file_count: resources.len(),
+            script_paths,
+            script_exec_paths_linux,
+            complete: missing_referenced_files.is_empty(),
+            missing_referenced_files,
+            detected_runtimes,
+            has_requirements_txt,
+        })
+    }
+}
+
+fn collect_bundle_resources(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf, u64)>,
+) -> CoreResult<()> {
+    for ent in fs::read_dir(dir).map_err(|source| CoreError::Io {
+        path: dir.to_path_buf(),
+        source,
+    })? {
+        let ent = ent.map_err(|source| CoreError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        let p = ent.path();
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "__pycache__" || name == "node_modules" {
+            continue;
+        }
+        if p.is_dir() {
+            collect_bundle_resources(root, &p, out)?;
+        } else if p.is_file() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                let sz = ent.metadata().map(|m| m.len()).unwrap_or(0);
+                out.push((rel_s, p, sz));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_missing_relative_refs(skill_dir: &Path, markdown: &str) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut seen = HashSet::new();
+    for token in markdown.split(|c: char| {
+        c.is_whitespace() || matches!(c, '`' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
+    }) {
+        let clean = token.trim().trim_start_matches("./");
+        let is_bundle_rel = clean.starts_with("scripts/")
+            || clean.starts_with("references/")
+            || clean.starts_with("assets/")
+            || clean.starts_with("agents/");
+        if !is_bundle_rel || clean.ends_with('/') || clean.contains('*') || clean.contains('<') {
+            continue;
+        }
+        if seen.insert(clean.to_string()) && !skill_dir.join(clean).is_file() {
+            missing.push(clean.to_string());
+        }
+    }
+    missing.sort();
+    missing
+}
+
+fn synthesize_trigger_spec(skill_id: &str, meta: &SkillMetadata, body: &str) -> SkillTriggerSpec {
+    let mut keywords: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_kw = |raw: &str| {
+        let k = raw.trim().to_ascii_lowercase();
+        if k.chars().count() >= 2 && seen.insert(k.clone()) {
+            keywords.push(k);
+        }
+    };
+
+    for t in &meta.triggers {
+        push_kw(t);
+    }
+    for part in skill_id.split(['-', '_']) {
+        if part.len() >= 3 {
+            push_kw(part);
+        }
+    }
+    if let Some(title) = &meta.title {
+        push_kw(title);
+    }
+    // Extract key heading tokens from SKILL.md body
+    for line in body.lines().take(60) {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            let heading = trimmed.trim_start_matches('#').trim();
+            for tok in heading.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_') {
+                if tok.len() >= 3 {
+                    push_kw(tok);
+                }
+            }
+        }
+    }
+    let tech_stack: Vec<String> = keywords.iter().take(6).cloned().collect();
+    keywords.truncate(16);
+
+    SkillTriggerSpec {
+        skill_id: skill_id.to_string(),
+        version: meta.version.clone().or_else(|| Some("0.6.6".to_string())),
+        tech_stack,
+        keywords,
+        file_magic: Vec::new(),
+        stages: if meta.stages.is_empty() {
+            vec!["surface_discovery".to_string(), "verification".to_string()]
+        } else {
+            meta.stages.clone()
+        },
+        recommended_mcp: if meta.required_mcp_tools.is_empty() {
+            vec!["kali-mcp".to_string(), "kb_search".to_string()]
+        } else {
+            meta.required_mcp_tools.clone()
+        },
+        permission_ceiling: Some("jev_auto".to_string()),
+    }
+}
+
+/// Progressive activation card returned by Zero-LLM `SkillRouter` (`design-v0-6-6.md` §6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchedSkillCard {
+    pub slug: String,
+    pub title: String,
+    pub source_group: String,
+    pub score: usize,
+    pub matched_signals: Vec<String>,
+    pub summary: String,
+    pub skill_dir: String,
+    pub exec_dir_linux: String,
+    pub script_paths: Vec<String>,
+    pub script_exec_paths_linux: Vec<String>,
+    pub asset_paths: Vec<String>,
+    pub workflow_excerpt: String,
+    pub recommended_mcp: Vec<String>,
+}
+
+impl MatchedSkillCard {
+    /// Renders a compact progressive activation card for injection before an LLM turn.
+    pub fn render_activation_card(&self) -> String {
+        let scripts_line = if self.script_exec_paths_linux.is_empty() {
+            "无附加脚本".to_string()
+        } else {
+            self.script_exec_paths_linux
+                .iter()
+                .take(4)
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let assets_line = if self.asset_paths.is_empty() {
+            "无".to_string()
+        } else {
+            self.asset_paths
+                .iter()
+                .take(4)
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mcp_line = if self.recommended_mcp.is_empty() {
+            "kali-mcp".to_string()
+        } else {
+            self.recommended_mcp.join(", ")
+        };
+        format!(
+            "[SkillRouter 自动激活 · `{}` ({}) | 命中信号: {}]\n\
+- **摘要**: {}\n\
+- **推荐 MCP**: {}\n\
+- **可直接调用脚本 (WSL/Linux 路径)**: {}\n\
+- **资产/载荷清单**: {}\n\
+- **核心工作流要点**:\n{}\n",
+            self.slug,
+            self.source_group,
+            self.matched_signals.join(", "),
+            self.summary,
+            mcp_line,
+            scripts_line,
+            assets_line,
+            self.workflow_excerpt
+        )
+    }
+}
+
+/// Zero-LLM deterministic fingerprint-driven Skill router (`design-v0-6-6.md` §6.3, < 2ms).
+/// Unified across built-in bundles (`agents/trigger.yaml`) and store-installed skills (`.handler/auto-trigger.yaml`).
+pub struct SkillRouter;
+
+impl SkillRouter {
+    /// Matches skills against `task_text`, `observed_fingerprints`, and `workspace_files`.
+    /// Returns Top `top_k` (typically 1–2) highest-scoring skills above threshold.
+    pub fn match_skills(
+        skills_dirs: &[PathBuf],
+        task_text: &str,
+        observed_fingerprints: &[String],
+        workspace_files: &[String],
+        top_k: usize,
+    ) -> Vec<MatchedSkillCard> {
+        let Ok(registry) = SkillRegistry::scan_dirs_deduped(skills_dirs) else {
+            return Vec::new();
+        };
+        Self::match_registry(&registry, task_text, observed_fingerprints, workspace_files, top_k)
+    }
+
+    pub fn match_registry(
+        registry: &SkillRegistry,
+        task_text: &str,
+        observed_fingerprints: &[String],
+        workspace_files: &[String],
+        top_k: usize,
+    ) -> Vec<MatchedSkillCard> {
+        let cap = top_k.clamp(1, 5);
+        let task_low = task_text.to_ascii_lowercase();
+        let fp_joined = observed_fingerprints.join("\n").to_ascii_lowercase();
+        let combined_hay = format!("{task_low}\n{fp_joined}");
+        let ws_low: Vec<String> = workspace_files
+            .iter()
+            .map(|f| f.to_ascii_lowercase())
+            .collect();
+
+        let mut scored: Vec<MatchedSkillCard> = Vec::new();
+
+        for entry in registry.list() {
+            let trigger = load_skill_trigger_spec(&entry.skill_dir, &entry.meta);
+            let mut score = 0usize;
+            let mut signals: Vec<String> = Vec::new();
+            let mut seen_sig: HashSet<String> = HashSet::new();
+
+            // Explicit `/slug` mention gets immediate top priority
+            if task_low.contains(&format!("/{}", entry.meta.name.to_ascii_lowercase())) {
+                score += 20;
+                if seen_sig.insert(format!("/{}", entry.meta.name)) {
+                    signals.push(format!("/{}", entry.meta.name));
+                }
+            }
+
+            // Tech stack matches (weight 4 in fingerprints, 3 in task text)
+            for tech in &trigger.tech_stack {
+                let t = tech.trim().to_ascii_lowercase();
+                if t.len() < 2 {
+                    continue;
+                }
+                if fp_joined.contains(&t) {
+                    score += 4;
+                    if seen_sig.insert(t.clone()) {
+                        signals.push(t);
+                    }
+                } else if task_low.contains(&t) {
+                    score += 3;
+                    if seen_sig.insert(t.clone()) {
+                        signals.push(t);
+                    }
+                }
+            }
+
+            // Keyword matches (weight 2)
+            for kw in &trigger.keywords {
+                let k = kw.trim().to_ascii_lowercase();
+                if k.chars().count() < 2 {
+                    continue;
+                }
+                if combined_hay.contains(&k) {
+                    score += 2;
+                    if seen_sig.insert(k.clone()) {
+                        signals.push(k);
+                    }
+                }
+            }
+
+            // File magic / workspace file matches (weight 4)
+            for fm in &trigger.file_magic {
+                let f = fm.trim().to_ascii_lowercase();
+                if f.is_empty() {
+                    continue;
+                }
+                if ws_low.iter().any(|wf| wf.ends_with(&f) || wf.contains(&f)) {
+                    score += 4;
+                    if seen_sig.insert(f.clone()) {
+                        signals.push(f);
+                    }
+                }
+            }
+
+            // Threshold >= 4 prevents noisy false activations on unrelated prompts
+            if score < 4 {
+                continue;
+            }
+
+            let host_dir = entry.skill_dir.display().to_string();
+            let exec_dir_linux = crate::trust::HostExecContext::map_host_path_to_linux(&host_dir);
+            let script_paths: Vec<String> = entry
+                .scripts
+                .iter()
+                .filter_map(|p| {
+                    p.strip_prefix(&entry.skill_dir)
+                        .ok()
+                        .map(|r| r.to_string_lossy().replace('\\', "/"))
+                })
+                .collect();
+            let script_exec_paths_linux: Vec<String> = entry
+                .scripts
+                .iter()
+                .map(|p| crate::trust::HostExecContext::map_host_path_to_linux(&p.display().to_string()))
+                .collect();
+
+            let mut asset_paths = Vec::new();
+            let assets_dir = entry.skill_dir.join("assets");
+            if assets_dir.is_dir() {
+                if let Ok(rd) = fs::read_dir(&assets_dir) {
+                    for ent in rd.flatten() {
+                        if ent.path().is_file() {
+                            asset_paths.push(format!(
+                                "assets/{}",
+                                ent.file_name().to_string_lossy()
+                            ));
+                        }
+                    }
+                }
+            }
+            asset_paths.sort();
+
+            let workflow_excerpt = read_skill_workflow_excerpt(&entry.skill_dir, &entry.skill_md_path);
+            let title = entry
+                .meta
+                .title
+                .clone()
+                .unwrap_or_else(|| entry.meta.name.clone());
+
+            scored.push(MatchedSkillCard {
+                slug: entry.meta.name.clone(),
+                title,
+                source_group: entry
+                    .source_group
+                    .clone()
+                    .unwrap_or_else(|| "builtin".to_string()),
+                score,
+                matched_signals: signals.into_iter().take(6).collect(),
+                summary: entry.meta.summary.clone(),
+                skill_dir: host_dir,
+                exec_dir_linux,
+                script_paths,
+                script_exec_paths_linux,
+                asset_paths,
+                workflow_excerpt,
+                recommended_mcp: trigger.recommended_mcp,
+            });
+        }
+
+        scored.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| {
+                    source_priority(&b.source_group).cmp(&source_priority(&a.source_group))
+                })
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+        scored.truncate(cap);
+        scored
+    }
+}
+
+fn load_skill_trigger_spec(skill_dir: &Path, meta: &SkillMetadata) -> SkillTriggerSpec {
+    let candidates = [
+        skill_dir.join("agents").join("trigger.yaml"),
+        skill_dir.join(".handler").join("auto-trigger.yaml"),
+    ];
+    for p in candidates {
+        if p.is_file() {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                if let Ok(spec) = serde_yaml::from_str::<SkillTriggerSpec>(&raw) {
+                    return spec;
+                }
+            }
+        }
+    }
+    SkillTriggerSpec {
+        skill_id: meta.name.clone(),
+        version: meta.version.clone(),
+        tech_stack: meta.triggers.clone(),
+        keywords: meta.triggers.clone(),
+        file_magic: Vec::new(),
+        stages: meta.stages.clone(),
+        recommended_mcp: meta.required_mcp_tools.clone(),
+        permission_ceiling: None,
+    }
+}
+
+fn read_skill_workflow_excerpt(skill_dir: &Path, skill_md_path: &Path) -> String {
+    let wf = skill_dir.join("references").join("workflow.md");
+    let raw = if wf.is_file() {
+        fs::read_to_string(&wf).unwrap_or_default()
+    } else {
+        fs::read_to_string(skill_md_path)
+            .ok()
+            .and_then(|s| split_frontmatter(&s, skill_md_path).ok().map(|(_, b)| b.to_string()))
+            .unwrap_or_default()
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(8)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(520)
+        .collect()
 }

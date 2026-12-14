@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "attack-surface-mapper",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "chk-health",
+      "risk": "info",
+      "path": "/actuator/health",
+      "purpose": "Verify management port exposure"
+    },
+    {
+      "id": "chk-info",
+      "risk": "info",
+      "path": "/actuator/info",
+      "purpose": "Check build metadata disclosure"
+    },
+    {
+      "id": "chk-env",
+      "risk": "medium",
+      "path": "/actuator/env",
+      "purpose": "Verify property redaction policy"
+    },
+    {
+      "id": "chk-mappings",
+      "risk": "low",
+      "path": "/actuator/mappings",
+      "purpose": "Audit exposed controller routes"
+    }
+  ]
+}

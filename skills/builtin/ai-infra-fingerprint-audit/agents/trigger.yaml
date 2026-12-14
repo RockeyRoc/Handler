@@ -1,0 +1,8 @@
+skill_id: ai-infra-fingerprint-audit
+version: "0.6.6"
+tech_stack: ["ollama", "vllm", "dify", "comfyui", "gradio", "mlflow", "ray", "triton"]
+keywords: ["ollama", "vllm", "dify", "comfyui", "ai infra", "llm", "11434", "8188", "模型服务"]
+file_magic: ["docker-compose.yml"]
+stages: ["recon", "tech_profiling", "verification"]
+recommended_mcp: ["aig_audit", "cve_search_latest", "kali-mcp"]
+permission_ceiling: jev_auto

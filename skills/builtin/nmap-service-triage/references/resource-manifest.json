@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "nmap-service-triage",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 1925
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 349
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 984
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 1394
+    },
+    {
+      "path": "scripts/audit_helper.py",
+      "kind": "script",
+      "size_bytes": 2064
+    }
+  ]
+}

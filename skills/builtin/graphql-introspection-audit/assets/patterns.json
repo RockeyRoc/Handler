@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "graphql-introspection-audit",
+  "patterns": [
+    {
+      "id": "gql-endpoint",
+      "indicator": "/graphql",
+      "category": "graphql_endpoint"
+    },
+    {
+      "id": "gql-schema",
+      "indicator": "__schema",
+      "category": "introspection_enabled"
+    }
+  ]
+}

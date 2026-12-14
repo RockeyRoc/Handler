@@ -1,0 +1,8 @@
+skill_id: bloodhound-path-triage
+version: "0.6.6"
+tech_stack: ["acl", "bloodhound", "dcsync", "delegation", "internal-ad"]
+keywords: ["acl", "bloodhound", "dcsync", "delegation", "path", "triage", "域权限图谱最短提权路径分析"]
+file_magic: []
+stages: ["recon", "post-exploit"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

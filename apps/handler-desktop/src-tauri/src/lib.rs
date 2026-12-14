@@ -3072,4 +3072,171 @@ mod tests {
         assert_eq!(empty_poll["active_lanes"], json!(0));
         lane_mgr.cancel_all();
     }
+
+    #[test]
+    fn v065_tool_name_normalization_and_escalating_efficiency_guard() {
+        use handler_core::ExecutionMode;
+
+        // 1. Single-underscore & bare Kali/CyberChef tool names normalize cleanly
+        assert_eq!(
+            crate::agent::normalize_tool_call_name("mcp_kali_mcp_kali_env_capabilities"),
+            "mcp__kali_mcp__kali_env_capabilities"
+        );
+        assert_eq!(
+            crate::agent::normalize_tool_call_name("mcp__kali-mcp__kali_http_raw_replay"),
+            "mcp__kali_mcp__kali_http_raw_replay"
+        );
+        assert_eq!(
+            crate::agent::normalize_tool_call_name("kali_web_fingerprint"),
+            "mcp__kali_mcp__kali_web_fingerprint"
+        );
+        assert_eq!(
+            crate::agent::normalize_tool_call_name("mcp_cyberchef_from_base64"),
+            "mcp__cyberchef__from_base64"
+        );
+
+        // 2. v0.6.6 Gentle EfficiencyGuardState: max 2 gentle soft hints per task, zero L3 enforcement,
+        // and 3 strict silent exemptions (active/idle subagents >= 1, target overloaded, single-surface focus).
+        let mut guard = crate::agent::EfficiencyGuardState::new();
+        let mut streak = 4usize;
+
+        // Silent exemption 1: active/idle subagent >= 1 -> completely silent
+        assert!(guard
+            .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 1, false, false)
+            .is_none());
+        // Silent exemption 2: target overloaded (502/503/429 backpressure) -> completely silent
+        assert!(guard
+            .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, true, false)
+            .is_none());
+        // Silent exemption 3: single-surface focused debugging -> completely silent
+        assert!(guard
+            .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, true)
+            .is_none());
+
+        // Gentle hint 1/2
+        let n1 = guard
+            .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, false)
+            .expect("gentle hint 1/2");
+        assert!(n1.contains("1/2") && !n1.contains("COMMANDER DELEGATION ENFORCEMENT"));
+        assert_eq!(streak, 0);
+
+        // Cooldown turns suppress immediate re-fire
+        streak = 4;
+        assert!(guard.evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, false).is_none());
+        assert!(guard.evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, false).is_none());
+
+        // Gentle hint 2/2
+        let n2 = guard
+            .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, false)
+            .expect("gentle hint 2/2");
+        assert!(n2.contains("2/2") && !n2.contains("COMMANDER DELEGATION ENFORCEMENT"));
+
+        // Hard cap of 2 hints per task -> NEVER fires a 3rd time
+        for _ in 0..6 {
+            streak = 5;
+            assert!(guard
+                .evaluate_turn_v066(ExecutionMode::MasterWorker, false, &mut streak, &[], "", 0, false, false)
+                .is_none());
+        }
+
+        // 3. Zero-LLM Runtime Feature Hint Injector detects Base64/JWT and versioned components
+        let hint_b64 = crate::agent::inject_runtime_feature_hints(
+            "mcp__kali_mcp__kali_http_raw_replay",
+            "token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        )
+        .expect("cyberchef hint");
+        assert!(hint_b64.contains("cyberchef_magic"));
+        let hint_cve = crate::agent::inject_runtime_feature_hints(
+            "mcp__kali_mcp__kali_web_fingerprint",
+            "Detected framework: Spring Boot 2.7.18 behind Nginx 1.24.0",
+        )
+        .expect("cve hint");
+        assert!(hint_cve.contains("cve_search_latest"));
+    }
+
+    #[test]
+    fn v066_t16_delete_standalone_run_removes_managed_dir_and_preserves_project_root() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let cfg_path = tmp.path().join("handler.toml");
+        std::fs::copy(repo_config(), &cfg_path).expect("copy config");
+        let ws_root = tmp.path().join("workspaces");
+        let managed_root = tmp.path().join("handler-work");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&managed_root).unwrap();
+        let state = DesktopState::initialize(Some(cfg_path))
+            .expect("init state")
+            .with_brain_paths(tmp.path().join("brain.db"), tmp.path().join("skills"))
+            .with_user_home(tmp.path().join("fake_home"));
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.runtime.workspace_root = ws_root.display().to_string();
+            cfg.runtime.default_work_dir = managed_root.display().to_string();
+        }
+
+        // 1. Managed standalone task folder -> delete_run MUST remove folder when last run deleted
+        let mut solo_ws = handler_core::Workspace::init(&managed_root, "solo-del-test").unwrap();
+        solo_ws.set_standalone(true).unwrap();
+        let solo_dir = solo_ws.root().to_path_buf();
+        {
+            let store = handler_store::GraphStore::open(&solo_ws.graph_db_path()).unwrap();
+            let rec = handler_core::RunRecord::new(
+                "http://127.0.0.1/",
+                "standalone test",
+                handler_core::RunMode::OfflineSolo,
+                "auto/offline_solo",
+            )
+            .with_id("solo-run-del-1");
+            store.create_run(&rec).unwrap();
+        }
+        assert!(solo_dir.is_dir());
+        let rem = state
+            .delete_run(&solo_dir, "solo-run-del-1")
+            .expect("delete standalone run");
+        assert!(rem.is_empty());
+        assert!(
+            !solo_dir.exists(),
+            "managed standalone directory should be deleted: {}",
+            solo_dir.display()
+        );
+
+        // 2. Project task bound to user's custom local folder -> delete_run MUST preserve project root 100%
+        let custom_project_dir = tmp.path().join("my-real-repo");
+        std::fs::create_dir_all(&custom_project_dir).unwrap();
+        std::fs::write(custom_project_dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let proj_ws = handler_core::Workspace::init_with_options(
+            &ws_root,
+            "my-real-repo",
+            Some(custom_project_dir.display().to_string()),
+            None,
+        )
+        .unwrap();
+        let proj_root = proj_ws.root().to_path_buf();
+        let art_dir = proj_ws.run_artifacts_dir("proj-run-1");
+        std::fs::create_dir_all(&art_dir).unwrap();
+        std::fs::write(art_dir.join("ev.txt"), "artifact").unwrap();
+        {
+            let store = handler_store::GraphStore::open(&proj_ws.graph_db_path()).unwrap();
+            let rec = handler_core::RunRecord::new(
+                "http://127.0.0.1/",
+                "project audit",
+                handler_core::RunMode::OfflineSolo,
+                "auto/offline_solo",
+            )
+            .with_id("proj-run-1");
+            store.create_run(&rec).unwrap();
+        }
+        let rem_proj = state
+            .delete_run(&proj_root, "proj-run-1")
+            .expect("delete project run");
+        assert!(rem_proj.is_empty());
+        assert!(
+            custom_project_dir.is_dir(),
+            "user project root MUST be preserved"
+        );
+        assert!(
+            custom_project_dir.join("main.rs").is_file(),
+            "user source files MUST be preserved"
+        );
+        assert!(!art_dir.exists(), "run-specific artifact dir should be cleaned");
+    }
 }

@@ -1,0 +1,8 @@
+skill_id: ios-keychain-audit
+version: "0.6.6"
+tech_stack: ["ats", "ios", "keychain", "mobile-iot", "plist"]
+keywords: ["ats", "audit", "iOS URL Scheme 与数据存储核查", "ios", "keychain", "plist"]
+file_magic: []
+stages: ["scanning", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

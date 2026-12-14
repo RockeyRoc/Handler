@@ -1,0 +1,8 @@
+skill_id: idor-tenant-matrix
+version: "0.6.6"
+tech_stack: ["rest", "api", "rbac", "abac", "multi-tenant"]
+keywords: ["idor", "bola", "bfla", "tenant", "rbac", "authorization", "越权", "访问控制"]
+file_magic: ["openapi.yaml", "swagger.json"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

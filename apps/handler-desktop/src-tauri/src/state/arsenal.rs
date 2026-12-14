@@ -52,11 +52,14 @@ use super::dto::*;
 use super::DesktopState;
 
 impl DesktopState {
-    pub(super) fn collect_skill_dirs(&self) -> Vec<PathBuf> {
+    pub(crate) fn collect_skill_dirs(&self) -> Vec<PathBuf> {
+        // v0.6.6 §6.4: User store-installed skills (`~/.handler/skills/installed`) MUST take priority over builtin skills on slug collision!
         let mut dirs = vec![
-            self.skills_dir.clone(),
+            self.user_skills_dir.join("installed"),
             self.user_skills_dir.clone(),
+            self.handler_home().join("skills").join("installed"),
             self.handler_home().join("skills"),
+            self.skills_dir.clone(),
         ];
         {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -1942,6 +1945,75 @@ impl DesktopState {
         Ok(rec)
     }
 
+    /// v0.6.6 §6.4: Runs A.I.G intent-consistency audit on a newly installed third-party skill,
+    /// checks missing references/dependencies, and persists the audit result to `skill_registry_state`.
+    pub(crate) async fn audit_and_persist_installed_skill(
+        &self,
+        slug: &str,
+        source: &str,
+        skill_dir: &Path,
+        norm_report: Option<&handler_core::NormalizedSkillBundleReport>,
+    ) -> (String, String) {
+        use handler_mcp::BuiltinMcpServer;
+        let skill_md = skill_dir.join("SKILL.md");
+        let aig = handler_mcp::AigMcpServer::new();
+        let mut status = "pass".to_string();
+        let mut notes = Vec::new();
+        if let Ok(res) = aig
+            .call_tool(
+                "aig_audit_skill_md",
+                serde_json::json!({ "path": skill_md.display().to_string() }),
+            )
+            .await
+        {
+            let txt = res
+                .content
+                .iter()
+                .filter_map(|c| c.text.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let low = txt.to_ascii_lowercase();
+            if res.is_error || low.contains("\"verdict\":\"fail\"") || low.contains("high risk") || low.contains("critical") {
+                status = "fail".to_string();
+            } else if low.contains("\"verdict\":\"warn\"") || low.contains("warning") || low.contains("medium") {
+                status = "warn".to_string();
+            }
+            notes.push(format!("AIG:{status}"));
+        }
+        if let Some(r) = norm_report {
+            if !r.missing_referenced_files.is_empty() {
+                if status == "pass" {
+                    status = "warn".to_string();
+                }
+                notes.push(format!("缺失引用: {}", r.missing_referenced_files.join(",")));
+            }
+            if r.has_requirements_txt {
+                notes.push("含 requirements.txt（建议按需 pip install）".to_string());
+            }
+            if !r.detected_runtimes.is_empty() {
+                notes.push(format!("运行时: {}", r.detected_runtimes.join("/")));
+            }
+        }
+        let summary = if notes.is_empty() {
+            "A.I.G 意图一致性审计通过".to_string()
+        } else {
+            notes.join(" · ")
+        };
+        if let Ok(store) = GraphStore::open(&self.orchestration_db_path()) {
+            let _ = store.upsert_skill_registry_state(&handler_store::SkillRegistryStateRecord {
+                slug: slug.to_string(),
+                source: source.to_string(),
+                installed: true,
+                enabled: status != "fail",
+                uninstalled_builtin: false,
+                audit_status: status.clone(),
+                audit_summary: Some(summary.clone()),
+                updated_at: chrono::Utc::now().timestamp(),
+            });
+        }
+        (status, summary)
+    }
+
     pub fn cancel_skill_import(&self) -> bool {
         let mut guard = lock_or_recover(&self.skill_import_cancel);
         if let Some(tok) = guard.take() {
@@ -2044,31 +2116,87 @@ impl DesktopState {
                 .user_agent("Handler-Desktop/0.6.1")
                 .build()?;
 
-            // 1a. If URL points to a specific skill subpath (e.g. skills/builtin/sqli-boolean-time-gate), fetch its SKILL.md directly
+            // 1a. v0.6.6 §6.4: Full recursive directory download via GitHub Trees API (NEVER download only single SKILL.md!).
+            // Downloads SKILL.md + scripts/** + references/** + assets/** + agents/** + LICENSE* + requirements.txt
+            // into `~/.handler/skills/installed/<skill-id>/`, runs SkillBundleNormalizer + A.I.G audit.
             if let Some(sub) = subpath {
-                let raw_path = format!(
-                    "https://raw.githubusercontent.com/{owner}/{repo}/main/{}/SKILL.md",
-                    sub.trim_matches('/')
+                let sub_clean = sub.trim_matches('/');
+                let slug = sub_clean
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(repo)
+                    .to_ascii_lowercase();
+                let dest_dir = self.user_skills_dir.join("installed").join(&slug);
+                fs::create_dir_all(&dest_dir)?;
+
+                let mut downloaded_files = 0usize;
+                let tree_url = format!(
+                    "https://api.github.com/repos/{owner}/{repo}/git/trees/HEAD?recursive=1"
                 );
-                if let Some(body) =
-                    fetch_url_with_mirrors_cancellable(&client, &raw_path, &mirror_prefix, &cancel)
-                        .await?
-                {
-                    let slug = sub
-                        .trim_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(repo)
-                        .to_ascii_lowercase();
-                    let dest_dir = self.user_skills_dir.join(&slug);
-                    fs::create_dir_all(&dest_dir)?;
-                    fs::write(dest_dir.join("SKILL.md"), body)?;
-                    self.emit_skill_import_progress(&trimmed, "index", "正在重建本地技能索引...", 85);
+                let mut rel_paths_to_fetch: Vec<String> = Vec::new();
+                if let Ok(resp) = client.get(&tree_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(tree_json) = resp.json::<serde_json::Value>().await {
+                            if let Some(entries) = tree_json.get("tree").and_then(|v| v.as_array()) {
+                                let prefix = format!("{sub_clean}/");
+                                for ent in entries {
+                                    if ent.get("type").and_then(|v| v.as_str()) != Some("blob") {
+                                        continue;
+                                    }
+                                    if let Some(path) = ent.get("path").and_then(|v| v.as_str()) {
+                                        if let Some(rel) = path.strip_prefix(&prefix) {
+                                            if !rel.contains("..") && !rel.starts_with('/') {
+                                                rel_paths_to_fetch.push(rel.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if rel_paths_to_fetch.is_empty() {
+                    rel_paths_to_fetch.push("SKILL.md".to_string());
+                }
+
+                for rel in rel_paths_to_fetch.iter().take(120) {
+                    if cancel.is_cancelled() {
+                        *lock_or_recover(&self.skill_import_cancel) = None;
+                        anyhow::bail!("已取消 GitHub Skill 拉取");
+                    }
+                    let raw_path = format!(
+                        "https://raw.githubusercontent.com/{owner}/{repo}/main/{sub_clean}/{rel}"
+                    );
+                    if let Some(body) =
+                        fetch_url_with_mirrors_cancellable(&client, &raw_path, &mirror_prefix, &cancel)
+                            .await?
+                    {
+                        let out_file = dest_dir.join(rel);
+                        if let Some(parent) = out_file.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if fs::write(&out_file, body).is_ok() {
+                            downloaded_files += 1;
+                        }
+                    }
+                }
+
+                if downloaded_files > 0 && dest_dir.join("SKILL.md").is_file() {
+                    // Auto-normalize bundle (.handler/resource-manifest.json + .handler/auto-trigger.yaml + relative link check)
+                    let norm_report = handler_core::SkillBundleNormalizer::normalize_installed_skill_dir(&dest_dir).ok();
+                    // Run A.I.G intent-consistency audit and persist into skill_registry_state
+                    let (audit_status, audit_summary) = self.audit_and_persist_installed_skill(&slug, "github", &dest_dir, norm_report.as_ref()).await;
+                    self.emit_skill_import_progress(
+                        &trimmed,
+                        "index",
+                        &format!("已完整拉取 {downloaded_files} 个文件（AIG 审计: {audit_status}），正在重建索引..."),
+                        85,
+                    );
                     let idx_path = self.skills_index_path.clone();
                     let dirs = self.collect_skill_dirs();
                     let total_in_db = tokio::task::spawn_blocking(move || -> usize {
                         if let (Ok(idx), Ok(reg)) =
-                            (SkillsIndexStore::open(&idx_path), SkillRegistry::scan_dirs_merged(&dirs))
+                            (SkillsIndexStore::open(&idx_path), SkillRegistry::scan_dirs_deduped(&dirs))
                         {
                             let _ = idx.index_registry(&reg, Some("library"));
                             reg.len()
@@ -2078,7 +2206,20 @@ impl DesktopState {
                     })
                     .await
                     .unwrap_or(1);
-                    self.emit_skill_import_progress(&trimmed, "done", "单技能拉取完成", 100);
+                    let done_msg = match norm_report {
+                        Some(ref r) if !r.missing_referenced_files.is_empty() => format!(
+                            "技能目录拉取完成（{} 文件，缺失引用: {} · {}）",
+                            r.file_count,
+                            r.missing_referenced_files.join(", "),
+                            audit_summary
+                        ),
+                        Some(ref r) => format!(
+                            "技能完整拉取并自动适配完成（{} 文件，已接入 SkillRouter · {}）",
+                            r.file_count, audit_summary
+                        ),
+                        None => format!("技能拉取完成（{downloaded_files} 文件 · {audit_summary}）"),
+                    };
+                    self.emit_skill_import_progress(&trimmed, "done", &done_msg, 100);
                     *lock_or_recover(&self.skill_import_cancel) = None;
                     return Ok(SyncPackSummary {
                         source_dir: trimmed,

@@ -1,0 +1,8 @@
+skill_id: xss-context-bypass
+version: "0.6.6"
+tech_stack: ["csp", "dom", "reflection", "web-api", "xss"]
+keywords: ["XSS 上下文逃逸审查", "bypass", "context", "csp", "dom", "reflection", "xss"]
+file_magic: []
+stages: ["exploitation", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: websocket-origin-hijack
+version: "0.6.6"
+tech_stack: ["cswsh", "origin", "web-api", "websocket", "ws"]
+keywords: ["WebSocket CSWSH 跨站劫持审计", "cswsh", "hijack", "origin", "websocket", "ws"]
+file_magic: []
+stages: ["scanning", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

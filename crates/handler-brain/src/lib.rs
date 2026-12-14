@@ -21,9 +21,9 @@ pub use prompt_assembler::{
 };
 pub use schema::INIT_BRAIN_SQL;
 pub use shared_memory::{
-    compute_memory_strength, extract_wikilinks, EmbeddingConfig, MemoryKind, MemoryReadStatus,
-    MemoryScope, MemoryVerdict, SharedMemoryEngine, SharedMemoryRecord, SharedMemorySearchHit,
-    SharedMemoryWriteRequest,
+    compute_memory_strength, extract_query_terms, extract_wikilinks, EmbeddingConfig, MemoryKind,
+    MemoryReadStatus, MemoryScope, MemoryVerdict, SharedMemoryEngine, SharedMemoryRecord,
+    SharedMemorySearchHit, SharedMemoryWriteRequest,
 };
 pub use skill_export::{
     ensure_skills_root, export_card_to_skill, render_skill_markdown, slugify_skill_name,

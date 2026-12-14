@@ -1,0 +1,8 @@
+skill_id: session-fixation-check
+version: "0.6.6"
+tech_stack: ["cookie", "httponly", "samesite", "session", "web-api"]
+keywords: ["check", "cookie", "fixation", "httponly", "samesite", "session", "会话固定与 Cookie 属性核查"]
+file_magic: []
+stages: ["scanning", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

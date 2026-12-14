@@ -1654,15 +1654,19 @@ export function App() {
           }}
           onDeleteRun={async (runId) => {
             if (!selectedWorkspace) return;
-            const updated = await deleteRun(selectedWorkspace, runId);
-            setRuns(updated);
-            setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
-            if (selectedRunId === runId) {
-              setSelectedRunId(updated[0]?.id ?? null);
-              setGraph(null);
-              if (updated.length === 0) setSurface("welcome");
+            try {
+              const updated = await deleteRun(selectedWorkspace, runId);
+              setRuns(updated);
+              setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
+              if (selectedRunId === runId) {
+                setSelectedRunId(updated[0]?.id ?? null);
+                setGraph(null);
+                if (updated.length === 0) setSurface("welcome");
+              }
+              pushToast("任务已删除（项目根目录已保留）");
+            } catch (err) {
+              pushToast(`删除任务失败: ${String(err)}`);
             }
-            pushToast("任务已删除");
           }}
           onRenameStandaloneRun={async (wsPath, runId, title) => {
             if (!wsPath) return;
@@ -1710,24 +1714,28 @@ export function App() {
           }}
           onDeleteStandaloneRun={async (wsPath, runId) => {
             if (!wsPath) return;
-            await deleteRun(wsPath, runId);
-            setBootstrap((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                standalone_runs: (prev.standalone_runs ?? []).filter(
-                  (it) => it.run.id !== runId,
-                ),
-              };
-            });
-            setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
-            if (selectedRunId === runId) {
-              setSelectedRunId(null);
-              setGraph(null);
-              setChatMessages([]);
-              setSurface("welcome");
+            try {
+              await deleteRun(wsPath, runId);
+              setBootstrap((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  standalone_runs: (prev.standalone_runs ?? []).filter(
+                    (it) => it.run.id !== runId,
+                  ),
+                };
+              });
+              setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
+              if (selectedRunId === runId) {
+                setSelectedRunId(null);
+                setGraph(null);
+                setChatMessages([]);
+                setSurface("welcome");
+              }
+              pushToast("独立任务及其本地托管目录已同步删除");
+            } catch (err) {
+              pushToast(`删除独立任务失败: ${String(err)}`);
             }
-            pushToast("独立任务已删除");
           }}
           onReorderRuns={async (orderedIds) => {
             if (!selectedWorkspace) return;
@@ -1764,24 +1772,57 @@ export function App() {
             <WelcomeView
               greeting={localGreeting()}
               hasHistoryRun={Boolean(runs[0])}
-              onSelectSoloSwarmCard={() => {
-                setExecutionMode("solo");
-                setPrompt("/sqli-three-gate Run deterministic baseline vs attack diff");
+              onInjectScenarioPrompt={(scenarioPrompt, mode) => {
+                setExecutionMode(mode);
+                setPrompt(scenarioPrompt);
+                window.setTimeout(() => {
+                  const ta = document.querySelector<HTMLTextAreaElement>("textarea");
+                  if (ta) {
+                    ta.focus();
+                    const openIdx = scenarioPrompt.indexOf("[");
+                    const closeIdx = scenarioPrompt.indexOf("]", openIdx + 1);
+                    if (openIdx >= 0 && closeIdx > openIdx) {
+                      ta.setSelectionRange(openIdx, closeIdx + 1);
+                    } else {
+                      ta.setSelectionRange(scenarioPrompt.length, scenarioPrompt.length);
+                    }
+                  }
+                }, 40);
               }}
-              onOpenArsenalCard={() => setSurface("arsenal")}
-              onResumeHistoryCard={() => {
-                if (runs[0]) {
-                  void openTaskSurface(
-                    selectedWorkspace,
-                    runs[0].id,
-                    (runs[0].title || runs[0].goal).slice(0, 18),
-                  );
-                  setRightDrawerOpen(true);
-                  setDrawerTab("overview");
-                } else {
-                  setSurface("project");
-                }
+              onBindLocalFolderProject={async (dirPath) => {
+                const segs = dirPath.replace(/\\/g, "/").split("/").filter(Boolean);
+                const folderName = segs[segs.length - 1] || "local-project";
+                const slug =
+                  folderName
+                    .toLowerCase()
+                    .replace(/[^a-z0-9_-]+/g, "-")
+                    .replace(/^-+|-+$/g, "") || `proj-${Date.now().toString(16)}`;
+                const created = await createWorkspace(slug, {
+                  displayName: folderName,
+                  sourceDir: dirPath,
+                  defaultHost: "host_local",
+                });
+                await refreshBootstrap();
+                setSelectedWorkspace(created.path);
+                setSurface("project");
+                pushToast(`已接力本地项目文件夹「${created.display_name || folderName}」`);
               }}
+              onSshHostSaved={async (hostId, alias) => {
+                setSelectedHostEnv(hostId);
+                await refreshBootstrap();
+                pushToast(`已添加并切换至 SSH 远程主机「${alias}」`);
+              }}
+              onInjectGitHandoffPrompt={(handoffPrompt) => {
+                setPrompt(handoffPrompt);
+                window.setTimeout(() => {
+                  const ta = document.querySelector<HTMLTextAreaElement>("textarea");
+                  if (ta) {
+                    ta.focus();
+                    ta.setSelectionRange(handoffPrompt.length, handoffPrompt.length);
+                  }
+                }, 40);
+              }}
+              onStatusToast={pushToast}
               composerElement={composerElement}
             />
           )}

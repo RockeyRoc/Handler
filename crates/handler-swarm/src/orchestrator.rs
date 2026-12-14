@@ -358,14 +358,415 @@ impl ManagedAgentEntry {
     }
 }
 
+/// Target origin health state controlled by `TargetBackpressureController` (`design-v0-6-6.md` §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetHealthState {
+    #[default]
+    Healthy,
+    /// `>= 2` occurrences of 502/503/429 in 30s window OR `>= 3` consecutive timeouts:
+    /// active scan subagent cap drops to 1; recovers after 20s healthy probes.
+    Throttled,
+    /// 502/503 ratio `>= 50%` in 30s window: blocks new scan subagents (`TARGET_OVERLOADED_BACKOFF`)
+    /// and applies 500ms -> 2000ms request backoff; allows 1 lightweight probe after 15s cooldown.
+    CircuitOpen,
+}
+
+impl TargetHealthState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Throttled => "throttled",
+            Self::CircuitOpen => "circuit_open",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TargetBackpressureSnapshot {
+    pub origin: String,
+    pub state: TargetHealthState,
+    pub window_total: usize,
+    pub overload_errors: usize,
+    pub ratio_502_503: f64,
+    pub consecutive_timeouts: usize,
+    pub backoff_ms: u64,
+    pub effective_scan_cap: usize,
+}
+
+#[derive(Debug, Clone)]
+struct OriginSample {
+    at: Instant,
+    status: Option<u16>,
+    _timed_out: bool,
+}
+
+#[derive(Debug, Clone)]
+struct OriginHealthWindow {
+    samples: VecDeque<OriginSample>,
+    consecutive_timeouts: usize,
+    state: TargetHealthState,
+    state_entered_at: Instant,
+    healthy_since: Option<Instant>,
+    half_open_probe_used: bool,
+    backoff_level: u32,
+}
+
+impl Default for OriginHealthWindow {
+    fn default() -> Self {
+        Self {
+            samples: VecDeque::new(),
+            consecutive_timeouts: 0,
+            state: TargetHealthState::Healthy,
+            state_entered_at: Instant::now(),
+            healthy_since: None,
+            half_open_probe_used: false,
+            backoff_level: 0,
+        }
+    }
+}
+
+/// Normalizes a URL or host into canonical `scheme://host:port` origin key.
+pub fn normalize_target_origin(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "default".to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or(rest).split('?').next().unwrap_or(rest);
+        if authority.contains(':') {
+            format!("http://{authority}")
+        } else {
+            format!("http://{authority}:80")
+        }
+    } else if let Some(rest) = lower.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or(rest).split('?').next().unwrap_or(rest);
+        if authority.contains(':') {
+            format!("https://{authority}")
+        } else {
+            format!("https://{authority}:443")
+        }
+    } else {
+        let authority = lower.split('/').next().unwrap_or(&lower);
+        format!("http://{authority}")
+    }
+}
+
+/// Per-origin 30s sliding-window target health & backpressure controller (`design-v0-6-6.md` §3.1).
+/// Protects single-node CTF/pentest targets from 502/503/429 overload storms.
+#[derive(Debug, Default)]
+pub struct TargetBackpressureController {
+    windows: StdMutex<HashMap<String, OriginHealthWindow>>,
+}
+
+impl TargetBackpressureController {
+    pub const WINDOW_SECS: u64 = 30;
+    pub const THROTTLED_RECOVERY_SECS: u64 = 20;
+    pub const CIRCUIT_COOLDOWN_SECS: u64 = 15;
+
+    pub fn new() -> Self {
+        Self {
+            windows: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn record_http_status(&self, target_url_or_origin: &str, status_code: u16) -> TargetHealthState {
+        self.record_sample_at(target_url_or_origin, Some(status_code), false, Instant::now())
+    }
+
+    pub fn record_timeout(&self, target_url_or_origin: &str) -> TargetHealthState {
+        self.record_sample_at(target_url_or_origin, None, true, Instant::now())
+    }
+
+    pub fn record_sample_at(
+        &self,
+        target_url_or_origin: &str,
+        status_code: Option<u16>,
+        timed_out: bool,
+        now: Instant,
+    ) -> TargetHealthState {
+        let origin = normalize_target_origin(target_url_or_origin);
+        let mut g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let win = g.entry(origin).or_default();
+
+        // Prune samples older than 30s sliding window
+        while let Some(front) = win.samples.front() {
+            if now.saturating_duration_since(front.at).as_secs() > Self::WINDOW_SECS {
+                win.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        win.samples.push_back(OriginSample {
+            at: now,
+            status: status_code,
+            _timed_out: timed_out,
+        });
+
+        let is_healthy_resp = !timed_out
+            && status_code.is_some_and(|c| (200..500).contains(&c) && c != 429);
+
+        if timed_out {
+            win.consecutive_timeouts += 1;
+            win.healthy_since = None;
+        } else if is_healthy_resp {
+            win.consecutive_timeouts = 0;
+            if win.healthy_since.is_none() {
+                win.healthy_since = Some(now);
+            }
+        } else if matches!(status_code, Some(502 | 503 | 429)) {
+            win.healthy_since = None;
+        }
+
+        let total = win.samples.len();
+        let err_502_503 = win
+            .samples
+            .iter()
+            .filter(|s| matches!(s.status, Some(502 | 503)))
+            .count();
+        let overload_errs = win
+            .samples
+            .iter()
+            .filter(|s| matches!(s.status, Some(502 | 503 | 429)))
+            .count();
+        let ratio_502_503 = if total > 0 {
+            err_502_503 as f64 / total as f64
+        } else {
+            0.0
+        };
+
+        // Recovery check for CircuitOpen -> Healthy on successful half-open probe
+        if win.state == TargetHealthState::CircuitOpen && is_healthy_resp {
+            if now.saturating_duration_since(win.state_entered_at).as_secs() >= Self::CIRCUIT_COOLDOWN_SECS
+                || ratio_502_503 < 0.5
+            {
+                win.state = TargetHealthState::Healthy;
+                win.state_entered_at = now;
+                win.backoff_level = 0;
+                win.half_open_probe_used = false;
+                return win.state;
+            }
+        }
+
+        // Trigger CircuitOpen if >= 2 samples and 502/503 ratio >= 50%
+        if total >= 2 && err_502_503 >= 2 && ratio_502_503 >= 0.50 {
+            if win.state != TargetHealthState::CircuitOpen {
+                win.state = TargetHealthState::CircuitOpen;
+                win.state_entered_at = now;
+                win.half_open_probe_used = false;
+            }
+            win.backoff_level = (win.backoff_level + 1).min(3);
+            return win.state;
+        }
+
+        // Trigger Throttled if >= 2 overload errors (502/503/429) OR >= 3 consecutive timeouts
+        if overload_errs >= 2 || win.consecutive_timeouts >= 3 {
+            if win.state == TargetHealthState::Healthy {
+                win.state = TargetHealthState::Throttled;
+                win.state_entered_at = now;
+                win.backoff_level = 1;
+            }
+            return win.state;
+        }
+
+        // Gradual recovery from Throttled after 20s continuous healthy probes
+        if win.state == TargetHealthState::Throttled {
+            if let Some(hs) = win.healthy_since {
+                if now.saturating_duration_since(hs).as_secs() >= Self::THROTTLED_RECOVERY_SECS {
+                    win.state = TargetHealthState::Healthy;
+                    win.state_entered_at = now;
+                    win.backoff_level = 0;
+                }
+            }
+        }
+
+        win.state
+    }
+
+    pub fn health_state(&self, target_url_or_origin: &str) -> TargetHealthState {
+        let origin = normalize_target_origin(target_url_or_origin);
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&origin).map(|w| w.state).unwrap_or(TargetHealthState::Healthy)
+    }
+
+    /// Returns true if ANY monitored origin is currently `Throttled` or `CircuitOpen`.
+    pub fn any_origin_overloaded(&self) -> bool {
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        g.values()
+            .any(|w| matches!(w.state, TargetHealthState::Throttled | TargetHealthState::CircuitOpen))
+    }
+
+    /// Computes recommended request backoff delay (`500ms -> 1000ms -> 2000ms`) for an origin.
+    pub fn recommended_backoff_ms(&self, target_url_or_origin: &str) -> u64 {
+        let origin = normalize_target_origin(target_url_or_origin);
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = g.get(&origin) else {
+            return 0;
+        };
+        match w.state {
+            TargetHealthState::Healthy => 0,
+            TargetHealthState::Throttled => 500,
+            TargetHealthState::CircuitOpen => match w.backoff_level {
+                0 | 1 => 500,
+                2 => 1000,
+                _ => 2000,
+            },
+        }
+    }
+
+    /// Evaluates whether a scan subagent spawn should be blocked by `CircuitOpen` (`TARGET_OVERLOADED_BACKOFF`).
+    pub fn check_spawn_gate(&self, target_origin: Option<&str>) -> Result<(), String> {
+        let mut g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let check_origin = |origin: &str, w: &mut OriginHealthWindow| -> Result<(), String> {
+            if w.state == TargetHealthState::CircuitOpen {
+                let elapsed = now.saturating_duration_since(w.state_entered_at).as_secs();
+                if elapsed >= Self::CIRCUIT_COOLDOWN_SECS && !w.half_open_probe_used {
+                    // Allow exactly 1 lightweight recovery probe after 15s cooldown.
+                    w.half_open_probe_used = true;
+                    return Ok(());
+                }
+                let backoff = match w.backoff_level {
+                    0 | 1 => 500,
+                    2 => 1000,
+                    _ => 2000,
+                };
+                return Err(format!(
+                    "TARGET_OVERLOADED_BACKOFF: 目标 `{origin}` 处于熔断态 (CircuitOpen，502/503 占比过高)，暂停派发新扫描子智能体；建议退避 {backoff}ms 并等待 15s 冷却探活。"
+                ));
+            }
+            Ok(())
+        };
+
+        if let Some(orig) = target_origin.filter(|s| !s.trim().is_empty()) {
+            let norm = normalize_target_origin(orig);
+            if let Some(w) = g.get_mut(&norm) {
+                return check_origin(&norm, w);
+            }
+            return Ok(());
+        }
+
+        for (orig, w) in g.iter_mut() {
+            check_origin(orig, w)?;
+        }
+        Ok(())
+    }
+
+    /// Computes effective concurrent scan subagent limit under current backpressure state.
+    pub fn effective_scan_cap(&self, default_cap: usize, target_origin: Option<&str>) -> usize {
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let is_throttled = if let Some(orig) = target_origin.filter(|s| !s.trim().is_empty()) {
+            let norm = normalize_target_origin(orig);
+            g.get(&norm)
+                .is_some_and(|w| matches!(w.state, TargetHealthState::Throttled | TargetHealthState::CircuitOpen))
+        } else {
+            g.values()
+                .any(|w| matches!(w.state, TargetHealthState::Throttled | TargetHealthState::CircuitOpen))
+        };
+        if is_throttled {
+            default_cap.min(1)
+        } else {
+            default_cap
+        }
+    }
+
+    /// Returns a concise Commander advisory message if any target is `Throttled` or `CircuitOpen`.
+    pub fn commander_advisory(&self) -> Option<String> {
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut alerts = Vec::new();
+        for (origin, w) in g.iter() {
+            match w.state {
+                TargetHealthState::CircuitOpen => {
+                    alerts.push(format!(
+                        "`{origin}` 处于 CircuitOpen 熔断态（502/503 ≥50%），请立刻 `interrupt_agent` 暂停重型扫描并冷却 15s"
+                    ));
+                }
+                TargetHealthState::Throttled => {
+                    alerts.push(format!(
+                        "`{origin}` 处于 Throttled 降速态（活跃扫描并发已压至 1 路），请暂缓新增高频扫描"
+                    ));
+                }
+                TargetHealthState::Healthy => {}
+            }
+        }
+        if alerts.is_empty() {
+            None
+        } else {
+            Some(format!("[TargetBackpressure 过载告警] {}", alerts.join("；")))
+        }
+    }
+
+    pub fn snapshots(&self, default_cap: usize) -> Vec<TargetBackpressureSnapshot> {
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        g.iter()
+            .map(|(origin, w)| {
+                let total = w.samples.len();
+                let err_502_503 = w
+                    .samples
+                    .iter()
+                    .filter(|s| matches!(s.status, Some(502 | 503)))
+                    .count();
+                let overload_errors = w
+                    .samples
+                    .iter()
+                    .filter(|s| matches!(s.status, Some(502 | 503 | 429)))
+                    .count();
+                let ratio = if total > 0 {
+                    err_502_503 as f64 / total as f64
+                } else {
+                    0.0
+                };
+                let backoff_ms = match w.state {
+                    TargetHealthState::Healthy => 0,
+                    TargetHealthState::Throttled => 500,
+                    TargetHealthState::CircuitOpen => match w.backoff_level {
+                        0 | 1 => 500,
+                        2 => 1000,
+                        _ => 2000,
+                    },
+                };
+                let effective_scan_cap = match w.state {
+                    TargetHealthState::Healthy => default_cap,
+                    TargetHealthState::Throttled => default_cap.min(1),
+                    TargetHealthState::CircuitOpen => 0,
+                };
+                TargetBackpressureSnapshot {
+                    origin: origin.clone(),
+                    state: w.state,
+                    window_total: total,
+                    overload_errors,
+                    ratio_502_503: ratio,
+                    consecutive_timeouts: w.consecutive_timeouts,
+                    backoff_ms,
+                    effective_scan_cap,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Default concurrency caps per AgentMode (`design-v0-6-6.md` §3.2):
+/// Solo = 0, MasterWorker = 3, Cluster = 5 (configurable max 8).
+pub fn default_active_subagent_cap(mode: AgentMode) -> usize {
+    match mode {
+        AgentMode::Solo | AgentMode::Quick => 0,
+        AgentMode::MasterWorker => 3,
+        AgentMode::Cluster => 5,
+    }
+}
+
 /// Single unified orchestrator replacing separate Desktop & CLI schedulers (`H-01`).
 #[derive(Clone)]
 pub struct UnifiedSwarmOrchestrator {
     run_id: String,
     mode: AgentMode,
     root_ceiling: PermissionCeiling,
+    max_active_subagents: usize,
     agents: Arc<StdMutex<HashMap<String, ManagedAgentEntry>>>,
     visited_surfaces: Arc<VisitedSurfaceCache>,
+    backpressure: Arc<TargetBackpressureController>,
     sink: Arc<dyn OrchestratorEventSink>,
     store: Option<Arc<Mutex<GraphStore>>>,
     change_tx: broadcast::Sender<String>,
@@ -414,13 +815,29 @@ impl UnifiedSwarmOrchestrator {
             run_id: run_id_s,
             mode,
             root_ceiling,
+            max_active_subagents: default_active_subagent_cap(mode),
             agents: Arc::new(StdMutex::new(initial)),
             visited_surfaces: Arc::new(VisitedSurfaceCache::new()),
+            backpressure: Arc::new(TargetBackpressureController::new()),
             sink,
             store,
             change_tx,
             seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn with_max_active_subagents(mut self, cap: usize) -> Self {
+        let upper = match self.mode {
+            AgentMode::Solo | AgentMode::Quick => 0,
+            AgentMode::MasterWorker => 3,
+            AgentMode::Cluster => 8,
+        };
+        self.max_active_subagents = cap.min(upper);
+        self
+    }
+
+    pub fn backpressure(&self) -> Arc<TargetBackpressureController> {
+        Arc::clone(&self.backpressure)
     }
 
     pub fn mode(&self) -> AgentMode {
@@ -482,6 +899,39 @@ impl UnifiedSwarmOrchestrator {
                 "SUBAGENT_DISALLOWED_IN_MODE: 当前模式 `{}` 仅限单兵执行，禁止派发子智能体。",
                 self.mode.as_str()
             ));
+        }
+
+        // v0.6.6 §3.1 & §3.2: Target health backpressure & active concurrency cap enforcement.
+        let is_readonly_role = req.permission_ceiling == PermissionCeiling::ReadOnly
+            || req.role.to_ascii_lowercase().contains("observer")
+            || req.role.to_ascii_lowercase().contains("report");
+        if !is_readonly_role {
+            let target_origin_hint = req
+                .surface_dedup_key
+                .as_ref()
+                .map(|(_, ep, _)| ep.as_str())
+                .filter(|ep| ep.starts_with("http://") || ep.starts_with("https://"));
+            self.backpressure.check_spawn_gate(target_origin_hint)?;
+            let effective_cap = self
+                .backpressure
+                .effective_scan_cap(self.max_active_subagents, target_origin_hint);
+            let running_subagents = {
+                let g = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+                g.values()
+                    .filter(|a| a.agent_id != "root" && a.state == AgentSessionState::Running)
+                    .count()
+            };
+            if effective_cap > 0 && running_subagents >= effective_cap {
+                return Err(format!(
+                    "CONCURRENCY_CAP_REACHED: 当前已有 {running_subagents} 个活跃子智能体，达到上限 {effective_cap} 路（模式 `{}`{}）；请先 `wait_agent` / `followup_task` 复用空闲专家或等待背压恢复。",
+                    self.mode.as_str(),
+                    if self.backpressure.any_origin_overloaded() {
+                        " · 目标背压降速中"
+                    } else {
+                        ""
+                    }
+                ));
+            }
         }
 
         if let Some((ref method, ref endpoint, ref hyp)) = req.surface_dedup_key {

@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "idor-tenant-matrix",
+  "patterns": [
+    {
+      "id": "numeric-id",
+      "indicator": "/api/v1/users/",
+      "category": "object_reference"
+    },
+    {
+      "id": "tenant-hdr",
+      "indicator": "X-Tenant-Id",
+      "category": "tenant_context"
+    }
+  ]
+}

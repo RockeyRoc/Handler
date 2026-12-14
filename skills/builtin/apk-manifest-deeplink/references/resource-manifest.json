@@ -1,0 +1,77 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "apk-manifest-deeplink",
+  "file_count": 14,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 1937
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 418
+    },
+    {
+      "path": "assets/icon.svg",
+      "kind": "asset",
+      "size_bytes": 481
+    },
+    {
+      "path": "assets/patterns.json",
+      "kind": "asset",
+      "size_bytes": 349
+    },
+    {
+      "path": "assets/payloads.json",
+      "kind": "asset",
+      "size_bytes": 393
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 999
+    },
+    {
+      "path": "references/bypass-matrix.md",
+      "kind": "reference",
+      "size_bytes": 557
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 1408
+    },
+    {
+      "path": "references/verification-rules.md",
+      "kind": "reference",
+      "size_bytes": 644
+    },
+    {
+      "path": "references/workflow.md",
+      "kind": "reference",
+      "size_bytes": 773
+    },
+    {
+      "path": "scripts/audit_helper.py",
+      "kind": "script",
+      "size_bytes": 2073
+    },
+    {
+      "path": "scripts/probe_check.py",
+      "kind": "script",
+      "size_bytes": 1772
+    },
+    {
+      "path": "scripts/render_finding.py",
+      "kind": "script",
+      "size_bytes": 1165
+    },
+    {
+      "path": "scripts/verify_evidence.py",
+      "kind": "script",
+      "size_bytes": 1483
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+skill_id: multi-agent-handoff-composer
+version: "0.6.6"
+tech_stack: ["checkpoint", "handoff", "meta-orchestration", "multi-agent", "summary"]
+keywords: ["agent", "checkpoint", "composer", "handoff", "meta", "multi", "multi-agent", "summary", "跨专家子智能体交接包与证据收敛"]
+file_magic: []
+stages: ["verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

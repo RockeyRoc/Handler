@@ -1,0 +1,8 @@
+skill_id: heap-tcache-check
+version: "0.6.6"
+tech_stack: ["binary-re", "double-free", "heap", "tcache", "uaf"]
+keywords: ["Glibc 堆管理与 Tcache 审计", "check", "double-free", "heap", "tcache", "uaf"]
+file_magic: []
+stages: ["exploitation", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: jev-evidence-packager
+version: "0.6.6"
+tech_stack: ["confirmed", "evidence", "jev", "poc", "red-blue"]
+keywords: ["JEV 证据归档与三段式确定性核验", "confirmed", "evidence", "jev", "packager", "poc"]
+file_magic: []
+stages: ["verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "attack-surface-mapper",
+  "patterns": [
+    {
+      "id": "actuator-health",
+      "indicator": "/actuator/health",
+      "category": "management_endpoint"
+    },
+    {
+      "id": "actuator-mappings",
+      "indicator": "/actuator/mappings",
+      "category": "route_inventory"
+    },
+    {
+      "id": "spring-banner",
+      "indicator": "Whitelabel Error Page",
+      "category": "framework_fingerprint"
+    },
+    {
+      "id": "openapi-spec",
+      "indicator": "/v3/api-docs",
+      "category": "api_schema"
+    }
+  ]
+}

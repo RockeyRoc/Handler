@@ -34,17 +34,20 @@ pub use orchestration::{
 pub use process::hidden_std_command;
 pub use secret::SecretRef;
 pub use skills::{
-    normalize_skill_slug, parse_skill_markdown_lenient, LoadedSkill, SkillIndexEntry,
-    SkillMetadata, SkillRegistry,
+    normalize_skill_slug, parse_skill_markdown_lenient, LoadedSkill, MatchedSkillCard,
+    NormalizedSkillBundleReport, SkillBundleNormalizer, SkillIndexEntry, SkillMetadata,
+    SkillRegistry, SkillRouter, SkillTriggerSpec,
 };
 pub use trust::{
     build_allowlisted_env, classify_tool_action_category, enforce_anti_bias_fork_policy,
     evaluate_verification_state, is_path_within_workspace, redact_sensitive_for_log, sha256_bytes,
-    sha256_file_hex, sha256_hex, ApprovalOutcome, CapabilityProbeState, ExecutionHostKind,
-    ExecutionStatus, ExternalAgentCapabilityMatrix, ForkTurnsPolicy, HostCommandWrapper,
-    HostExecContext, JevVerdictBinding, LaneOutcome, LaneOutcomeCounts, PermissionCeiling,
-    PermissionCheckDecision, ProcessLifecycleState, ProcessTerminationRecord, TelemetryMetric,
-    ToolActionCategory, VerificationState, SUBPROCESS_ENV_ALLOWLIST,
+    sha256_file_hex, sha256_hex, verify_evidence_quotes_verbatim, wrap_untrusted_target_artifact,
+    ApprovalOutcome, CapabilityProbeState, CapabilitySanitizer, EvidenceQuote, ExecutionHostKind,
+    ExecutionStatus, ExternalAgentCapabilityMatrix, FindingTrustState, ForkTurnsPolicy,
+    HostCommandWrapper, HostExecContext, JevVerdictBinding, LaneOutcome, LaneOutcomeCounts,
+    PermissionCeiling, PermissionCheckDecision, ProcessLifecycleState, ProcessTerminationRecord,
+    TelemetryMetric, ToolActionCategory, UnifiedTrustCounts, VerificationState,
+    SUBPROCESS_ENV_ALLOWLIST,
 };
 pub use verdict::{JudgeSource, Verdict, VerdictStatus};
 pub use workspace::{Workspace, WorkspaceConfig};

@@ -940,10 +940,15 @@ fn v064_skill_registry_state_mcp_v2_and_call_logs_roundtrip() {
         .unwrap();
     assert!(store.list_uninstalled_builtin_slugs().unwrap().is_empty());
 
-    // 2. Default builtin MCPs (cve, kb, docker, kali-mcp 15-tool bus) + custom discover MCP + agent auth matrix
+    // 2. Default builtin MCPs (cve, memory-mcp, kb, docker, kali-mcp 15-tool bus) + custom discover MCP + agent auth matrix
     let seeded = store.seed_default_builtin_mcps().unwrap();
-    assert_eq!(seeded, 4);
+    assert_eq!(seeded, 5);
     assert_eq!(store.seed_default_builtin_mcps().unwrap(), 0);
+    let mem_seeded = store
+        .get_mcp_server_v2("memory-mcp")
+        .unwrap()
+        .expect("memory-mcp default builtin");
+    assert_eq!(mem_seeded.command_or_url, "builtin://memory");
     let kali_seeded = store.get_mcp_server_v2("kali-mcp").unwrap().expect("kali-mcp default builtin");
     assert!(kali_seeded.enabled);
     assert_eq!(kali_seeded.last_tool_count, 15);

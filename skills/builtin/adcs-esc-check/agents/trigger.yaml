@@ -1,0 +1,8 @@
+skill_id: adcs-esc-check
+version: "0.6.6"
+tech_stack: ["adcs", "certificate", "esc1", "internal-ad", "pki"]
+keywords: ["AD CS 证书模板高危配置检查", "adcs", "certificate", "check", "esc", "esc1", "pki"]
+file_magic: []
+stages: ["scanning", "privesc"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

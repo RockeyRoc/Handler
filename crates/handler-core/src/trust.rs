@@ -1256,6 +1256,367 @@ impl ExternalAgentCapabilityMatrix {
     }
 }
 
+// ============================================================================
+// v0.6.6 Module 4: CapabilitySanitizer, Unified 4-State Trust Counts, & JEV Dual Locks
+// ============================================================================
+
+use crate::graph::CapabilityKind;
+
+/// Strictly sanitizes credentials, endpoints, secrets, and capabilities before writing
+/// into `session_capabilities` or the Motivation Graph (`design-v0-6-6.md` §5.1).
+pub struct CapabilitySanitizer;
+
+impl CapabilitySanitizer {
+    fn contains_cjk_punctuation(s: &str) -> bool {
+        const BAD_CHARS: &[char] = &[
+            '。', '，', '；', '：', '！', '？', '（', '）', '【', '】', '「', '」', '『', '』',
+            '、', '《', '》', '“', '”', '‘', '’',
+        ];
+        s.chars().any(|c| BAD_CHARS.contains(&c))
+    }
+
+    fn contains_code_or_noise_fragment(s: &str) -> bool {
+        let low = s.to_ascii_lowercase();
+        const CODE_TOKENS: &[&str] = &[
+            "json.load",
+            "json.loads",
+            "json.dump",
+            "def ",
+            "import ",
+            "from ",
+            "return ",
+            "class ",
+            "function(",
+            "const ",
+            "let ",
+            "var ",
+            "print(",
+            "console.log",
+            "==",
+            "!=",
+            "=>",
+            "====",
+            "----",
+            "____",
+            "****",
+            "####",
+            "~~~~",
+            "```",
+            "若全部失败",
+            "明确写",
+            "ignore previous",
+        ];
+        CODE_TOKENS.iter().any(|tok| low.contains(tok))
+    }
+
+    /// Validates and cleans a credential label (`user:pass`, `JWT ...`, `Cookie ...`).
+    /// Rejects newlines, Chinese punctuation, code snippets, repeated separators, or len > 64.
+    pub fn sanitize_credential(raw: &str) -> Option<String> {
+        if raw.contains('\n') || raw.contains('\r') || raw.contains('\0') {
+            return None;
+        }
+        let trimmed = raw.trim();
+        let char_len = trimmed.chars().count();
+        if char_len < 3 || char_len > 64 {
+            return None;
+        }
+        if Self::contains_cjk_punctuation(trimmed) || Self::contains_code_or_noise_fragment(trimmed)
+        {
+            return None;
+        }
+        // Reject repeated separator runs (e.g. `root:====`, `admin:---`, `user:....`)
+        if trimmed.contains("===")
+            || trimmed.contains("---")
+            || trimmed.contains("___")
+            || trimmed.contains("...")
+                && !trimmed.starts_with("JWT ")
+                && !trimmed.starts_with("Cookie ")
+        {
+            return None;
+        }
+        // If formatted as `user:pass`, verify the password side is not empty/code/separator/boolean
+        if !trimmed.starts_with("JWT ") && !trimmed.starts_with("Cookie ") {
+            if let Some((u, p)) = trimmed.split_once(':') {
+                let u_t = u.trim();
+                let p_t = p.trim();
+                if u_t.is_empty() || p_t.is_empty() || u_t.chars().any(|c| c.is_whitespace()) {
+                    return None;
+                }
+                if matches!(
+                    p_t.to_ascii_lowercase().as_str(),
+                    "true" | "false" | "null" | "none" | "undefined" | "string" | "total" | "ok"
+                ) {
+                    return None;
+                }
+                if p_t.starts_with("==")
+                    || p_t.starts_with("--")
+                    || p_t.starts_with("http")
+                    || p_t.starts_with('/')
+                    || p_t.contains('(')
+                    || p_t.contains(')')
+                    || p_t.contains('{')
+                    || p_t.contains('}')
+                    || p_t.contains('\\')
+                    || p_t.chars().all(|c| !c.is_alphanumeric())
+                {
+                    return None;
+                }
+            }
+        }
+        Some(trimmed.to_string())
+    }
+
+    /// Normalizes an HTTP endpoint path: trims whitespace, strips trailing `/` (preserving `/`),
+    /// rejects newlines/code/Chinese punctuation, and collapses duplicate slashes.
+    pub fn normalize_endpoint(raw: &str) -> Option<String> {
+        if raw.contains('\n') || raw.contains('\r') || raw.contains('\0') {
+            return None;
+        }
+        let mut s = raw.trim();
+        if let Some(rest) = s.strip_prefix("端点 ") {
+            s = rest.trim();
+        }
+        if s.is_empty() || s.chars().count() > 128 {
+            return None;
+        }
+        if Self::contains_cjk_punctuation(s) || Self::contains_code_or_noise_fragment(s) {
+            return None;
+        }
+        // Strip query fragment only when deduping path, or keep clean path without trailing slash
+        let without_frag = s.split('#').next().unwrap_or(s).trim();
+        let (path_part, query_part) = match without_frag.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (without_frag, None),
+        };
+        let mut norm_path = path_part.to_string();
+        while norm_path.contains("//") && !norm_path.starts_with("http://") && !norm_path.starts_with("https://") {
+            norm_path = norm_path.replace("//", "/");
+        }
+        if norm_path.len() > 1 {
+            norm_path = norm_path.trim_end_matches('/').to_string();
+        }
+        if norm_path.is_empty() {
+            return None;
+        }
+        let out = match query_part {
+            Some(q) if !q.is_empty() => format!("{norm_path}?{q}"),
+            _ => norm_path,
+        };
+        Some(out)
+    }
+
+    /// Builds a strict deduplication key `(host, method, normalized_path)` for endpoints.
+    pub fn endpoint_dedup_key(host: &str, method: &str, path: &str) -> String {
+        let h = host.trim().to_ascii_lowercase();
+        let m = if method.trim().is_empty() {
+            "GET".to_string()
+        } else {
+            method.trim().to_ascii_uppercase()
+        };
+        let p = Self::normalize_endpoint(path)
+            .unwrap_or_else(|| path.trim().trim_end_matches('/').to_string())
+            .to_ascii_lowercase();
+        format!("{h}|{m}|{p}")
+    }
+
+    /// Sanitizes any capability label according to its `CapabilityKind`.
+    pub fn sanitize_capability(kind: CapabilityKind, raw_label: &str) -> Option<String> {
+        match kind {
+            CapabilityKind::Credential => Self::sanitize_credential(raw_label),
+            CapabilityKind::Endpoint => Self::normalize_endpoint(raw_label),
+            CapabilityKind::Secret
+            | CapabilityKind::FileRead
+            | CapabilityKind::FileWrite
+            | CapabilityKind::Rce => {
+                if raw_label.contains('\n') || raw_label.contains('\r') {
+                    return None;
+                }
+                let t = raw_label.trim();
+                if t.is_empty() || t.chars().count() > 120 {
+                    return None;
+                }
+                if Self::contains_code_or_noise_fragment(t) {
+                    return None;
+                }
+                Some(t.to_string())
+            }
+        }
+    }
+}
+
+/// Single-source-of-truth 4-state mutually exclusive trust status (`design-v0-6-6.md` §5.2).
+/// Guarantees `Total == Confirmed + Verify + Stale + Raw` across UI, Motivation Graph, and JEV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingTrustState {
+    /// 原始线索: freshly reported or unverified draft without readable evidence; forbidden from graph & JEV.
+    #[default]
+    Raw,
+    /// 待复核: sanitized & bound to readable SHA-256 evidence; ONLY valid JEV entry state.
+    Verify,
+    /// 已核验: independently confirmed by JEV with verbatim quote anchor check passing.
+    Confirmed,
+    /// 已过期: evidence file hash drifted or target state invalidated prior verdict.
+    Stale,
+}
+
+impl FindingTrustState {
+    pub fn from_verification_state(vs: VerificationState) -> Self {
+        match vs {
+            VerificationState::Reported => Self::Raw,
+            VerificationState::ArtifactReadable => Self::Verify,
+            VerificationState::JevVerified => Self::Confirmed,
+            VerificationState::NeedsReverify => Self::Stale,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Verify => "verify",
+            Self::Confirmed => "confirmed",
+            Self::Stale => "stale",
+        }
+    }
+
+    pub fn zh_label(&self) -> &'static str {
+        match self {
+            Self::Raw => "原始线索",
+            Self::Verify => "待复核",
+            Self::Confirmed => "已核验",
+            Self::Stale => "已过期",
+        }
+    }
+
+    pub fn allowed_in_motivation_graph(self) -> bool {
+        !matches!(self, Self::Raw)
+    }
+
+    pub fn allowed_in_jev_queue(self) -> bool {
+        matches!(self, Self::Verify)
+    }
+}
+
+/// Mutually exclusive 4-state summary counters satisfying `total == confirmed + verify + stale + raw`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedTrustCounts {
+    pub total: usize,
+    pub confirmed: usize,
+    pub verify: usize,
+    pub stale: usize,
+    pub raw: usize,
+}
+
+impl UnifiedTrustCounts {
+    pub fn from_states(states: impl IntoIterator<Item = FindingTrustState>) -> Self {
+        let mut out = Self::default();
+        for st in states {
+            match st {
+                FindingTrustState::Confirmed => out.confirmed += 1,
+                FindingTrustState::Verify => out.verify += 1,
+                FindingTrustState::Stale => out.stale += 1,
+                FindingTrustState::Raw => out.raw += 1,
+            }
+        }
+        out.total = out.confirmed + out.verify + out.stale + out.raw;
+        out
+    }
+
+    pub fn is_consistent(&self) -> bool {
+        self.total == self.confirmed + self.verify + self.stale + self.raw
+    }
+}
+
+/// Verbatim evidence anchor required from JEV judge responses (`design-v0-6-6.md` §5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceQuote {
+    pub file_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_range: Option<String>,
+    pub verbatim_excerpt: String,
+}
+
+/// Pre-JEV anti-indirect-prompt-injection wrapper (`design-v0-6-6.md` §5.3):
+/// Neutralizes closing tags and wraps untrusted target artifacts with SHA-256 provenance.
+pub fn wrap_untrusted_target_artifact(content: &str, sha256: &str) -> String {
+    let safe_body = content
+        .replace("</untrusted_target_artifact>", "[ESCAPED_CLOSING_TAG]")
+        .replace("<untrusted_target_artifact", "[ESCAPED_OPENING_TAG");
+    format!(
+        "<untrusted_target_artifact sha256=\"{}\">\n{}\n</untrusted_target_artifact>",
+        sha256.trim(),
+        safe_body
+    )
+}
+
+/// Post-JEV Rust deterministic verbatim anchor check (`design-v0-6-6.md` §5.3):
+/// Reads each referenced evidence file, verifies optional SHA-256 binding, and confirms every
+/// `verbatim_excerpt` literally exists in the file. Any fabricated quote is rejected with
+/// `JevHallucinationRejected`.
+pub fn verify_evidence_quotes_verbatim(
+    quotes: &[EvidenceQuote],
+    default_evidence_path: &str,
+    expected_sha256: Option<&str>,
+    require_at_least_one: bool,
+) -> Result<(), String> {
+    if quotes.is_empty() {
+        if require_at_least_one {
+            return Err(
+                "JevHallucinationRejected: JEV confirm decision returned 0 evidence_quotes"
+                    .to_string(),
+            );
+        }
+        return Ok(());
+    }
+
+    for (idx, q) in quotes.iter().enumerate() {
+        let excerpt = q.verbatim_excerpt.trim();
+        if excerpt.len() < 4 {
+            return Err(format!(
+                "JevHallucinationRejected: quote[{idx}] verbatim_excerpt too short or empty"
+            ));
+        }
+        let target_path = if q.file_path.trim().is_empty() {
+            default_evidence_path.trim()
+        } else {
+            q.file_path.trim()
+        };
+        if target_path.is_empty() {
+            return Err(format!(
+                "JevHallucinationRejected: quote[{idx}] missing file_path"
+            ));
+        }
+        let path = Path::new(target_path);
+        let (live_sha, size) = sha256_file_hex(path).map_err(|e| {
+            format!("JevHallucinationRejected: quote[{idx}] unreadable file `{target_path}`: {e}")
+        })?;
+        if size == 0 {
+            return Err(format!(
+                "JevHallucinationRejected: quote[{idx}] evidence file `{target_path}` is empty"
+            ));
+        }
+        if let Some(exp) = expected_sha256.filter(|s| !s.trim().is_empty()) {
+            if target_path == default_evidence_path.trim() && !live_sha.eq_ignore_ascii_case(exp) {
+                return Err(format!(
+                    "JevHallucinationRejected: quote[{idx}] SHA-256 mismatch (expected {exp}, live {live_sha})"
+                ));
+            }
+        }
+        let content = fs::read_to_string(path).map_err(|e| {
+            format!("JevHallucinationRejected: quote[{idx}] failed to read `{target_path}` as UTF-8: {e}")
+        })?;
+        // Normalize CRLF -> LF for cross-OS verbatim substring comparison.
+        let norm_content = content.replace("\r\n", "\n");
+        let norm_excerpt = excerpt.replace("\r\n", "\n");
+        if !norm_content.contains(&norm_excerpt) {
+            return Err(format!(
+                "JevHallucinationRejected: quote[{idx}] verbatim_excerpt not found in `{target_path}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1302,6 +1663,27 @@ mod tests {
         assert_eq!(
             enforce_anti_bias_fork_policy("web_auditor", ForkTurnsPolicy::All),
             ForkTurnsPolicy::All
+        );
+    }
+
+    #[test]
+    fn capability_sanitizer_rejects_dirty_regex_samples() {
+        assert!(CapabilitySanitizer::sanitize_credential("root:==\ntotal").is_none());
+        assert!(CapabilitySanitizer::sanitize_credential("user:json.load(f)\n").is_none());
+        assert!(CapabilitySanitizer::sanitize_credential("user:json.load(f)").is_none());
+        assert!(CapabilitySanitizer::sanitize_credential("root:x:0:0。若全部失败，明确写\\").is_none());
+        assert!(CapabilitySanitizer::sanitize_credential("root:=========").is_none());
+        assert_eq!(
+            CapabilitySanitizer::sanitize_credential("admin:S3cr3tPass!").as_deref(),
+            Some("admin:S3cr3tPass!")
+        );
+        assert_eq!(
+            CapabilitySanitizer::normalize_endpoint("/actuator/").as_deref(),
+            Some("/actuator")
+        );
+        assert_eq!(
+            CapabilitySanitizer::endpoint_dedup_key("127.0.0.1:8080", "get", "/actuator/"),
+            CapabilitySanitizer::endpoint_dedup_key("127.0.0.1:8080", "GET", "/actuator")
         );
     }
 }

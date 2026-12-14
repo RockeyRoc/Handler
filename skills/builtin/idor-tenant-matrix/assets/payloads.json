@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "idor-tenant-matrix",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "matrix-a-vs-b",
+      "risk": "info",
+      "purpose": "Build Role A vs Role B object access matrix"
+    },
+    {
+      "id": "method-verb-check",
+      "risk": "info",
+      "purpose": "Verify PUT/PATCH/DELETE enforce identical ownership checks"
+    }
+  ]
+}

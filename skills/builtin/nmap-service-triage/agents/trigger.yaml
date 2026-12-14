@@ -1,0 +1,8 @@
+skill_id: nmap-service-triage
+version: "0.6.6"
+tech_stack: ["banner", "nmap", "port", "src-bounty", "tls"]
+keywords: ["banner", "nmap", "port", "service", "tls", "triage", "服务指纹测绘与最小噪音扫描"]
+file_magic: []
+stages: ["recon", "scanning"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

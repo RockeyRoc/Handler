@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "jwt-key-audit",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "jwt-alg-pin",
+      "risk": "info",
+      "purpose": "Verify strict algorithm allowlist (no alg=none)"
+    },
+    {
+      "id": "jwt-exp-check",
+      "risk": "info",
+      "purpose": "Verify exp/nbf/aud claim enforcement"
+    },
+    {
+      "id": "cookie-flags",
+      "risk": "info",
+      "purpose": "Confirm HttpOnly, Secure, SameSite attributes"
+    }
+  ]
+}

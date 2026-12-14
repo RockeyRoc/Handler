@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ctf-fast-triage",
+  "patterns": [
+    {
+      "id": "flag-pattern",
+      "indicator": "flag{",
+      "category": "objective_marker"
+    },
+    {
+      "id": "http-target",
+      "indicator": "http://",
+      "category": "web_challenge"
+    }
+  ]
+}

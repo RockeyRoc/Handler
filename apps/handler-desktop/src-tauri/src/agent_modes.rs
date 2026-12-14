@@ -182,33 +182,27 @@ pub async fn auto_extract_capabilities_and_findings(
         return Vec::new();
     }
 
+    let tool_low = command_or_tool.trim().to_ascii_lowercase();
+    let is_structured_security_tool = tool_low.starts_with("kali_")
+        || tool_low.contains("web_fingerprint")
+        || tool_low.contains("dir_fuzz")
+        || tool_low.contains("sqli_three_gate")
+        || tool_low.contains("http_raw_replay")
+        || tool_low.contains("jwt_cookie_audit")
+        || tool_low.contains("binary_triage")
+        || tool_low.contains("osint_")
+        || tool_low.contains("semgrep_")
+        || tool_low.contains("trivy_")
+        || tool_low.contains("aig_");
+
     let mut candidates: Vec<(CapabilityKind, String, String, bool)> = Vec::new();
 
-    // 1. Credentials / JWT / Session Cookies
+    // 1. High-precision Credentials / JWT / Session Cookies ONLY (v0.6.6 §5.1: loose `\w+:\S+` regex abolished!)
     if let Ok(re_jwt) = Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b") {
         if let Some(m) = re_jwt.find(trimmed) {
             let tok = m.as_str();
             let short = if tok.len() > 28 { format!("JWT {}…", &tok[..28]) } else { format!("JWT {tok}") };
             candidates.push((CapabilityKind::Credential, short, format!("Observed JWT token in `{command_or_tool}`"), true));
-        }
-    }
-    if let Ok(re_cred) = Regex::new(r#"(?i)\b(admin|root|user|operator|manager)\s*[:=]\s*([^\s'"`<>]{3,36})"#) {
-        for cap in re_cred.captures_iter(trimmed).take(2) {
-            let u = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-            let p = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-            if !p.eq_ignore_ascii_case("true")
-                && !p.eq_ignore_ascii_case("false")
-                && !p.eq_ignore_ascii_case("null")
-                && !p.starts_with("http")
-                && !p.starts_with('/')
-            {
-                candidates.push((
-                    CapabilityKind::Credential,
-                    format!("{u}:{p}"),
-                    format!("Credential pair observed via `{command_or_tool}`"),
-                    false,
-                ));
-            }
         }
     }
     if let Ok(re_cookie) = Regex::new(r"(?i)Set-Cookie:\s*([A-Za-z0-9_.-]+=[^;\r\n]{6,64})") {
@@ -225,15 +219,16 @@ pub async fn auto_extract_capabilities_and_findings(
         }
     }
 
-    // 2. Arbitrary File Read / Source Disclosure
-    if trimmed.contains("root:x:0:0:") || trimmed.contains("daemon:x:1:1:") {
+    // 2. Arbitrary File Read / Source Disclosure (strict signature, never matches prompt fragments like `root:x:0:0。`)
+    if trimmed.contains("root:x:0:0:root:/root:") || trimmed.contains("daemon:x:1:1:daemon:") {
         candidates.push((
             CapabilityKind::FileRead,
             "/etc/passwd 任意文件读".to_string(),
             format!("Verified `/etc/passwd` disclosure via `{command_or_tool}`"),
             true,
         ));
-    } else if (trimmed.contains("<?php") || trimmed.contains("SECRET_KEY") || trimmed.contains("SQLALCHEMY_DATABASE_URI"))
+    } else if is_structured_security_tool
+        && (trimmed.contains("<?php") || trimmed.contains("SQLALCHEMY_DATABASE_URI"))
         && trimmed.len() >= 40
     {
         candidates.push((
@@ -244,17 +239,19 @@ pub async fn auto_extract_capabilities_and_findings(
         ));
     }
 
-    // 3. Secrets / Keys / Sign Algorithms / Flags
-    if let Ok(re_sec) = Regex::new(r"(?i)\b(SECRET_KEY|JWT_SECRET|API_KEY|SIGN_KEY|APP_SECRET)\s*[:=]\s*['\x22]?([A-Za-z0-9_./+=-]{4,64})") {
-        if let Some(cap) = re_sec.captures(trimmed) {
-            let k = cap.get(1).map(|m| m.as_str()).unwrap_or("SECRET");
-            let v = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-            candidates.push((
-                CapabilityKind::Secret,
-                format!("{k}={}", truncate_preview(v, 28)),
-                format!("Secret/key disclosed via `{command_or_tool}`"),
-                true,
-            ));
+    // 3. Secrets / Keys / Flags
+    if is_structured_security_tool {
+        if let Ok(re_sec) = Regex::new(r"(?i)\b(SECRET_KEY|JWT_SECRET|API_KEY|SIGN_KEY|APP_SECRET)\s*[:=]\s*['\x22]?([A-Za-z0-9_./+=-]{8,64})") {
+            if let Some(cap) = re_sec.captures(trimmed) {
+                let k = cap.get(1).map(|m| m.as_str()).unwrap_or("SECRET");
+                let v = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                candidates.push((
+                    CapabilityKind::Secret,
+                    format!("{k}={}", truncate_preview(v, 28)),
+                    format!("Secret/key disclosed via `{command_or_tool}`"),
+                    true,
+                ));
+            }
         }
     }
     if let Some(flag_hit) = detect_flag_candidate(trimmed) {
@@ -269,7 +266,6 @@ pub async fn auto_extract_capabilities_and_findings(
     // 4. RCE / Shell Execution Proof
     if let Ok(re_uid) = Regex::new(r"uid=\d+\([a-zA-Z0-9_-]+\)\s+gid=\d+\([a-zA-Z0-9_-]+\)") {
         if let Some(m) = re_uid.find(trimmed) {
-            // Only count as target RCE if command wasn't a trivial local `id`
             if !command_or_tool.trim().eq_ignore_ascii_case("id") {
                 candidates.push((
                     CapabilityKind::Rce,
@@ -281,26 +277,45 @@ pub async fn auto_extract_capabilities_and_findings(
         }
     }
 
-    // 5. Sensitive Endpoints (only on HTTP responses with 200/302/401/403)
-    if (trimmed.contains("HTTP/1.") || trimmed.contains("HTTP/2") || trimmed.contains("status"))
+    // 5. Sensitive Endpoints (ONLY from structured security tools with confirmed non-404 status!)
+    if is_structured_security_tool
+        && (trimmed.contains("HTTP/1.") || trimmed.contains("HTTP/2") || trimmed.contains("\"status\""))
         && (trimmed.contains("200") || trimmed.contains("302") || trimmed.contains("403"))
     {
         if let Ok(re_ep) = Regex::new(r"(\/(?:admin|api\/[a-zA-Z0-9_/-]+|download|upload|debug|graphql|actuator|console|backup)[a-zA-Z0-9_./-]*)") {
             if let Some(cap) = re_ep.captures(trimmed) {
                 if let Some(m) = cap.get(1) {
-                    let ep = truncate_preview(m.as_str(), 44);
-                    candidates.push((
-                        CapabilityKind::Endpoint,
-                        format!("端点 {ep}"),
-                        format!("Sensitive endpoint discovered via `{command_or_tool}`"),
-                        false,
-                    ));
+                    if let Some(norm_ep) = handler_core::CapabilitySanitizer::normalize_endpoint(m.as_str()) {
+                        candidates.push((
+                            CapabilityKind::Endpoint,
+                            truncate_preview(&norm_ep, 48),
+                            format!("Sensitive endpoint discovered via `{command_or_tool}`"),
+                            false,
+                        ));
+                    }
                 }
             }
         }
     }
 
-    if candidates.is_empty() {
+    // Run EVERY candidate through CapabilitySanitizer (`design-v0-6-6.md` §5.1)
+    let mut sanitized_candidates: Vec<(CapabilityKind, String, String, bool)> = Vec::new();
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (kind, raw_label, detail, auto_jev_hint) in candidates {
+        let Some(clean_label) = handler_core::CapabilitySanitizer::sanitize_capability(kind, &raw_label) else {
+            continue;
+        };
+        let dedup_key = if kind == CapabilityKind::Endpoint {
+            handler_core::CapabilitySanitizer::endpoint_dedup_key("", "GET", &clean_label)
+        } else {
+            format!("{}|{}", kind.as_str(), clean_label.to_ascii_lowercase())
+        };
+        if seen_keys.insert(dedup_key) {
+            sanitized_candidates.push((kind, clean_label, detail, auto_jev_hint));
+        }
+    }
+
+    if sanitized_candidates.is_empty() {
         return Vec::new();
     }
 
@@ -311,7 +326,7 @@ pub async fn auto_extract_capabilities_and_findings(
         .map(|(h, _)| h);
     let mut persisted = Vec::new();
 
-    for (kind, label, detail, _auto_jev_hint) in candidates {
+    for (kind, label, detail, _auto_jev_hint) in sanitized_candidates {
         let mut rec = SessionCapabilityRecord::new(
             run_id,
             kind,
@@ -320,7 +335,8 @@ pub async fn auto_extract_capabilities_and_findings(
             ev_path.clone(),
         );
         rec.source_step_id = source_step_id.map(ToString::to_string);
-        // H-05: Auto-extracted capabilities start in ArtifactReadable (NEVER self-verified without JEV verdict_id!).
+        // H-05 + v0.6.6: Auto-extracted capabilities start in ArtifactReadable (Verify) when evidence is readable,
+        // or Reported (Raw) when missing; Raw items are strictly forbidden from entering the Motivation Graph!
         rec.verified_by_jev = false;
         rec.evidence_sha256 = ev_sha.clone();
         rec.verification_state = if ev_sha.is_some() {
@@ -328,6 +344,7 @@ pub async fn auto_extract_capabilities_and_findings(
         } else {
             handler_core::VerificationState::Reported
         };
+        let trust_state = handler_core::FindingTrustState::from_verification_state(rec.verification_state);
 
         let (saved, was_new) = {
             let g = store.lock().await;
@@ -335,12 +352,22 @@ pub async fn auto_extract_capabilities_and_findings(
                 .list_session_capabilities(run_id)
                 .ok()
                 .is_some_and(|list| {
-                    list.iter()
-                        .any(|c| c.kind == kind && c.label.eq_ignore_ascii_case(&label))
+                    list.iter().any(|c| {
+                        if c.kind != kind {
+                            return false;
+                        }
+                        if kind == CapabilityKind::Endpoint {
+                            handler_core::CapabilitySanitizer::endpoint_dedup_key("", "GET", &c.label)
+                                == handler_core::CapabilitySanitizer::endpoint_dedup_key("", "GET", &label)
+                        } else {
+                            c.label.eq_ignore_ascii_case(&label)
+                        }
+                    })
                 });
             let res = g.upsert_session_capability(&rec).ok();
             if let Some(ref s) = res {
-                if !already_exists {
+                // v0.6.6 §5.2: Raw items MUST NOT pollute the Motivation Graph!
+                if !already_exists && trust_state.allowed_in_motivation_graph() {
                     let mut cap_node = GraphNode::new(
                         run_id,
                         NodeType::Capability,
@@ -372,8 +399,9 @@ pub async fn auto_extract_capabilities_and_findings(
             if !core_state.capabilities.contains(&summary_tag) {
                 core_state.capabilities.push(summary_tag);
             }
-            // High-value NEW findings (RCE / /etc/passwd / Flag) trigger Track-A JEV validation once (avoid repeated JEV spam)
+            // High-value NEW Verify-state findings (RCE / /etc/passwd / Flag) trigger Track-A JEV validation once
             if was_new
+                && trust_state.allowed_in_jev_queue()
                 && (matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
                     || label.starts_with("Flag:"))
             {
@@ -721,6 +749,38 @@ pub async fn run_jev_finding_validation_bound(
             }
         }
     }
+    // v0.6.6 §2.3 A-MEM auto write-back: ONLY write JEV-confirmed findings to Shared Memory!
+    // Unverified `Raw` guesses are strictly forbidden from entering long-term memory.
+    if verdict.is_confirmed() {
+        let mem = Arc::clone(&state.shared_memory);
+        let mem_title = format!("已核验战果: {}", truncate_preview(hypothesis, 72));
+        let mem_path = evidence_path.to_string();
+        let mem_attack = format!("通过 `{command}` 验证命中：{hypothesis}");
+        let mem_payload = truncate_preview(&clean_summary, 320);
+        let mem_lessons = format!(
+            "经 {} 独立裁决确认（verdict_id={}，sha256={}）。后续遇到同类技术栈可优先复现该路径。",
+            binding.judge_source,
+            binding.jev_verdict_id,
+            &binding.evidence_sha256[..binding.evidence_sha256.len().min(12)]
+        );
+        let tech_tags: Vec<String> = handler_brain::extract_query_terms(hypothesis)
+            .into_iter()
+            .take(5)
+            .collect();
+        tokio::spawn(async move {
+            let _ = mem.record_verified_finding(
+                None,
+                &mem_title,
+                &tech_tags,
+                &mem_attack,
+                &mem_payload,
+                &mem_lessons,
+                &mem_path,
+                &[],
+            );
+        });
+    }
+
     let _ = ws;
     Some((verdict, binding))
 }

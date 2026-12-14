@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ssti-sandbox-escape",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "tpl-autoescape",
+      "risk": "info",
+      "purpose": "Verify static template selection and autoescaping"
+    },
+    {
+      "id": "path-canon",
+      "risk": "info",
+      "purpose": "Confirm canonical path containment within base directory"
+    }
+  ]
+}

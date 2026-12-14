@@ -1,0 +1,8 @@
+skill_id: log-timeline-ir-hunt
+version: "0.6.6"
+tech_stack: ["auditd", "forensics-ir", "ir", "syslog", "timeline"]
+keywords: ["auditd", "forensics", "hunt", "ir", "log", "syslog", "timeline", "windows-event", "入侵日志时间线重建与持久化溯源"]
+file_magic: []
+stages: ["recon", "verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

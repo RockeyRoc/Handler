@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "rest-mass-assignment",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 1938
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 372
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 980
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 1404
+    },
+    {
+      "path": "scripts/audit_helper.py",
+      "kind": "script",
+      "size_bytes": 2046
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+skill_id: rest-mass-assignment
+version: "0.6.6"
+tech_stack: ["hpp", "mass-assignment", "openapi", "rest", "web-api"]
+keywords: ["REST 批量赋值与参数污染", "assignment", "hpp", "mass", "mass-assignment", "openapi", "rest"]
+file_magic: []
+stages: ["scanning", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

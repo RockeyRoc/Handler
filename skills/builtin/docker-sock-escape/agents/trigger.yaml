@@ -1,0 +1,8 @@
+skill_id: docker-sock-escape
+version: "0.6.6"
+tech_stack: ["capabilities", "cgroup", "cloud-native", "container", "docker"]
+keywords: ["capabilities", "cgroup", "container", "docker", "escape", "sock", "容器逃逸与 Docker Socket 检查"]
+file_magic: []
+stages: ["privesc", "post-exploit"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

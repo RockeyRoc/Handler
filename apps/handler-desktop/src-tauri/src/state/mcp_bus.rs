@@ -1015,7 +1015,42 @@ impl DesktopState {
             .filter(|s| !s.is_empty());
         let read_only = ceiling == Some(handler_core::PermissionCeiling::ReadOnly);
 
-        let mut matches: Vec<(usize, Value)> = Vec::new();
+        let domain_tags_for_server = |id: &str| -> &'static str {
+            let low = id.to_ascii_lowercase();
+            if low.contains("yakit") {
+                "web http proxy mitm fuzz brute directory scanner api request cookie header"
+            } else if low.contains("osint") {
+                "osint dns subdomain crt http headers robots sitemap rdap whois recon web"
+            } else if low.contains("playwright") {
+                "browser dom javascript render web spa screenshot click navigate form xss"
+            } else if low.contains("cyberchef") {
+                "decode encode base64 hex jwt crypto hash cipher xor magic decrypt"
+            } else if low.contains("cve") {
+                "cve vulnerability epss kev osv nvd advisory exploit version fingerprint"
+            } else if low == "kb" || low.contains("kb-") {
+                "knowledge writeup playbook recipe note ctf bypass checklist"
+            } else if low.contains("docker") {
+                "container docker sandbox pwn forensics python sage isolated environment"
+            } else if low.contains("aig") {
+                "ai llm prompt injection mcp skill poisoning audit infra secret"
+            } else if low.contains("semgrep") {
+                "sast static code audit source vulnerability owasp pattern"
+            } else if low.contains("trivy") {
+                "cve dependency sbom image container iac misconfig scan"
+            } else if low.contains("cloud") {
+                "kubernetes k8s rbac docker terraform cloud iac credential audit"
+            } else if low.contains("jadx") {
+                "android apk dex decompile manifest mobile reverse"
+            } else if low.contains("ida") || low.contains("rea") || low == "re-mcp" {
+                "binary elf pe reverse decompile disassemble pseudocode xref function"
+            } else if low.contains("memory") {
+                "memory graph entity relation recall persist"
+            } else {
+                ""
+            }
+        };
+
+        let mut matches: Vec<(usize, String, Value)> = Vec::new();
         for srv in self.load_mcp_v2_servers() {
             if !srv.enabled {
                 continue;
@@ -1027,21 +1062,29 @@ impl DesktopState {
                     continue;
                 }
             }
+            let srv_tags = domain_tags_for_server(&srv.id);
+            let srv_notes = srv.notes.to_ascii_lowercase();
             if srv.transport == "builtin_rust" {
                 if let Some(builtin) = self.resolve_builtin_mcp_server(&srv.id) {
                     for info in builtin.list_tools() {
                         if read_only && !is_mcp_tool_readonly_safe(&srv.id, &info.name) {
                             continue;
                         }
-                        let hay = format!(
-                            "{} {} {} {}",
-                            srv.id, srv.name, info.name, info.description
-                        )
-                        .to_ascii_lowercase();
+                        let hay_tool = format!("{} {}", info.name, info.description).to_ascii_lowercase();
+                        let hay_srv = format!("{} {} {} {}", srv.id, srv.name, srv_tags, srv_notes)
+                            .to_ascii_lowercase();
                         let score = if q_tokens.is_empty() {
                             1
                         } else {
-                            q_tokens.iter().filter(|tok| hay.contains(tok.as_str())).count()
+                            let direct_hits = q_tokens
+                                .iter()
+                                .filter(|tok| hay_tool.contains(tok.as_str()))
+                                .count();
+                            let srv_hits = q_tokens
+                                .iter()
+                                .filter(|tok| hay_srv.contains(tok.as_str()))
+                                .count();
+                            direct_hits * 3 + srv_hits
                         };
                         if score == 0 {
                             continue;
@@ -1059,10 +1102,11 @@ impl DesktopState {
                             .unwrap_or_default();
                         matches.push((
                             score,
+                            srv.id.clone(),
                             json!({
                                 "server": srv.id,
                                 "tool": info.name,
-                                "qualified": format!("{}__{}", srv.id, info.name),
+                                "invoke": format!("mcp_call_server(server_name=\"{}\", action=\"call_tool\", tool_name=\"{}\", arguments={{...}})", srv.id, info.name),
                                 "purpose": truncate_one_line(&info.description, 120),
                                 "required": req_params,
                             }),
@@ -1070,25 +1114,43 @@ impl DesktopState {
                     }
                 }
             } else {
-                for tname in srv.last_tools.iter().take(64) {
+                // Search ALL cached external MCP tools (never truncate large toolsets like yakit-mcp 214t / rea-mcp 229t).
+                for tname in &srv.last_tools {
                     if read_only && !is_mcp_tool_readonly_safe(&srv.id, tname) {
                         continue;
                     }
-                    let hay = format!("{} {} {}", srv.id, srv.name, tname).to_ascii_lowercase();
+                    let t_low = tname.to_ascii_lowercase();
+                    let hay_srv = format!("{} {} {} {}", srv.id, srv.name, srv_tags, srv_notes)
+                        .to_ascii_lowercase();
                     let score = if q_tokens.is_empty() {
                         1
                     } else {
-                        q_tokens.iter().filter(|tok| hay.contains(tok.as_str())).count()
+                        let direct_hits = q_tokens
+                            .iter()
+                            .filter(|tok| t_low.contains(tok.as_str()))
+                            .count();
+                        let srv_hits = q_tokens
+                            .iter()
+                            .filter(|tok| hay_srv.contains(tok.as_str()))
+                            .count();
+                        if direct_hits > 0 {
+                            direct_hits * 4 + srv_hits
+                        } else if srv_hits >= 2 {
+                            srv_hits
+                        } else {
+                            0
+                        }
                     };
                     if score == 0 {
                         continue;
                     }
                     matches.push((
                         score,
+                        srv.id.clone(),
                         json!({
                             "server": srv.id,
                             "tool": tname,
-                            "qualified": format!("{}__{}", srv.id, tname),
+                            "invoke": format!("mcp_call_server(server_name=\"{}\", action=\"call_tool\", tool_name=\"{}\", arguments={{...}})", srv.id, tname),
                             "purpose": format!("[{}] External MCP tool `{tname}`", srv.name),
                             "required": [],
                         }),
@@ -1097,7 +1159,23 @@ impl DesktopState {
             }
         }
         matches.sort_by(|a, b| b.0.cmp(&a.0));
-        let items: Vec<Value> = matches.into_iter().take(15).map(|(_, v)| v).collect();
+        // Server-diverse ranking: cap at 4 tools per server (when no explicit server_hint) so `kali-mcp`
+        // never crowds out `yakit-mcp`, `osint-mcp-server`, `playwright-mcp`, `cyberchef-mcp`, `cve`, etc.
+        let per_server_cap = if hint_low.is_some() { 16 } else { 4 };
+        let mut counts_by_server: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut items: Vec<Value> = Vec::new();
+        for (_, srv_id, val) in matches {
+            let entry = counts_by_server.entry(srv_id).or_insert(0);
+            if *entry >= per_server_cap {
+                continue;
+            }
+            *entry += 1;
+            items.push(val);
+            if items.len() >= 16 {
+                break;
+            }
+        }
         json!({
             "query": query,
             "server_hint": server_hint,
@@ -1111,6 +1189,10 @@ impl DesktopState {
         let distro = self.kali_server.distro().to_string();
         match id.trim().to_ascii_lowercase().as_str() {
             "cve" | "cve-mcp" => Some(Arc::clone(&self.cve_server) as Arc<dyn BuiltinMcpServer>),
+            "memory" | "memory-mcp" | "memory_mcp" => Some(Arc::new(
+                handler_mcp::MemoryMcpServer::new(Arc::clone(&self.shared_memory))
+                    .with_kb_fallback(Arc::clone(&self.kb_engine)),
+            ) as Arc<dyn BuiltinMcpServer>),
             "kb" | "kb-mcp" | "知识库-mcp" => Some(Arc::new(KnowledgeBaseMcpServer::new(Arc::clone(
                 &self.kb_engine,
             ))) as Arc<dyn BuiltinMcpServer>),
@@ -1242,6 +1324,34 @@ impl DesktopState {
             .list_mcp_servers_v2()
             .unwrap_or_else(|_| handler_store::default_builtin_mcp_servers_v2());
 
+        // v0.6.6: Auto-migrate legacy `npx @modelcontextprotocol/server-memory` to builtin Rust `memory-mcp`,
+        // and normalize any legacy `kali_mcp` server id to `kali-mcp`.
+        for srv in &mut list {
+            let args_joined = srv.args.join(" ").to_ascii_lowercase();
+            let is_legacy_npx_memory = srv.transport != "builtin_rust"
+                && (args_joined.contains("server-memory")
+                    || srv.command_or_url.to_ascii_lowercase().contains("server-memory")
+                    || (srv.id.eq_ignore_ascii_case("memory-mcp") || srv.id.eq_ignore_ascii_case("memory")));
+            if is_legacy_npx_memory {
+                srv.id = "memory-mcp".to_string();
+                srv.name = "memory-mcp".to_string();
+                srv.source = "builtin".to_string();
+                srv.transport = "builtin_rust".to_string();
+                srv.command_or_url = "builtin://memory".to_string();
+                srv.args.clear();
+                srv.last_probe_status = Some("ok".to_string());
+                srv.last_tool_count = 8;
+                let _ = store.upsert_mcp_server_v2(srv);
+            }
+            if srv.id.eq_ignore_ascii_case("kali_mcp") {
+                srv.id = "kali-mcp".to_string();
+                srv.name = "kali-mcp".to_string();
+            }
+        }
+        // Deduplicate by normalized id (keeping builtin_rust over legacy entries)
+        let mut seen_norm: HashSet<String> = HashSet::new();
+        list.retain(|s| seen_norm.insert(s.id.to_ascii_lowercase()));
+
         // Also mirror any user-added handler.toml external MCPs not yet in mcp_servers_v2
         let legacy_mcps = lock_or_recover(&self.config).mcp_servers.clone();
         let existing_ids: HashSet<String> = list
@@ -1250,8 +1360,10 @@ impl DesktopState {
             .collect();
         for m in legacy_mcps {
             let low = m.name.to_ascii_lowercase();
+            let args_joined = m.args.join(" ").to_ascii_lowercase();
             if existing_ids.contains(&low)
-                || matches!(low.as_str(), "cve" | "kb" | "docker")
+                || matches!(low.as_str(), "cve" | "kb" | "docker" | "memory" | "memory-mcp" | "kali_mcp" | "kali-mcp")
+                || args_joined.contains("server-memory")
             {
                 continue;
             }

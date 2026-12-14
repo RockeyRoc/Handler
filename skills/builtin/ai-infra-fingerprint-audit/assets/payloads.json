@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ai-infra-fingerprint-audit",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "ai-auth-check",
+      "risk": "info",
+      "purpose": "Verify authentication & network binding on AI ports"
+    },
+    {
+      "id": "ai-cve-check",
+      "risk": "info",
+      "purpose": "Check latest CVEs via cve_search_latest"
+    }
+  ]
+}

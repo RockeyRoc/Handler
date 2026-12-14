@@ -1,0 +1,8 @@
+skill_id: k8s-rbac-audit
+version: "0.6.6"
+tech_stack: ["kubernetes", "k8s", "docker", "aws-iam", "terraform", "helm"]
+keywords: ["k8s", "kubernetes", "rbac", "clusterrole", "iam", "pod", "privileged", "容器", "云安全"]
+file_magic: ["Dockerfile", "deployment.yaml", "rbac.yaml", ".tf"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["cloud-audit-mcp", "trivy-mcp", "cve_search_latest"]
+permission_ceiling: read_only

@@ -1,0 +1,8 @@
+skill_id: go-race-cmdi-audit
+version: "0.6.6"
+tech_stack: ["code-audit", "exec", "golang", "goroutine", "race"]
+keywords: ["Go 并发竞争与命令注入审计", "audit", "cmdi", "exec", "go", "golang", "goroutine", "race"]
+file_magic: []
+stages: ["scanning", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

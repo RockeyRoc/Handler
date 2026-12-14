@@ -1,0 +1,8 @@
+skill_id: elf-got-plt-triage
+version: "0.6.6"
+tech_stack: ["elf", "c", "cpp", "linux", "gdb", "pwntools"]
+keywords: ["elf", "pwn", "got", "plt", "pie", "relro", "nx", "canary", "rop", "heap", "二进制"]
+file_magic: [".elf", ".so", ".bin"]
+stages: ["tech_profiling", "surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search"]
+permission_ceiling: jev_auto

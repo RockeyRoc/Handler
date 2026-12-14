@@ -243,6 +243,7 @@ pub fn parse_system_one_or_direct_decision(body: &str) -> JudgeResult<JevDecisio
             choice,
             next_probe_hint,
             reason,
+            evidence_quotes: Vec::new(),
         });
     }
 

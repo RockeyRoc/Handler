@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "websocket-origin-hijack",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 1924
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 351
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 1000
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 1402
+    },
+    {
+      "path": "scripts/audit_helper.py",
+      "kind": "script",
+      "size_bytes": 2059
+    }
+  ]
+}

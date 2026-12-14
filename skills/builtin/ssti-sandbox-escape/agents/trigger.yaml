@@ -1,0 +1,8 @@
+skill_id: ssti-sandbox-escape
+version: "0.6.6"
+tech_stack: ["jinja2", "twig", "freemarker", "thymeleaf", "velocity", "flask", "spring"]
+keywords: ["ssti", "template", "jinja", "thymeleaf", "lfi", "path traversal", "file upload", "模板", "路径穿越"]
+file_magic: [".j2", ".ftl", ".html"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "semgrep_scan", "kb_search"]
+permission_ceiling: jev_auto

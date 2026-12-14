@@ -1,0 +1,8 @@
+skill_id: pe-import-audit
+version: "0.6.6"
+tech_stack: ["aslr", "binary-re", "dll", "imports", "pe"]
+keywords: ["Windows PE 导入表与签名审查", "aslr", "audit", "dll", "import", "imports", "pe"]
+file_magic: []
+stages: ["recon", "scanning"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

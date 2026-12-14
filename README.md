@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.6.5</h1>
+  <h1>Handler v0.6.6</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Multi-Hop TDG Causal Graph Workbench · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · 多跳因果攻击图工作台 · 安全第二大脑</strong>
@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Rust-12%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/BENCHMARK_v0.6.5.md"><img src="https://img.shields.io/badge/Bench-T01--T11%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.5" /></a>
+    <a href="docs/BENCHMARK_v0.6.6.md"><img src="https://img.shields.io/badge/Bench-T01--T16%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.6" /></a>
   </p>
 </div>
 
@@ -22,7 +22,30 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.6.5 Key Highlights | 核心升级
+### v0.6.6 Key Highlights | 核心升级
+
+* **Unified Built-in Rust `memory-mcp` (`builtin://memory`) & 3-Stage Relaxed Hybrid Search**:
+  * Retires legacy `npx @modelcontextprotocol/server-memory` (auto-migrating existing configs) in favor of zero-dependency Rust `SharedMemoryEngine` exposing `memory_search`, `memory_upsert_entity`, `memory_link_relation`, and `memory_read_graph`.
+  * Three-stage relaxed retrieval pipeline eliminates `0 hits []` on long mixed CN/EN queries: Stage 1 technical entity + CJK 2-gram extraction with stopword filtering → Stage 2 FTS5 exact/OR + BM25 + optional `/v1/embeddings` RRF (`k=60`) → Stage 3 1–2 hop `[[slug]]` graph expansion + structured offline KB fallback.
+  * Automatic post-JEV A-MEM write-back distills verified `Confirmed` findings (never `Raw` guesses) into long-term shared memory.
+* **Target Health Backpressure (`TargetBackpressureController`) & Gentle Efficiency Guard**:
+  * Per-origin 30s sliding-window health monitor automatically enters `Throttled` (drops scan cap to 1) on `>= 2` 502/503/429 or `>= 3` timeouts, and `CircuitOpen` (`TARGET_OVERLOADED_BACKOFF`, 500ms→2s backoff) when 502/503 ratio `>= 50%`.
+  * MasterWorker default concurrency converges to **3 active workers** (Solo 0, Cluster 5 / max 8); `EfficiencyGuardState` drops noisy L3 enforcement for at most 2 gentle soft hints with 3 silent exemptions.
+* **9 Promoted First-Class Cross-Server MCP Tools & 5-Source Real-Time `cve-mcp`**:
+  * Normalizes `kali-mcp` across backend & UI, promotes 9 high-frequency tools (`cyberchef_magic`, `cyberchef_bake`, `cve_search_latest`, `cve_enrich`, `kb_search`, `memory_search`, `osint_recon`, `aig_audit`, `semgrep_scan`) to first-class schemas, and adds Zero-LLM runtime feature hints.
+  * Upgrades `cve-mcp` (`cve_search_latest`) to a 5-source real-time federation (`cvelistV5` CVE Services API + OSV.dev + GitHub Advisory GHSA + CISA KEV/FIRST EPSS + NVD 2.0) with 15-minute short TTL.
+* **Anti-Pollution `CapabilitySanitizer`, Unified 4-State Trust Counts & JEV Dual Locks**:
+  * Abolishes loose stdout credential regex scraping; sanitizes credentials & normalizes/deduplicates endpoints via `CapabilitySanitizer`; enforces single-source-of-truth 4-state counts (`Total == Confirmed + Verify + Stale + Raw`) with `Raw` excluded from graph & JEV.
+  * Pre-JEV wraps target responses in `<untrusted_target_artifact sha256="...">` against indirect prompt injection; Post-JEV deterministically verifies `evidence_quotes` verbatim in SHA-256 locked files (`JevHallucinationRejected` on fabrication).
+* **Industrial Skill Bundles, Store Completeness & Zero-LLM `SkillRouter`**:
+  * Upgrades 15 core built-in skills to full multi-asset bundles (`agents/trigger.yaml`, `assets/`, `references/`, `scripts/`) and completes `trigger.yaml` + `resource-manifest.json` across all 48 built-in skills.
+  * Store GitHub/`skills.sh` installer recursively fetches complete skill directories via GitHub Trees API into `~/.handler/skills/installed/<slug>/`, runs `SkillBundleNormalizer` (`.handler/resource-manifest.json` + `.handler/auto-trigger.yaml` + WSL path mapping + runtime check) & A.I.G intent audit, and feeds unified `<2ms` `SkillRouter` auto-activation.
+* **Safe Standalone Workspace Cleanup & 3-Pillar Home Experience（「实战」「指南」「接力」）**:
+  * Deleting a standalone task terminates active subprocesses, closes SQLite handles, verifies canonical managed-root containment, and cleans its local folder — while project task deletion preserves user codebases 100%.
+  * Upgrades the home welcome canvas into three interactive pillars: **实战（SCENARIOS）** visual gallery + modal, **指南（GUIDES）** 3-card interactive guide, and **接力（HANDOFF）** local folder picker / SSH server modal / Git audit prompt handoff.
+* **Expanded Regression & Benchmark Suite (`T01`–`T16` + 5 Micro-Benchmarks)**: Verified in [docs/BENCHMARK_v0.6.6.md](docs/BENCHMARK_v0.6.6.md) (16/16 PASS).
+
+### v0.6.5 Key Highlights | 既往核心升级
 
 * **Full Reliability & Trust Defect Zeroing (`H-01` – `H-08`)**:
   * **Permission Ceiling & Env Allowlist (`H-07`)**: Enforces `PermissionCeiling` (`read_only < request_review < jev_auto < turbo`) across all tools, MCP servers, and external CLIs; fails closed (`Denied(ApprovalUiUnavailable)`) when no approval UI is attached; strips host secrets via `cmd.env_clear()` + allowlist and removes non-`Turbo` permission-bypass flags.

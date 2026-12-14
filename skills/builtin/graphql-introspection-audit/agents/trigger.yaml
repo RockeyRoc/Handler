@@ -1,0 +1,8 @@
+skill_id: graphql-introspection-audit
+version: "0.6.6"
+tech_stack: ["graphql", "apollo", "hasura", "rest", "api"]
+keywords: ["graphql", "introspection", "__schema", "mutation", "subscription", "batching", "接口审计"]
+file_magic: [".graphql", ".gql"]
+stages: ["tech_profiling", "surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "osint_recon", "kb_search"]
+permission_ceiling: jev_auto

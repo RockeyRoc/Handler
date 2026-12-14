@@ -15,6 +15,7 @@ use crate::kb_server::KnowledgeBaseEngine;
 use crate::protocol::{McpCallResult, McpToolInfo};
 
 const CVE_CACHE_TTL_SECS: i64 = 24 * 3600;
+const CVE_LATEST_CACHE_TTL_SECS: i64 = 15 * 60;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CveCredentialsConfig {
@@ -74,11 +75,446 @@ impl CveMcpServer {
     }
 
     fn cache_put(&self, key: &str, value: &Value) {
+        self.cache_put_with_ttl(key, value, CVE_CACHE_TTL_SECS);
+    }
+
+    fn cache_put_with_ttl(&self, key: &str, value: &Value, ttl_secs: i64) {
         if let Ok(store) = self.open_store() {
             if let Ok(raw) = serde_json::to_string(value) {
-                let _ = store.put_cve_cache(key, &raw, CVE_CACHE_TTL_SECS);
+                let _ = store.put_cve_cache(key, &raw, ttl_secs);
             }
         }
+    }
+
+    /// Source 1: Official CVEProject `cvelistV5` / CVE Services API (Day-0 CNA records, faster than NVD).
+    async fn fetch_cvelist_v5(&self, cve_id: &str) -> Value {
+        let Ok(norm_id) = normalize_cve_id(cve_id) else {
+            return json!({ "found": false, "source": "cvelistV5" });
+        };
+        let cache_key = format!("cvelistv5:{norm_id}");
+        if let Some((cached, false)) = self.cache_get(&cache_key, false) {
+            return cached;
+        }
+        let url = format!("https://cveawg.mitre.org/api/cve/{norm_id}");
+        if let Ok(resp) = self.http.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    let cna = body.pointer("/containers/cna");
+                    let desc = cna
+                        .and_then(|c| c.get("descriptions"))
+                        .and_then(Value::as_array)
+                        .and_then(|a| {
+                            a.iter()
+                                .find(|d| d.get("lang").and_then(Value::as_str).is_some_and(|l| l.starts_with("en")))
+                                .or_else(|| a.first())
+                        })
+                        .and_then(|d| d.get("value"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let published = body
+                        .pointer("/cveMetadata/datePublished")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let state = body
+                        .pointer("/cveMetadata/state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("PUBLISHED")
+                        .to_string();
+                    let mut affected_versions = Vec::new();
+                    if let Some(aff) = cna.and_then(|c| c.get("affected")).and_then(Value::as_array) {
+                        for item in aff.iter().take(6) {
+                            let prod = item.get("product").and_then(Value::as_str).unwrap_or("");
+                            if let Some(vers) = item.get("versions").and_then(Value::as_array) {
+                                for v in vers.iter().take(4) {
+                                    let ver = v.get("version").and_then(Value::as_str).unwrap_or("");
+                                    let lt = v.get("lessThan").and_then(Value::as_str).unwrap_or("");
+                                    let lte = v.get("lessThanOrEqual").and_then(Value::as_str).unwrap_or("");
+                                    let range = if !lt.is_empty() {
+                                        format!("{prod} < {lt}")
+                                    } else if !lte.is_empty() {
+                                        format!("{prod} <= {lte}")
+                                    } else if !ver.is_empty() {
+                                        format!("{prod} {ver}")
+                                    } else {
+                                        String::new()
+                                    };
+                                    if !range.trim().is_empty() {
+                                        affected_versions.push(range.trim().to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let out = json!({
+                        "found": true,
+                        "source": "cvelistV5",
+                        "cve_id": norm_id,
+                        "state": state,
+                        "published_date": published,
+                        "description": desc,
+                        "affected_versions": affected_versions,
+                    });
+                    self.cache_put(&cache_key, &out);
+                    return out;
+                }
+            }
+        }
+        if let Some((stale, _)) = self.cache_get(&cache_key, true) {
+            return stale;
+        }
+        json!({ "found": false, "source": "cvelistV5", "cve_id": norm_id })
+    }
+
+    /// Source 2: OSV.dev product/version query (Maven/Spring, npm, PyPI, Go, crates.io).
+    async fn fetch_osv_for_product(&self, product: &str, version: Option<&str>) -> Vec<Value> {
+        let low = product.trim().to_ascii_lowercase();
+        let (pkg_name, ecosystem) = if low.contains("spring-boot") || low.contains("spring boot") {
+            ("org.springframework.boot:spring-boot", "Maven")
+        } else if low.contains("spring") {
+            ("org.springframework:spring-core", "Maven")
+        } else if low.contains("log4j") {
+            ("org.apache.logging.log4j:log4j-core", "Maven")
+        } else if low.contains("fastjson") {
+            ("com.alibaba:fastjson", "Maven")
+        } else if low.contains("django") {
+            ("django", "PyPI")
+        } else if low.contains("flask") {
+            ("flask", "PyPI")
+        } else if low.contains("fastapi") {
+            ("fastapi", "PyPI")
+        } else if low.contains("next") {
+            ("next", "npm")
+        } else if low.contains("express") {
+            ("express", "npm")
+        } else {
+            (product.trim(), "")
+        };
+        if pkg_name.is_empty() || ecosystem.is_empty() {
+            return Vec::new();
+        }
+        let mut payload = json!({
+            "package": {
+                "name": pkg_name,
+                "ecosystem": ecosystem,
+            }
+        });
+        if let Some(v) = version.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["version"] = Value::String(v.to_string());
+        }
+        let Ok(resp) = self.http.post("https://api.osv.dev/v1/query").json(&payload).send().await else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(vulns) = val.get("vulns").and_then(Value::as_array) {
+            for v in vulns.iter().take(12) {
+                let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+                let cve_alias = v
+                    .get("aliases")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.iter().filter_map(Value::as_str).find(|s| s.starts_with("CVE-")))
+                    .unwrap_or(id);
+                let published = v.get("published").and_then(Value::as_str).unwrap_or("");
+                let summary = v
+                    .get("summary")
+                    .or_else(|| v.get("details"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mut affected = Vec::new();
+                if let Some(affs) = v.get("affected").and_then(Value::as_array) {
+                    for a in affs.iter().take(3) {
+                        if let Some(ranges) = a.get("ranges").and_then(Value::as_array) {
+                            for r in ranges.iter().take(2) {
+                                if let Some(ev) = r.get("events").and_then(Value::as_array) {
+                                    let mut intro = "";
+                                    let mut fixed = "";
+                                    for e in ev {
+                                        if let Some(i) = e.get("introduced").and_then(Value::as_str) {
+                                            intro = i;
+                                        }
+                                        if let Some(f) = e.get("fixed").and_then(Value::as_str) {
+                                            fixed = f;
+                                        }
+                                    }
+                                    if !fixed.is_empty() {
+                                        affected.push(format!("{pkg_name} >= {intro}, < {fixed}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push(json!({
+                    "cve_id": cve_alias,
+                    "osv_id": id,
+                    "published_date": published,
+                    "sources": ["osv"],
+                    "affected_versions": affected,
+                    "summary": summary.chars().take(240).collect::<String>(),
+                }));
+            }
+        }
+        out
+    }
+
+    /// Source 3: GitHub Advisory Database (GHSA REST API).
+    async fn fetch_ghsa_for_product(&self, product: &str, version: Option<&str>, limit: usize) -> Vec<Value> {
+        let creds = self.get_creds();
+        let affects = match version.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => format!("{}@{v}", product.trim()),
+            None => product.trim().to_string(),
+        };
+        let url = format!(
+            "https://api.github.com/advisories?affects={}&per_page={}",
+            urlencoding_simple(&affects),
+            limit.clamp(1, 15)
+        );
+        let mut req = self.http.get(&url).header("Accept", "application/vnd.github+json");
+        if let Some(tok) = creds.github_token.as_deref().filter(|t| !t.trim().is_empty()) {
+            req = req.bearer_auth(tok.trim());
+        }
+        let Ok(resp) = req.send().await else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(arr) = resp.json::<Vec<Value>>().await else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in arr.into_iter().take(limit) {
+            let cve_id = item
+                .get("cve_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| item.get("ghsa_id").and_then(Value::as_str))
+                .unwrap_or("");
+            if cve_id.is_empty() {
+                continue;
+            }
+            let published = item.get("published_at").and_then(Value::as_str).unwrap_or("");
+            let summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
+            let severity = item.get("severity").and_then(Value::as_str).unwrap_or("UNKNOWN");
+            let mut affected = Vec::new();
+            if let Some(vulns) = item.get("vulnerabilities").and_then(Value::as_array) {
+                for v in vulns.iter().take(3) {
+                    if let Some(r) = v.get("vulnerable_version_range").and_then(Value::as_str) {
+                        affected.push(r.to_string());
+                    }
+                }
+            }
+            out.push(json!({
+                "cve_id": cve_id,
+                "ghsa_id": item.get("ghsa_id").and_then(Value::as_str).unwrap_or(""),
+                "published_date": published,
+                "severity": severity,
+                "sources": ["ghsa"],
+                "affected_versions": affected,
+                "summary": summary.chars().take(240).collect::<String>(),
+                "url": item.get("html_url").and_then(Value::as_str).unwrap_or(""),
+            }));
+        }
+        out
+    }
+
+    /// v0.6.6 §4.2: 5-source real-time vulnerability federation (`cvelistV5` + OSV + GHSA + KEV/EPSS + NVD 2.0)
+    /// with 15-minute short TTL (bypassed when `force_refresh = true`).
+    pub async fn cve_search_latest(
+        &self,
+        product: &str,
+        version: Option<&str>,
+        days: u64,
+        force_refresh: bool,
+    ) -> McpResult<Value> {
+        let prod = product.trim();
+        if prod.is_empty() {
+            return Err(McpError::Config("product 不能为空".to_string()));
+        }
+        let ver_opt = version.map(str::trim).filter(|s| !s.is_empty());
+        let window_days = days.clamp(1, 3650);
+        let cache_key = format!(
+            "latest:{}:{}:{}",
+            prod.to_ascii_lowercase(),
+            ver_opt.unwrap_or("any").to_ascii_lowercase(),
+            window_days
+        );
+        if !force_refresh {
+            if let Some((cached, false)) = self.cache_get(&cache_key, false) {
+                return Ok(cached);
+            }
+        }
+
+        let kw = match ver_opt {
+            Some(v) => format!("{prod} {v}"),
+            None => prod.to_string(),
+        };
+        let (osv_items, ghsa_items, nvd_res) = tokio::join!(
+            self.fetch_osv_for_product(prod, ver_opt),
+            self.fetch_ghsa_for_product(prod, ver_opt, 10),
+            self.cve_search(&kw, None, 10),
+        );
+
+        let mut merged: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+        let mut merge_entry = |id: &str,
+                               published: &str,
+                               source: &str,
+                               summary: &str,
+                               affected: Vec<String>,
+                               severity: &str| {
+            let key = id.trim().to_ascii_uppercase();
+            if key.is_empty() {
+                return;
+            }
+            if let Some(existing) = merged.get_mut(&key) {
+                if let Some(srcs) = existing.get_mut("sources").and_then(Value::as_array_mut) {
+                    if !srcs.iter().any(|s| s.as_str() == Some(source)) {
+                        srcs.push(Value::String(source.to_string()));
+                    }
+                }
+                if existing
+                    .get("published_date")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .is_empty()
+                    && !published.is_empty()
+                {
+                    existing["published_date"] = Value::String(published.to_string());
+                }
+                if let Some(affs) = existing.get_mut("affected_versions").and_then(Value::as_array_mut) {
+                    for a in affected {
+                        if !affs.iter().any(|x| x.as_str() == Some(a.as_str())) {
+                            affs.push(Value::String(a));
+                        }
+                    }
+                }
+            } else {
+                merged.insert(
+                    key.clone(),
+                    json!({
+                        "cve_id": key,
+                        "published_date": published,
+                        "sources": [source],
+                        "kev_exploited": false,
+                        "epss_score": 0.0,
+                        "affected_versions": affected,
+                        "severity": severity,
+                        "summary": summary,
+                    }),
+                );
+            }
+        };
+
+        for item in osv_items {
+            let id = item.get("cve_id").and_then(Value::as_str).unwrap_or("");
+            let pub_d = item.get("published_date").and_then(Value::as_str).unwrap_or("");
+            let sum = item.get("summary").and_then(Value::as_str).unwrap_or("");
+            let aff: Vec<String> = item
+                .get("affected_versions")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            merge_entry(id, pub_d, "osv", sum, aff, "UNKNOWN");
+        }
+        for item in ghsa_items {
+            let id = item.get("cve_id").and_then(Value::as_str).unwrap_or("");
+            let pub_d = item.get("published_date").and_then(Value::as_str).unwrap_or("");
+            let sum = item.get("summary").and_then(Value::as_str).unwrap_or("");
+            let sev = item.get("severity").and_then(Value::as_str).unwrap_or("UNKNOWN");
+            let aff: Vec<String> = item
+                .get("affected_versions")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            merge_entry(id, pub_d, "ghsa", sum, aff, sev);
+        }
+        if let Ok(nvd_val) = nvd_res {
+            if let Some(items) = nvd_val.get("items").and_then(Value::as_array) {
+                for item in items {
+                    let id = item.get("cve_id").and_then(Value::as_str).unwrap_or("");
+                    let pub_d = item.get("published").and_then(Value::as_str).unwrap_or("");
+                    let sum = item.get("description").and_then(Value::as_str).unwrap_or("");
+                    let sev = item.get("severity").and_then(Value::as_str).unwrap_or("UNKNOWN");
+                    merge_entry(id, pub_d, "nvd", sum, Vec::new(), sev);
+                }
+            }
+        }
+
+        // Enrich top 5 CVE-* entries with KEV + EPSS + cvelistV5 metadata
+        let mut items: Vec<Value> = merged.into_values().collect();
+        items.sort_by(|a, b| {
+            let da = a.get("published_date").and_then(Value::as_str).unwrap_or("");
+            let db = b.get("published_date").and_then(Value::as_str).unwrap_or("");
+            db.cmp(da)
+        });
+        for item in items.iter_mut().take(5) {
+            let cid = item
+                .get("cve_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if cid.starts_with("CVE-") {
+                let (kev, epss, v5) = tokio::join!(
+                    self.check_cisa_kev(&cid),
+                    self.fetch_epss(&cid),
+                    self.fetch_cvelist_v5(&cid),
+                );
+                if kev.get("in_kev").and_then(Value::as_bool).unwrap_or(false) {
+                    item["kev_exploited"] = Value::Bool(true);
+                    if let Some(srcs) = item.get_mut("sources").and_then(Value::as_array_mut) {
+                        if !srcs.iter().any(|s| s.as_str() == Some("cisa_kev")) {
+                            srcs.push(Value::String("cisa_kev".to_string()));
+                        }
+                    }
+                }
+                if let Some(score) = epss.get("epss").and_then(Value::as_f64) {
+                    item["epss_score"] = json!(score);
+                }
+                if v5.get("found").and_then(Value::as_bool).unwrap_or(false) {
+                    if let Some(srcs) = item.get_mut("sources").and_then(Value::as_array_mut) {
+                        if !srcs.iter().any(|s| s.as_str() == Some("cvelistV5")) {
+                            srcs.push(Value::String("cvelistV5".to_string()));
+                        }
+                    }
+                    if item.get("published_date").and_then(Value::as_str).unwrap_or("").is_empty() {
+                        if let Some(pd) = v5.get("published_date").and_then(Value::as_str) {
+                            item["published_date"] = Value::String(pd.to_string());
+                        }
+                    }
+                    if let Some(v5_aff) = v5.get("affected_versions").and_then(Value::as_array) {
+                        if let Some(affs) = item.get_mut("affected_versions").and_then(Value::as_array_mut) {
+                            for a in v5_aff {
+                                if let Some(s) = a.as_str() {
+                                    if !affs.iter().any(|x| x.as_str() == Some(s)) {
+                                        affs.push(Value::String(s.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let out = json!({
+            "product": prod,
+            "version": ver_opt,
+            "days": window_days,
+            "cache_ttl_secs": CVE_LATEST_CACHE_TTL_SECS,
+            "federated_sources": ["cvelistV5", "osv", "ghsa", "cisa_kev", "first_epss", "nvd"],
+            "count": items.len(),
+            "items": items,
+            "queried_at": Utc::now().to_rfc3339(),
+        });
+        self.cache_put_with_ttl(&cache_key, &out, CVE_LATEST_CACHE_TTL_SECS);
+        Ok(out)
     }
 
     async fn fetch_nvd_cve(&self, cve_id: &str) -> McpResult<Value> {
@@ -320,8 +756,9 @@ impl CveMcpServer {
 
     async fn cve_enrich(&self, cve_id: &str) -> McpResult<Value> {
         let norm_id = normalize_cve_id(cve_id)?;
-        let (nvd, epss, kev, exploits) = tokio::join!(
+        let (nvd, cvelist_v5, epss, kev, exploits) = tokio::join!(
             self.fetch_nvd_cve(&norm_id),
+            self.fetch_cvelist_v5(&norm_id),
             self.fetch_epss(&norm_id),
             self.check_cisa_kev(&norm_id),
             self.check_public_exploits(&norm_id),
@@ -350,9 +787,38 @@ impl CveMcpServer {
             })
             .unwrap_or_default();
         let attack_techniques = map_cwes_to_attack(&cwes);
+        let mut sources = Vec::new();
+        if nvd_val.get("found").and_then(Value::as_bool).unwrap_or(false) {
+            sources.push("nvd");
+        }
+        if cvelist_v5.get("found").and_then(Value::as_bool).unwrap_or(false) {
+            sources.push("cvelistV5");
+        }
+        if in_kev {
+            sources.push("cisa_kev");
+        }
+        if epss_score > 0.0 {
+            sources.push("first_epss");
+        }
+        let published_date = cvelist_v5
+            .get("published_date")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| nvd_val.get("published").and_then(Value::as_str))
+            .unwrap_or("");
+        let affected_versions = cvelist_v5
+            .get("affected_versions")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
 
         Ok(json!({
             "cve_id": norm_id,
+            "published_date": published_date,
+            "sources": sources,
+            "kev_exploited": in_kev,
+            "epss_score": epss_score,
+            "affected_versions": affected_versions,
+            "cvelist_v5": cvelist_v5,
             "nvd": nvd_val,
             "epss": epss,
             "cisa_kev": kev,
@@ -777,6 +1243,20 @@ impl BuiltinMcpServer for CveMcpServer {
                 }),
             },
             McpToolInfo {
+                name: "cve_search_latest".to_string(),
+                description: "五源实时联邦检索最新公开 CVE/PoC（cvelistV5 + OSV + GHSA + KEV/EPSS + NVD 2.0，15 分钟短缓存，强制标注 published_date/sources/kev_exploited/epss_score/affected_versions）".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "product": { "type": "string", "description": "组件/产品名，如 Spring Boot, Nginx, Ollama" },
+                        "version": { "type": "string", "description": "可选精确版本号，如 2.7.18" },
+                        "days": { "type": "integer", "default": 90 },
+                        "force_refresh": { "type": "boolean", "default": false }
+                    },
+                    "required": ["product"]
+                }),
+            },
+            McpToolInfo {
                 name: "cve_search".to_string(),
                 description: "按产品名/组件版本/关键字搜索 CVE 列表，支持按严重级别过滤".to_string(),
                 input_schema: json!({
@@ -886,6 +1366,20 @@ impl BuiltinMcpServer for CveMcpServer {
             "cve_lookup" => {
                 let id = arguments.get("cve_id").and_then(Value::as_str).unwrap_or("");
                 self.fetch_nvd_cve(id).await
+            }
+            "cve_search_latest" => {
+                let prod = arguments
+                    .get("product")
+                    .or_else(|| arguments.get("keyword"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ver = arguments.get("version").and_then(Value::as_str);
+                let days = arguments.get("days").and_then(Value::as_u64).unwrap_or(90);
+                let force = arguments
+                    .get("force_refresh")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.cve_search_latest(prod, ver, days, force).await
             }
             "cve_search" => {
                 let kw = arguments.get("keyword").and_then(Value::as_str).unwrap_or("");

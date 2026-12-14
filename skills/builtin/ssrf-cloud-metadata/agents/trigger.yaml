@@ -1,0 +1,8 @@
+skill_id: ssrf-cloud-metadata
+version: "0.6.6"
+tech_stack: ["aws", "gcp", "azure", "cloud", "http-client", "curl"]
+keywords: ["ssrf", "metadata", "imds", "imds-v2", "webhook", "url-fetch", "出站请求", "元数据"]
+file_magic: ["terraform.tf", "cloudformation.yaml"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["kali-mcp", "cloud-audit-mcp", "osint_recon"]
+permission_ceiling: jev_auto

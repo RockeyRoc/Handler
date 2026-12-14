@@ -1,0 +1,8 @@
+skill_id: llm-prompt-injection-eval
+version: "0.6.6"
+tech_stack: ["ai-security", "jailbreak", "llm", "prompt", "rag"]
+keywords: ["agent", "eval", "guardrail", "injection", "jailbreak", "llm", "prompt", "rag", "大模型提示词注入与 RAG 防护评估"]
+file_magic: []
+stages: ["scanning", "verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

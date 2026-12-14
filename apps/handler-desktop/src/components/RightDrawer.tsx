@@ -756,16 +756,139 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     },
   ];
 
+  const [trustFilter, setTrustFilter] = useState<"all" | "confirmed" | "verify" | "stale" | "raw">("all");
+  const [rawDraftsExpanded, setRawDraftsExpanded] = useState(false);
+
   const nodes = graph?.nodes ?? [];
+
+  // v0.6.6 §5.2: Single-source-of-truth 4-state mutually exclusive trust items
+  // Strictly satisfies: Total === Confirmed + Verify + Stale + Raw
+  type UnifiedTrustState = "confirmed" | "verify" | "stale" | "raw";
+  type GraphNodeItem = ResearchGraph["nodes"][number];
+  interface UnifiedTrustItem {
+    id: string;
+    source: "capability" | "node";
+    state: UnifiedTrustState;
+    title: string;
+    kind: string;
+    evidencePath?: string | null;
+    evidenceSha256?: string | null;
+    jevVerdictId?: string | null;
+    linkedNodeId?: string;
+    rawCap?: SessionCapabilityRecord;
+    rawNode?: GraphNodeItem;
+  }
+
+  const unifiedTrustItems = useMemo<UnifiedTrustItem[]>(() => {
+    const items: UnifiedTrustItem[] = [];
+    const linkedNodeIds = new Set<string>();
+
+    const classifyCap = (cap: SessionCapabilityRecord): UnifiedTrustState => {
+      const vs = cap.verification_state;
+      if (vs === "needs_reverify") return "stale";
+      if (vs === "jev_verified" || (cap.verified_by_jev && Boolean(cap.jev_verdict_id))) return "confirmed";
+      if (vs === "artifact_readable" || Boolean(cap.evidence_sha256)) return "verify";
+      return "raw";
+    };
+
+    const classifyNode = (n: GraphNodeItem): UnifiedTrustState => {
+      if (n.is_stale || n.verification_state === "needs_reverify") return "stale";
+      if (n.verification_state === "jev_verified" || n.verdict_status === "confirmed") return "confirmed";
+      if (
+        n.verification_state === "artifact_readable" ||
+        n.verdict_status === "needs_verify" ||
+        Boolean(n.evidence_sha256)
+      ) {
+        return "verify";
+      }
+      return "raw";
+    };
+
+    for (const cap of sessionCapabilities) {
+      const linkedNode = nodes.find((n) => n.capability_id === cap.id);
+      if (linkedNode) linkedNodeIds.add(linkedNode.id);
+      items.push({
+        id: `cap:${cap.id}`,
+        source: "capability",
+        state: classifyCap(cap),
+        title: cap.label,
+        kind: cap.kind,
+        evidencePath: cap.evidence_path,
+        evidenceSha256: cap.evidence_sha256,
+        jevVerdictId: cap.jev_verdict_id,
+        linkedNodeId: linkedNode?.id,
+        rawCap: cap,
+      });
+    }
+
+    for (const n of nodes) {
+      if (linkedNodeIds.has(n.id)) continue;
+      if (
+        n.node_type !== "capability" &&
+        n.node_type !== "verdict" &&
+        n.verdict_status !== "confirmed" &&
+        n.verdict_status !== "needs_verify" &&
+        !n.is_stale
+      ) {
+        continue;
+      }
+      // Deduplicate against sessionCapabilities by label
+      if (
+        n.node_type === "capability" &&
+        sessionCapabilities.some((sc) => n.capability_id === sc.id || n.title.includes(sc.label))
+      ) {
+        continue;
+      }
+      items.push({
+        id: `node:${n.id}`,
+        source: "node",
+        state: classifyNode(n),
+        title: n.title,
+        kind: n.node_type,
+        evidencePath: n.evidence_path,
+        evidenceSha256: n.evidence_sha256,
+        jevVerdictId: n.jev_verdict_id,
+        linkedNodeId: n.id,
+        rawNode: n,
+      });
+    }
+
+    return items;
+  }, [sessionCapabilities, nodes]);
+
+  const trustCounts = useMemo(() => {
+    let confirmed = 0;
+    let verify = 0;
+    let stale = 0;
+    let raw = 0;
+    for (const it of unifiedTrustItems) {
+      if (it.state === "confirmed") confirmed += 1;
+      else if (it.state === "verify") verify += 1;
+      else if (it.state === "stale") stale += 1;
+      else raw += 1;
+    }
+    return {
+      total: confirmed + verify + stale + raw,
+      confirmed,
+      verify,
+      stale,
+      raw,
+    };
+  }, [unifiedTrustItems]);
+
   const confirmedNodes = nodes.filter(
     (n) => n.verdict_status === "confirmed" && !n.is_stale,
   );
-  const needsVerifyCount = nodes.filter(
-    (n) => n.verdict_status === "needs_verify" && !n.is_stale,
-  ).length;
-  const staleCount = nodes.filter((n) => n.is_stale).length;
-  const capabilityNodes = nodes.filter(
-    (n) => n.node_type === "capability" && !n.is_stale,
+  const filteredTrustItems = useMemo(
+    () =>
+      trustFilter === "all"
+        ? unifiedTrustItems
+        : unifiedTrustItems.filter((it) => it.state === trustFilter),
+    [unifiedTrustItems, trustFilter],
+  );
+  const rawDraftItems = useMemo(
+    () => unifiedTrustItems.filter((it) => it.state === "raw"),
+    [unifiedTrustItems],
   );
 
   const usagePercent = contextUsage
@@ -1308,120 +1431,203 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   )}
                 </div>
 
-                {/* 3. 战果与能力 (v0.6.1 双层联动: 上半区 Capabilities Backpack + 下半区 Confirmed Findings) */}
+                {/* 3. 战果与能力 (v0.6.6 单一数据源 4 态互斥计数: Total == 已核验 + 待复核 + 已过期 + 原始线索) */}
                 <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => toggleSection("results")}
-                    className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-1.5 text-left hover:bg-[var(--bg-card-hover)] transition"
-                  >
-                    <span className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                  <div className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-1.5 text-left hover:bg-[var(--bg-card-hover)] transition">
+                    <button
+                      type="button"
+                      onClick={() => toggleSection("results")}
+                      className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]"
+                    >
                       <Award className="w-3.5 h-3.5 text-emerald-400" />
                       <span>战果与能力</span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
+                        总数 {trustCounts.total}
+                      </span>
+                    </button>
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setTrustFilter((prev) => (prev === "confirmed" ? "all" : "confirmed"))}
+                        className={`px-2 py-0.5 rounded-full font-mono text-[10px] transition ${
+                          trustFilter === "confirmed"
+                            ? "bg-emerald-500/35 text-emerald-100 ring-1 ring-emerald-400"
+                            : "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                        }`}
+                        title="点击筛选：已核验 (Confirmed)"
+                      >
+                        已核验 {trustCounts.confirmed}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTrustFilter((prev) => (prev === "verify" ? "all" : "verify"))}
+                        className={`px-2 py-0.5 rounded-full font-mono text-[10px] transition ${
+                          trustFilter === "verify"
+                            ? "bg-amber-500/35 text-amber-100 ring-1 ring-amber-400"
+                            : "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                        }`}
+                        title="点击筛选：待复核 (Verify · 唯一合法 JEV 入队态)"
+                      >
+                        待复核 {trustCounts.verify}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTrustFilter((prev) => (prev === "stale" ? "all" : "stale"))}
+                        className={`px-2 py-0.5 rounded-full font-mono text-[10px] transition ${
+                          trustFilter === "stale"
+                            ? "bg-rose-500/35 text-rose-100 ring-1 ring-rose-400"
+                            : "bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                        }`}
+                        title="点击筛选：已过期 (Stale · 证据哈希变动需重验)"
+                      >
+                        已过期 {trustCounts.stale}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTrustFilter((prev) => (prev === "raw" ? "all" : "raw"))}
+                        className={`px-2 py-0.5 rounded-full font-mono text-[10px] transition ${
+                          trustFilter === "raw"
+                            ? "bg-zinc-500/40 text-zinc-100 ring-1 ring-zinc-400"
+                            : "bg-zinc-500/15 text-zinc-300 hover:bg-zinc-500/25"
+                        }`}
+                        title="点击筛选：原始线索 (Raw · 不进入动机图与 JEV)"
+                      >
+                        原始线索 {trustCounts.raw}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSection("results")}
+                        className="p-0.5 text-[var(--text-muted)]"
+                        aria-label="展开或折叠战果与能力"
+                      >
+                        {openSections.results ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        )}
+                      </button>
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 font-mono text-[10px]">
-                        能力 {Math.max(sessionCapabilities.length, capabilityNodes.length)}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-mono text-[10px]">
-                        Confirmed {confirmedNodes.length}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-mono text-[10px]">
-                        Verify {needsVerifyCount}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 font-mono text-[10px]">
-                        Stale {staleCount}
-                      </span>
-                      {openSections.results ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                      )}
-                    </span>
-                  </button>
+                  </div>
                   {openSections.results && (
                     <div className="px-3.5 pb-3 pt-2 border-t border-[var(--border-subtle)] space-y-3">
-                      {/* 上半区：已解锁能力背包 (Capabilities Backpack) */}
+                      {trustFilter !== "all" && (
+                        <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                          <span>
+                            当前筛选：
+                            <strong className="text-[var(--text-primary)]">
+                              {trustFilter === "confirmed"
+                                ? "已核验 (Confirmed)"
+                                : trustFilter === "verify"
+                                  ? "待复核 (Verify)"
+                                  : trustFilter === "stale"
+                                    ? "已过期 (Stale)"
+                                    : "原始线索 (Raw)"}
+                            </strong>
+                            （{filteredTrustItems.length} 项）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setTrustFilter("all")}
+                            className="text-indigo-300 hover:underline"
+                          >
+                            显示全部
+                          </button>
+                        </div>
+                      )}
+                      {/* 上半区：已清洗能力与可信条目（排除 Raw 草稿，Raw 单独折叠收纳） */}
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--text-muted)]">
-                          <span>已解锁能力背包 (Capabilities)</span>
-                          <span className="font-mono text-[10px]">自动同步压缩锚点</span>
+                          <span>已清洗能力与核验队列</span>
+                          <span className="font-mono text-[10px]">
+                            总计 {trustCounts.total} = {trustCounts.confirmed}+{trustCounts.verify}+{trustCounts.stale}+{trustCounts.raw}
+                          </span>
                         </div>
-                        {sessionCapabilities.length === 0 && capabilityNodes.length === 0 ? (
+                        {filteredTrustItems.filter((it) => trustFilter === "raw" || it.state !== "raw").length === 0 ? (
                           <div className="text-[11px] text-[var(--text-muted)]">
-                            运行探测后，JEV 防幻觉模块将自动提取凭证、文件读边界、端点、密钥与 RCE 能力点亮于此。
+                            {trustFilter === "all"
+                              ? "运行探测后，经 CapabilitySanitizer 清洗并绑定 SHA-256 证据的能力将点亮于此。"
+                              : "当前筛选状态下暂无条目。"}
                           </div>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
-                            {sessionCapabilities.map((cap) => {
-                              const meta = CAPABILITY_KIND_META[cap.kind] ?? CAPABILITY_KIND_META.endpoint;
-                              const linkedNode = nodes.find((n) => n.capability_id === cap.id);
-                              const vState =
-                                cap.verification_state ??
-                                (cap.verified_by_jev && cap.jev_verdict_id
-                                  ? "jev_verified"
-                                  : cap.evidence_sha256
-                                    ? "artifact_readable"
-                                    : "reported");
-                              const vBadge =
-                                vState === "jev_verified"
-                                  ? { text: "JEV 已裁决", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-500/40" }
-                                  : vState === "needs_reverify"
-                                    ? { text: "需重验", cls: "bg-rose-500/20 text-rose-200 border-rose-500/40" }
-                                    : vState === "artifact_readable"
-                                      ? { text: "证据可读", cls: "bg-sky-500/20 text-sky-200 border-sky-500/40" }
-                                      : { text: "已上报", cls: "bg-zinc-500/20 text-zinc-300 border-zinc-500/35" };
-                              const hashShort = cap.evidence_sha256
-                                ? ` · sha256:${cap.evidence_sha256.slice(0, 10)}`
-                                : "";
-                              const verdictShort = cap.jev_verdict_id
-                                ? ` · verdict:${cap.jev_verdict_id}`
-                                : "";
-                              return (
-                                <button
-                                  key={cap.id}
-                                  type="button"
-                                  onClick={() => {
-                                    if (linkedNode) {
-                                      onFocusGraphNode?.(linkedNode.id);
-                                    } else if (cap.evidence_path) {
-                                      onOpenWorkspaceFile?.(cap.evidence_path);
-                                    }
-                                  }}
-                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition hover:brightness-110 max-w-full ${meta.cls}`}
-                                  title={`${meta.title} · 状态: ${vBadge.text} · 证据: ${cap.evidence_path || "无"}${hashShort}${verdictShort}`}
-                                >
-                                  <span>{meta.icon}</span>
-                                  <span className="truncate">{cap.label}</span>
-                                  <span
-                                    className={`px-1.5 py-0 rounded-full border text-[9px] font-medium shrink-0 ${vBadge.cls}`}
+                            {filteredTrustItems
+                              .filter((it) => trustFilter === "raw" || it.state !== "raw")
+                              .map((it) => {
+                                const meta =
+                                  CAPABILITY_KIND_META[it.kind as CapabilityKind] ??
+                                  CAPABILITY_KIND_META.endpoint;
+                                const vBadge =
+                                  it.state === "confirmed"
+                                    ? { text: "已核验", cls: "bg-emerald-500/20 text-emerald-200 border-emerald-500/40" }
+                                    : it.state === "stale"
+                                      ? { text: "已过期", cls: "bg-rose-500/20 text-rose-200 border-rose-500/40" }
+                                      : it.state === "verify"
+                                        ? { text: "待复核", cls: "bg-amber-500/20 text-amber-200 border-amber-500/40" }
+                                        : { text: "原始线索", cls: "bg-zinc-500/20 text-zinc-300 border-zinc-500/35" };
+                                const hashShort = it.evidenceSha256
+                                  ? ` · sha256:${it.evidenceSha256.slice(0, 10)}`
+                                  : "";
+                                const verdictShort = it.jevVerdictId
+                                  ? ` · verdict:${it.jevVerdictId}`
+                                  : "";
+                                return (
+                                  <button
+                                    key={it.id}
+                                    type="button"
+                                    onClick={() => {
+                                      if (it.linkedNodeId && it.state !== "raw") {
+                                        onFocusGraphNode?.(it.linkedNodeId);
+                                      } else if (it.evidencePath) {
+                                        onOpenWorkspaceFile?.(it.evidencePath);
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition hover:brightness-110 max-w-full ${meta.cls}`}
+                                    title={`${meta.title} · 状态: ${vBadge.text} · 证据: ${it.evidencePath || "无"}${hashShort}${verdictShort}`}
                                   >
-                                    {vBadge.text}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                            {capabilityNodes
-                              .filter(
-                                (cn) =>
-                                  !sessionCapabilities.some(
-                                    (sc) => cn.capability_id === sc.id || cn.title.includes(sc.label),
-                                  ),
-                              )
-                              .map((cap) => (
-                                <button
-                                  key={cap.id}
-                                  type="button"
-                                  onClick={() => onFocusGraphNode?.(cap.id)}
-                                  className="px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-indigo-200 text-[11px] hover:bg-indigo-500/25 transition truncate max-w-full"
-                                  title="点击定位至因果攻击图"
-                                >
-                                  {cap.title}
-                                </button>
-                              ))}
+                                    <span>{meta.icon}</span>
+                                    <span className="truncate">{it.title}</span>
+                                    <span
+                                      className={`px-1.5 py-0 rounded-full border text-[9px] font-medium shrink-0 ${vBadge.cls}`}
+                                    >
+                                      {vBadge.text}
+                                    </span>
+                                  </button>
+                                );
+                              })}
                           </div>
                         )}
                       </div>
+
+                      {/* 折叠收纳：原始线索草稿 (Raw，禁止进入动机图与 JEV) */}
+                      {trustFilter === "all" && rawDraftItems.length > 0 && (
+                        <div className="pt-1.5 border-t border-[var(--border-subtle)]/60">
+                          <button
+                            type="button"
+                            onClick={() => setRawDraftsExpanded((v) => !v)}
+                            className="w-full flex items-center justify-between text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            <span>线索草稿（原始线索 · 未入图/未入 JEV：{rawDraftItems.length}）</span>
+                            {rawDraftsExpanded ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </button>
+                          {rawDraftsExpanded && (
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {rawDraftItems.map((it) => (
+                                <span
+                                  key={it.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-500/10 border border-zinc-500/25 text-zinc-300 text-[10.5px] max-w-full truncate"
+                                >
+                                  <span className="truncate">{it.title}</span>
+                                  <span className="text-[9px] text-zinc-400 shrink-0">原始线索</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* 下半区：已确认战果 (Confirmed Findings) */}
                       <div className="pt-2 border-t border-[var(--border-subtle)]/70 space-y-1.5">

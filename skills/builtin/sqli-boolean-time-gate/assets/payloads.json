@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "sqli-boolean-time-gate",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "gate-1-baseline",
+      "risk": "info",
+      "purpose": "Record deterministic normal response baseline"
+    },
+    {
+      "id": "gate-2-diff",
+      "risk": "low",
+      "purpose": "Compare parameterized vs boundary input response diff"
+    },
+    {
+      "id": "gate-3-counterfactual",
+      "risk": "low",
+      "purpose": "Exclude WAF/CDN generic error pages"
+    }
+  ]
+}

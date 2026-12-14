@@ -1,0 +1,22 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ctf-fast-triage",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "triage-1-fingerprint",
+      "risk": "info",
+      "purpose": "Identify stack/binary/cipher in <60s"
+    },
+    {
+      "id": "triage-2-memory",
+      "risk": "info",
+      "purpose": "Query memory_search and kb_search for prior patterns"
+    },
+    {
+      "id": "triage-3-route",
+      "risk": "info",
+      "purpose": "Route to specialist MCP (cyberchef/cve/kali) without blind fuzzing"
+    }
+  ]
+}

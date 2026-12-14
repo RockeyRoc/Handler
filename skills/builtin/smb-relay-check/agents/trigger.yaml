@@ -1,0 +1,8 @@
+skill_id: smb-relay-check
+version: "0.6.6"
+tech_stack: ["internal-ad", "netbios", "ntlm", "signing", "smb"]
+keywords: ["SMB 签名与内网横向配置核查", "check", "netbios", "ntlm", "relay", "signing", "smb"]
+file_magic: []
+stages: ["recon", "post-exploit"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: deserialization-gadget
+version: "0.6.6"
+tech_stack: ["java", "php", "python", "dotnet", "jackson", "fastjson", "pickle", "yaml"]
+keywords: ["deserialization", "serialization", "pickle", "yaml", "fastjson", "jackson", "objectinputstream", "反序列化"]
+file_magic: ["pom.xml", "composer.json", "requirements.txt"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["semgrep_scan", "cve_search_latest", "cyberchef_magic"]
+permission_ceiling: jev_auto

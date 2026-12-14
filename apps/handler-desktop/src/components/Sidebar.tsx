@@ -1210,8 +1210,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   」？
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  将从当前工作区研究图中移除该任务及其推导节点记录。
+                  {deletingRun.isStandalone
+                    ? "将从图谱中移除该独立任务记录，并同步删除其托管的本地独立任务目录："
+                    : "将从当前工作区研究图中移除该任务记录与运行产物（保留您的本地项目根目录不受影响）。"}
                 </p>
+                {deletingRun.isStandalone && deletingRun.workspacePath && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/25 font-mono text-[10.5px] text-rose-200 break-all">
+                    {deletingRun.workspacePath}
+                  </div>
+                )}
                 <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"

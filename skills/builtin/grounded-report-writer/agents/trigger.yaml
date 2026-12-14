@@ -1,0 +1,8 @@
+skill_id: grounded-report-writer
+version: "0.6.6"
+tech_stack: ["reporting", "writeup", "jev", "evidence"]
+keywords: ["writeup", "report", "summary", "evidence", "sha256", "报告", "交付", "取证"]
+file_magic: ["writeup.md"]
+stages: ["final_reporting", "verification"]
+recommended_mcp: ["memory_search", "kb_search"]
+permission_ceiling: read_only

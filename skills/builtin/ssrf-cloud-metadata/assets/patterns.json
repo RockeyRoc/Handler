@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ssrf-cloud-metadata",
+  "patterns": [
+    {
+      "id": "imds-header",
+      "indicator": "X-aws-ec2-metadata-token",
+      "category": "imds_v2_policy"
+    },
+    {
+      "id": "redirect-chain",
+      "indicator": "Location:",
+      "category": "outbound_redirect"
+    }
+  ]
+}

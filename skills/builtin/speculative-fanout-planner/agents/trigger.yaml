@@ -1,0 +1,8 @@
+skill_id: speculative-fanout-planner
+version: "0.6.6"
+tech_stack: ["fanout", "meta-orchestration", "orchestration", "parallel", "swarm"]
+keywords: ["dedup", "fanout", "orchestration", "parallel", "planner", "speculative", "swarm", "多攻击面并发扇出规划与去重编排"]
+file_magic: []
+stages: ["recon", "scanning"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

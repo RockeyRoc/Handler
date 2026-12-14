@@ -1,0 +1,8 @@
+skill_id: poc-script-hardening
+version: "0.6.6"
+tech_stack: ["cli", "general-dev", "python", "repro", "script"]
+keywords: ["automation", "cli", "hardening", "poc", "python", "repro", "script", "可复现安全验证脚本规范化构建"]
+file_magic: []
+stages: ["verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

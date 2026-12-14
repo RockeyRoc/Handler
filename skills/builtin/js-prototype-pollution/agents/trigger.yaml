@@ -1,0 +1,8 @@
+skill_id: js-prototype-pollution
+version: "0.6.6"
+tech_stack: ["__proto__", "code-audit", "javascript", "npm", "prototype"]
+keywords: ["JS 原型链污染与 SSRF 审计", "__proto__", "javascript", "js", "npm", "pollution", "prototype"]
+file_magic: []
+stages: ["scanning", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

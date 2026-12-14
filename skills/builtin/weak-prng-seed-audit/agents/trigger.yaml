@@ -1,0 +1,8 @@
+skill_id: weak-prng-seed-audit
+version: "0.6.6"
+tech_stack: ["crypto-web3", "prng", "random", "token", "uuid"]
+keywords: ["audit", "prng", "random", "seed", "token", "uuid", "weak", "弱伪随机数与可预测令牌审计"]
+file_magic: []
+stages: ["scanning", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

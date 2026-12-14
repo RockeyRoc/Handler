@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ai-infra-fingerprint-audit",
+  "patterns": [
+    {
+      "id": "ollama-api",
+      "indicator": "/api/tags",
+      "category": "ollama_exposure"
+    },
+    {
+      "id": "vllm-models",
+      "indicator": "/v1/models",
+      "category": "openai_compat_exposure"
+    }
+  ]
+}

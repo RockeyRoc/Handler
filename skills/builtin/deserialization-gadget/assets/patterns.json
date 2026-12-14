@@ -1,0 +1,21 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "deserialization-gadget",
+  "patterns": [
+    {
+      "id": "java-ser-magic",
+      "indicator": "rO0AB",
+      "category": "java_serialized_stream"
+    },
+    {
+      "id": "python-pickle",
+      "indicator": "pickle.loads",
+      "category": "unsafe_deserializer"
+    },
+    {
+      "id": "yaml-unsafe",
+      "indicator": "yaml.load(",
+      "category": "unsafe_yaml_loader"
+    }
+  ]
+}

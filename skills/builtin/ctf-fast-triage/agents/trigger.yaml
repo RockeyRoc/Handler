@@ -1,0 +1,8 @@
+skill_id: ctf-fast-triage
+version: "0.6.6"
+tech_stack: ["ctf", "web", "pwn", "reverse", "crypto", "misc", "forensics"]
+keywords: ["ctf", "flag", "challenge", "triage", "welcome", "题目", "夺旗", "快速定性"]
+file_magic: [".zip", ".tar.gz", ".elf", ".pcap", ".apk"]
+stages: ["recon", "tech_profiling"]
+recommended_mcp: ["kali-mcp", "cyberchef_magic", "cve_search_latest", "memory_search", "kb_search"]
+permission_ceiling: jev_auto

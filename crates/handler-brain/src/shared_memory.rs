@@ -649,6 +649,125 @@ impl SharedMemoryEngine {
         Ok(out)
     }
 
+    /// Returns total number of stored memory records (used to detect cold-start empty state).
+    pub fn total_records(&self) -> usize {
+        self.open_store()
+            .ok()
+            .and_then(|s| {
+                s.conn()
+                    .query_row("SELECT COUNT(*) FROM shared_memories", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .ok()
+            })
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
+    /// Reads the current memory knowledge graph (nodes + bidirectional `[[slug]]` relations).
+    pub fn read_graph(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> BrainResult<(Vec<SharedMemoryRecord>, Vec<(String, String)>)> {
+        let nodes = self.list_recent(None, project_id, limit.clamp(1, 200))?;
+        let allowed: HashSet<String> = nodes.iter().map(|n| n.slug.clone()).collect();
+        let mut edges_seen: HashSet<(String, String)> = HashSet::new();
+        let mut edges = Vec::new();
+        for node in &nodes {
+            for target in &node.links {
+                if allowed.contains(target) && target != &node.slug {
+                    let pair = if node.slug < *target {
+                        (node.slug.clone(), target.clone())
+                    } else {
+                        (target.clone(), node.slug.clone())
+                    };
+                    if edges_seen.insert(pair.clone()) {
+                        edges.push(pair);
+                    }
+                }
+            }
+        }
+        Ok((nodes, edges))
+    }
+
+    /// A-MEM automatic post-JEV write-back loop (`design-v0-6-6.md` §2.3):
+    /// Distills a JEV-confirmed finding (tech stack + attack path + payload summary + lessons)
+    /// into structured Shared Memory with `[[slug]]` links. Strictly refuses unverified inputs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_verified_finding(
+        &self,
+        project_id: Option<&str>,
+        title: &str,
+        tech_stack: &[String],
+        attack_path: &str,
+        payload_summary: &str,
+        lessons: &str,
+        evidence_path: &str,
+        related_slugs: &[String],
+    ) -> BrainResult<SharedMemoryRecord> {
+        if evidence_path.trim().is_empty() {
+            return Err(BrainError::InvalidInput(
+                "record_verified_finding requires a non-empty evidence_path (anti-poisoning gate)"
+                    .to_string(),
+            ));
+        }
+        let mut tags: Vec<String> = tech_stack
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case("jev_verified")) {
+            tags.push("jev_verified".to_string());
+        }
+        let mut link_tokens: Vec<String> = related_slugs
+            .iter()
+            .map(|s| slugify_slug(s))
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("[[{s}]]"))
+            .collect();
+        for tech in tech_stack.iter().take(4) {
+            let s = slugify_slug(tech);
+            if !s.is_empty() {
+                let tok = format!("[[{s}]]");
+                if !link_tokens.contains(&tok) {
+                    link_tokens.push(tok);
+                }
+            }
+        }
+        let body = format!(
+            "## 技术栈\n{}\n\n## 攻击路径\n{}\n\n## 有效载荷摘要\n{}\n\n## 避坑教训\n{}\n\n## 关联节点\n{}\n",
+            if tech_stack.is_empty() {
+                "未知".to_string()
+            } else {
+                tech_stack.join(", ")
+            },
+            attack_path.trim(),
+            payload_summary.trim(),
+            lessons.trim(),
+            link_tokens.join(" "),
+        );
+        self.write(SharedMemoryWriteRequest {
+            slug: None,
+            scope: if project_id.is_some_and(|p| !p.trim().is_empty()) {
+                MemoryScope::Project
+            } else {
+                MemoryScope::Everywhere
+            },
+            project_id: project_id.map(ToString::to_string),
+            agent_id: Some("jev-auto-writeback".to_string()),
+            kind: MemoryKind::Finding,
+            title: title.trim().to_string(),
+            body,
+            tags,
+            verdict: Some(MemoryVerdict::Confirmed),
+            evidence_path: Some(evidence_path.trim().to_string()),
+            pinned: false,
+            human_confirmed: false,
+            strict_gate: true,
+        })
+    }
+
     /// Stores a dense embedding vector for optional RRF hybrid retrieval.
     pub fn store_embedding(&self, slug: &str, model: &str, vector: &[f32]) -> BrainResult<()> {
         let store = self.open_store()?;
@@ -684,7 +803,10 @@ impl SharedMemoryEngine {
         Ok(true)
     }
 
-    /// Hybrid retrieval: FTS5 BM25 + CJK fallback + optional Embedding RRF + 1–2 hop `[[slug]]` graph spreading.
+    /// Three-stage relaxed hybrid retrieval (`design-v0-6-6.md` §2.2):
+    /// - Stage 1: Mixed CN/EN entity + technical identifier + CJK 2-gram extraction with stopword filtering.
+    /// - Stage 2: High-weight exact/AND FTS5 -> relaxed OR + BM25 Top-K fallback (<3 hits) + lexical term-overlap scoring -> optional `/v1/embeddings` RRF (`k=60`).
+    /// - Stage 3: 1–2 hop `[[slug]]` bidirectional graph spreading activation.
     pub fn search_with_optional_vector(
         &self,
         query: &str,
@@ -700,30 +822,56 @@ impl SharedMemoryEngine {
         let conn = store.conn();
         let now = Utc::now().timestamp();
 
+        // Stage 1: Extract high-signal technical entities, camelCase/hyphenated identifiers & CJK 2-grams.
+        let extracted_terms = extract_query_terms(q);
+
+        // Stage 2a: Exact / strict AND FTS5 match first (highest precision).
         let mut fts_ranks: HashMap<String, usize> = HashMap::new();
-        let fts_q = build_fts_query(q);
-        if !fts_q.is_empty() {
+        let mut exact_boost: HashSet<String> = HashSet::new();
+        let fts_and = build_fts_query_from_terms(&extracted_terms, true);
+        if !fts_and.is_empty() {
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT slug FROM shared_memories_fts WHERE shared_memories_fts MATCH ?1 ORDER BY bm25(shared_memories_fts) ASC LIMIT 40",
             ) {
-                if let Ok(rows) = stmt.query_map(params![fts_q], |r| r.get::<_, String>(0)) {
+                if let Ok(rows) = stmt.query_map(params![fts_and], |r| r.get::<_, String>(0)) {
                     for (idx, slug) in rows.flatten().enumerate() {
+                        exact_boost.insert(slug.clone());
                         fts_ranks.insert(slug, idx + 1);
                     }
                 }
             }
         }
 
-        // Substring fallback for CJK phrases
+        // Stage 2b: Automatic relaxed OR + BM25 downgrade whenever strict match yields < 3 hits.
+        if fts_ranks.len() < 3 {
+            let fts_or = build_fts_query_from_terms(&extracted_terms, false);
+            if !fts_or.is_empty() {
+                let mut next_rank = fts_ranks.len() + 1;
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT slug FROM shared_memories_fts WHERE shared_memories_fts MATCH ?1 ORDER BY bm25(shared_memories_fts) ASC LIMIT 40",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![fts_or], |r| r.get::<_, String>(0)) {
+                        for slug in rows.flatten() {
+                            if !fts_ranks.contains_key(&slug) {
+                                fts_ranks.insert(slug, next_rank);
+                                next_rank += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Load eligible records + relaxed lexical overlap fallback (handles CJK 2-grams, URL paths,
+        // hyphenated headers like `Content-Disposition`, and mixed long sentences without failing on `all()`).
         let mut all_records = HashMap::new();
         let mut stmt = conn.prepare(
             "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at
              FROM shared_memories",
         )?;
         let rows = stmt.query_map([], row_to_record)?;
+        let mut overlap_candidates: Vec<(String, f64)> = Vec::new();
         let q_low = q.to_ascii_lowercase();
-        let q_words: Vec<&str> = q_low.split_whitespace().collect();
-        let mut fallback_rank = fts_ranks.len() + 1;
         for rec in rows.flatten() {
             if let Some(sc) = scope {
                 if rec.scope != sc {
@@ -740,21 +888,55 @@ impl SharedMemoryEngine {
                     continue;
                 }
             }
-            if !fts_ranks.contains_key(&rec.slug) && !q_words.is_empty() {
+            if !extracted_terms.is_empty() || !q_low.is_empty() {
                 let body = fs::read_to_string(&rec.file_path).unwrap_or_default();
+                let title_low = rec.title.to_ascii_lowercase();
+                let tags_low = rec.tags.join(" ").to_ascii_lowercase();
                 let hay = format!(
                     "{}\n{}\n{}\n{}",
                     rec.slug.to_ascii_lowercase(),
-                    rec.title.to_ascii_lowercase(),
-                    rec.tags.join(" ").to_ascii_lowercase(),
+                    title_low,
+                    tags_low,
                     body.to_ascii_lowercase()
                 );
-                if q_words.iter().all(|w| hay.contains(w)) {
-                    fts_ranks.insert(rec.slug.clone(), fallback_rank);
-                    fallback_rank += 1;
+                let mut overlap_score = 0.0_f64;
+                if !q_low.is_empty() && hay.contains(&q_low) {
+                    overlap_score += 5.0;
+                }
+                for term in &extracted_terms {
+                    if hay.contains(term.as_str()) {
+                        // Weight technical/longer identifiers higher than short 2-char tokens.
+                        let weight = if term.contains('-')
+                            || term.contains('/')
+                            || term.starts_with("cve-")
+                            || term.chars().count() >= 5
+                        {
+                            2.2
+                        } else {
+                            1.0
+                        };
+                        let title_bonus = if title_low.contains(term.as_str()) || tags_low.contains(term.as_str()) {
+                            1.5
+                        } else {
+                            1.0
+                        };
+                        overlap_score += weight * title_bonus;
+                    }
+                }
+                if overlap_score > 0.0 && !fts_ranks.contains_key(&rec.slug) {
+                    overlap_candidates.push((rec.slug.clone(), overlap_score));
                 }
             }
             all_records.insert(rec.slug.clone(), rec);
+        }
+        overlap_candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut fallback_rank = fts_ranks.len() + 1;
+        for (slug, _) in overlap_candidates.into_iter().take(40) {
+            fts_ranks.entry(slug).or_insert_with(|| {
+                let r = fallback_rank;
+                fallback_rank += 1;
+                r
+            });
         }
 
         // Optional vector similarity ranking for RRF
@@ -780,7 +962,7 @@ impl SharedMemoryEngine {
             }
         }
 
-        // Combine FTS5 + vector RRF scores
+        // Combine FTS5 + vector RRF scores (k = 60), boosting strict exact matches
         let mut candidate_scores: HashMap<String, (f64, u8)> = HashMap::new();
         let all_matched: HashSet<String> = fts_ranks
             .keys()
@@ -795,10 +977,13 @@ impl SharedMemoryEngine {
             if let Some(r) = vec_ranks.get(&slug) {
                 rrf += 1.0 / (60.0 + *r as f64);
             }
+            if exact_boost.contains(&slug) {
+                rrf *= 1.35;
+            }
             candidate_scores.insert(slug, (rrf, 0));
         }
 
-        // 1-2 hop A-MEM [[slug]] graph spreading activation
+        // Stage 3: 1-2 hop A-MEM [[slug]] graph spreading activation
         let seeds: Vec<(String, f64)> = candidate_scores
             .iter()
             .map(|(k, (s, _))| (k.clone(), *s))
@@ -807,7 +992,7 @@ impl SharedMemoryEngine {
             if let Ok(hop1) = self.get_bidirectional_links(&seed_slug) {
                 for n1 in hop1 {
                     if all_records.contains_key(&n1) && !candidate_scores.contains_key(&n1) {
-                        candidate_scores.insert(n1.clone(), (seed_score * 0.55, 1));
+                        candidate_scores.insert(n1.clone(), (seed_score * 0.60, 1));
                         if let Ok(hop2) = self.get_bidirectional_links(&n1) {
                             for n2 in hop2 {
                                 if all_records.contains_key(&n2)
@@ -989,21 +1174,172 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
-fn build_fts_query(raw: &str) -> String {
-    raw.split_whitespace()
+const QUERY_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "that", "this", "into", "onto", "about", "what", "how",
+    "why", "when", "where", "which", "please", "help", "welcome", "join", "us", "to", "in", "of",
+    "on", "at", "by", "is", "are", "was", "were", "be", "can", "could", "would", "should", "find",
+    "get", "show", "me", "my", "our", "your", "找到", "请问", "帮忙", "帮我", "如何", "怎么",
+    "这个", "那个", "一下", "进行", "分析", "查看", "检查", "测试", "目标", "任务", "需要",
+];
+
+fn is_stopword(term: &str) -> bool {
+    let low = term.trim().to_ascii_lowercase();
+    if low.len() <= 1 {
+        return true;
+    }
+    QUERY_STOPWORDS.iter().any(|sw| *sw == low)
+}
+
+/// Stage 1 mixed CN/EN entity & keyword extractor (`design-v0-6-6.md` §2.2):
+/// Preserves technical identifiers (`Spring Boot`, `Content-Disposition`, `CVE-2026-*`, `/actuator`,
+/// camelCase/snake_case tokens) and generates Chinese 2-grams while stripping high-frequency stopwords.
+pub fn extract_query_terms(raw: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |tok: String| {
+        let norm = tok.trim().to_ascii_lowercase();
+        if norm.chars().count() < 2 || is_stopword(&norm) {
+            return;
+        }
+        if seen.insert(norm.clone()) {
+            terms.push(norm);
+        }
+    };
+
+    // 1. Capture high-value technical patterns: CVE IDs, URL paths (/actuator), HTTP headers (Content-Disposition), multi-word tech stacks
+    if let Ok(re_cve) = Regex::new(r"(?i)\bCVE-\d{4}-\d{4,7}\b") {
+        for m in re_cve.find_iter(raw) {
+            push(m.as_str().to_string());
+        }
+    }
+    if let Ok(re_path) = Regex::new(r"/[a-zA-Z0-9_./-]{2,48}") {
+        for m in re_path.find_iter(raw) {
+            let p = m.as_str().trim_end_matches('/');
+            if p.len() >= 2 {
+                push(p.to_string());
+                if let Some(seg) = p.trim_start_matches('/').split('/').next() {
+                    if seg.len() >= 3 {
+                        push(seg.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(re_ident) = Regex::new(r"[A-Za-z][A-Za-z0-9]*(?:[-./][A-Za-z0-9]+)+") {
+        for m in re_ident.find_iter(raw) {
+            let full = m.as_str();
+            push(full.to_string());
+            if !full.to_ascii_lowercase().starts_with("cve-") {
+                for part in full.split(['-', '.', '/']) {
+                    if part.len() >= 3 {
+                        push(part.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Capture ASCII words (keep snake_case intact; split camelCase tokens like `ContentDisposition`)
+    let mut ascii_words: Vec<String> = Vec::new();
+    let mut cur_ascii = String::new();
+    let mut cur_cjk: Vec<char> = Vec::new();
+    let flush_cjk = |buf: &mut Vec<char>, push_fn: &mut dyn FnMut(String)| {
+        if buf.is_empty() {
+            return;
+        }
+        if buf.len() <= 4 {
+            let whole: String = buf.iter().collect();
+            push_fn(whole);
+        }
+        if buf.len() >= 2 {
+            for win in buf.windows(2) {
+                let bg: String = win.iter().collect();
+                push_fn(bg);
+            }
+        }
+        buf.clear();
+    };
+
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            flush_cjk(&mut cur_cjk, &mut push);
+            cur_ascii.push(ch);
+        } else if ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+            if !cur_ascii.is_empty() {
+                ascii_words.push(std::mem::take(&mut cur_ascii));
+            }
+            cur_cjk.push(ch);
+        } else {
+            if !cur_ascii.is_empty() {
+                ascii_words.push(std::mem::take(&mut cur_ascii));
+            }
+            flush_cjk(&mut cur_cjk, &mut push);
+        }
+    }
+    if !cur_ascii.is_empty() {
+        ascii_words.push(cur_ascii);
+    }
+    flush_cjk(&mut cur_cjk, &mut push);
+
+    // Adjacent technical bigrams (e.g. `Spring Boot` -> `spring boot`)
+    for pair in ascii_words.windows(2) {
+        let a = pair[0].to_ascii_lowercase();
+        let b = pair[1].to_ascii_lowercase();
+        if !is_stopword(&a) && !is_stopword(&b) {
+            push(format!("{a} {b}"));
+        }
+    }
+    for word in ascii_words {
+        // Split camelCase parts
+        let mut part = String::new();
+        for ch in word.chars() {
+            if ch.is_ascii_uppercase() && !part.is_empty() && part.chars().last().is_some_and(|p| p.is_ascii_lowercase()) {
+                push(std::mem::take(&mut part));
+            }
+            part.push(ch);
+        }
+        if !part.is_empty() {
+            push(part);
+        }
+        push(word);
+    }
+
+    // Cap to top 24 terms so FTS5 queries stay fast even on huge pasted prompts.
+    terms.truncate(24);
+    terms
+}
+
+fn build_fts_query_from_terms(terms: &[String], strict_and: bool) -> String {
+    let cleaned: Vec<String> = terms
+        .iter()
         .filter_map(|t| {
-            let cleaned: String = t
+            let safe: String = t
                 .chars()
-                .filter(|c| c.is_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c) || *c == '_' || *c == '-')
+                .filter(|c| {
+                    c.is_alphanumeric()
+                        || ('\u{4e00}'..='\u{9fff}').contains(c)
+                        || *c == '_'
+                        || *c == '-'
+                        || *c == ' '
+                })
                 .collect();
-            if cleaned.is_empty() {
+            let trimmed = safe.trim();
+            if trimmed.is_empty() {
                 None
             } else {
-                Some(format!("\"{cleaned}\""))
+                Some(format!("\"{trimmed}\""))
             }
         })
-        .collect::<Vec<_>>()
-        .join(" OR ")
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    if strict_and {
+        // Use up to 4 highest-signal terms for strict AND pass to avoid over-constraining long sentences.
+        cleaned.into_iter().take(4).collect::<Vec<_>>().join(" AND ")
+    } else {
+        cleaned.join(" OR ")
+    }
 }
 
 fn slugify_slug(raw: &str) -> String {

@@ -1,0 +1,8 @@
+skill_id: terraform-secret-scan
+version: "0.6.6"
+tech_stack: ["cloud-native", "helm", "iac", "secret", "terraform"]
+keywords: ["IaC 配置与密钥泄露静态扫描", "helm", "iac", "scan", "secret", "terraform"]
+file_magic: []
+stages: ["scanning", "verification"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

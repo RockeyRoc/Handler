@@ -1,0 +1,8 @@
+skill_id: jwt-key-audit
+version: "0.6.6"
+tech_stack: ["jwt", "oauth2", "oidc", "session", "cookie"]
+keywords: ["jwt", "oauth", "jwks", "kid", "bearer", "session", "auth", "cookie", "令牌", "认证"]
+file_magic: []
+stages: ["tech_profiling", "verification"]
+recommended_mcp: ["cyberchef_magic", "cyberchef_bake", "kali-mcp"]
+permission_ceiling: jev_auto

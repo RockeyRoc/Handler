@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "grounded-report-writer",
+  "policy": "authorized_verification_only",
+  "checks": [
+    {
+      "id": "dual-coord",
+      "risk": "info",
+      "purpose": "Verify every finding cites target location + readable SHA-256 artifact"
+    },
+    {
+      "id": "honest-scope",
+      "risk": "info",
+      "purpose": "Explicitly document uncovered scope and timed-out probes"
+    }
+  ]
+}

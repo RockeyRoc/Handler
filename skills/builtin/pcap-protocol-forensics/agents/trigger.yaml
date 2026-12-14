@@ -1,0 +1,8 @@
+skill_id: pcap-protocol-forensics
+version: "0.6.6"
+tech_stack: ["forensics-ir", "pcap", "traffic", "tshark", "wireshark"]
+keywords: ["PCAP 流量深度取证与异常外联溯源", "forensics", "pcap", "protocol", "traffic", "tshark", "wireshark"]
+file_magic: []
+stages: ["recon", "verification", "reporting"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

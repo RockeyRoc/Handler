@@ -10,7 +10,7 @@ use handler_llm::{
 use tokio::task::JoinSet;
 
 use crate::error::{JudgeError, JudgeResult};
-use crate::offline_judge::map_jev_decision_to_verdict;
+use crate::offline_judge::{build_sanitized_jev_user_prompt, map_jev_decision_to_verdict};
 use crate::types::{ChainJudgeBackend, JevChoice, JevDecision, JudgeEngine, JudgeRequest};
 
 /// Mode 2 online general LLM arbiter (Claude / GPT / Gemini / DeepSeek via `handler-gateway` or direct).
@@ -168,6 +168,10 @@ impl OnlineGeneralLlmJudge {
                 .map(|(d, m)| format!("{m}: {}", d.reason.trim()))
                 .collect::<Vec<_>>()
                 .join(" | ");
+            let merged_quotes = confirm_votes
+                .iter()
+                .flat_map(|(d, _)| d.evidence_quotes.clone())
+                .collect::<Vec<_>>();
             return Ok((
                 JevDecision {
                     noul: avg_noul,
@@ -180,6 +184,7 @@ impl OnlineGeneralLlmJudge {
                         total,
                         reasons
                     ),
+                    evidence_quotes: merged_quotes,
                 },
                 JudgeSource::OnlineGeneralLlm {
                     provider: self.provider_label.clone(),
@@ -210,6 +215,7 @@ impl OnlineGeneralLlmJudge {
                         total,
                         reasons
                     ),
+                    evidence_quotes: Vec::new(),
                 },
                 JudgeSource::OnlineGeneralLlm {
                     provider: self.provider_label.clone(),
@@ -248,6 +254,7 @@ impl OnlineGeneralLlmJudge {
                     reject_votes.len(),
                     models_summary.join(",")
                 ),
+                evidence_quotes: Vec::new(),
             },
             JudgeSource::OnlineGeneralLlm {
                 provider: self.provider_label.clone(),
@@ -269,10 +276,7 @@ impl ChainJudgeBackend for OnlineGeneralLlmJudge {
 
     async fn evaluate_decision(&self, req: &JudgeRequest) -> JudgeResult<(JevDecision, JudgeSource)> {
         let sys_prompt = self.load_system_prompt()?;
-        let evidence_json = serde_json::to_string_pretty(req)?;
-        let user_prompt = format!(
-            "请对以下待仲裁微任务证据进行严格判别（仅输出 JSON）：\n\n{evidence_json}"
-        );
+        let user_prompt = build_sanitized_jev_user_prompt(req)?;
 
         if self.cross_vote && self.clients.len() >= 2 {
             return self.evaluate_cross_vote(&sys_prompt, &user_prompt).await;

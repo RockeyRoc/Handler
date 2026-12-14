@@ -227,6 +227,7 @@ impl ChainJudgeBackend for MockDoubleSignBackend {
                 choice: JevChoice::Confirm,
                 next_probe_hint: String::new(),
                 reason: format!("Verified high-severity exploitation by {}", self.name),
+                evidence_quotes: Vec::new(),
             },
             source,
         ))

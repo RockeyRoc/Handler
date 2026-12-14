@@ -1,0 +1,8 @@
+skill_id: kerberoast-spn-audit
+version: "0.6.6"
+tech_stack: ["ad", "asrep", "internal-ad", "kerberos", "spn"]
+keywords: ["Kerberos SPN 与 AS-REP 审计", "ad", "asrep", "audit", "kerberoast", "kerberos", "spn"]
+file_magic: []
+stages: ["post-exploit", "privesc"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

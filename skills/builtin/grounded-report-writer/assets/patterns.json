@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "grounded-report-writer",
+  "patterns": [
+    {
+      "id": "sha256-anchor",
+      "indicator": "sha256:",
+      "category": "provenance_anchor"
+    },
+    {
+      "id": "artifact-ref",
+      "indicator": "artifacts/",
+      "category": "evidence_file"
+    }
+  ]
+}

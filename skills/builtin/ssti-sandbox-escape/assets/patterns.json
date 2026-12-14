@@ -1,0 +1,16 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "ssti-sandbox-escape",
+  "patterns": [
+    {
+      "id": "template-ctx",
+      "indicator": "render_template_string",
+      "category": "dynamic_template"
+    },
+    {
+      "id": "path-join",
+      "indicator": "send_file(",
+      "category": "file_serving"
+    }
+  ]
+}

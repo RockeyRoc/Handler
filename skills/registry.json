@@ -1,5 +1,5 @@
 {
-  "version": "0.6.4",
+  "version": "0.6.6",
   "license": "Apache-2.0",
   "count": 48,
   "skills": [
@@ -30,11 +30,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /sqli-boolean-time-gate 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SQL 注入三门禁验证」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "xss-context-bypass",
@@ -62,11 +63,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /xss-context-bypass 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「XSS 上下文逃逸审查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "ssrf-cloud-metadata",
@@ -94,11 +96,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /ssrf-cloud-metadata 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SSRF 与云元数据探测」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "ssti-sandbox-escape",
@@ -126,11 +129,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /ssti-sandbox-escape 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SSTI 模板注入沙箱审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "xxe-oob-exfil",
@@ -158,11 +162,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /xxe-oob-exfil 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「XXE 与带外实体检测」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "deserialization-gadget",
@@ -190,11 +195,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /deserialization-gadget 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「反序列化利用链排查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "jwt-key-audit",
@@ -222,11 +228,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /jwt-key-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JWT 密钥与算法混淆审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "oauth-csrf-redirect",
@@ -254,11 +261,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /oauth-csrf-redirect 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「OAuth2 / OIDC 回调与 CSRF 审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "idor-tenant-matrix",
@@ -286,11 +294,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /idor-tenant-matrix 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「IDOR / BOLA 多租户越权矩阵」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "session-fixation-check",
@@ -318,11 +327,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /session-fixation-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「会话固定与 Cookie 属性核查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "graphql-introspection-audit",
@@ -349,11 +359,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /graphql-introspection-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「GraphQL 内省与深度批处理审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "rest-mass-assignment",
@@ -381,11 +392,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /rest-mass-assignment 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「REST 批量赋值与参数污染」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "websocket-origin-hijack",
@@ -413,11 +425,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /websocket-origin-hijack 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「WebSocket CSWSH 跨站劫持审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "k8s-rbac-audit",
@@ -445,11 +458,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /k8s-rbac-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Kubernetes RBAC 与 Pod 安全审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "docker-sock-escape",
@@ -476,11 +490,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /docker-sock-escape 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「容器逃逸与 Docker Socket 检查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "aws-iam-privesc",
@@ -508,11 +523,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /aws-iam-privesc 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「云 IAM 最小权限与策略审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "terraform-secret-scan",
@@ -540,11 +556,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /terraform-secret-scan 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「IaC 配置与密钥泄露静态扫描」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "elf-got-plt-triage",
@@ -573,11 +590,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /elf-got-plt-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「ELF 保护机制与 GOT/PLT 分诊」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "rop-gadget-chain",
@@ -605,11 +623,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /rop-gadget-chain 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「ROP 利用链与栈对齐构造」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "pe-import-audit",
@@ -637,11 +656,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /pe-import-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Windows PE 导入表与签名审查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "heap-tcache-check",
@@ -668,11 +688,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /heap-tcache-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Glibc 堆管理与 Tcache 审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "apk-manifest-deeplink",
@@ -700,11 +721,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /apk-manifest-deeplink 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Android Manifest 组件与 DeepLink 审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "ios-keychain-audit",
@@ -732,11 +754,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /ios-keychain-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「iOS URL Scheme 与数据存储核查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "nmap-service-triage",
@@ -764,11 +787,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /nmap-service-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「服务指纹测绘与最小噪音扫描」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "smb-relay-check",
@@ -795,11 +819,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /smb-relay-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「SMB 签名与内网横向配置核查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "kerberoast-spn-audit",
@@ -826,11 +851,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /kerberoast-spn-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Kerberos SPN 与 AS-REP 审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "adcs-esc-check",
@@ -857,11 +883,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /adcs-esc-check 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「AD CS 证书模板高危配置检查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "bloodhound-path-triage",
@@ -889,11 +916,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /bloodhound-path-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「域权限图谱最短提权路径分析」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "rust-unsafe-audit",
@@ -921,11 +949,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /rust-unsafe-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Rust Unsafe FFI 与生命周期审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "go-race-cmdi-audit",
@@ -953,11 +982,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /go-race-cmdi-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Go 并发竞争与命令注入审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "python-pickle-yaml-audit",
@@ -985,11 +1015,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /python-pickle-yaml-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「Python 反序列化与命令执行审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "js-prototype-pollution",
@@ -1017,11 +1048,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /js-prototype-pollution 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JS 原型链污染与 SSRF 审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "padding-oracle-probe",
@@ -1049,11 +1081,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /padding-oracle-probe 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「CBC Padding Oracle 与流密码复用排查」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "weak-prng-seed-audit",
@@ -1081,11 +1114,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /weak-prng-seed-audit 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「弱伪随机数与可预测令牌审计」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "attack-surface-mapper",
@@ -1113,11 +1147,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /attack-surface-mapper 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「攻击面资产盘点与优先级排序」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "jev-evidence-packager",
@@ -1145,11 +1180,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /jev-evidence-packager 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「JEV 证据归档与三段式确定性核验」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "ctf-fast-triage",
@@ -1178,12 +1214,13 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /ctf-fast-triage 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「CTF 题目 5 分钟快速定性与分流」核查当前工作区样本或接口中的关键利用面",
         "挂载本题附件到 Docker 容器工作台（pwn/forensics/sage 槽位），先跑快速分诊再制定解题路径"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "grounded-report-writer",
@@ -1209,11 +1246,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /grounded-report-writer 对当前目标执行基线与差分验证，并将原始证据归档到 artifacts/",
         "按照「零幻觉渗透测试与复现报告撰写」核查当前工作区样本或接口中的关键利用面"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "ai-infra-fingerprint-audit",
@@ -1246,11 +1284,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /ai-infra-fingerprint-audit 排查当前授权网段内的 AI 推理与编排组件暴露面，并输出 CVE 修复清单",
         "结合「AI 基础设施指纹与 CVE 评估」核查本机或测试环境中的 Ollama/vLLM/Dify 鉴权配置"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "mcp-skill-intent-audit",
@@ -1280,11 +1319,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /mcp-skill-intent-audit 审查当前工作区中的第三方 Skill 与 MCP 服务，输出意图一致性报告",
         "按照「MCP 与 Skill 意图一致性安全审计」排查所有本地脚本是否存在未声明的凭据访问或可疑外联"
-      ]
+      ],
+      "bundle_tier": "industrial_core_15"
     },
     {
       "slug": "llm-prompt-injection-eval",
@@ -1316,11 +1356,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /llm-prompt-injection-eval 评估当前智能体工作流的提示词边界与工具权限最小化配置",
         "按照「大模型提示词注入与 RAG 防护评估」对知识库文档输入管道开展防间接注入合规核查"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "pcap-protocol-forensics",
@@ -1351,11 +1392,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /pcap-protocol-forensics 分析工作区中的抓包文件，输出异常主机列表与还原对象清单",
         "结合「PCAP 流量深度取证与异常外联溯源」提取全部 HTTP 事务与可疑 DNS 查询记录"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "memory-artifact-triage",
@@ -1384,11 +1426,12 @@
         "windows"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /memory-artifact-triage 对当前取证样本梳理异常进程树与网络连接时间线",
         "按照「内存镜像与进程证据快速取证」输出可疑注入模块与持久化工件清单"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "log-timeline-ir-hunt",
@@ -1419,11 +1462,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /log-timeline-ir-hunt 汇总工作区日志文件，生成按时间排序的异常事件时间线",
         "按照「入侵日志时间线重建与持久化溯源」排查异常登录来源、提权操作与计划任务变更"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "poc-script-hardening",
@@ -1452,11 +1496,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /poc-script-hardening 将当前排查步骤整理为带超时控制与证据输出的可复用 Python 脚本",
         "结合「可复现安全验证脚本规范化构建」为本次验证流程补充 CLI 参数解析与摘要哈希计算"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "secure-diff-code-review",
@@ -1487,11 +1532,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /secure-diff-code-review 审查当前仓库最近提交的安全影响与回归风险",
         "按照「补丁差异审查与回归安全验证」核查本次修复补丁是否完整覆盖所有入口路径"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "speculative-fanout-planner",
@@ -1520,11 +1566,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /speculative-fanout-planner 将当前已发现的多个独立接口拆分为 3-4 路互不重叠的并发子任务",
         "结合「多攻击面并发扇出规划与去重编排」协调内置专家与外部 CLI 分工并避免重复扫描"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     },
     {
       "slug": "multi-agent-handoff-composer",
@@ -1553,11 +1600,12 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.4",
+      "version": "0.6.6",
       "examples": [
         "使用 /multi-agent-handoff-composer 汇总本轮各子智能体结论，生成精炼交接检查点与下一步建议",
         "按照「跨专家子智能体交接包与证据收敛」整理当前会话的已确认证据路径与排除项"
-      ]
+      ],
+      "bundle_tier": "standard_routed"
     }
   ]
 }

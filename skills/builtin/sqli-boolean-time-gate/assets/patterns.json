@@ -1,0 +1,21 @@
+{
+  "schema_version": "0.6.6",
+  "skill_id": "sqli-boolean-time-gate",
+  "patterns": [
+    {
+      "id": "sql-syntax-err",
+      "indicator": "SQL syntax",
+      "category": "error_disclosure"
+    },
+    {
+      "id": "pg-err",
+      "indicator": "PG::SyntaxError",
+      "category": "error_disclosure"
+    },
+    {
+      "id": "sqlite-err",
+      "indicator": "SQLite3::SQLException",
+      "category": "error_disclosure"
+    }
+  ]
+}

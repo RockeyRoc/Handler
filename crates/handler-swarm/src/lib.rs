@@ -13,9 +13,11 @@ pub use adapter::{
 };
 pub use error::{SwarmError, SwarmResult};
 pub use orchestrator::{
-    replay_canonical_events, AgentInboxMessage, AgentSessionState, AgentTurn, AgentTurnContext,
-    AgentTurnExecutor, AgentTurnFuture, AgentTurnResult, CanonicalOrchestratorEvent, CliEventSink,
+    default_active_subagent_cap, normalize_target_origin, replay_canonical_events,
+    AgentInboxMessage, AgentSessionState, AgentTurn, AgentTurnContext, AgentTurnExecutor,
+    AgentTurnFuture, AgentTurnResult, CanonicalOrchestratorEvent, CliEventSink,
     ManagedAgentSnapshot, OrchestratorEventSink, RecordingEventSink, SpawnAgentRequest,
+    TargetBackpressureController, TargetBackpressureSnapshot, TargetHealthState,
     UnifiedSwarmOrchestrator, WaitMode,
 };
 pub use pty_channel::{run_host_pty, PtyCommandSpec, PtyExecutionResult};

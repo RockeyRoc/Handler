@@ -1,0 +1,8 @@
+skill_id: apk-manifest-deeplink
+version: "0.6.6"
+tech_stack: ["android", "apk", "dex", "java", "kotlin", "jadx"]
+keywords: ["apk", "android", "manifest", "deeplink", "intent", "webview", "jadx", "移动端"]
+file_magic: [".apk", ".aab", "AndroidManifest.xml"]
+stages: ["tech_profiling", "surface_discovery", "verification"]
+recommended_mcp: ["jadx-mcp", "semgrep_scan", "cyberchef_magic"]
+permission_ceiling: jev_auto
