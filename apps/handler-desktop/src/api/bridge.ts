@@ -3,15 +3,27 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AboutInfoDto,
+  AssetGraphSummary,
+  AssetGraphViewDto,
+  AssetImportResultDto,
+  AssetNodeRecord,
   BackgroundTaskDto,
+  ChatAttachmentItem,
   InjectedUserMessageDto,
   KaliToolPackDto,
+  KbApplyResult,
+  KbEvolutionProposalRecord,
+  ManualUpdateAssetNodeRequest,
   McpBusStateDto,
   McpInstallDiscoverRequest,
   McpLibraryProbeResultDto,
   McpPreflightCheckDto,
+  ProjectMode,
+  SkillOptTelemetrySummary,
   ToolInstallProgressEvent,
   ToolInstallResultDto,
+  TrafficPairDto,
+  UpsertAssetNodeRequest,
   JevGuardMode,
   RunObservabilityDto,
   SkillImportProgressEvent,
@@ -973,6 +985,7 @@ export async function createWorkspace(
     displayName?: string | null;
     sourceDir?: string | null;
     defaultHost?: string | null;
+    projectMode?: ProjectMode | null;
   },
 ): Promise<WorkspaceSummaryDto> {
   if (isTauriRuntime()) {
@@ -981,6 +994,7 @@ export async function createWorkspace(
       displayName: options?.displayName ?? null,
       sourceDir: options?.sourceDir ?? null,
       defaultHost: options?.defaultHost ?? null,
+      projectMode: options?.projectMode ?? null,
     });
   }
   const safeSlug =
@@ -995,6 +1009,7 @@ export async function createWorkspace(
     path: `~/.handler/workspaces/${safeSlug}`,
     source_dir: options?.sourceDir ?? null,
     default_host: options?.defaultHost ?? "wsl_kali",
+    project_mode: options?.projectMode ?? "pentest",
     hidden: false,
     created_at: new Date().toISOString(),
     run_count: 0,
@@ -1026,12 +1041,14 @@ export async function updateWorkspaceBasics(
   workspacePath: string,
   displayName?: string | null,
   defaultHost?: string | null,
+  projectMode?: ProjectMode | null,
 ): Promise<WorkspaceSummaryDto> {
   if (isTauriRuntime()) {
     return invoke<WorkspaceSummaryDto>("update_workspace_basics", {
       workspacePath,
       displayName: displayName ?? null,
       defaultHost: defaultHost ?? null,
+      projectMode: projectMode ?? null,
     });
   }
   demoState.workspaces = demoState.workspaces.map((w) =>
@@ -1040,6 +1057,7 @@ export async function updateWorkspaceBasics(
           ...w,
           display_name: displayName ?? w.display_name,
           default_host: defaultHost ?? w.default_host,
+          project_mode: projectMode ?? w.project_mode,
         }
       : w,
   );
@@ -4575,4 +4593,215 @@ export async function mcpInstallDiscover(
     return invoke<McpBusStateDto>("mcp_install_discover", { req });
   }
   throw new Error("Tauri runtime required");
+}
+
+// ---- v0.6.7 Master Asset Graph, Composer Attachments & KB Self-Evolution Bridge ----
+
+const emptyAssetSummary = (): AssetGraphSummary => ({
+  critical_count: 0,
+  high_count: 0,
+  medium_count: 0,
+  low_count: 0,
+  verify_count: 0,
+  domain_count: 0,
+  site_count: 0,
+  endpoint_count: 0,
+  parameter_count: 0,
+  fingerprint_count: 0,
+  service_count: 0,
+  total_in_scope: 0,
+  tested_in_scope: 0,
+  coverage_pct: 0,
+});
+
+export async function assetGraphGet(workspacePath: string): Promise<AssetGraphViewDto> {
+  if (isTauriRuntime()) {
+    return invoke<AssetGraphViewDto>("asset_graph_get", { workspacePath });
+  }
+  return {
+    project_id: "demo",
+    project_mode: "src",
+    summary: emptyAssetSummary(),
+    nodes: [],
+    anchors: [],
+    traffic: [],
+  };
+}
+
+export async function assetGraphSummary(workspacePath: string): Promise<AssetGraphSummary> {
+  if (isTauriRuntime()) {
+    return invoke<AssetGraphSummary>("asset_graph_summary", { workspacePath });
+  }
+  return emptyAssetSummary();
+}
+
+export async function assetNodeUpsert(
+  workspacePath: string,
+  request: UpsertAssetNodeRequest,
+): Promise<AssetNodeRecord> {
+  return invoke<AssetNodeRecord>("asset_node_upsert", { workspacePath, request });
+}
+
+export async function assetNodeUpdateManual(
+  workspacePath: string,
+  request: ManualUpdateAssetNodeRequest,
+): Promise<AssetNodeRecord> {
+  return invoke<AssetNodeRecord>("asset_node_update_manual", { workspacePath, request });
+}
+
+export async function assetNodeDelete(workspacePath: string, assetId: string): Promise<boolean> {
+  return invoke<boolean>("asset_node_delete", { workspacePath, assetId });
+}
+
+export async function assetAnchorOverrideSeverity(
+  workspacePath: string,
+  anchorId: string,
+  severity: string,
+): Promise<boolean> {
+  return invoke<boolean>("asset_anchor_override_severity", {
+    workspacePath,
+    anchorId,
+    severity,
+  });
+}
+
+export async function assetImportBatch(
+  workspacePath: string,
+  format: "scope_txt" | "httpx" | "burp_xml" | "har",
+  content: string,
+): Promise<AssetImportResultDto> {
+  return invoke<AssetImportResultDto>("asset_import_batch", {
+    workspacePath,
+    format,
+    content,
+  });
+}
+
+export async function trafficReadPair(
+  workspacePath: string,
+  trafficId: string,
+): Promise<TrafficPairDto> {
+  return invoke<TrafficPairDto>("traffic_read_pair", { workspacePath, trafficId });
+}
+
+export async function uploadComposerAttachment(
+  workspacePath: string | null,
+  fileName: string,
+  contentBase64: string,
+): Promise<ChatAttachmentItem> {
+  if (isTauriRuntime()) {
+    return invoke<ChatAttachmentItem>("upload_composer_attachment", {
+      workspacePath: workspacePath || null,
+      fileName,
+      contentBase64,
+    });
+  }
+  return {
+    path: `uploads/${fileName}`,
+    name: fileName,
+    sha256: "demo000000000000",
+    file_type: fileName.split(".").pop()?.toLowerCase() || "file",
+    size_bytes: Math.floor((contentBase64.length * 3) / 4),
+    status: "ready",
+  };
+}
+
+export async function stageLocalAttachmentPaths(
+  workspacePath: string | null,
+  sourcePaths: string[],
+): Promise<ChatAttachmentItem[]> {
+  if (isTauriRuntime()) {
+    return invoke<ChatAttachmentItem[]>("stage_local_attachment_paths", {
+      workspacePath: workspacePath || null,
+      sourcePaths,
+    });
+  }
+  return [];
+}
+
+export async function subscribeNativeDragDrop(
+  onHoverChange: (hovering: boolean) => void,
+  onDropPaths: (paths: string[]) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    const win = getCurrentWindow();
+    if (typeof (win as unknown as { onDragDropEvent?: unknown }).onDragDropEvent === "function") {
+      return await win.onDragDropEvent((event) => {
+        const payload = event.payload as { type: string; paths?: string[] };
+        if (payload.type === "enter" || payload.type === "over") {
+          onHoverChange(true);
+        } else if (payload.type === "leave") {
+          onHoverChange(false);
+        } else if (payload.type === "drop") {
+          onHoverChange(false);
+          if (Array.isArray(payload.paths) && payload.paths.length > 0) {
+            onDropPaths(payload.paths);
+          }
+        }
+      });
+    }
+    const unlistenDrop = await listen<{ paths?: string[] }>("tauri://drag-drop", (ev) => {
+      onHoverChange(false);
+      if (Array.isArray(ev.payload?.paths) && ev.payload.paths.length > 0) {
+        onDropPaths(ev.payload.paths);
+      }
+    });
+    const unlistenEnter = await listen("tauri://drag-enter", () => onHoverChange(true));
+    const unlistenLeave = await listen("tauri://drag-leave", () => onHoverChange(false));
+    return () => {
+      unlistenDrop();
+      unlistenEnter();
+      unlistenLeave();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export async function kbEvolutionListProposals(
+  statusFilter?: string | null,
+  limit = 50,
+): Promise<KbEvolutionProposalRecord[]> {
+  if (isTauriRuntime()) {
+    return invoke<KbEvolutionProposalRecord[]>("kb_evolution_list_proposals", {
+      statusFilter: statusFilter ?? null,
+      limit,
+    });
+  }
+  return [];
+}
+
+export async function kbEvolutionApprove(
+  proposalId: string,
+  editedContent?: string | null,
+  workspacePath?: string | null,
+): Promise<KbApplyResult> {
+  return invoke<KbApplyResult>("kb_evolution_approve", {
+    proposalId,
+    editedContent: editedContent ?? null,
+    workspacePath: workspacePath ?? null,
+  });
+}
+
+export async function kbEvolutionReject(
+  proposalId: string,
+  reason: string,
+): Promise<boolean> {
+  return invoke<boolean>("kb_evolution_reject", { proposalId, reason });
+}
+
+export async function kbEvolutionRollback(proposalId: string): Promise<boolean> {
+  return invoke<boolean>("kb_evolution_rollback", { proposalId });
+}
+
+export async function evolutionGetSkilloptTelemetry(
+  limit = 100,
+): Promise<SkillOptTelemetrySummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<SkillOptTelemetrySummary[]>("evolution_get_skillopt_telemetry", { limit });
+  }
+  return [];
 }

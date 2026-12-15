@@ -105,6 +105,7 @@ impl GraphStore {
         migrate_v051_memory_schema(&conn)?;
         migrate_v061_schema(&conn)?;
         migrate_v065_schema(&conn)?;
+        migrate_v067_schema(&conn)?;
         Ok(Self {
             conn,
             event_tx: None,
@@ -1780,8 +1781,8 @@ impl GraphStore {
     /// Inserts a multi-turn chat message for a conversation run.
     pub fn insert_chat_message(&self, msg: &ChatMessageRecord) -> StoreResult<()> {
         self.conn.execute(
-            "INSERT INTO chat_messages (id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO chat_messages (id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, attachments_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 msg.id,
                 msg.run_id,
@@ -1791,6 +1792,7 @@ impl GraphStore {
                 msg.steps_json,
                 msg.model_used,
                 msg.elapsed_ms.map(|v| v as i64),
+                msg.attachments_json,
                 msg.created_at,
             ],
         )?;
@@ -1800,7 +1802,7 @@ impl GraphStore {
     /// Lists persisted multi-turn chat messages for a run in chronological order.
     pub fn list_chat_messages(&self, run_id: &str) -> StoreResult<Vec<ChatMessageRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, created_at
+            "SELECT id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, attachments_json, created_at
              FROM chat_messages
              WHERE run_id = ?1
              ORDER BY created_at ASC, rowid ASC",
@@ -1816,7 +1818,8 @@ impl GraphStore {
                 steps_json: row.get(5)?,
                 model_used: row.get(6)?,
                 elapsed_ms: elapsed_raw.and_then(|v| u64::try_from(v).ok()),
-                created_at: row.get(8)?,
+                attachments_json: row.get(8).unwrap_or(None),
+                created_at: row.get(9)?,
             })
         })?;
         let mut out = Vec::new();
@@ -2376,6 +2379,62 @@ fn migrate_v065_schema(conn: &Connection) -> StoreResult<()> {
             (
                 "termination_reason",
                 "ALTER TABLE execution_steps ADD COLUMN termination_reason TEXT",
+            ),
+        ],
+    )?;
+
+    Ok(())
+}
+
+fn migrate_v067_schema(conn: &Connection) -> StoreResult<()> {
+    let add_cols = |table: &str, specs: &[(&str, &str)]| -> StoreResult<()> {
+        let existing: HashSet<String> = {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let cols: HashSet<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            cols
+        };
+        for (col, ddl) in specs {
+            if !existing.contains(*col) {
+                if let Err(err) = conn.execute(ddl, []) {
+                    let msg = err.to_string().to_ascii_lowercase();
+                    if !msg.contains("duplicate column") {
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+
+    add_cols(
+        "chat_messages",
+        &[(
+            "attachments_json",
+            "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT",
+        )],
+    )?;
+
+    add_cols(
+        "shared_memories",
+        &[
+            (
+                "surprise_score",
+                "ALTER TABLE shared_memories ADD COLUMN surprise_score REAL NOT NULL DEFAULT 0.0",
+            ),
+            (
+                "hit_count",
+                "ALTER TABLE shared_memories ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "decay_weight",
+                "ALTER TABLE shared_memories ADD COLUMN decay_weight REAL NOT NULL DEFAULT 1.0",
+            ),
+            (
+                "archived",
+                "ALTER TABLE shared_memories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
             ),
         ],
     )?;

@@ -423,6 +423,22 @@ pub fn run() {
             commands::cancel_background_task,
             commands::inject_run_user_message,
             commands::list_pending_user_injections,
+            commands::asset_graph_get,
+            commands::asset_graph_summary,
+            commands::asset_node_upsert,
+            commands::asset_node_update_manual,
+            commands::asset_node_delete,
+            commands::asset_anchor_override_severity,
+            commands::asset_import_batch,
+            commands::traffic_read_pair,
+            commands::upload_composer_attachment,
+            commands::stage_local_attachment_paths,
+            commands::kb_evolution_list_proposals,
+            commands::kb_evolution_stage_proposal,
+            commands::kb_evolution_approve,
+            commands::kb_evolution_reject,
+            commands::kb_evolution_rollback,
+            commands::evolution_get_skillopt_telemetry,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -969,6 +985,7 @@ mod tests {
                 Some("内网域控演练".to_string()),
                 Some("E:/targets/ad-lab".to_string()),
                 Some("wsl_kali".to_string()),
+                None,
             )
             .expect("create workspace");
         assert_eq!(ws.display_name, "内网域控演练");
@@ -1060,10 +1077,10 @@ mod tests {
 
         // 5. v0.4 Polish: workspace reorder, task pin/rename/reorder/delete, Magpie+Sapper-v2 dispatch
         let ws_a = state
-            .create_workspace_with_options("ws-alpha", Some("Alpha".to_string()), None, None)
+            .create_workspace_with_options("ws-alpha", Some("Alpha".to_string()), None, None, None)
             .expect("ws alpha");
         let ws_b = state
-            .create_workspace_with_options("ws-beta", Some("Beta".to_string()), None, None)
+            .create_workspace_with_options("ws-beta", Some("Beta".to_string()), None, None, None)
             .expect("ws beta");
         let reordered_ws = state
             .reorder_workspaces(vec![ws_b.path.clone(), ws_a.path.clone()])

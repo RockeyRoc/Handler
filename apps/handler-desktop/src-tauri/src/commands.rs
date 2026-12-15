@@ -54,9 +54,10 @@ pub fn create_workspace(
     display_name: Option<String>,
     source_dir: Option<String>,
     default_host: Option<String>,
+    project_mode: Option<String>,
 ) -> Result<WorkspaceSummaryDto, String> {
     state
-        .create_workspace_with_options(&slug, display_name, source_dir, default_host)
+        .create_workspace_with_options(&slug, display_name, source_dir, default_host, project_mode)
         .map_err(err_str)
 }
 
@@ -77,9 +78,15 @@ pub fn update_workspace_basics(
     workspace_path: String,
     display_name: Option<String>,
     default_host: Option<String>,
+    project_mode: Option<String>,
 ) -> Result<WorkspaceSummaryDto, String> {
     state
-        .update_workspace_basics(&PathBuf::from(workspace_path), display_name, default_host)
+        .update_workspace_basics(
+            &PathBuf::from(workspace_path),
+            display_name,
+            default_host,
+            project_mode,
+        )
         .map_err(err_str)
 }
 
@@ -2388,4 +2395,192 @@ pub fn list_pending_user_injections(
     run_id: String,
 ) -> Result<Vec<crate::state::InjectedUserMessageDto>, String> {
     Ok(state.list_pending_user_injections(&run_id))
+}
+
+// ---- v0.6.7 Master Asset Graph, Composer Attachments & KB Self-Evolution Commands ----
+
+#[tauri::command]
+pub fn asset_graph_get(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<crate::state::AssetGraphViewDto, String> {
+    state
+        .asset_graph_get(&PathBuf::from(workspace_path))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_graph_summary(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<handler_core::AssetGraphSummary, String> {
+    state
+        .asset_graph_summary(&PathBuf::from(workspace_path))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_node_upsert(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    request: crate::state::UpsertAssetNodeRequest,
+) -> Result<handler_core::AssetNodeRecord, String> {
+    state
+        .asset_node_upsert(&PathBuf::from(workspace_path), request)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_node_update_manual(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    request: crate::state::ManualUpdateAssetNodeRequest,
+) -> Result<handler_core::AssetNodeRecord, String> {
+    state
+        .asset_node_update_manual(&PathBuf::from(workspace_path), request)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_node_delete(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    asset_id: String,
+) -> Result<bool, String> {
+    state
+        .asset_node_delete(&PathBuf::from(workspace_path), &asset_id)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_anchor_override_severity(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    anchor_id: String,
+    severity: String,
+) -> Result<bool, String> {
+    state
+        .asset_anchor_override_severity(&PathBuf::from(workspace_path), &anchor_id, &severity)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn asset_import_batch(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    format: String,
+    content: String,
+) -> Result<crate::state::AssetImportResultDto, String> {
+    state
+        .asset_import_batch(&PathBuf::from(workspace_path), &format, &content)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn traffic_read_pair(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    traffic_id: String,
+) -> Result<crate::state::TrafficPairDto, String> {
+    state
+        .traffic_read_pair(&PathBuf::from(workspace_path), &traffic_id)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn upload_composer_attachment(
+    state: State<'_, DesktopState>,
+    workspace_path: Option<String>,
+    file_name: String,
+    content_base64: String,
+) -> Result<handler_core::ChatAttachmentItem, String> {
+    let ws = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state
+        .upload_composer_attachment(ws.as_deref(), &file_name, &content_base64)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn stage_local_attachment_paths(
+    state: State<'_, DesktopState>,
+    workspace_path: Option<String>,
+    source_paths: Vec<String>,
+) -> Result<Vec<handler_core::ChatAttachmentItem>, String> {
+    let ws = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state
+        .stage_local_attachment_paths(ws.as_deref(), source_paths)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn kb_evolution_list_proposals(
+    state: State<'_, DesktopState>,
+    status_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<handler_store::KbEvolutionProposalRecord>, String> {
+    state
+        .kb_evolution_list_proposals(status_filter.as_deref(), limit.unwrap_or(50))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn kb_evolution_stage_proposal(
+    state: State<'_, DesktopState>,
+    input: crate::state::StageKbEvolutionInput,
+) -> Result<handler_store::KbEvolutionProposalRecord, String> {
+    state.kb_evolution_stage_proposal(input).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn kb_evolution_approve(
+    state: State<'_, DesktopState>,
+    proposal_id: String,
+    edited_content: Option<String>,
+    workspace_path: Option<String>,
+) -> Result<handler_brain::KbApplyResult, String> {
+    let ws = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    state
+        .kb_evolution_approve(&proposal_id, edited_content.as_deref(), ws.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn kb_evolution_reject(
+    state: State<'_, DesktopState>,
+    proposal_id: String,
+    reason: String,
+) -> Result<bool, String> {
+    state
+        .kb_evolution_reject(&proposal_id, &reason)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn kb_evolution_rollback(
+    state: State<'_, DesktopState>,
+    proposal_id: String,
+) -> Result<bool, String> {
+    state.kb_evolution_rollback(&proposal_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn evolution_get_skillopt_telemetry(
+    state: State<'_, DesktopState>,
+    limit: Option<usize>,
+) -> Result<Vec<handler_brain::SkillOptTelemetrySummary>, String> {
+    state
+        .evolution_get_skillopt_telemetry(limit.unwrap_or(100))
+        .map_err(err_str)
 }

@@ -48,6 +48,7 @@ import type {
   MemoryKind,
   MemoryScope,
   ProjectMetaDto,
+  ProjectMode,
   SharedMemoryRecord,
   SkillIndexEntry,
   WorkspaceSummaryDto,
@@ -118,6 +119,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
 
   // ---- Basics ----
   const [titleDraft, setTitleDraft] = useState("");
+  const [projectModeDraft, setProjectModeDraft] = useState<ProjectMode>("pentest");
   const [hostDraft, setHostDraft] = useState("");
   const [savingBasics, setSavingBasics] = useState(false);
 
@@ -228,6 +230,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     if (!open) return;
     setTab(initialTab);
     setTitleDraft(workspace.display_name || workspace.slug);
+    setProjectModeDraft(workspace.project_mode || "pentest");
     setHostDraft(workspace.default_host || hostEnvironments[0]?.id || "local");
     setEditingMemory(null);
     void loadPersona();
@@ -294,7 +297,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     if (!cleanTitle) return;
     setSavingBasics(true);
     try {
-      await updateWorkspaceBasics(workspace.path, cleanTitle, hostDraft || null);
+      await updateWorkspaceBasics(
+        workspace.path,
+        cleanTitle,
+        hostDraft || null,
+        projectModeDraft,
+      );
       await onRefreshBootstrap();
       await onProjectUpdated?.();
       onStatusToast("项目基本信息已保存");
@@ -482,6 +490,23 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     value={titleDraft}
                     onChange={(e) => setTitleDraft(e.target.value)}
                     className="w-full px-4 py-2.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] font-medium text-[var(--text-secondary)]">
+                    项目模式
+                  </label>
+                  <CapsuleSelect
+                    value={projectModeDraft}
+                    onChange={(v) => setProjectModeDraft(v as ProjectMode)}
+                    options={[
+                      { value: "src", label: "SRC 漏洞挖掘 (src) — 强 scope 护栏 + 资产母图" },
+                      { value: "pentest", label: "常规渗透 (pentest) — 全均衡渗透策略" },
+                      { value: "ctf", label: "CTF 竞赛 (ctf) — 快速取证与高并发" },
+                      { value: "audit", label: "代码审计 (audit) — 本地静态审计优先" },
+                    ]}
+                    className="w-full"
                   />
                 </div>
 
@@ -735,9 +760,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                         options={[
                           { value: "project", label: "类型: 项目事实" },
                           { value: "reference", label: "类型: 参考资料" },
-                          { value: "feedback", label: "类型: 经验反馈" },
-                          { value: "finding", label: "类型: 验证发现" },
+                          { value: "feedback", label: "类型: 反馈约定" },
                           { value: "user", label: "类型: 用户偏好" },
+                          { value: "session_report", label: "类型: 会话战报 (session_report)" },
+                          { value: "global_asset", label: "类型: 全局资产 (global_asset)" },
+                          { value: "lesson_learned", label: "类型: 攻防教训 (lesson_learned)" },
+                          { value: "finding", label: "类型: 验证发现 (finding)" },
                         ]}
                       />
                       <button

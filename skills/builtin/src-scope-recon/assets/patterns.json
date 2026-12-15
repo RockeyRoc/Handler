@@ -1,0 +1,5 @@
+{
+  "schema_version": "0.6.7",
+  "asset_types": ["root_domain", "subdomain", "site", "service", "endpoint", "parameter", "fingerprint"],
+  "out_of_scope_policy": "block_and_mark_out_of_scope"
+}

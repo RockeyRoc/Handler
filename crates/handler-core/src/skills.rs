@@ -910,10 +910,37 @@ impl SkillRouter {
         workspace_files: &[String],
         top_k: usize,
     ) -> Vec<MatchedSkillCard> {
+        Self::match_skills_for_mode(
+            skills_dirs,
+            task_text,
+            observed_fingerprints,
+            workspace_files,
+            crate::assets::ProjectMode::Pentest,
+            top_k,
+        )
+    }
+
+    /// v0.6.7 mode-aware Zero-LLM Skill router (`src` boosts `src-*` & suppresses `ctf-*`,
+    /// `ctf` boosts `ctf-*`, `audit` boosts static SAST/review skills).
+    pub fn match_skills_for_mode(
+        skills_dirs: &[PathBuf],
+        task_text: &str,
+        observed_fingerprints: &[String],
+        workspace_files: &[String],
+        project_mode: crate::assets::ProjectMode,
+        top_k: usize,
+    ) -> Vec<MatchedSkillCard> {
         let Ok(registry) = SkillRegistry::scan_dirs_deduped(skills_dirs) else {
             return Vec::new();
         };
-        Self::match_registry(&registry, task_text, observed_fingerprints, workspace_files, top_k)
+        Self::match_registry_for_mode(
+            &registry,
+            task_text,
+            observed_fingerprints,
+            workspace_files,
+            project_mode,
+            top_k,
+        )
     }
 
     pub fn match_registry(
@@ -923,6 +950,25 @@ impl SkillRouter {
         workspace_files: &[String],
         top_k: usize,
     ) -> Vec<MatchedSkillCard> {
+        Self::match_registry_for_mode(
+            registry,
+            task_text,
+            observed_fingerprints,
+            workspace_files,
+            crate::assets::ProjectMode::Pentest,
+            top_k,
+        )
+    }
+
+    pub fn match_registry_for_mode(
+        registry: &SkillRegistry,
+        task_text: &str,
+        observed_fingerprints: &[String],
+        workspace_files: &[String],
+        project_mode: crate::assets::ProjectMode,
+        top_k: usize,
+    ) -> Vec<MatchedSkillCard> {
+        use crate::assets::ProjectMode;
         let cap = top_k.clamp(1, 5);
         let task_low = task_text.to_ascii_lowercase();
         let fp_joined = observed_fingerprints.join("\n").to_ascii_lowercase();
@@ -935,6 +981,14 @@ impl SkillRouter {
         let mut scored: Vec<MatchedSkillCard> = Vec::new();
 
         for entry in registry.list() {
+            let slug_low = entry.meta.name.to_ascii_lowercase();
+            let explicit_mention = task_low.contains(&format!("/{slug_low}"));
+
+            // SRC mode silently suppresses `ctf-*` skills unless explicitly invoked via `/ctf-...`
+            if project_mode == ProjectMode::Src && slug_low.starts_with("ctf-") && !explicit_mention {
+                continue;
+            }
+
             let trigger = load_skill_trigger_spec(&entry.skill_dir, &entry.meta);
             let mut score = 0usize;
             let mut has_strong_signal = false;
@@ -942,7 +996,7 @@ impl SkillRouter {
             let mut seen_sig: HashSet<String> = HashSet::new();
 
             // Explicit `/slug` mention gets immediate top priority
-            if task_low.contains(&format!("/{}", entry.meta.name.to_ascii_lowercase())) {
+            if explicit_mention {
                 score += 20;
                 has_strong_signal = true;
                 if seen_sig.insert(format!("/{}", entry.meta.name)) {
@@ -1007,6 +1061,40 @@ impl SkillRouter {
             // with score >= 4, or overwhelming multi-signal agreement (score >= 7).
             if score < 4 || (!has_strong_signal && score < 7) {
                 continue;
+            }
+
+            // Apply v0.6.7 project_mode priority tilt ONLY after base relevance gate passes
+            match project_mode {
+                ProjectMode::Src => {
+                    if slug_low.starts_with("src-") {
+                        score += 6;
+                        signals.push("mode:src".to_string());
+                    } else if entry
+                        .meta
+                        .category
+                        .to_ascii_lowercase()
+                        .contains("web")
+                    {
+                        score += 2;
+                    }
+                }
+                ProjectMode::Ctf => {
+                    if slug_low.starts_with("ctf-") {
+                        score += 6;
+                        signals.push("mode:ctf".to_string());
+                    }
+                }
+                ProjectMode::Audit => {
+                    if slug_low.contains("audit")
+                        || slug_low.contains("review")
+                        || slug_low.contains("semgrep")
+                        || slug_low.contains("unsafe")
+                    {
+                        score += 5;
+                        signals.push("mode:audit".to_string());
+                    }
+                }
+                ProjectMode::Pentest => {}
             }
 
             let host_dir = entry.skill_dir.display().to_string();

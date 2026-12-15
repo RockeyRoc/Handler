@@ -1,0 +1,5 @@
+{
+  "schema_version": "0.6.7",
+  "mode": "static_js_route_audit",
+  "checks": ["extract_relative_api_routes", "check_sourcemap_exposure", "audit_client_config_keys"]
+}

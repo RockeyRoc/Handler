@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod config;
 pub mod error;
 pub mod graph;
@@ -9,6 +10,13 @@ pub mod trust;
 pub mod verdict;
 pub mod workspace;
 
+pub use assets::{
+    format_attached_files_xml, parse_burp_xml, parse_har_json, parse_httpx_jsonl, parse_scope_txt,
+    AssetAnchorRecord, AssetAnchorRelation, AssetGraphSummary, AssetNodeRecord, AssetNormalizer,
+    AssetTestStatus, AssetType, ChatAttachmentItem, ImportedAssetBatch, ImportedAssetItem,
+    ImportedTrafficItem, ProjectMode, ScopeConfig, ScopeDecision, ScopeGuard,
+    TrafficEvidenceRecord, VulnSeverity,
+};
 pub use config::{
     default_builtin_route_group, expand_tilde, expand_tilde_with_handler_home, handler_home_dir,
     is_builtin_route_group, is_loopback_url, is_wsl_unc_path, migrate_legacy_route_groups_v065,

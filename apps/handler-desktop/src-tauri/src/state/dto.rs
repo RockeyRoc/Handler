@@ -38,6 +38,12 @@ pub struct WorkspaceSummaryDto {
     pub run_count: usize,
     #[serde(default)]
     pub is_standalone: bool,
+    #[serde(default = "default_project_mode_str")]
+    pub project_mode: String,
+}
+
+fn default_project_mode_str() -> String {
+    "pentest".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +320,8 @@ pub struct ProjectMetaDto {
     pub default_mode: Option<String>,
     #[serde(default)]
     pub default_jev_mode: Option<String>,
+    #[serde(default = "default_project_mode_str")]
+    pub project_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -585,6 +593,8 @@ pub struct LaunchTaskRequest {
     pub host_env: Option<String>,
     #[serde(default)]
     pub jev_guard_mode: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<handler_core::ChatAttachmentItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

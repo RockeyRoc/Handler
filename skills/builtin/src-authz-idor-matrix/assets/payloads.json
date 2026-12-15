@@ -1,0 +1,5 @@
+{
+  "schema_version": "0.6.7",
+  "mode": "dual_account_authorization_matrix",
+  "roles": ["owner_test_a", "peer_test_b", "unauthenticated"]
+}

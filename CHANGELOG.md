@@ -1,5 +1,27 @@
 # Changelog
 
+## [v0.6.7] - 2026-12-15
+
+### SRC Combat Mode, Master Asset Graph, Self-Evolution & Pure Apache-2.0 Governance
+- **Composer Attachment Strip & Unified Drag-Drop (`Composer.tsx`, `TaskWorkbenchView.tsx`, `state/assets.rs`, `handler-store`)**:
+  - Added a collapsible Attachment Strip strictly above the Composer top bar unifying Tauri native drag-drop (`tauri://drag-drop`), Web drag-drop overlay, `+` multi-file picker, and `Ctrl+V` clipboard paste (`paste_YYYYMMDD_HHMMSS.png`).
+  - Added SHA-256 deduplicated persistence under `<workspace>/uploads/`, `doc_reader.rs` preview metadata extraction, compact `<attached_files>` XML injection on send, and persisted `chat_messages.attachments_json` clickable chips.
+- **Project Mode (`src` / `pentest` / `ctf` / `audit`) & Deterministic Scope Guard (`handler-core/src/assets.rs`, `workspace.rs`, `skills.rs`, `CreateProjectModal.tsx`, `ProjectSettingsModal.tsx`)**:
+  - Added Project Mode selectors in both Create Project and Project Settings modals, persisting to `workspace.toml` and `project_meta.json`.
+  - Auto-scaffolds `scope.md`, `assets/traffic/`, `runs/`, `memory/sessions/`, `reports/`, and `uploads/` for SRC projects while staying backward-compatible with legacy project layouts.
+  - Implemented `ScopeGuard` for 100% deterministic blocking of out-of-scope hosts and blacklisted paths, plus mode-aware `SkillRouter::match_skills_for_mode` (boosting `src-*` and suppressing `ctf-*` in SRC mode).
+- **Project-Level Master Asset Graph & Workbench (`handler-core/src/assets.rs`, `handler-store/src/assets_store.rs`, `ProjectOverview.tsx`, `AssetGraphModal.tsx`)**:
+  - Migrated `handler.db` with `asset_nodes`, `asset_anchors`, and `traffic_evidence` tables, `AssetNormalizer` deterministic deduplication, `manual_override = 1` overwrite lock, and JEV-only (`Confirmed` / `Verify`) vulnerability promotion.
+  - Added the `全局态势图` summary card between `文件` and `记忆` in Project Overview plus the 3-column `AssetGraphModal` workbench supporting `scope.txt`, `httpx` JSONL, Burp XML, and HAR 1.2 batch import, HTTP Request/Response timeline inspection, and sub-run motivation graph navigation.
+- **Dual-Layer Project Memory & Evidence-Driven Self-Evolution Engine (`handler-brain/src/{shared_memory.rs, evolution.rs, kb_evolution.rs}`, `KnowledgeBaseView.tsx`)**:
+  - Extended `MemoryKind` with `session_report`, `global_asset`, and `lesson_learned`, synced bi-directionally to `memory/global_assets.md` and `memory/sessions/<run_id>.md`, with MIRAS decay governance and `<= 1200 tokens` startup digests.
+  - Implemented deterministic `SurpriseScore` gating, ReasoningBank positive/negative dual-track distillation, `KbSanitizer` zero-leak redaction gate, Unified Diff proposals with `.kb_history/` one-click rollback and instant SQLite FTS5 incremental reindexing, and `evolution_telemetry` aggregation for `skillopt`.
+- **18 Curated Security MCPs & 6 SRC Industrial Skills (`state/mcp_bus.rs`, `skills/builtin/src-*`, `skills/registry.json`)**:
+  - Expanded Discover catalog from 12 to 18 MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`).
+  - Shipped 6 new industrial SRC skills (`src-scope-recon`, `src-js-webpack-hunt`, `src-authz-idor-matrix`, `src-business-logic`, `src-api-graphql-audit`, `src-report-composer`), bringing built-in skills from 48 to 54.
+- **Pure Apache-2.0 Governance & `T17–T22` Benchmark Gate (`LICENSE`, `NOTICE`, `.gitignore`, `handler-bench/tests/regression_t17_t22.rs`)**:
+  - Aligned `LICENSE`, `NOTICE`, all 12 crate `Cargo.toml` manifests, `apps/handler-desktop/package.json`, and `tauri.conf.json` to `Apache-2.0`; ignored internal `DESIGN_*.md` design documents; verified `T01–T22` + 5 micro-benchmarks 100% PASS.
+
 ## [v0.6.6] - 2026-12-14
 
 ### Practical Performance, Anti-Pollution & UX Upgrades

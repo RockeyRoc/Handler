@@ -1,0 +1,9 @@
+{
+  "schema_version": "0.6.7",
+  "mode": "read_only_baseline",
+  "checks": [
+    "verify_scope_md_present",
+    "parse_in_scope_and_out_of_scope",
+    "deduplicate_canonical_asset_keys"
+  ]
+}

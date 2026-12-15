@@ -1,0 +1,735 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use chrono::Utc;
+use handler_core::{
+    AssetAnchorRecord, AssetAnchorRelation, AssetGraphSummary, AssetNodeRecord, AssetTestStatus,
+    AssetType, FindingTrustState, ImportedAssetBatch, TrafficEvidenceRecord, VulnSeverity,
+};
+use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{StoreError, StoreResult};
+use crate::store::GraphStore;
+
+/// Persisted KB evolution proposal awaiting human review or auto-append (`kb_evolution_proposals`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KbEvolutionProposalRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub run_id: Option<String>,
+    pub operation: String,       // create | append_section | patch_section
+    pub target_dir: String,      // e.g. 漏洞绕过速查表 | exp 模板库 | CTF 往年题复现库 | ai知识库 | glibc内核版本对应表 | SRC 实战案例与指纹库
+    pub target_rel_path: String, // relative path inside KB root
+    pub title: String,
+    pub surprise_score: f64,
+    pub evidence_sha256: Option<String>,
+    pub sanitization_passed: bool,
+    pub sanitization_warnings_json: String,
+    pub unified_diff: String,
+    pub proposed_content: String,
+    pub status: String, // pending | approved | rejected | rolled_back
+    pub rejection_reason: Option<String>,
+    pub history_backup_path: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Standardized per-run telemetry consumed by `skillopt` (`evolution_telemetry`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvolutionTelemetryRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub run_id: String,
+    pub project_mode: String,
+    pub active_skills_json: String,
+    pub kb_hit_count: i64,
+    pub jev_confirmed_count: i64,
+    pub jev_rejected_count: i64,
+    pub waf_block_count: i64,
+    pub bypass_after_block_count: i64,
+    pub token_usage: i64,
+    pub elapsed_ms: i64,
+    pub created_at: String,
+}
+
+impl GraphStore {
+    /// Upserts an asset node into the project Master Asset Graph (`asset_nodes`).
+    /// If an existing node has `manual_override = 1` and incoming `node.manual_override == false`,
+    /// the human-edited fields (`display_name`, `metadata_json`, `test_status`) are preserved untouched.
+    pub fn upsert_asset_node(&self, node: &AssetNodeRecord) -> StoreResult<AssetNodeRecord> {
+        if let Some(existing) =
+            self.get_asset_node_by_canonical(&node.project_id, &node.canonical_key)?
+        {
+            if existing.manual_override && !node.manual_override {
+                return Ok(existing);
+            }
+            let now = Utc::now().to_rfc3339();
+            let merged_meta = merge_metadata_json(&existing.metadata_json, &node.metadata_json);
+            let next_status = if existing.test_status == AssetTestStatus::Tested
+                && node.test_status == AssetTestStatus::Untested
+            {
+                existing.test_status
+            } else {
+                node.test_status
+            };
+            let next_parent = node.parent_id.clone().or_else(|| existing.parent_id.clone());
+            self.conn().execute(
+                "UPDATE asset_nodes
+                 SET parent_id = ?1,
+                     display_name = ?2,
+                     metadata_json = ?3,
+                     test_status = ?4,
+                     manual_override = ?5,
+                     updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    next_parent,
+                    node.display_name,
+                    merged_meta,
+                    next_status.as_str(),
+                    if existing.manual_override || node.manual_override { 1i64 } else { 0i64 },
+                    now,
+                    existing.id,
+                ],
+            )?;
+            return self
+                .get_asset_node(&existing.id)?
+                .ok_or_else(|| StoreError::NodeNotFound(existing.id));
+        }
+
+        self.conn().execute(
+            "INSERT INTO asset_nodes
+             (id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                node.id,
+                node.project_id,
+                node.asset_type.as_str(),
+                node.parent_id,
+                node.canonical_key,
+                node.display_name,
+                node.metadata_json,
+                node.test_status.as_str(),
+                if node.manual_override { 1i64 } else { 0i64 },
+                node.created_at,
+                node.updated_at,
+            ],
+        )?;
+        Ok(node.clone())
+    }
+
+    /// Applies an explicit manual edit to an asset node and marks `manual_override = 1`
+    /// so automated re-scans never overwrite human edits.
+    pub fn update_asset_node_manual(
+        &self,
+        id: &str,
+        display_name: Option<&str>,
+        metadata_json: Option<&str>,
+        test_status: Option<AssetTestStatus>,
+        manual_override: bool,
+    ) -> StoreResult<AssetNodeRecord> {
+        let existing = self
+            .get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))?;
+        let now = Utc::now().to_rfc3339();
+        let next_name = display_name.unwrap_or(&existing.display_name);
+        let next_meta = metadata_json.unwrap_or(&existing.metadata_json);
+        let next_status = test_status.unwrap_or(existing.test_status);
+        self.conn().execute(
+            "UPDATE asset_nodes
+             SET display_name = ?1,
+                 metadata_json = ?2,
+                 test_status = ?3,
+                 manual_override = ?4,
+                 updated_at = ?5
+             WHERE id = ?6",
+            params![
+                next_name,
+                next_meta,
+                next_status.as_str(),
+                if manual_override { 1i64 } else { 0i64 },
+                now,
+                id,
+            ],
+        )?;
+        self.get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))
+    }
+
+    pub fn delete_asset_node(&self, id: &str) -> StoreResult<()> {
+        self.conn()
+            .execute("DELETE FROM asset_nodes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn get_asset_node(&self, id: &str) -> StoreResult<Option<AssetNodeRecord>> {
+        self.conn()
+            .query_row(
+                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+                 FROM asset_nodes WHERE id = ?1",
+                params![id],
+                row_to_asset_node,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn get_asset_node_by_canonical(
+        &self,
+        project_id: &str,
+        canonical_key: &str,
+    ) -> StoreResult<Option<AssetNodeRecord>> {
+        self.conn()
+            .query_row(
+                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+                 FROM asset_nodes WHERE project_id = ?1 AND canonical_key = ?2",
+                params![project_id, canonical_key],
+                row_to_asset_node,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn list_asset_nodes(&self, project_id: &str) -> StoreResult<Vec<AssetNodeRecord>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+             FROM asset_nodes
+             WHERE project_id = ?1
+             ORDER BY created_at ASC, canonical_key ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id], row_to_asset_node)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Inserts an anchor linking a Master Asset Graph node to a per-run exploration graph node.
+    pub fn insert_asset_anchor(&self, anchor: &AssetAnchorRecord) -> StoreResult<()> {
+        self.conn().execute(
+            "INSERT INTO asset_anchors
+             (id, asset_id, run_id, graph_node_id, relation, severity, vuln_title, evidence_sha256, manual_override, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                anchor.id,
+                anchor.asset_id,
+                anchor.run_id,
+                anchor.graph_node_id,
+                anchor.relation.as_str(),
+                anchor.severity.map(|s| s.as_str()),
+                anchor.vuln_title,
+                anchor.evidence_sha256,
+                if anchor.manual_override { 1i64 } else { 0i64 },
+                anchor.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// JEV-gated vulnerability promotion into the Master Asset Graph:
+    /// `FindingTrustState::Raw` and `Stale` are strictly blocked (`Ok(None)`), ensuring unverified
+    /// leads never pollute the project asset graph or severity counters.
+    pub fn promote_jev_finding_to_asset(
+        &self,
+        asset_id: &str,
+        run_id: &str,
+        graph_node_id: &str,
+        trust_state: FindingTrustState,
+        severity: VulnSeverity,
+        vuln_title: &str,
+        evidence_sha256: Option<&str>,
+    ) -> StoreResult<Option<AssetAnchorRecord>> {
+        let relation = match trust_state {
+            FindingTrustState::Confirmed => AssetAnchorRelation::VulnConfirmed,
+            FindingTrustState::Verify => AssetAnchorRelation::VulnVerify,
+            FindingTrustState::Raw | FindingTrustState::Stale => return Ok(None),
+        };
+        let mut anchor = AssetAnchorRecord::new(asset_id, run_id, graph_node_id, relation);
+        anchor.severity = Some(severity);
+        anchor.vuln_title = Some(vuln_title.to_string());
+        anchor.evidence_sha256 = evidence_sha256.map(|s| s.to_string());
+        self.insert_asset_anchor(&anchor)?;
+
+        // Mark non-manually-overridden asset node as Tested upon verified finding promotion
+        let now = Utc::now().to_rfc3339();
+        let _ = self.conn().execute(
+            "UPDATE asset_nodes
+             SET test_status = 'tested', updated_at = ?1
+             WHERE id = ?2 AND manual_override = 0 AND test_status != 'out_of_scope'",
+            params![now, asset_id],
+        );
+        Ok(Some(anchor))
+    }
+
+    pub fn override_anchor_severity(
+        &self,
+        anchor_id: &str,
+        severity: VulnSeverity,
+    ) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE asset_anchors SET severity = ?1, manual_override = 1 WHERE id = ?2",
+            params![severity.as_str(), anchor_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_asset_anchors(
+        &self,
+        project_id: &str,
+        asset_id: Option<&str>,
+    ) -> StoreResult<Vec<AssetAnchorRecord>> {
+        let mut out = Vec::new();
+        if let Some(aid) = asset_id {
+            let mut stmt = self.conn().prepare(
+                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.created_at
+                 FROM asset_anchors a
+                 INNER JOIN asset_nodes n ON n.id = a.asset_id
+                 WHERE n.project_id = ?1 AND a.asset_id = ?2
+                 ORDER BY a.created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![project_id, aid], row_to_asset_anchor)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.created_at
+                 FROM asset_anchors a
+                 INNER JOIN asset_nodes n ON n.id = a.asset_id
+                 WHERE n.project_id = ?1
+                 ORDER BY a.created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![project_id], row_to_asset_anchor)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn insert_traffic_evidence(&self, rec: &TrafficEvidenceRecord) -> StoreResult<()> {
+        self.conn().execute(
+            "INSERT INTO traffic_evidence
+             (id, asset_id, run_id, method, url, status_code, req_path, resp_path, sha256, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                rec.id,
+                rec.asset_id,
+                rec.run_id,
+                rec.method,
+                rec.url,
+                rec.status_code,
+                rec.req_path,
+                rec.resp_path,
+                rec.sha256,
+                rec.source,
+                rec.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_traffic_evidence(
+        &self,
+        asset_id: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<TrafficEvidenceRecord>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let mut out = Vec::new();
+        if let Some(aid) = asset_id {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, asset_id, run_id, method, url, status_code, req_path, resp_path, sha256, source, created_at
+                 FROM traffic_evidence
+                 WHERE asset_id = ?1
+                 ORDER BY created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![aid, lim], row_to_traffic_evidence)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, asset_id, run_id, method, url, status_code, req_path, resp_path, sha256, source, created_at
+                 FROM traffic_evidence
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![lim], row_to_traffic_evidence)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Computes live Master Asset Graph counters and coverage for the Project Overview sidebar card.
+    pub fn summarize_asset_graph(&self, project_id: &str) -> StoreResult<AssetGraphSummary> {
+        let nodes = self.list_asset_nodes(project_id)?;
+        let anchors = self.list_asset_anchors(project_id, None)?;
+        let mut summary = AssetGraphSummary::default();
+
+        for n in &nodes {
+            match n.asset_type {
+                AssetType::RootDomain | AssetType::Subdomain => summary.domain_count += 1,
+                AssetType::Site => summary.site_count += 1,
+                AssetType::Service => summary.service_count += 1,
+                AssetType::Endpoint => summary.endpoint_count += 1,
+                AssetType::Parameter => summary.parameter_count += 1,
+                AssetType::Fingerprint => summary.fingerprint_count += 1,
+                AssetType::CredentialRef => {}
+            }
+            if n.test_status != AssetTestStatus::OutOfScope {
+                summary.total_in_scope += 1;
+                if n.test_status == AssetTestStatus::Tested {
+                    summary.tested_in_scope += 1;
+                }
+            }
+        }
+
+        for a in &anchors {
+            match a.relation {
+                AssetAnchorRelation::VulnConfirmed => match a.severity {
+                    Some(VulnSeverity::Critical) => summary.critical_count += 1,
+                    Some(VulnSeverity::High) => summary.high_count += 1,
+                    Some(VulnSeverity::Medium) => summary.medium_count += 1,
+                    Some(VulnSeverity::Low) => summary.low_count += 1,
+                    _ => {}
+                },
+                AssetAnchorRelation::VulnVerify => {
+                    summary.verify_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        summary.coverage_pct = if summary.total_in_scope == 0 {
+            0.0
+        } else {
+            ((summary.tested_in_scope as f32) / (summary.total_in_scope as f32) * 100.0)
+                .clamp(0.0, 100.0)
+        };
+        Ok(summary)
+    }
+
+    /// Imports a normalized asset & traffic batch (`scope.txt`, `httpx`, Burp XML, HAR) into the project graph.
+    pub fn import_asset_batch(
+        &self,
+        project_id: &str,
+        batch: &ImportedAssetBatch,
+        traffic_dir: Option<&Path>,
+    ) -> StoreResult<(usize, usize)> {
+        let mut key_to_id: HashMap<String, String> = HashMap::new();
+        for existing in self.list_asset_nodes(project_id)? {
+            key_to_id.insert(existing.canonical_key, existing.id);
+        }
+
+        let mut upserted = 0usize;
+        for item in &batch.nodes {
+            let mut rec = AssetNodeRecord::new(
+                project_id,
+                item.asset_type,
+                &item.canonical_key,
+                &item.display_name,
+            );
+            rec.metadata_json = item.metadata_json.clone();
+            if let Some(ref pkey) = item.parent_canonical_key {
+                rec.parent_id = key_to_id.get(pkey).cloned();
+            }
+            let saved = self.upsert_asset_node(&rec)?;
+            key_to_id.insert(saved.canonical_key.clone(), saved.id.clone());
+            upserted += 1;
+        }
+
+        let mut traffic_count = 0usize;
+        for trf in &batch.traffic {
+            let short_sha = if trf.sha256.len() > 24 {
+                &trf.sha256[..24]
+            } else {
+                &trf.sha256
+            };
+            let req_rel = format!("assets/traffic/{short_sha}.req.txt");
+            let resp_rel = format!("assets/traffic/{short_sha}.resp.txt");
+            if let Some(dir) = traffic_dir {
+                let _ = fs::create_dir_all(dir);
+                let _ = fs::write(dir.join(format!("{short_sha}.req.txt")), &trf.request_raw);
+                let _ = fs::write(dir.join(format!("{short_sha}.resp.txt")), &trf.response_raw);
+            }
+            let mut rec = TrafficEvidenceRecord::new(
+                &trf.method,
+                &trf.url,
+                req_rel,
+                resp_rel,
+                &trf.sha256,
+                &trf.source,
+            );
+            rec.status_code = trf.status_code;
+            rec.asset_id = trf
+                .asset_canonical_key
+                .as_ref()
+                .and_then(|k| key_to_id.get(k).cloned());
+            self.insert_traffic_evidence(&rec)?;
+            traffic_count += 1;
+        }
+
+        Ok((upserted, traffic_count))
+    }
+
+    // ---- v0.6.7 KB Evolution Proposals & Evolution Telemetry ----
+
+    pub fn insert_kb_evolution_proposal(&self, p: &KbEvolutionProposalRecord) -> StoreResult<()> {
+        self.conn().execute(
+            "INSERT INTO kb_evolution_proposals
+             (id, project_id, run_id, operation, target_dir, target_rel_path, title, surprise_score, evidence_sha256, sanitization_passed, sanitization_warnings_json, unified_diff, proposed_content, status, rejection_reason, history_backup_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                p.id,
+                p.project_id,
+                p.run_id,
+                p.operation,
+                p.target_dir,
+                p.target_rel_path,
+                p.title,
+                p.surprise_score,
+                p.evidence_sha256,
+                if p.sanitization_passed { 1i64 } else { 0i64 },
+                p.sanitization_warnings_json,
+                p.unified_diff,
+                p.proposed_content,
+                p.status,
+                p.rejection_reason,
+                p.history_backup_path,
+                p.created_at,
+                p.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_kb_evolution_proposals(
+        &self,
+        status_filter: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<KbEvolutionProposalRecord>> {
+        let lim = limit.clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(st) = status_filter {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, project_id, run_id, operation, target_dir, target_rel_path, title, surprise_score, evidence_sha256, sanitization_passed, sanitization_warnings_json, unified_diff, proposed_content, status, rejection_reason, history_backup_path, created_at, updated_at
+                 FROM kb_evolution_proposals
+                 WHERE status = ?1
+                 ORDER BY created_at DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![st, lim], row_to_kb_proposal)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, project_id, run_id, operation, target_dir, target_rel_path, title, surprise_score, evidence_sha256, sanitization_passed, sanitization_warnings_json, unified_diff, proposed_content, status, rejection_reason, history_backup_path, created_at, updated_at
+                 FROM kb_evolution_proposals
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![lim], row_to_kb_proposal)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_kb_evolution_proposal(
+        &self,
+        id: &str,
+    ) -> StoreResult<Option<KbEvolutionProposalRecord>> {
+        self.conn()
+            .query_row(
+                "SELECT id, project_id, run_id, operation, target_dir, target_rel_path, title, surprise_score, evidence_sha256, sanitization_passed, sanitization_warnings_json, unified_diff, proposed_content, status, rejection_reason, history_backup_path, created_at, updated_at
+                 FROM kb_evolution_proposals WHERE id = ?1",
+                params![id],
+                row_to_kb_proposal,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn update_kb_evolution_proposal_status(
+        &self,
+        id: &str,
+        status: &str,
+        rejection_reason: Option<&str>,
+        history_backup_path: Option<&str>,
+        proposed_content: Option<&str>,
+    ) -> StoreResult<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn().execute(
+            "UPDATE kb_evolution_proposals
+             SET status = ?1,
+                 rejection_reason = COALESCE(?2, rejection_reason),
+                 history_backup_path = COALESCE(?3, history_backup_path),
+                 proposed_content = COALESCE(?4, proposed_content),
+                 updated_at = ?5
+             WHERE id = ?6",
+            params![
+                status,
+                rejection_reason,
+                history_backup_path,
+                proposed_content,
+                now,
+                id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_evolution_telemetry(&self, rec: &EvolutionTelemetryRecord) -> StoreResult<()> {
+        self.conn().execute(
+            "INSERT INTO evolution_telemetry
+             (id, project_id, run_id, project_mode, active_skills_json, kb_hit_count, jev_confirmed_count, jev_rejected_count, waf_block_count, bypass_after_block_count, token_usage, elapsed_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                rec.id,
+                rec.project_id,
+                rec.run_id,
+                rec.project_mode,
+                rec.active_skills_json,
+                rec.kb_hit_count,
+                rec.jev_confirmed_count,
+                rec.jev_rejected_count,
+                rec.waf_block_count,
+                rec.bypass_after_block_count,
+                rec.token_usage,
+                rec.elapsed_ms,
+                rec.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_evolution_telemetry(&self, limit: usize) -> StoreResult<Vec<EvolutionTelemetryRecord>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn().prepare(
+            "SELECT id, project_id, run_id, project_mode, active_skills_json, kb_hit_count, jev_confirmed_count, jev_rejected_count, waf_block_count, bypass_after_block_count, token_usage, elapsed_ms, created_at
+             FROM evolution_telemetry
+             ORDER BY created_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![lim], |r| {
+            Ok(EvolutionTelemetryRecord {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                run_id: r.get(2)?,
+                project_mode: r.get(3)?,
+                active_skills_json: r.get(4)?,
+                kb_hit_count: r.get(5)?,
+                jev_confirmed_count: r.get(6)?,
+                jev_rejected_count: r.get(7)?,
+                waf_block_count: r.get(8)?,
+                bypass_after_block_count: r.get(9)?,
+                token_usage: r.get(10)?,
+                elapsed_ms: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+}
+
+fn merge_metadata_json(old_raw: &str, new_raw: &str) -> String {
+    let Ok(mut old_obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(old_raw) else {
+        return new_raw.to_string();
+    };
+    let Ok(new_obj) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(new_raw) else {
+        return old_raw.to_string();
+    };
+    for (k, v) in new_obj {
+        if !v.is_null() {
+            old_obj.insert(k, v);
+        }
+    }
+    serde_json::Value::Object(old_obj).to_string()
+}
+
+fn row_to_asset_node(r: &Row<'_>) -> rusqlite::Result<AssetNodeRecord> {
+    let at_raw: String = r.get(2)?;
+    let asset_type = AssetType::parse(&at_raw).unwrap_or(AssetType::Site);
+    let ts_raw: String = r.get(7)?;
+    Ok(AssetNodeRecord {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        asset_type,
+        parent_id: r.get(3)?,
+        canonical_key: r.get(4)?,
+        display_name: r.get(5)?,
+        metadata_json: r.get(6)?,
+        test_status: AssetTestStatus::parse(&ts_raw),
+        manual_override: r.get::<_, i64>(8)? != 0,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+fn row_to_asset_anchor(r: &Row<'_>) -> rusqlite::Result<AssetAnchorRecord> {
+    let rel_raw: String = r.get(4)?;
+    let sev_raw: Option<String> = r.get(5)?;
+    Ok(AssetAnchorRecord {
+        id: r.get(0)?,
+        asset_id: r.get(1)?,
+        run_id: r.get(2)?,
+        graph_node_id: r.get(3)?,
+        relation: AssetAnchorRelation::parse(&rel_raw).unwrap_or(AssetAnchorRelation::Discovered),
+        severity: sev_raw.as_deref().and_then(VulnSeverity::parse),
+        vuln_title: r.get(6)?,
+        evidence_sha256: r.get(7)?,
+        manual_override: r.get::<_, i64>(8)? != 0,
+        created_at: r.get(9)?,
+    })
+}
+
+fn row_to_traffic_evidence(r: &Row<'_>) -> rusqlite::Result<TrafficEvidenceRecord> {
+    Ok(TrafficEvidenceRecord {
+        id: r.get(0)?,
+        asset_id: r.get(1)?,
+        run_id: r.get(2)?,
+        method: r.get(3)?,
+        url: r.get(4)?,
+        status_code: r.get(5)?,
+        req_path: r.get(6)?,
+        resp_path: r.get(7)?,
+        sha256: r.get(8)?,
+        source: r.get(9)?,
+        created_at: r.get(10)?,
+    })
+}
+
+fn row_to_kb_proposal(r: &Row<'_>) -> rusqlite::Result<KbEvolutionProposalRecord> {
+    Ok(KbEvolutionProposalRecord {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        run_id: r.get(2)?,
+        operation: r.get(3)?,
+        target_dir: r.get(4)?,
+        target_rel_path: r.get(5)?,
+        title: r.get(6)?,
+        surprise_score: r.get(7)?,
+        evidence_sha256: r.get(8)?,
+        sanitization_passed: r.get::<_, i64>(9)? != 0,
+        sanitization_warnings_json: r.get(10)?,
+        unified_diff: r.get(11)?,
+        proposed_content: r.get(12)?,
+        status: r.get(13)?,
+        rejection_reason: r.get(14)?,
+        history_backup_path: r.get(15)?,
+        created_at: r.get(16)?,
+        updated_at: r.get(17)?,
+    })
+}

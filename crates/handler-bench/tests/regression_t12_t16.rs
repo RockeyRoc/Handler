@@ -349,6 +349,7 @@ async fn t15_promoted_mcp_and_builtin_plus_store_skill_router() {
         .join("..")
         .join("skills")
         .join("builtin");
+    let mut total_builtin = 0usize;
     let mut trigger_count = 0usize;
     let mut manifest_count = 0usize;
     let mut industrial_15_count = 0usize;
@@ -357,6 +358,7 @@ async fn t15_promoted_mcp_and_builtin_plus_store_skill_router() {
         if !p.is_dir() || !p.join("SKILL.md").is_file() {
             continue;
         }
+        total_builtin += 1;
         if p.join("agents/trigger.yaml").is_file() {
             trigger_count += 1;
         }
@@ -373,8 +375,9 @@ async fn t15_promoted_mcp_and_builtin_plus_store_skill_router() {
             industrial_15_count += 1;
         }
     }
-    assert_eq!(trigger_count, 48, "all 48 builtin skills must have agents/trigger.yaml");
-    assert_eq!(manifest_count, 48, "all 48 builtin skills must have references/resource-manifest.json");
+    assert!(total_builtin >= 54, "expected >= 54 builtin skills (48 v0.6.6 + 6 v0.6.7 SRC), got {total_builtin}");
+    assert_eq!(trigger_count, total_builtin, "all builtin skills must have agents/trigger.yaml");
+    assert_eq!(manifest_count, total_builtin, "all builtin skills must have references/resource-manifest.json");
     assert_eq!(industrial_15_count, 15, "15 core builtin skills must have complete industrial bundles");
 
     // 3. Simulate third-party store multi-file skill installation + SkillBundleNormalizer + WSL path mapping + SkillRouter hit

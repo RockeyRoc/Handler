@@ -31,11 +31,12 @@ pub const KB_CATEGORIES: [&str; 13] = [
     "13-OSINT",
 ];
 
-const SKIP_DIRS: [&str; 11] = [
+const SKIP_DIRS: [&str; 12] = [
     ".git",
     ".obsidian",
     ".trash",
     ".handler",
+    ".kb_history",
     "mcp",
     "tools",
     "离线检索",

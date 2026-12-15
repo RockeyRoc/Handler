@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.6.7",
+  "mode": "api_schema_and_exposure_audit",
+  "checks": [
+    "openapi_endpoint_inventory",
+    "graphql_introspection_policy",
+    "dto_field_allowlist_check",
+    "excessive_data_exposure_check"
+  ]
+}

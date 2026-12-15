@@ -1,0 +1,5 @@
+{
+  "schema_version": "0.6.7",
+  "spec_paths": ["/openapi.json", "/v3/api-docs", "/swagger.json", "/graphql"],
+  "sensitive_model_fields": ["role", "isAdmin", "permissions", "internalId", "passwordHash"]
+}

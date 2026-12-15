@@ -1,7 +1,7 @@
 {
-  "version": "0.6.6",
+  "version": "0.6.7",
   "license": "Apache-2.0",
-  "count": 48,
+  "count": 54,
   "skills": [
     {
       "slug": "sqli-boolean-time-gate",
@@ -1606,6 +1606,202 @@
         "按照「跨专家子智能体交接包与证据收敛」整理当前会话的已确认证据路径与排除项"
       ],
       "bundle_tier": "standard_routed"
+    },
+    {
+      "slug": "src-scope-recon",
+      "name": "SRC 授权边界与多源资产测绘",
+      "category": "src-audit",
+      "requires_bins": [
+        "curl"
+      ],
+      "triggers": [
+        "src",
+        "scope",
+        "recon",
+        "asset",
+        "subdomain"
+      ],
+      "description": "读取 scope.md 授权边界并协调被动与主动测绘结果，规范化写入项目全局资产母图并自动标记越界资产。",
+      "path": "builtin/src-scope-recon/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "surface_discovery",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-scope-recon 读取 scope.md 并汇总当前项目授权范围内的域名与站点资产"
+      ],
+      "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "src-js-webpack-hunt",
+      "name": "SRC 前端 JS / Webpack 路由与配置审计",
+      "category": "src-audit",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "js",
+        "webpack",
+        "sourcemap",
+        "chunk",
+        "route"
+      ],
+      "description": "结合浏览器渲染与静态分析提取前端 JS、Webpack Chunk 与 SourceMap 中的隐藏 API 路由、敏感参数与硬编码配置，并回灌项目资产母图。",
+      "path": "builtin/src-js-webpack-hunt/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "surface_discovery",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-js-webpack-hunt 分析已采集的前端 JS 与 SourceMap 资产并提取 API 端点"
+      ],
+      "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "src-authz-idor-matrix",
+      "name": "SRC 双账号越权与鉴权矩阵核验",
+      "category": "src-audit",
+      "requires_bins": [
+        "curl"
+      ],
+      "triggers": [
+        "src",
+        "idor",
+        "bola",
+        "bfla",
+        "authz"
+      ],
+      "description": "构建双账号/多角色 Token 差分重放对照矩阵，系统化核查水平越权（IDOR/BOLA）、垂直越权（BFLA）与未授权访问并生成 JEV 对照证据。",
+      "path": "builtin/src-authz-idor-matrix/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-authz-idor-matrix 针对自有测试账号 A/B 核查目标 API 的对象级权限边界"
+      ],
+      "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "src-business-logic",
+      "name": "SRC 业务逻辑与状态机完整性审查",
+      "category": "src-audit",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "src",
+        "business-logic",
+        "workflow",
+        "idempotency",
+        "payment"
+      ],
+      "description": "面向支付金额服务端重算、并发幂等性、一次性验证码失效、密码重置流程与多步工作流状态机的系统化完整性核验剧本。",
+      "path": "builtin/src-business-logic/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-business-logic 核查订单与账户重置工作流的服务端状态机校验完整性"
+      ],
+      "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "src-api-graphql-audit",
+      "name": "SRC OpenAPI / GraphQL 接口规范与数据暴露审计",
+      "category": "src-audit",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "src",
+        "openapi",
+        "swagger",
+        "graphql",
+        "introspection"
+      ],
+      "description": "面向 Swagger/OpenAPI 与 GraphQL Schema 的接口盘点、字段过度暴露检查、白名单绑定（Mass Assignment）与 URL 回调校验审查。",
+      "path": "builtin/src-api-graphql-audit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "surface_discovery",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-api-graphql-audit 解析上传的 OpenAPI/Swagger 规范或 GraphQL Schema 并核查字段最小权限原则"
+      ],
+      "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "src-report-composer",
+      "name": "SRC 合规漏洞报告与证据链编排",
+      "category": "src-audit",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "src",
+        "report",
+        "writeup",
+        "butian",
+        "hackerone"
+      ],
+      "description": "基于项目资产母图锚点与 JEV Confirmed 证据链（含 SHA-256 摘要、脱敏请求/响应与修复建议），一键生成符合补天/漏洞盒子/HackerOne/企业 SRC 规范的 Markdown 报告至 reports/。",
+      "path": "builtin/src-report-composer/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "reporting",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.7",
+      "examples": [
+        "使用 /src-report-composer 基于当前项目已通过 JEV 核验的发现生成合规 SRC 提交报告至 reports/"
+      ],
+      "bundle_tier": "src_industrial_6"
     }
   ]
 }

@@ -405,6 +405,115 @@ fn curated_12_mcp_specs() -> Vec<DiscoverSpec> {
             docker_image: None,
             docker_extra_args: &[],
         },
+        // ---- v0.6.7 SRC Combat Incremental 6 Curated MCPs (12 -> 18) ----
+        DiscoverSpec {
+            id: "burp-mcp",
+            name: "burp-mcp",
+            author: "PortSwigger Official",
+            direction: "Web 代理与重放",
+            connection_badge: "sse",
+            dependency_badge: "需本地本体",
+            description: "直连 Burp Suite Proxy 历史、Repeater 重放与 Scanner 发现，与现有 yakit-mcp 形成国内/国际双主力抓包互补，支持一键导入流量至项目资产母图。",
+            transport: "sse",
+            command_or_url: "http://127.0.0.1:9876/sse",
+            args: &[],
+            required_runtime: &[],
+            requires_host_app: true,
+            download_url: "https://portswigger.net/bappstore",
+            host_hint: "本地运行中的 Burp Suite MCP 扩展（默认 127.0.0.1:9876/sse）",
+            docker_image: None,
+            docker_extra_args: &[],
+        },
+        DiscoverSpec {
+            id: "caido-mcp",
+            name: "caido-mcp",
+            author: "Caido Community",
+            direction: "轻量 Rust 代理",
+            connection_badge: "sse",
+            dependency_badge: "需本地本体",
+            description: "极低内存占用的 Rust Web 抓包代理，支持快速 HTTPQL 筛选与重放，适配低配与长时 SRC 驻留测试。",
+            transport: "sse",
+            command_or_url: "http://127.0.0.1:8080/mcp/sse",
+            args: &[],
+            required_runtime: &[],
+            requires_host_app: true,
+            download_url: "https://caido.io/download",
+            host_hint: "本地运行中的 Caido 代理（127.0.0.1:8080 GraphQL/MCP）",
+            docker_image: None,
+            docker_extra_args: &[],
+        },
+        DiscoverSpec {
+            id: "pd-recon-mcp",
+            name: "pd-recon-mcp",
+            author: "ProjectDiscovery / Handler",
+            direction: "SRC 资产测绘",
+            connection_badge: "builtin_rust / WSL / docker可选",
+            dependency_badge: "独立运行",
+            description: "统一编排 subfinder、httpx、katana、nuclei、dnsx，结构化输出直接接入 AssetNormalizer 写入项目全局资产母图（补齐 osint-mcp-server 的主动深度测绘能力）。",
+            transport: "builtin_rust",
+            command_or_url: "builtin://osint",
+            args: &[],
+            required_runtime: &[],
+            requires_host_app: false,
+            download_url: "https://github.com/projectdiscovery/pdtm",
+            host_hint: "本机/WSL ProjectDiscovery 工具链或官方 Docker 镜像",
+            docker_image: Some("projectdiscovery/nuclei:latest"),
+            docker_extra_args: &[],
+        },
+        DiscoverSpec {
+            id: "cyberspace-map-mcp",
+            name: "cyberspace-map-mcp",
+            author: "Handler Official",
+            direction: "网络空间被动测绘",
+            connection_badge: "builtin_rust",
+            dependency_badge: "独立运行",
+            description: "零触碰目标聚合 FOFA / Hunter / Quake / Shodan API，按企业名、备案号、证书哈希或 ASN 批量拉取资产并自动过滤 scope.md 授权边界。",
+            transport: "builtin_rust",
+            command_or_url: "builtin://osint",
+            args: &[],
+            required_runtime: &[],
+            requires_host_app: false,
+            download_url: "https://fofa.info/",
+            host_hint: "Handler 原生 Rust HTTP 客户端（配置 FOFA/Hunter/Quake/Shodan API Key）",
+            docker_image: None,
+            docker_extra_args: &[],
+        },
+        DiscoverSpec {
+            id: "github-mcp",
+            name: "github-mcp",
+            author: "GitHub Official",
+            direction: "源码与供应链泄露",
+            connection_badge: "docker可选 / 原生二进制",
+            dependency_badge: "独立运行",
+            description: "检索目标组织公开仓库、历史 Commit 密钥与配置文件泄露、GitHub Actions 工作流权限与依赖风险（补齐 semgrep-mcp 远端情报侧）。",
+            transport: "stdio",
+            command_or_url: "npx",
+            args: &["-y", "@modelcontextprotocol/server-github"],
+            required_runtime: &["npx"],
+            requires_host_app: false,
+            download_url: "https://github.com/github/github-mcp-server",
+            host_hint: "配置 GITHUB_TOKEN，支持原生二进制或官方 Docker 镜像",
+            docker_image: Some("ghcr.io/github/github-mcp-server:latest"),
+            docker_extra_args: &[],
+        },
+        DiscoverSpec {
+            id: "hexstrike-mcp",
+            name: "hexstrike-mcp",
+            author: "HexStrike AI",
+            direction: "综合扩展兵器池",
+            connection_badge: "python / WSL / docker可选",
+            dependency_badge: "需 WSL",
+            description: "150+ 渗透工具扩展池；默认配合 Handler /mcp?profile= 懒加载裁剪，避免一次性暴露过多工具撑爆上下文窗口。",
+            transport: "stdio",
+            command_or_url: "python3",
+            args: &["-m", "hexstrike_mcp"],
+            required_runtime: &["wsl"],
+            requires_host_app: false,
+            download_url: "https://github.com/0x4m4/hexstrike-ai",
+            host_hint: "WSL2 Python 环境或一键切换 Docker 容器版",
+            docker_image: Some("ghcr.io/0x4m4/hexstrike-ai:latest"),
+            docker_extra_args: &[],
+        },
     ]
 }
 
@@ -420,6 +529,20 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
             let addr: SocketAddr = "127.0.0.1:11432".parse().ok()?;
             if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
                 return Some("http://127.0.0.1:11432/sse".to_string());
+            }
+            None
+        }
+        "burp-mcp" => {
+            let addr: SocketAddr = "127.0.0.1:9876".parse().ok()?;
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
+                return Some("http://127.0.0.1:9876/sse".to_string());
+            }
+            None
+        }
+        "caido-mcp" => {
+            let addr: SocketAddr = "127.0.0.1:8080".parse().ok()?;
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
+                return Some("http://127.0.0.1:8080/mcp/sse".to_string());
             }
             None
         }

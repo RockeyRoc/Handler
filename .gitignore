@@ -21,3 +21,10 @@ skills/cyberstrike/
 .env.*
 .DS_Store
 Thumbs.db
+
+# Internal design & draft benchmark docs (local-only, never commit to GitHub)
+DESIGN_*.md
+docs/design/
+BENCHMARK_draft_*.md
+*.design.local.md
+design-*.md

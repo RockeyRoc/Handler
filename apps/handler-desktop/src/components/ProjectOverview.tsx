@@ -12,6 +12,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Network,
   Play,
   Plug,
   Plus,
@@ -23,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  assetGraphSummary,
   createWorkspaceEntry,
   getProjectMeta,
   memoryList,
@@ -30,6 +32,7 @@ import {
   uploadWorkspaceFile,
 } from "../api/bridge";
 import type {
+  AssetGraphSummary,
   CapabilityCheckpoint,
   ProjectMetaDto,
   RunRecord,
@@ -37,6 +40,7 @@ import type {
   WorkspaceFileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
+import { AssetGraphModal } from "./AssetGraphModal";
 import type { ProjectSettingsTab } from "./ProjectSettingsModal";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
@@ -50,6 +54,7 @@ interface ProjectOverviewProps {
   metaRefreshNonce?: number;
   onSelectRun: (runId: string) => void;
   onOpenProjectGraph?: () => void;
+  onLaunchWithTarget?: (target: string) => void;
   onOpenProjectSettings: (tab?: ProjectSettingsTab, memorySlug?: string | null) => void;
   onRefreshWorkspaceFiles?: () => Promise<void> | void;
   onStatusToast: (msg: string) => void;
@@ -75,9 +80,12 @@ const FOLDER_COLORS = [
 const MEMORY_KIND_LABELS: Record<string, string> = {
   project: "项目事实",
   reference: "参考资料",
-  feedback: "经验反馈",
+  feedback: "反馈约定",
   user: "用户偏好",
   finding: "验证发现",
+  session_report: "会话战报",
+  global_asset: "全局资产",
+  lesson_learned: "攻防教训",
 };
 
 function buildFileTree(files: WorkspaceFileDto[]): FileTreeNode[] {
@@ -135,6 +143,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   mcpCount = 0,
   metaRefreshNonce = 0,
   onSelectRun,
+  onLaunchWithTarget,
   onOpenProjectSettings,
   onRefreshWorkspaceFiles,
   onStatusToast,
@@ -150,6 +159,8 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   const [taskFilter, setTaskFilter] = useState("");
   const [taskStatusTab, setTaskStatusTab] = useState<"all" | "running" | "done">("all");
   const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
+  const [assetSummary, setAssetSummary] = useState<AssetGraphSummary | null>(null);
+  const [assetGraphModalOpen, setAssetGraphModalOpen] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
   const [creatingEntry, setCreatingEntry] = useState<"file" | "dir" | null>(null);
@@ -216,6 +227,12 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       setMemories(list);
     } catch {
       setMemories([]);
+    }
+    try {
+      const sum = await assetGraphSummary(workspace.path);
+      setAssetSummary(sum);
+    } catch {
+      setAssetSummary(null);
     }
   }, [workspace.path, workspace.slug]);
 
@@ -618,6 +635,106 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
 
+            {/* Card 2.5 (v0.6.7): 全局态势图（资产母图）— strictly between 文件 and 记忆 */}
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <Network className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>全局态势图</span>
+                  {workspace.project_mode && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[9px] font-mono text-emerald-300 uppercase">
+                      {workspace.project_mode}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAssetGraphModalOpen(true)}
+                  className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                >
+                  <span>打开工作台</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* 4 High-Contrast Severity Badges + NeedsVerify pill */}
+              <div className="grid grid-cols-4 gap-1.5 text-center font-mono">
+                <div className="px-1.5 py-1.5 rounded-xl bg-rose-600/20 border border-rose-500/40">
+                  <div className="text-[13px] font-bold text-rose-300">
+                    {assetSummary?.critical_count ?? 0}
+                  </div>
+                  <div className="text-[9px] text-rose-200/80">严重</div>
+                </div>
+                <div className="px-1.5 py-1.5 rounded-xl bg-orange-500/20 border border-orange-500/40">
+                  <div className="text-[13px] font-bold text-orange-300">
+                    {assetSummary?.high_count ?? 0}
+                  </div>
+                  <div className="text-[9px] text-orange-200/80">高危</div>
+                </div>
+                <div className="px-1.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40">
+                  <div className="text-[13px] font-bold text-amber-300">
+                    {assetSummary?.medium_count ?? 0}
+                  </div>
+                  <div className="text-[9px] text-amber-200/80">中危</div>
+                </div>
+                <div className="px-1.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-500/40">
+                  <div className="text-[13px] font-bold text-sky-300">
+                    {assetSummary?.low_count ?? 0}
+                  </div>
+                  <div className="text-[9px] text-sky-200/80">低危</div>
+                </div>
+              </div>
+
+              {/* Structured Asset Counters Row */}
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>域名</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.domain_count ?? 0}</span>
+                </div>
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>站点</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.site_count ?? 0}</span>
+                </div>
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>接口</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.endpoint_count ?? 0}</span>
+                </div>
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>参数</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.parameter_count ?? 0}</span>
+                </div>
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>指纹</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.fingerprint_count ?? 0}</span>
+                </div>
+                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                  <span>服务</span>
+                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.service_count ?? 0}</span>
+                </div>
+              </div>
+
+              {/* Coverage Progress Bar */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                  <span>
+                    测试覆盖率 ({assetSummary?.tested_in_scope ?? 0}/{assetSummary?.total_in_scope ?? 0})
+                  </span>
+                  <span className="font-mono">
+                    {(assetSummary?.verify_count ?? 0) > 0
+                      ? `待复核 ${assetSummary?.verify_count} · `
+                      : ""}
+                    {(assetSummary?.coverage_pct ?? 0).toFixed(0)}%
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-400 transition-all"
+                    style={{ width: `${Math.min(100, Math.max(0, assetSummary?.coverage_pct ?? 0))}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Card 3: 记忆 (ClawsGO style + click to view & edit!) */}
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -720,6 +837,15 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
       </div>
+      <AssetGraphModal
+        open={assetGraphModalOpen}
+        workspace={workspace}
+        onClose={() => setAssetGraphModalOpen(false)}
+        onJumpToRun={onSelectRun}
+        onLaunchWithTarget={onLaunchWithTarget}
+        onStatusToast={onStatusToast}
+        onAssetGraphChanged={() => void loadOverviewMeta()}
+      />
     </div>
   );
 };

@@ -860,6 +860,8 @@ pub struct ChatMessageRecord {
     pub model_used: Option<String>,
     #[serde(default)]
     pub elapsed_ms: Option<u64>,
+    #[serde(default)]
+    pub attachments_json: Option<String>,
     pub created_at: String,
 }
 
@@ -878,6 +880,7 @@ impl ChatMessageRecord {
             steps_json: None,
             model_used: None,
             elapsed_ms: None,
+            attachments_json: None,
             created_at: Utc::now().to_rfc3339(),
         }
     }

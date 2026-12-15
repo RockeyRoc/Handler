@@ -21,7 +21,11 @@ import {
   FolderOpen,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   X,
   ZoomIn,
@@ -29,6 +33,10 @@ import {
 import {
   kbCreate,
   kbDelete,
+  kbEvolutionApprove,
+  kbEvolutionListProposals,
+  kbEvolutionReject,
+  kbEvolutionRollback,
   kbGetState,
   kbGetTree,
   kbPasteImage,
@@ -41,6 +49,7 @@ import {
   pickLocalDirectory,
 } from "../api/bridge";
 import type {
+  KbEvolutionProposalRecord,
   KbReadResult,
   KbRebuildReport,
   KbSearchHit,
@@ -53,7 +62,7 @@ interface KnowledgeBaseViewProps {
   onStatusToast: (msg: string) => void;
 }
 
-type LeftMode = "tree" | "search";
+type LeftMode = "tree" | "search" | "evolution";
 type EditorViewMode = "read" | "split" | "source";
 
 function buildAssetUrl(
@@ -159,6 +168,22 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
     [],
   );
 
+  const [proposals, setProposals] = useState<KbEvolutionProposalRecord[]>([]);
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [proposalDraftContent, setProposalDraftContent] = useState("");
+  const [proposalEditing, setProposalEditing] = useState(false);
+  const [proposalRejectReason, setProposalRejectReason] = useState("");
+  const [applyingProposal, setApplyingProposal] = useState(false);
+
+  const loadProposals = useCallback(async () => {
+    try {
+      const list = await kbEvolutionListProposals(null, 80);
+      setProposals(list);
+    } catch {
+      setProposals([]);
+    }
+  }, []);
+
   const loadStateAndTree = useCallback(async () => {
     setLoadingTree(true);
     try {
@@ -181,7 +206,73 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
 
   useEffect(() => {
     void loadStateAndTree();
-  }, [loadStateAndTree]);
+    void loadProposals();
+  }, [loadStateAndTree, loadProposals]);
+
+  const pendingProposalsCount = useMemo(
+    () => proposals.filter((p) => p.status === "pending").length,
+    [proposals],
+  );
+
+  const selectedProposal = useMemo(
+    () => proposals.find((p) => p.id === selectedProposalId) ?? null,
+    [proposals, selectedProposalId],
+  );
+
+  useEffect(() => {
+    if (!selectedProposal) return;
+    setProposalDraftContent(selectedProposal.proposed_content);
+    setProposalEditing(false);
+    setProposalRejectReason("");
+  }, [selectedProposal]);
+
+  const handleApproveProposal = async (useEdited: boolean) => {
+    if (!selectedProposal) return;
+    setApplyingProposal(true);
+    try {
+      const res = await kbEvolutionApprove(
+        selectedProposal.id,
+        useEdited ? proposalDraftContent : null,
+      );
+      await Promise.all([loadProposals(), loadStateAndTree()]);
+      onStatusToast(`已采纳并写入知识库: ${res.written_rel_path}（FTS5 已增量重索引）`);
+    } catch (e) {
+      onStatusToast(`写入知识库失败: ${String(e)}`);
+    } finally {
+      setApplyingProposal(false);
+    }
+  };
+
+  const handleRejectProposal = async () => {
+    if (!selectedProposal) return;
+    setApplyingProposal(true);
+    try {
+      await kbEvolutionReject(
+        selectedProposal.id,
+        proposalRejectReason.trim() || "人工驳回",
+      );
+      await loadProposals();
+      onStatusToast("已驳回该知识库进化提案");
+    } catch (e) {
+      onStatusToast(`驳回失败: ${String(e)}`);
+    } finally {
+      setApplyingProposal(false);
+    }
+  };
+
+  const handleRollbackProposal = async () => {
+    if (!selectedProposal) return;
+    setApplyingProposal(true);
+    try {
+      await kbEvolutionRollback(selectedProposal.id);
+      await Promise.all([loadProposals(), loadStateAndTree()]);
+      onStatusToast(`已从 .kb_history/ 一键回滚: ${selectedProposal.target_rel_path}`);
+    } catch (e) {
+      onStatusToast(`回滚失败: ${String(e)}`);
+    } finally {
+      setApplyingProposal(false);
+    }
+  };
 
   useEffect(() => {
     if (leftMode !== "search") return;
@@ -677,8 +768,8 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
             </button>
           )}
 
-          {/* Dual Mode Switcher Capsule */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px]">
+          {/* 3-Mode Switcher Capsule (Folder Tree / FTS5 Search / Pending KB Evolution Diff) */}
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px]">
             <button
               type="button"
               onClick={() => setLeftMode("tree")}
@@ -688,7 +779,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              文件夹视图
+              目录树
             </button>
             <button
               type="button"
@@ -699,12 +790,31 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              FTS5 搜索
+              FTS5
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLeftMode("evolution");
+                void loadProposals();
+              }}
+              className={`py-1 rounded-full font-medium transition inline-flex items-center justify-center gap-1 ${
+                leftMode === "evolution"
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span>进化</span>
+              {pendingProposalsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500/25 text-amber-300 text-[9px] font-mono">
+                  {pendingProposalsCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Left Content: Tree or Search */}
+        {/* Left Content: Tree / Search / Pending Evolution Proposals */}
         {leftMode === "tree" ? (
           <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
             {loadingTree ? (
@@ -717,6 +827,60 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
               </div>
             ) : (
               renderTree(treeNodes, 0)
+            )}
+          </div>
+        ) : leftMode === "evolution" ? (
+          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+            {proposals.length === 0 ? (
+              <div className="p-4 text-center text-xs text-[var(--text-muted)] space-y-1">
+                <Sparkles className="w-5 h-5 mx-auto opacity-40" />
+                <p>暂无待审知识库进化提案</p>
+                <p className="text-[10px]">
+                  当任务产出 JEV Confirmed 高惊奇度突破并完成脱敏后，将自动进入此处审阅 Diff。
+                </p>
+              </div>
+            ) : (
+              proposals.map((p) => {
+                const isSel = p.id === selectedProposalId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedProposalId(p.id)}
+                    className={`w-full text-left p-2.5 rounded-xl border transition space-y-1 ${
+                      isSel
+                        ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
+                        : "bg-[var(--bg-canvas)]/50 border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono truncate">
+                        {p.target_dir}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full font-mono ${
+                          p.status === "pending"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : p.status === "approved"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : p.status === "rolled_back"
+                                ? "bg-zinc-500/20 text-zinc-300"
+                                : "bg-rose-500/20 text-rose-300"
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+                    <div className="text-xs font-medium text-[var(--text-primary)] line-clamp-1">
+                      {p.title}
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+                      <span>S={p.surprise_score.toFixed(2)}</span>
+                      <span>{p.sanitization_passed ? "脱敏通过" : "待人工复核"}</span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         ) : (
@@ -810,9 +974,149 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
         )}
       </aside>
 
-      {/* Right Pane: 3-State Markdown / Split / Source Editor with Local Image & KaTeX Rendering */}
+      {/* Right Pane: Evolution Diff Review OR 3-State Markdown Editor */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {activeDoc && activePath ? (
+        {leftMode === "evolution" && selectedProposal ? (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-rail)]/35">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                    {selectedProposal.title}
+                  </h1>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-mono">
+                    {selectedProposal.operation}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-secondary)]">
+                    Surprise {selectedProposal.surprise_score.toFixed(2)}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                  目标: {selectedProposal.target_rel_path}
+                  {selectedProposal.evidence_sha256
+                    ? ` · SHA-256: ${selectedProposal.evidence_sha256.slice(0, 16)}...`
+                    : ""}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedProposal.sanitization_passed ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[11px]">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>脱敏门禁通过</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[11px]">
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>存在敏感残留，需微调复核</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              {!selectedProposal.sanitization_passed && (
+                <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/40 text-rose-200 space-y-1">
+                  <div className="font-semibold">KbSanitizer 脱敏阻断告警：</div>
+                  {(() => {
+                    try {
+                      const warns: string[] = JSON.parse(selectedProposal.sanitization_warnings_json);
+                      return warns.map((w, i) => <div key={i}>• {w}</div>);
+                    } catch {
+                      return <div>{selectedProposal.sanitization_warnings_json}</div>;
+                    }
+                  })()}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-primary)]">Unified Diff 审阅</span>
+                  <button
+                    type="button"
+                    onClick={() => setProposalEditing((v) => !v)}
+                    className="px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    {proposalEditing ? "切回 Diff 视图" : "在线微调内容"}
+                  </button>
+                </div>
+                {proposalEditing ? (
+                  <textarea
+                    rows={16}
+                    value={proposalDraftContent}
+                    onChange={(e) => setProposalDraftContent(e.target.value)}
+                    className="w-full p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-strong)] font-mono text-xs text-[var(--text-primary)] outline-none"
+                  />
+                ) : (
+                  <pre className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed overflow-auto whitespace-pre-wrap">
+                    {selectedProposal.unified_diff.split("\n").map((line, idx) => (
+                      <div
+                        key={idx}
+                        className={
+                          line.startsWith("+") && !line.startsWith("+++")
+                            ? "text-emerald-300 bg-emerald-500/10 px-1"
+                            : line.startsWith("-") && !line.startsWith("---")
+                              ? "text-rose-300 bg-rose-500/10 px-1"
+                              : line.startsWith("@@")
+                                ? "text-sky-300"
+                                : "text-[var(--text-secondary)]"
+                        }
+                      >
+                        {line}
+                      </div>
+                    ))}
+                  </pre>
+                )}
+              </div>
+
+              {selectedProposal.status === "pending" && (
+                <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={applyingProposal || (!proposalEditing && !selectedProposal.sanitization_passed)}
+                      onClick={() => void handleApproveProposal(proposalEditing)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-500 text-zinc-950 font-semibold disabled:opacity-40"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{proposalEditing ? "微调后写入知识库" : "采纳并写入知识库"}</span>
+                    </button>
+                    <input
+                      value={proposalRejectReason}
+                      onChange={(e) => setProposalRejectReason(e.target.value)}
+                      placeholder="驳回原因（可选，用于后续去重过滤）"
+                      className="flex-1 min-w-[200px] px-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={applyingProposal}
+                      onClick={() => void handleRejectProposal()}
+                      className="px-3.5 py-1.5 rounded-full border border-rose-500/40 text-rose-300 hover:bg-rose-500/15"
+                    >
+                      驳回
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {selectedProposal.status === "approved" && selectedProposal.history_backup_path && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35">
+                  <span className="text-emerald-200">
+                    该提案已写入知识库并留存历史快照，支持随时一键回滚。
+                  </span>
+                  <button
+                    type="button"
+                    disabled={applyingProposal}
+                    onClick={() => void handleRollbackProposal()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-popover)]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>一键回滚</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : activeDoc && activePath ? (
           <>
             {/* Document Header Toolbar */}
             <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 shrink-0 bg-[var(--bg-rail)]/35">

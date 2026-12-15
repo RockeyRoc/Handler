@@ -381,6 +381,8 @@ export interface GatewayStatusDto {
   secret_store: string;
 }
 
+export type ProjectMode = "src" | "pentest" | "ctf" | "audit";
+
 export interface WorkspaceSummaryDto {
   slug: string;
   display_name?: string;
@@ -389,6 +391,7 @@ export interface WorkspaceSummaryDto {
   default_host?: string | null;
   hidden?: boolean;
   is_standalone?: boolean;
+  project_mode?: ProjectMode;
   sort_order?: number;
   created_at: string;
   run_count: number;
@@ -718,6 +721,7 @@ export interface ProjectMetaDto {
   default_context_tier?: string | null;
   default_mode?: string | null;
   default_jev_mode?: JevGuardMode | null;
+  project_mode?: ProjectMode;
 }
 
 export interface CapabilityCheckpoint {
@@ -1065,6 +1069,7 @@ export interface LaunchTaskRequest {
   model_label?: string | null;
   host_env?: string | null;
   jev_guard_mode?: JevGuardMode | null;
+  attachments?: ChatAttachmentItem[];
 }
 
 export interface LaunchTaskResultDto {
@@ -1084,6 +1089,18 @@ export interface HostDirListingDto {
   entries: HostDirEntryDto[];
 }
 
+export interface ChatAttachmentItem {
+  path: string;
+  name: string;
+  sha256: string;
+  file_type: string;
+  size_bytes: number;
+  pages?: number | null;
+  char_count?: number | null;
+  preview?: string | null;
+  status: "uploading" | "ready" | "parse_failed" | string;
+}
+
 export interface ChatMessageRecord {
   id: string;
   run_id: string;
@@ -1093,6 +1110,7 @@ export interface ChatMessageRecord {
   steps_json?: string | null;
   model_used?: string | null;
   elapsed_ms?: number | null;
+  attachments_json?: string | null;
   created_at: string;
 }
 
@@ -1468,7 +1486,172 @@ export interface UpdateDownloadProgressEvent {
 }
 
 export type MemoryScope = "everywhere" | "project" | "agent";
-export type MemoryKind = "user" | "feedback" | "project" | "reference" | "finding";
+export type MemoryKind =
+  | "user"
+  | "feedback"
+  | "project"
+  | "reference"
+  | "finding"
+  | "session_report"
+  | "global_asset"
+  | "lesson_learned";
+
+// ---- v0.6.7 Master Asset Graph & KB Self-Evolution Types ----
+
+export type AssetType =
+  | "root_domain"
+  | "subdomain"
+  | "site"
+  | "service"
+  | "endpoint"
+  | "parameter"
+  | "fingerprint"
+  | "credential_ref";
+
+export type AssetTestStatus = "untested" | "in_progress" | "tested" | "out_of_scope";
+export type AssetAnchorRelation = "discovered" | "tested" | "vuln_confirmed" | "vuln_verify";
+export type VulnSeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export interface AssetNodeRecord {
+  id: string;
+  project_id: string;
+  asset_type: AssetType;
+  parent_id?: string | null;
+  canonical_key: string;
+  display_name: string;
+  metadata_json: string;
+  test_status: AssetTestStatus;
+  manual_override: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssetAnchorRecord {
+  id: string;
+  asset_id: string;
+  run_id: string;
+  graph_node_id: string;
+  relation: AssetAnchorRelation;
+  severity?: VulnSeverity | null;
+  vuln_title?: string | null;
+  evidence_sha256?: string | null;
+  manual_override: boolean;
+  created_at: string;
+}
+
+export interface TrafficEvidenceRecord {
+  id: string;
+  asset_id?: string | null;
+  run_id?: string | null;
+  method: string;
+  url: string;
+  status_code?: number | null;
+  req_path: string;
+  resp_path: string;
+  sha256: string;
+  source: string;
+  created_at: string;
+}
+
+export interface AssetGraphSummary {
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  verify_count: number;
+  domain_count: number;
+  site_count: number;
+  endpoint_count: number;
+  parameter_count: number;
+  fingerprint_count: number;
+  service_count: number;
+  total_in_scope: number;
+  tested_in_scope: number;
+  coverage_pct: number;
+}
+
+export interface AssetGraphViewDto {
+  project_id: string;
+  project_mode: ProjectMode | string;
+  summary: AssetGraphSummary;
+  nodes: AssetNodeRecord[];
+  anchors: AssetAnchorRecord[];
+  traffic: TrafficEvidenceRecord[];
+}
+
+export interface UpsertAssetNodeRequest {
+  asset_type: AssetType;
+  display_name: string;
+  secondary?: string | null;
+  parent_id?: string | null;
+  metadata_json?: string | null;
+  test_status?: AssetTestStatus | null;
+  manual_override?: boolean;
+}
+
+export interface ManualUpdateAssetNodeRequest {
+  asset_id: string;
+  display_name?: string | null;
+  metadata_json?: string | null;
+  test_status?: AssetTestStatus | null;
+  manual_override?: boolean;
+}
+
+export interface AssetImportResultDto {
+  nodes_upserted: number;
+  traffic_inserted: number;
+  summary: AssetGraphSummary;
+}
+
+export interface TrafficPairDto {
+  id: string;
+  method: string;
+  url: string;
+  status_code?: number | null;
+  sha256: string;
+  source: string;
+  request_raw: string;
+  response_raw: string;
+}
+
+export interface KbEvolutionProposalRecord {
+  id: string;
+  project_id?: string | null;
+  run_id?: string | null;
+  operation: "create" | "append_section" | "patch_section" | string;
+  target_dir: string;
+  target_rel_path: string;
+  title: string;
+  surprise_score: number;
+  evidence_sha256?: string | null;
+  sanitization_passed: boolean;
+  sanitization_warnings_json: string;
+  unified_diff: string;
+  proposed_content: string;
+  status: "pending" | "approved" | "rejected" | "rolled_back" | string;
+  rejection_reason?: string | null;
+  history_backup_path?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KbApplyResult {
+  proposal_id: string;
+  written_rel_path: string;
+  backup_path: string;
+  reindexed_entry_id: string;
+}
+
+export interface SkillOptTelemetrySummary {
+  skill_slug: string;
+  run_count: number;
+  jev_confirmed_total: number;
+  jev_rejected_total: number;
+  waf_block_total: number;
+  bypass_success_total: number;
+  kb_hit_total: number;
+  avg_token_usage: number;
+}
 export type MemoryVerdict = "Confirmed" | "Draft";
 
 export interface EmbeddingConfig {

@@ -1,0 +1,8 @@
+skill_id: src-api-graphql-audit
+version: "0.6.7"
+tech_stack: ["openapi", "swagger", "graphql", "rest", "apollo", "springdoc"]
+keywords: ["src", "openapi", "swagger", "graphql", "introspection", "schema", "api", "批量赋值"]
+file_magic: ["openapi.json", "openapi.yaml", "swagger.json", "schema.graphql"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["burp-mcp", "caido-mcp", "kali-mcp", "kb_search"]
+permission_ceiling: jev_auto

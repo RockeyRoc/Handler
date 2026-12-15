@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.6.6</h1>
+  <h1>Handler v0.6.7</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Multi-Hop TDG Causal Graph Workbench · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · 多跳因果攻击图工作台 · 安全第二大脑</strong>
@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Rust-12%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/BENCHMARK_v0.6.6.md"><img src="https://img.shields.io/badge/Bench-T01--T16%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.6" /></a>
+    <a href="docs/RELEASE_v0.6.7.md"><img src="https://img.shields.io/badge/Bench-T01--T22%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.7" /></a>
   </p>
 </div>
 
@@ -22,7 +22,23 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.6.6 Key Highlights | 核心升级
+### v0.6.7 Key Highlights | 核心升级
+
+* **SRC Combat Mode (`src` / `pentest` / `ctf` / `audit`) & Deterministic Scope Guard**:
+  * Project-level mode switching in both **New Project** and **Project Settings**, driving `scope.md` authorization guards, backpressure tuning, directory initialization (`assets/`, `runs/`, `memory/`, `reports/`, `uploads/`), and mode-aware `SkillRouter` weighting.
+* **Project-Level Master Asset Graph (全局态势图母图)**:
+  * Cross-conversation `asset_nodes`, `asset_anchors`, and `traffic_evidence` SQLite schema separating target assets from per-run exploration graphs, with deterministic `AssetNormalizer` deduplication, `manual_override` protection, Burp XML / HAR / `httpx` JSONL / `scope.txt` import, HTTP request/response timeline, and JEV-only vulnerability severity promotion.
+* **Dual-Layer Project Memory & Evidence-Driven Self-Evolution Engine**:
+  * Extends `SharedMemoryEngine` with `session_report`, `global_asset`, and `lesson_learned` types, bidirectional Markdown mirrors (`memory/global_assets.md`, `memory/sessions/<run_id>.md`), exponential decay governance, and `<= 1200 tokens` startup digest.
+  * Introduces `crates/handler-brain/src/evolution.rs` & `kb_evolution.rs`: deterministic `SurpriseScore` gating, ReasoningBank positive/negative dual-track distillation, `KbSanitizer` zero-leak customer redaction gate, Diff proposal review + `.kb_history/` rollback + FTS5 incremental reindex, and `evolution_telemetry` bridge to `skillopt`.
+* **18 Curated Security MCPs & 6 SRC Industrial Skills**:
+  * Expands Discover catalog from 12 to 18 curated MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`) and ships 6 multi-asset SRC skills (`src-scope-recon`, `src-js-webpack-hunt`, `src-authz-idor-matrix`, `src-business-logic`, `src-api-graphql-audit`, `src-report-composer`).
+* **Composer Attachment Strip & Native Drag-Drop**:
+  * Compact Attachment Strip above the Composer top bar unifying Tauri native drag-drop, `+` multi-file picker, and `Ctrl+V` paste with `uploads/` SHA-256 deduplication, `doc_reader.rs` preview extraction, `<attached_files>` injection, and persisted `chat_messages.attachments_json` badges.
+* **Pure Apache-2.0 Repository Governance & `T01`–`T22` Benchmark Gate**:
+  * Standardized `LICENSE`, `NOTICE`, workspace/desktop `Apache-2.0` metadata, and design-doc exclusion rules.
+
+### v0.6.6 Key Highlights | 既往核心升级
 
 * **Unified Built-in Rust `memory-mcp` (`builtin://memory`) & 3-Stage Relaxed Hybrid Search**:
   * Retires legacy `npx @modelcontextprotocol/server-memory` (auto-migrating existing configs) in favor of zero-dependency Rust `SharedMemoryEngine` exposing `memory_search`, `memory_upsert_entity`, `memory_link_relation`, and `memory_read_graph`.
@@ -162,11 +178,12 @@ cargo run -p handler-cli -- graph <run_id> --workspace $env:USERPROFILE\.handler
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
-* **v0.6.5 Quantitative Report**: [docs/BENCHMARK_v0.6.5.md](docs/BENCHMARK_v0.6.5.md)
+* **v0.6.7 Release Notes**: [docs/RELEASE_v0.6.7.md](docs/RELEASE_v0.6.7.md)
+* **v0.6.6 Quantitative Report**: [docs/BENCHMARK_v0.6.6.md](docs/BENCHMARK_v0.6.6.md)
 * **Full Release History**: [CHANGELOG.md](CHANGELOG.md)
 
 ## License & Compliance Boundary | 开源协议与合规边界
 
-* **Main Repository License**: **Apache-2.0** (see [LICENSE](LICENSE)).
+* **Main Repository License**: **Apache License 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 * **Optional External Skill Packs**: Third-party AGPL-3.0 skill packs (such as CyberStrike's 7,600+ skills) are **not** bundled into this Apache-2.0 repository. Users may optionally index and synchronize them at runtime into `~/.handler/skills/` via `handler skills sync-cyberstrike --source <path>`.
 * **Authorized Security Use**: See [SECURITY.md](SECURITY.md) for strict scope and authorized-testing boundaries.

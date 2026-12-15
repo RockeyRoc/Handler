@@ -55,6 +55,12 @@ pub enum MemoryKind {
     Project,
     Reference,
     Finding,
+    /// v0.6.7: Per-conversation battle report mirrored to `memory/sessions/<run_id>.md`.
+    SessionReport,
+    /// v0.6.7: Unique project-level global asset summary mirrored to `memory/global_assets.md`.
+    GlobalAsset,
+    /// v0.6.7: Distilled positive exploitation chain or negative WAF/anti-pattern lesson.
+    LessonLearned,
 }
 
 impl MemoryKind {
@@ -65,6 +71,9 @@ impl MemoryKind {
             Self::Project => "project",
             Self::Reference => "reference",
             Self::Finding => "finding",
+            Self::SessionReport => "session_report",
+            Self::GlobalAsset => "global_asset",
+            Self::LessonLearned => "lesson_learned",
         }
     }
 
@@ -75,7 +84,23 @@ impl MemoryKind {
             "project" => Some(Self::Project),
             "reference" => Some(Self::Reference),
             "finding" => Some(Self::Finding),
+            "session_report" | "session" | "report" => Some(Self::SessionReport),
+            "global_asset" | "global_assets" | "asset" => Some(Self::GlobalAsset),
+            "lesson_learned" | "lesson" | "lessons" => Some(Self::LessonLearned),
             _ => None,
+        }
+    }
+
+    /// Type-specific exponential decay lambda (half-life governance from v0.6.7 MIRAS design).
+    pub fn decay_lambda(&self) -> f64 {
+        let ln2 = std::f64::consts::LN_2;
+        match self {
+            Self::GlobalAsset => 0.0,            // never decays
+            Self::LessonLearned => ln2 / 180.0,  // 180-day half-life
+            Self::SessionReport | Self::Project | Self::Reference | Self::User | Self::Feedback => {
+                ln2 / 60.0
+            }
+            Self::Finding => ln2 / 30.0, // unconfirmed temporary leads: 30-day half-life
         }
     }
 }
@@ -234,6 +259,25 @@ pub fn compute_memory_strength(
     let lambda = 0.05_f64;
     let access_boost = (access_count as f64 * 0.05).min(0.5);
     (base_weight * (-lambda * days_since_access.max(0.0)).exp() + access_boost).max(0.05)
+}
+
+/// v0.6.7 MIRAS decay weight formula:
+/// `W(t) = min(1.0, W_0 * exp(-lambda * delta_t_days) + alpha * ln(1 + hit_count))`.
+/// `GlobalAsset` and `pinned` memories are exempt from decay (`1.0`).
+pub fn compute_decay_weight(
+    kind: MemoryKind,
+    days_since_access: f64,
+    hit_count: u64,
+    pinned: bool,
+) -> f64 {
+    if pinned || kind == MemoryKind::GlobalAsset {
+        return 1.0;
+    }
+    let lambda = kind.decay_lambda();
+    let alpha = 0.08_f64;
+    let decayed = (-lambda * days_since_access.max(0.0)).exp();
+    let reinforcement = alpha * (1.0 + hit_count as f64).ln();
+    (decayed + reinforcement).clamp(0.05, 1.0)
 }
 
 /// Extracts `[[slug]]` bidirectional wikilinks from Markdown content.
@@ -1116,6 +1160,284 @@ impl SharedMemoryEngine {
             return Ok(String::new());
         }
         Ok(format!("{}{}", header, lines.join("\n")))
+    }
+
+    /// v0.6.7: Writes a `session_report` memory for a completed run and mirrors it to
+    /// `<workspace_root>/memory/sessions/<run_id>.md`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_session_report(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        run_id: &str,
+        title: &str,
+        target: &str,
+        touched_assets: &[String],
+        jev_summary: &str,
+        open_leads: &str,
+    ) -> BrainResult<(SharedMemoryRecord, PathBuf)> {
+        let safe_run = slugify_simple(run_id);
+        let safe_proj = slugify_simple(project_id);
+        let slug = format!("session-{safe_proj}-{safe_run}");
+        let asset_links = if touched_assets.is_empty() {
+            "- 无新增资产记录".to_string()
+        } else {
+            touched_assets
+                .iter()
+                .map(|a| format!("- `[[{}]]` ({a})", slugify_simple(a)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let body = format!(
+            "**Why:** 对话 `{run_id}` 针对目标 `{target}` 的实战战报与资产触达沉淀。\n\n\
+             **How to apply:** 后续同项目对话应先检索本战报与 `[[global-assets-{safe_proj}]]`，避免重复测绘。\n\n\
+             ## 触达资产\n{asset_links}\n\n\
+             ## JEV 核验结论\n{}\n\n\
+             ## 未尽线索\n{}\n",
+            if jev_summary.trim().is_empty() { "本轮无新增 JEV 确认漏洞。" } else { jev_summary.trim() },
+            if open_leads.trim().is_empty() { "无" } else { open_leads.trim() },
+        );
+        let record = self.write(SharedMemoryWriteRequest {
+            slug: Some(slug.clone()),
+            scope: MemoryScope::Project,
+            project_id: Some(project_id.to_string()),
+            agent_id: Some("main".to_string()),
+            kind: MemoryKind::SessionReport,
+            title: title.to_string(),
+            body: body.clone(),
+            tags: vec!["session_report".to_string(), project_id.to_string()],
+            verdict: Some(MemoryVerdict::Confirmed),
+            evidence_path: None,
+            pinned: false,
+            human_confirmed: true,
+            strict_gate: false,
+        })?;
+
+        let sessions_dir = workspace_root.join("memory").join("sessions");
+        let _ = fs::create_dir_all(&sessions_dir);
+        let mirror_path = sessions_dir.join(format!("{run_id}.md"));
+        let mirror_md = format!(
+            "---\nslug: {slug}\nkind: session_report\nproject_id: {project_id}\nrun_id: {run_id}\ntarget: {target}\nupdated_at: {}\n---\n\n# {title}\n\n{body}",
+            Utc::now().to_rfc3339()
+        );
+        let _ = fs::write(&mirror_path, mirror_md);
+        Ok((record, mirror_path))
+    }
+
+    /// v0.6.7: Incrementally syncs the unique project-level `global_asset` memory from the
+    /// Master Asset Graph and mirrors it to `<workspace_root>/memory/global_assets.md`.
+    pub fn sync_global_asset_memory(
+        &self,
+        project_id: &str,
+        workspace_root: &Path,
+        summary: &handler_core::AssetGraphSummary,
+        nodes: &[handler_core::AssetNodeRecord],
+        anchors: &[handler_core::AssetAnchorRecord],
+    ) -> BrainResult<(SharedMemoryRecord, PathBuf)> {
+        let safe_proj = slugify_simple(project_id);
+        let slug = format!("global-assets-{safe_proj}");
+        let mut asset_lines = Vec::new();
+        for n in nodes.iter().take(40) {
+            asset_lines.push(format!(
+                "- [{}|{}] {} (`{}`)",
+                n.asset_type.as_str(),
+                n.test_status.as_str(),
+                n.display_name,
+                n.canonical_key
+            ));
+        }
+        let mut vuln_lines = Vec::new();
+        for a in anchors.iter().take(20) {
+            if matches!(
+                a.relation,
+                handler_core::AssetAnchorRelation::VulnConfirmed
+                    | handler_core::AssetAnchorRelation::VulnVerify
+            ) {
+                vuln_lines.push(format!(
+                    "- [{}|{}] {} (run: `{}`, sha256: `{}`)",
+                    a.relation.as_str(),
+                    a.severity.map(|s| s.as_str()).unwrap_or("info"),
+                    a.vuln_title.as_deref().unwrap_or("Untitled Finding"),
+                    a.run_id,
+                    a.evidence_sha256
+                        .as_deref()
+                        .map(|h| &h[..h.len().min(12)])
+                        .unwrap_or("-")
+                ));
+            }
+        }
+        let body = format!(
+            "**Why:** 项目 `{project_id}` 跨对话共享的全局资产态势摘要与 JEV 核验漏洞索引。\n\n\
+             **How to apply:** 新对话开局优先读取本全局资产记忆，避免重复测绘已覆盖节点。\n\n\
+             ## 态势统计\n\
+             - 漏洞核验：严重 {} / 高危 {} / 中危 {} / 低危 {}（待复核 {}）\n\
+             - 资产总量：域名 {} / 站点 {} / 接口 {} / 参数 {} / 指纹 {} / 服务 {}\n\
+             - 测试覆盖率：{}/{} ({:.1}%)\n\n\
+             ## 关键资产节点\n{}\n\n\
+             ## 已核验/待复核漏洞\n{}\n",
+            summary.critical_count,
+            summary.high_count,
+            summary.medium_count,
+            summary.low_count,
+            summary.verify_count,
+            summary.domain_count,
+            summary.site_count,
+            summary.endpoint_count,
+            summary.parameter_count,
+            summary.fingerprint_count,
+            summary.service_count,
+            summary.tested_in_scope,
+            summary.total_in_scope,
+            summary.coverage_pct,
+            if asset_lines.is_empty() { "- 暂无资产节点".to_string() } else { asset_lines.join("\n") },
+            if vuln_lines.is_empty() { "- 暂无已核验漏洞".to_string() } else { vuln_lines.join("\n") },
+        );
+
+        let record = self.write(SharedMemoryWriteRequest {
+            slug: Some(slug.clone()),
+            scope: MemoryScope::Project,
+            project_id: Some(project_id.to_string()),
+            agent_id: Some("main".to_string()),
+            kind: MemoryKind::GlobalAsset,
+            title: format!("{project_id} 全局资产态势记忆"),
+            body: body.clone(),
+            tags: vec!["global_asset".to_string(), project_id.to_string()],
+            verdict: Some(MemoryVerdict::Confirmed),
+            evidence_path: None,
+            pinned: true,
+            human_confirmed: true,
+            strict_gate: false,
+        })?;
+
+        let memory_dir = workspace_root.join("memory");
+        let _ = fs::create_dir_all(&memory_dir);
+        let mirror_path = memory_dir.join("global_assets.md");
+        let mirror_md = format!(
+            "---\nslug: {slug}\nkind: global_asset\nproject_id: {project_id}\npinned: true\nupdated_at: {}\n---\n\n# {project_id} 全局资产与态势汇总\n\n{body}",
+            Utc::now().to_rfc3339()
+        );
+        let _ = fs::write(&mirror_path, mirror_md);
+        Ok((record, mirror_path))
+    }
+
+    /// v0.6.7: Builds a low-token startup digest (`<= 1200 tokens`) combining `scope.md` summary,
+    /// `global_asset` compact index, and active non-archived project memories.
+    pub fn build_project_startup_digest(
+        &self,
+        project_id: Option<&str>,
+        workspace_root: Option<&Path>,
+        agent_id: Option<&str>,
+        max_tokens: usize,
+    ) -> BrainResult<String> {
+        let cap_tokens = if max_tokens == 0 {
+            1200
+        } else {
+            max_tokens.min(1200)
+        };
+        // Conservative token estimate (~3 chars/token for mixed CN/EN)
+        let cap_chars = cap_tokens * 3;
+        let mut sections = Vec::new();
+        let mut used_chars = 0usize;
+
+        if let Some(ws_root) = workspace_root {
+            let scope_path = ws_root.join("scope.md");
+            if let Ok(raw_scope) = fs::read_to_string(&scope_path) {
+                let compact_scope: String = raw_scope
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("# 每行"))
+                    .take(18)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .chars()
+                    .take(cap_chars / 3)
+                    .collect();
+                if !compact_scope.is_empty() {
+                    let block = format!("### Scope Summary (`scope.md`)\n{compact_scope}");
+                    used_chars += block.chars().count();
+                    sections.push(block);
+                }
+            }
+        }
+
+        let remaining_tokens = cap_chars.saturating_sub(used_chars) / 3;
+        if remaining_tokens >= 80 {
+            let mem_digest = self.build_agent_digest(project_id, agent_id, remaining_tokens)?;
+            if !mem_digest.is_empty() {
+                sections.push(mem_digest);
+            }
+        }
+
+        let combined = sections.join("\n\n");
+        let final_str: String = combined.chars().take(cap_chars).collect();
+        Ok(final_str)
+    }
+
+    /// v0.6.7: Updates `decay_weight` across all memories and archives stale zero-hit entries
+    /// older than `stale_days` (default 90 days; exempts `pinned = 1` and `global_asset`).
+    pub fn consolidate_and_archive_stale(&self, stale_days: i64) -> BrainResult<usize> {
+        let store = self.open_store()?;
+        let conn = store.conn();
+        let now = Utc::now().timestamp();
+        let cutoff = now - stale_days.max(1) * 86_400;
+
+        let mut stmt = conn.prepare(
+            "SELECT slug, kind, pinned, access_count, last_accessed_at, COALESCE(hit_count, 0)
+             FROM shared_memories",
+        )?;
+        let rows: Vec<(String, String, bool, u64, i64, u64)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get::<_, i64>(3)?.max(0) as u64,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?.max(0) as u64,
+                ))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+
+        let mut archived_count = 0usize;
+        for (slug, kind_raw, pinned, access_count, last_accessed, hit_count) in rows {
+            let kind = MemoryKind::parse(&kind_raw).unwrap_or(MemoryKind::Project);
+            let days = ((now - last_accessed).max(0) as f64) / 86_400.0;
+            let total_hits = hit_count.max(access_count);
+            let decay_w = compute_decay_weight(kind, days, total_hits, pinned);
+            let should_archive = !pinned
+                && kind != MemoryKind::GlobalAsset
+                && total_hits == 0
+                && last_accessed < cutoff;
+            let _ = conn.execute(
+                "UPDATE shared_memories SET decay_weight = ?1, archived = ?2 WHERE slug = ?3",
+                params![decay_w, if should_archive { 1i64 } else { 0i64 }, slug],
+            );
+            if should_archive {
+                archived_count += 1;
+            }
+        }
+        Ok(archived_count)
+    }
+}
+
+fn slugify_simple(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let clean = out.trim_matches('-').to_string();
+    if clean.is_empty() {
+        "item".to_string()
+    } else {
+        clean.chars().take(40).collect()
     }
 }
 

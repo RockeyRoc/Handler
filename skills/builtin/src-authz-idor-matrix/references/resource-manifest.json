@@ -1,0 +1,15 @@
+{
+  "schema_version": "0.6.7",
+  "skill_id": "src-authz-idor-matrix",
+  "file_count": 8,
+  "resources": [
+    { "path": "SKILL.md", "kind": "doc" },
+    { "path": "agents/trigger.yaml", "kind": "trigger" },
+    { "path": "assets/payloads.json", "kind": "asset" },
+    { "path": "assets/patterns.json", "kind": "asset" },
+    { "path": "references/workflow.md", "kind": "reference" },
+    { "path": "references/verification-rules.md", "kind": "reference" },
+    { "path": "references/bypass-matrix.md", "kind": "reference" },
+    { "path": "scripts/audit_helper.py", "kind": "script" }
+  ]
+}

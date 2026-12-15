@@ -413,4 +413,91 @@ CREATE TABLE IF NOT EXISTS external_agent_capabilities (
 
 CREATE INDEX IF NOT EXISTS idx_jev_history_entity ON jev_verdict_history(entity_type, entity_id, archived_at DESC);
 CREATE INDEX IF NOT EXISTS idx_lane_outcomes_run ON lane_outcomes(run_id, updated_at DESC);
+
+-- v0.6.7 Master Asset Graph, Traffic Evidence, KB Evolution Proposals & Evolution Telemetry
+CREATE TABLE IF NOT EXISTS asset_nodes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    asset_type TEXT NOT NULL,
+    parent_id TEXT,
+    canonical_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    test_status TEXT NOT NULL DEFAULT 'untested',
+    manual_override INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, canonical_key)
+);
+
+CREATE TABLE IF NOT EXISTS asset_anchors (
+    id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL REFERENCES asset_nodes(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    graph_node_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    severity TEXT,
+    vuln_title TEXT,
+    evidence_sha256 TEXT,
+    manual_override INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS traffic_evidence (
+    id TEXT PRIMARY KEY,
+    asset_id TEXT REFERENCES asset_nodes(id) ON DELETE SET NULL,
+    run_id TEXT,
+    method TEXT NOT NULL,
+    url TEXT NOT NULL,
+    status_code INTEGER,
+    req_path TEXT NOT NULL,
+    resp_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS kb_evolution_proposals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    run_id TEXT,
+    operation TEXT NOT NULL,
+    target_dir TEXT NOT NULL,
+    target_rel_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    surprise_score REAL NOT NULL DEFAULT 0.0,
+    evidence_sha256 TEXT,
+    sanitization_passed INTEGER NOT NULL DEFAULT 0,
+    sanitization_warnings_json TEXT NOT NULL DEFAULT '[]',
+    unified_diff TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    rejection_reason TEXT,
+    history_backup_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS evolution_telemetry (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    run_id TEXT NOT NULL,
+    project_mode TEXT NOT NULL DEFAULT 'pentest',
+    active_skills_json TEXT NOT NULL DEFAULT '[]',
+    kb_hit_count INTEGER NOT NULL DEFAULT 0,
+    jev_confirmed_count INTEGER NOT NULL DEFAULT 0,
+    jev_rejected_count INTEGER NOT NULL DEFAULT 0,
+    waf_block_count INTEGER NOT NULL DEFAULT 0,
+    bypass_after_block_count INTEGER NOT NULL DEFAULT 0,
+    token_usage INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_asset_nodes_project ON asset_nodes(project_id, asset_type);
+CREATE INDEX IF NOT EXISTS idx_asset_anchors_asset ON asset_anchors(asset_id, relation);
+CREATE INDEX IF NOT EXISTS idx_asset_anchors_run ON asset_anchors(run_id);
+CREATE INDEX IF NOT EXISTS idx_traffic_evidence_asset ON traffic_evidence(asset_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_proposals_status ON kb_evolution_proposals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_evolution_telemetry_created ON evolution_telemetry(created_at DESC);
 "#;

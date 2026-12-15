@@ -1137,9 +1137,12 @@ export function App() {
     }
   }, [selectedWorkspace, selectedRunId, contextBudget, pushToast]);
 
-  const handleLaunch = async () => {
-    if (!bootstrap || !prompt.trim()) return;
-    const trimmedPrompt = prompt.trim();
+  const handleLaunch = async (attachments?: import("./types/handler").ChatAttachmentItem[]) => {
+    const hasAttachments = Boolean(attachments && attachments.length > 0);
+    if (!bootstrap || (!prompt.trim() && !hasAttachments)) return;
+    const trimmedPrompt =
+      prompt.trim() ||
+      `请分析附带的 ${attachments!.length} 个文件：${attachments!.map((a) => a.name).join(", ")}`;
     const continueExistingRun = Boolean(
       surface === "task" && selectedRunId && selectedWorkspace,
     );
@@ -1172,6 +1175,8 @@ export function App() {
       run_id: effectiveRunId,
       role: "user",
       content: trimmedPrompt,
+      attachments_json:
+        attachments && attachments.length > 0 ? JSON.stringify(attachments) : null,
       created_at: new Date().toISOString(),
     };
     const basePersistedCount = continueExistingRun ? chatMessages.length : 0;
@@ -1270,6 +1275,7 @@ export function App() {
         model_label: selectedModelLabel,
         host_env: selectedHostEnv,
         jev_guard_mode: jevGuardMode,
+        attachments: attachments ?? [],
       });
       await refreshBootstrap();
       const resolvedLabel = (res.title || effectiveGoal).slice(0, 18);
@@ -1476,11 +1482,18 @@ export function App() {
       skills={bootstrap.skills}
       graphNodes={graph?.nodes ?? []}
       running={running}
-      onSend={() => void handleLaunch()}
+      onSend={(atts) => void handleLaunch(atts)}
       onInjectMessage={() => void handleInjectMessage()}
       pendingInjections={pendingInjections}
       onCancel={() => void handleCancel()}
       onFileUploaded={(f) => setWorkspaceFiles((prev) => [f, ...prev])}
+      onPreviewAttachment={(relPath) => {
+        if (selectedWorkspace) {
+          void openLocalPath(`${selectedWorkspace}/${relPath}`).catch(() =>
+            pushToast(`附件路径: ${relPath}`),
+          );
+        }
+      }}
       onStatusToast={pushToast}
       compact={surface === "task"}
       contextUsage={surface === "task" ? contextUsage : null}
@@ -1888,6 +1901,11 @@ export function App() {
                   runs.find((r) => r.id === runId)?.goal.slice(0, 18),
                 );
               }}
+              onLaunchWithTarget={(assetTarget) => {
+                setTarget(assetTarget);
+                setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
+                pushToast(`已将 ${assetTarget} 设为当前靶标`);
+              }}
               onOpenProjectGraph={() => {
                 if (runs[0]) {
                   void openTaskSurface(
@@ -2119,18 +2137,21 @@ export function App() {
         hostEnvironments={bootstrap.host_environments}
         defaultHostId={selectedHostEnv}
         onClose={() => setCreateProjectOpen(false)}
-        onCreate={async ({ displayName, sourceDir, defaultHost }) => {
+        onCreate={async ({ displayName, sourceDir, defaultHost, projectMode }) => {
           const created = await createWorkspace(displayName, {
             displayName,
             sourceDir,
             defaultHost,
+            projectMode,
           });
           await refreshBootstrap();
           setSelectedWorkspace(created.path);
           setDrilledProjectPath(created.path);
           setSurface("project");
           void refreshWorkspaceData(created.path, null);
-          pushToast(`已创建项目: ${created.display_name || created.slug}`);
+          pushToast(
+            `已创建项目: ${created.display_name || created.slug} (${(created.project_mode || projectMode).toUpperCase()})`,
+          );
         }}
       />
 

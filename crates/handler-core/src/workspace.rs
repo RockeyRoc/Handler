@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use crate::assets::ProjectMode;
 use crate::config::{expand_tilde, is_wsl_unc_path};
 use crate::error::{CoreError, CoreResult};
 
@@ -13,6 +14,13 @@ const GRAPH_DB_FILE: &str = "handler.db";
 const ARTIFACTS_DIR: &str = "artifacts";
 const SCRATCH_DIR: &str = "scratch";
 const REPORTS_DIR: &str = "reports";
+const ASSETS_DIR: &str = "assets";
+const TRAFFIC_DIR: &str = "traffic";
+const RUNS_DIR: &str = "runs";
+const MEMORY_DIR: &str = "memory";
+const MEMORY_SESSIONS_DIR: &str = "sessions";
+const UPLOADS_DIR: &str = "uploads";
+const SCOPE_MD_FILE: &str = "scope.md";
 
 /// Per-project configuration stored at `<workspace>/workspace.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +39,8 @@ pub struct WorkspaceConfig {
     pub sort_order: i64,
     #[serde(default)]
     pub is_standalone: bool,
+    #[serde(default)]
+    pub project_mode: ProjectMode,
     #[serde(default)]
     pub target_scope: Vec<String>,
     #[serde(default = "default_agent_group")]
@@ -56,6 +66,7 @@ impl WorkspaceConfig {
             hidden: false,
             sort_order: 0,
             is_standalone: false,
+            project_mode: ProjectMode::Pentest,
             target_scope: Vec::new(),
             agent_group: default_agent_group(),
             enabled_mcp_servers: Vec::new(),
@@ -232,6 +243,7 @@ impl Workspace {
         let cfg_path = root.join(WORKSPACE_TOML);
         let mut dirs = vec![
             root.join(ARTIFACTS_DIR),
+            root.join(UPLOADS_DIR),
             root.join(SCRATCH_DIR),
             root.join(REPORTS_DIR),
         ];
@@ -279,6 +291,12 @@ impl Workspace {
             root.join(ARTIFACTS_DIR),
             root.join(SCRATCH_DIR),
             root.join(REPORTS_DIR),
+            root.join(ASSETS_DIR),
+            root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+            root.join(RUNS_DIR),
+            root.join(MEMORY_DIR),
+            root.join(MEMORY_DIR).join(MEMORY_SESSIONS_DIR),
+            root.join(UPLOADS_DIR),
         ] {
             fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
         }
@@ -300,6 +318,23 @@ impl Workspace {
         display_name: &str,
         source_dir: Option<String>,
         default_host: Option<String>,
+    ) -> CoreResult<Self> {
+        Self::init_with_mode(
+            workspaces_root,
+            display_name,
+            source_dir,
+            default_host,
+            ProjectMode::Pentest,
+        )
+    }
+
+    /// Initializes a new project workspace with an explicit `ProjectMode` (`src`/`pentest`/`ctf`/`audit`).
+    pub fn init_with_mode(
+        workspaces_root: &Path,
+        display_name: &str,
+        source_dir: Option<String>,
+        default_host: Option<String>,
+        project_mode: ProjectMode,
     ) -> CoreResult<Self> {
         let trimmed_name = display_name.trim();
         if trimmed_name.is_empty() {
@@ -325,7 +360,44 @@ impl Workspace {
             default_host,
             Some(false),
         )?;
+        ws.set_project_mode(project_mode)?;
         Ok(ws)
+    }
+
+    /// Updates project mode (`src`/`pentest`/`ctf`/`audit`), persists `workspace.toml`,
+    /// and initializes mode-specific scaffolding (e.g. `scope.md` & `assets/traffic/` for SRC)
+    /// without overwriting existing user files.
+    pub fn set_project_mode(&mut self, mode: ProjectMode) -> CoreResult<()> {
+        self.config.project_mode = mode;
+        let cfg_path = self.config_path();
+        let serialized = toml::to_string_pretty(&self.config)?;
+        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
+            path: cfg_path,
+            source,
+        })?;
+        if !self.config.is_standalone {
+            for dir in [
+                self.assets_dir(),
+                self.traffic_dir(),
+                self.runs_dir(),
+                self.memory_dir(),
+                self.memory_sessions_dir(),
+                self.reports_dir(),
+                self.uploads_dir(),
+            ] {
+                if !dir.exists() {
+                    let _ = fs::create_dir_all(&dir);
+                }
+            }
+            if matches!(mode, ProjectMode::Src | ProjectMode::Audit) {
+                let scope_path = self.scope_md_path();
+                if !scope_path.exists() {
+                    let template = mode.default_scope_template(self.config.effective_display_name());
+                    let _ = fs::write(&scope_path, template);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Updates mutable project lifecycle fields and persists `workspace.toml`.
@@ -483,5 +555,41 @@ impl Workspace {
 
     pub fn reports_dir(&self) -> PathBuf {
         self.root.join(REPORTS_DIR)
+    }
+
+    pub fn assets_dir(&self) -> PathBuf {
+        self.root.join(ASSETS_DIR)
+    }
+
+    pub fn traffic_dir(&self) -> PathBuf {
+        self.assets_dir().join(TRAFFIC_DIR)
+    }
+
+    pub fn runs_dir(&self) -> PathBuf {
+        self.root.join(RUNS_DIR)
+    }
+
+    pub fn run_dir(&self, run_id: &str) -> PathBuf {
+        self.runs_dir().join(run_id)
+    }
+
+    pub fn memory_dir(&self) -> PathBuf {
+        self.root.join(MEMORY_DIR)
+    }
+
+    pub fn memory_sessions_dir(&self) -> PathBuf {
+        self.memory_dir().join(MEMORY_SESSIONS_DIR)
+    }
+
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.root.join(UPLOADS_DIR)
+    }
+
+    pub fn scope_md_path(&self) -> PathBuf {
+        self.root.join(SCOPE_MD_FILE)
+    }
+
+    pub fn inventory_json_path(&self) -> PathBuf {
+        self.assets_dir().join("inventory.json")
     }
 }

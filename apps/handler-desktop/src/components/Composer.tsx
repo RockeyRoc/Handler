@@ -9,6 +9,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  FileArchive,
+  FileCode2,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
   FileUp,
   Folder,
   Gauge,
@@ -27,7 +32,11 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { uploadWorkspaceFile } from "../api/bridge";
+import {
+  stageLocalAttachmentPaths,
+  subscribeNativeDragDrop,
+  uploadComposerAttachment,
+} from "../api/bridge";
 import {
   AgentBrandIcon,
   PRESET_SUBAGENTS,
@@ -36,6 +45,7 @@ import {
 } from "./BrandIcons";
 import { PortalPopover } from "./PortalPopover";
 import type {
+  ChatAttachmentItem,
   ContextWindowSize,
   ExecutionMode,
   ExternalAgentStatusDto,
@@ -86,11 +96,12 @@ interface ComposerProps {
   skills: SkillIndexEntry[];
   graphNodes?: GraphNode[];
   running: boolean;
-  onSend: () => void;
+  onSend: (attachments?: ChatAttachmentItem[]) => void;
   onInjectMessage?: () => void;
   pendingInjections?: InjectedUserMessageDto[];
   onCancel: () => void;
   onFileUploaded?: (file: WorkspaceFileDto) => void;
+  onPreviewAttachment?: (relPath: string) => void;
   onStatusToast?: (msg: string) => void;
   compact?: boolean;
   contextUsage?: RunContextUsage | null;
@@ -223,6 +234,7 @@ export const Composer: React.FC<ComposerProps> = ({
   pendingInjections = [],
   onCancel,
   onFileUploaded,
+  onPreviewAttachment,
   onStatusToast,
   compact = false,
   contextUsage = null,
@@ -247,7 +259,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const [showTargetMeta, setShowTargetMeta] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [subagentSearch, setSubagentSearch] = useState("");
-  const [attachedFiles, setAttachedFiles] = useState<WorkspaceFileDto[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -361,48 +374,172 @@ export const Composer: React.FC<ComposerProps> = ({
     textareaRef.current?.focus();
   };
 
-  const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setUploadMenuOpen(false);
-    if (!selectedWorkspace) {
-      onStatusToast?.("当前为自动新建会话目录模式，请先发送消息创建目录或选择一个项目后再上传附件");
-      return;
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const truncateMiddle = (name: string, maxLen = 24) => {
+    if (name.length <= maxLen) return name;
+    const head = Math.ceil((maxLen - 3) / 2);
+    const tail = Math.floor((maxLen - 3) / 2);
+    return `${name.slice(0, head)}...${name.slice(name.length - tail)}`;
+  };
+
+  const renderAttachmentIcon = (fileType: string) => {
+    switch (fileType) {
+      case "pdf":
+      case "docx":
+      case "text":
+        return <FileText className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+      case "image":
+        return <FileImage className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+      case "code":
+        return <FileCode2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />;
+      case "archive":
+        return <FileArchive className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
+      case "capture":
+        return <FileSpreadsheet className="w-3.5 h-3.5 text-violet-400 shrink-0" />;
+      default:
+        return <Paperclip className="w-3.5 h-3.5 text-zinc-400 shrink-0" />;
     }
-    for (const file of Array.from(files)) {
+  };
+
+  const ingestBrowserFiles = async (fileList: File[]) => {
+    if (fileList.length === 0) return;
+    setUploadMenuOpen(false);
+    for (const file of fileList) {
+      const tempPath = `uploading://${file.name}_${Date.now()}`;
+      setAttachedFiles((prev) => [
+        ...prev,
+        {
+          path: tempPath,
+          name: file.name,
+          sha256: "",
+          file_type: file.name.split(".").pop()?.toLowerCase() || "file",
+          size_bytes: file.size,
+          status: "uploading",
+        },
+      ]);
       try {
         const b64 = await readFileAsBase64(file);
-        const uploaded = await uploadWorkspaceFile(
-          selectedWorkspace,
+        const uploaded = await uploadComposerAttachment(
+          selectedWorkspace || null,
           file.name,
           b64,
         );
-        setAttachedFiles((prev) => [
-          ...prev.filter((f) => f.relative_path !== uploaded.relative_path),
-          uploaded,
-        ]);
-        onFileUploaded?.(uploaded);
-        onStatusToast?.(`已上传至工作区: ${uploaded.relative_path}`);
+        setAttachedFiles((prev) => {
+          const withoutTemp = prev.filter(
+            (x) => x.path !== tempPath && x.path !== uploaded.path,
+          );
+          return [...withoutTemp, uploaded];
+        });
+        if (selectedWorkspace) {
+          onFileUploaded?.({
+            name: uploaded.name,
+            relative_path: uploaded.path,
+            is_dir: false,
+            size_bytes: uploaded.size_bytes,
+          });
+        }
+        onStatusToast?.(`已附带文件: ${uploaded.path}`);
       } catch (e) {
+        setAttachedFiles((prev) =>
+          prev.map((x) =>
+            x.path === tempPath ? { ...x, status: "parse_failed" } : x,
+          ),
+        );
         onStatusToast?.(`文件上传失败: ${String(e)}`);
       }
     }
+  };
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    await ingestBrowserFiles(Array.from(files));
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
   };
 
-  const handleSendWithAttachments = () => {
-    if (!prompt.trim() && attachedFiles.length === 0) return;
-    if (attachedFiles.length > 0 && !prompt.includes("[附件:")) {
-      const refs = attachedFiles.map((f) => f.relative_path).join(", ");
-      onPromptChange(`${prompt.trim()}\n[附件: ${refs}]`.trim());
-      setTimeout(() => {
-        setAttachedFiles([]);
-        onSend();
-      }, 0);
-      return;
+  const handlePasteClipboard = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) {
+          if (!f.name || f.name === "image.png") {
+            const now = new Date();
+            const pad = (n: number) => String(n).padStart(2, "0");
+            const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+            files.push(new File([f], `paste_${stamp}.png`, { type: f.type || "image/png" }));
+          } else {
+            files.push(f);
+          }
+        }
+      }
     }
-    onSend();
+    if (files.length > 0) {
+      e.preventDefault();
+      await ingestBrowserFiles(files);
+    }
+  };
+
+  // Native Tauri drag-drop listener (zero JS memory copy for large files)
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void subscribeNativeDragDrop(
+      (hovering) => {
+        if (active) setIsDragOver(hovering);
+      },
+      (paths) => {
+        if (!active || paths.length === 0) return;
+        void stageLocalAttachmentPaths(selectedWorkspace || null, paths)
+          .then((staged) => {
+            if (!active || staged.length === 0) return;
+            setAttachedFiles((prev) => {
+              const map = new Map(prev.map((x) => [x.path, x]));
+              for (const item of staged) {
+                map.set(item.path, item);
+              }
+              return Array.from(map.values());
+            });
+            for (const item of staged) {
+              if (selectedWorkspace) {
+                onFileUploaded?.({
+                  name: item.name,
+                  relative_path: item.path,
+                  is_dir: false,
+                  size_bytes: item.size_bytes,
+                });
+              }
+            }
+            onStatusToast?.(`已拖拽上传 ${staged.length} 个文件至 uploads/`);
+          })
+          .catch((e) => onStatusToast?.(`拖拽上传失败: ${String(e)}`));
+      },
+    ).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [selectedWorkspace, onFileUploaded, onStatusToast]);
+
+  const handleSendWithAttachments = () => {
+    const ready = attachedFiles.filter((f) => f.status !== "uploading");
+    if (!prompt.trim() && ready.length === 0) return;
+    setAttachedFiles([]);
+    onSend(ready.length > 0 ? ready : undefined);
   };
 
   const activeHost =
@@ -595,8 +732,100 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {/* Main Composer Card */}
-      <div className="rounded-3xl bg-[var(--bg-card)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition shadow-lg">
+      {/* Main Composer Card (with Web Drag & Drop + Tauri Native Drag-Drop overlay) */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDragOver) setIsDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragOver(false);
+          const dropped = Array.from(e.dataTransfer?.files ?? []);
+          if (dropped.length > 0) {
+            void ingestBrowserFiles(dropped);
+          }
+        }}
+        className="relative rounded-3xl bg-[var(--bg-card)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition shadow-lg"
+      >
+        {/* Drag-Drop Translucent Dashed Overlay */}
+        {isDragOver && (
+          <div className="absolute inset-0 z-40 rounded-3xl bg-[var(--bg-popover)]/90 border-2 border-dashed border-sky-400 flex flex-col items-center justify-center gap-1.5 pointer-events-none">
+            <FileUp className="w-6 h-6 text-sky-400" />
+            <span className="text-xs font-medium text-sky-200">
+              释放文件上传至当前工作区 uploads/
+            </span>
+          </div>
+        )}
+
+        {/* v0.6.7 Attachment Strip — strictly ABOVE the top Host/Workspace/Egress/Target bar, collapses to 0px when empty */}
+        {attachedFiles.length > 0 && (
+          <div className="px-3.5 pt-2.5 pb-1.5 border-b border-[var(--border-subtle)] max-h-[76px] overflow-y-auto">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {attachedFiles.map((f) => {
+                const hoverTip = [
+                  f.name,
+                  formatFileSize(f.size_bytes),
+                  f.pages ? `${f.pages} 页` : null,
+                  f.char_count ? `${f.char_count} 字符` : null,
+                  f.preview ? `预览: ${f.preview}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <div
+                    key={f.path}
+                    title={hoverTip}
+                    onClick={() => {
+                      if (f.status !== "uploading") {
+                        onPreviewAttachment?.(f.path);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] cursor-pointer transition max-w-[260px]"
+                  >
+                    {renderAttachmentIcon(f.file_type)}
+                    <span className="font-mono truncate">{truncateMiddle(f.name, 22)}</span>
+                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                      {formatFileSize(f.size_bytes)}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[9px] shrink-0 ${
+                        f.status === "uploading"
+                          ? "bg-sky-500/20 text-sky-300"
+                          : f.status === "parse_failed"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {f.status === "uploading"
+                        ? "上传中"
+                        : f.status === "parse_failed"
+                          ? "解析失败"
+                          : "已就绪"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAttachedFiles((prev) => prev.filter((x) => x.path !== f.path));
+                      }}
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+                      title="移出本轮附件队列（保留 uploads/ 原文件）"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Top 3-Capsule Binding Bar (All-Capsule Custom Popovers) */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 border-b border-[var(--border-subtle)]">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -786,32 +1015,6 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         )}
 
-        {/* Attached Upload File Capsules */}
-        {attachedFiles.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-3.5 pt-2.5">
-            {attachedFiles.map((f) => (
-              <span
-                key={f.relative_path}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-primary)]"
-              >
-                <Paperclip className="w-3 h-3 text-sky-400" />
-                <span>{f.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachedFiles((prev) =>
-                      prev.filter((x) => x.relative_path !== f.relative_path),
-                    )
-                  }
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-
         {/* Textarea */}
         <div className="px-4 pt-2.5 pb-1">
           {showLocalVramGuard && (
@@ -840,6 +1043,7 @@ export const Composer: React.FC<ComposerProps> = ({
             rows={compact ? 2 : 3}
             value={prompt}
             onChange={(e) => onPromptChange(e.target.value)}
+            onPaste={(e) => void handlePasteClipboard(e)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();

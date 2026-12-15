@@ -47,12 +47,14 @@ use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
 
+pub mod assets;
 pub mod dto;
 pub mod mcp_bus;
 pub mod tools_store;
 pub(crate) mod arsenal;
 pub(crate) mod docker;
 mod settings;
+pub use assets::*;
 pub use mcp_bus::*;
 pub use tools_store::*;
 
@@ -1777,6 +1779,7 @@ impl DesktopState {
                     created_at: ws.config().created_at.clone(),
                     run_count,
                     is_standalone: ws.config().is_standalone,
+                    project_mode: ws.config().project_mode.as_str().to_string(),
                 });
             }
         }
@@ -1801,7 +1804,7 @@ impl DesktopState {
     }
 
     pub fn create_workspace(&self, slug: &str) -> anyhow::Result<WorkspaceSummaryDto> {
-        self.create_workspace_with_options(slug, None, None, None)
+        self.create_workspace_with_options(slug, None, None, None, None)
     }
 
     pub fn create_workspace_with_options(
@@ -1810,6 +1813,7 @@ impl DesktopState {
         display_name: Option<String>,
         source_dir: Option<String>,
         default_host: Option<String>,
+        project_mode: Option<String>,
     ) -> anyhow::Result<WorkspaceSummaryDto> {
         let (ws_root, default_work, raw_work_dir, wsl_distro) = {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -1851,7 +1855,11 @@ impl DesktopState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(slug);
-        let ws = Workspace::init_with_options(&target_root, label, resolved_source, default_host)?;
+        let mode = project_mode
+            .as_deref()
+            .map(handler_core::ProjectMode::parse)
+            .unwrap_or(handler_core::ProjectMode::Pentest);
+        let ws = Workspace::init_with_mode(&target_root, label, resolved_source, default_host, mode)?;
         let _store = GraphStore::open(&ws.graph_db_path())?;
         register_workspace_path(&self.brain_db_path, &ws.root().display().to_string());
         Ok(WorkspaceSummaryDto {
@@ -1862,6 +1870,7 @@ impl DesktopState {
             default_host: ws.config().default_host.clone(),
             hidden: ws.config().hidden,
             is_standalone: ws.config().is_standalone,
+            project_mode: ws.config().project_mode.as_str().to_string(),
             sort_order: ws.config().sort_order,
             created_at: ws.config().created_at.clone(),
             run_count: 0,
@@ -1891,6 +1900,7 @@ impl DesktopState {
             default_host: ws.config().default_host.clone(),
             hidden: ws.config().hidden,
             is_standalone: ws.config().is_standalone,
+            project_mode: ws.config().project_mode.as_str().to_string(),
             sort_order: ws.config().sort_order,
             created_at: ws.config().created_at.clone(),
             run_count,
@@ -1902,9 +1912,19 @@ impl DesktopState {
         workspace_path: &Path,
         display_name: Option<String>,
         default_host: Option<String>,
+        project_mode: Option<String>,
     ) -> anyhow::Result<WorkspaceSummaryDto> {
         let mut ws = Workspace::open(workspace_path)?;
         ws.update_metadata(display_name, None, default_host, None)?;
+        if let Some(ref mode_raw) = project_mode {
+            let mode = handler_core::ProjectMode::parse(mode_raw);
+            ws.set_project_mode(mode)?;
+            // Also keep `project_meta.json` in sync when switching project mode
+            let meta_path = ws.root().join("project_meta.json");
+            let mut meta = self.get_project_meta(workspace_path).unwrap_or_default();
+            meta.project_mode = mode.as_str().to_string();
+            let _ = fs::write(&meta_path, serde_json::to_string_pretty(&meta)?);
+        }
         let run_count = GraphStore::open(&ws.graph_db_path())
             .and_then(|s| s.list_runs())
             .map(|runs| runs.len())
@@ -1917,6 +1937,7 @@ impl DesktopState {
             default_host: ws.config().default_host.clone(),
             hidden: ws.config().hidden,
             is_standalone: ws.config().is_standalone,
+            project_mode: ws.config().project_mode.as_str().to_string(),
             sort_order: ws.config().sort_order,
             created_at: ws.config().created_at.clone(),
             run_count,
@@ -3666,6 +3687,7 @@ Add-Type -TypeDefinition $code -Language CSharp
             default_context_tier: None,
             default_mode: None,
             default_jev_mode: None,
+            project_mode: ws.config().project_mode.as_str().to_string(),
         })
     }
 
@@ -3674,7 +3696,11 @@ Add-Type -TypeDefinition $code -Language CSharp
         workspace_path: &Path,
         meta: ProjectMetaDto,
     ) -> anyhow::Result<ProjectMetaDto> {
-        let ws = Workspace::open(workspace_path)?;
+        let mut ws = Workspace::open(workspace_path)?;
+        if !meta.project_mode.trim().is_empty() {
+            let mode = handler_core::ProjectMode::parse(&meta.project_mode);
+            let _ = ws.set_project_mode(mode);
+        }
         let meta_path = ws.root().join("project_meta.json");
         fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
         let scope_path = ws.root().join("scope.md");

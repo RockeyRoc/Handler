@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.6.7",
+  "mode": "business_invariant_audit",
+  "checks": [
+    "server_side_price_recalculation",
+    "idempotency_key_enforcement",
+    "single_use_verification_code",
+    "workflow_step_state_guard"
+  ]
+}

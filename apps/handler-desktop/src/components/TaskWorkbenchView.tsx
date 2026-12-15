@@ -1057,6 +1057,15 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             {chatMessages.map((msg) => {
               if (msg.role === "user") {
                 const isMidRunInjection = msg.model_used === "user_injection";
+                let msgAttachments: { path: string; name: string; file_type?: string; pages?: number | null }[] = [];
+                if (msg.attachments_json) {
+                  try {
+                    const parsed = JSON.parse(msg.attachments_json);
+                    if (Array.isArray(parsed)) msgAttachments = parsed;
+                  } catch {
+                    // ignore
+                  }
+                }
                 return (
                   <div
                     key={msg.id}
@@ -1069,6 +1078,26 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                     {isMidRunInjection && (
                       <div className="text-[10px] font-mono text-sky-300/90 mb-1">
                         ↳ 任务中实时补充指令
+                      </div>
+                    )}
+                    {msgAttachments.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-2">
+                        {msgAttachments.map((att) => (
+                          <button
+                            key={att.path}
+                            type="button"
+                            onClick={() => setActiveEditorFile(att.path)}
+                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-sky-400/60 text-[11px] font-mono text-sky-300 transition"
+                            title={`点击预览: ${att.path}`}
+                          >
+                            <span>📎 {att.name}</span>
+                            {att.pages ? (
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                ({att.pages}p)
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
                       </div>
                     )}
                     {msg.content}

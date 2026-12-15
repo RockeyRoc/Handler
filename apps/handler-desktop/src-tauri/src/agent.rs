@@ -1340,10 +1340,22 @@ fn build_agent_system_prompt(
         project_instructions_parts.push(agents_md.trim().to_string());
     }
     let agents_md = project_instructions_parts.join("\n\n");
-    let memory_digest = state
-        .shared_memory
-        .build_agent_digest(Some(&ws.config().project_slug), Some("main"), 1500)
-        .unwrap_or_default();
+    let memory_digest = if ws.config().is_standalone {
+        state
+            .shared_memory
+            .build_agent_digest(Some(&ws.config().project_slug), Some("main"), 1200)
+            .unwrap_or_default()
+    } else {
+        state
+            .shared_memory
+            .build_project_startup_digest(
+                Some(&ws.config().project_slug),
+                Some(ws.root()),
+                Some("main"),
+                1200,
+            )
+            .unwrap_or_default()
+    };
 
     let available_tools: Vec<String> = crate::state::lock_or_recover(&state.cached_security_tools)
         .iter()
@@ -5110,8 +5122,17 @@ where
         .and_then(ContextBudget::parse_context_tokens)
         .unwrap_or(131_072);
 
-    let user_msg = ChatMessageRecord::new(run_id, "user", trimmed_prompt);
-    let user_sess = SessionMessageRecord::new(run_id, "user", trimmed_prompt);
+    let attached_xml = handler_core::format_attached_files_xml(&req.attachments);
+    let effective_user_turn = if attached_xml.is_empty() {
+        trimmed_prompt.to_string()
+    } else {
+        format!("{trimmed_prompt}\n\n{attached_xml}")
+    };
+    let mut user_msg = ChatMessageRecord::new(run_id, "user", trimmed_prompt);
+    if !req.attachments.is_empty() {
+        user_msg.attachments_json = serde_json::to_string(&req.attachments).ok();
+    }
+    let user_sess = SessionMessageRecord::new(run_id, "user", &effective_user_turn);
     let (chat_history, session_history, latest_anchor, mut core_state, mut milestone_id) = {
         let g = store.lock().await;
         let _ = g.update_run_status(run_id, RunStatus::Running);
@@ -5476,11 +5497,12 @@ where
         if should_run_skill_router {
             last_skill_router_fp_len = observed_fingerprints.len();
             let router_top_k = if has_explicit_slash_skill { 2 } else { 1 };
-            let matched_cards = handler_core::SkillRouter::match_skills(
+            let matched_cards = handler_core::SkillRouter::match_skills_for_mode(
                 &skill_dirs_for_router,
                 trimmed_prompt,
                 &observed_fingerprints,
                 &workspace_file_names,
+                ws.config().project_mode,
                 router_top_k,
             );
             let mut newly_activated_cards = Vec::new();

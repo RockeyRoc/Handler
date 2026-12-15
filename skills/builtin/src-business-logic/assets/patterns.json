@@ -1,0 +1,5 @@
+{
+  "schema_version": "0.6.7",
+  "sensitive_fields": ["amount", "price", "quantity", "discount", "step", "status", "otp", "token"],
+  "require_before_after_state": true
+}
