@@ -103,6 +103,18 @@ body.is-resizing-panel * {
   user-select: none !important;
 }
 
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible) {
+  outline: none;
+}
+
+select {
+  border-radius: 9999px;
+}
+
 [data-density="compact"] {
   font-size: 13px;
 }

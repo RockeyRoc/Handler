@@ -75,23 +75,72 @@ struct AsyncLaneEntry {
 
 /// Desktop Tauri shell event sink plugging into `handler_swarm::UnifiedSwarmOrchestrator` (`H-01`).
 pub struct TauriEventSink {
+    run_id: String,
     state: DesktopState,
+    lanes: Arc<StdMutex<HashMap<String, AsyncLaneEntry>>>,
+    notify_tx: broadcast::Sender<String>,
 }
 
 impl TauriEventSink {
-    pub fn new(state: DesktopState) -> Self {
-        Self { state }
+    pub(crate) fn new(
+        run_id: String,
+        state: DesktopState,
+        lanes: Arc<StdMutex<HashMap<String, AsyncLaneEntry>>>,
+        notify_tx: broadcast::Sender<String>,
+    ) -> Self {
+        Self {
+            run_id,
+            state,
+            lanes,
+            notify_tx,
+        }
     }
 }
 
 impl OrchestratorEventSink for TauriEventSink {
     fn on_agent_state_changed(&self, snapshot: &ManagedAgentSnapshot) {
+        // Never emit synthetic `"root"` commander placeholder as a subagent lane event.
+        if snapshot.agent_id == "root" {
+            return;
+        }
+        let mapped_status = match snapshot.state {
+            handler_swarm::AgentSessionState::Running => "running",
+            handler_swarm::AgentSessionState::Idle => match snapshot.outcome.status.as_str() {
+                "failed" => "failed",
+                "cancelled" => "aborted",
+                _ => "completed",
+            },
+            handler_swarm::AgentSessionState::Interrupting
+            | handler_swarm::AgentSessionState::Stopping => "running",
+            handler_swarm::AgentSessionState::Stopped => match snapshot.outcome.status.as_str() {
+                "failed" => "failed",
+                "cancelled" => "aborted",
+                _ => "closed",
+            },
+            handler_swarm::AgentSessionState::Unknown => "failed",
+        };
+        {
+            let mut guard = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&snapshot.agent_id) {
+                entry.snapshot.status = mapped_status.to_string();
+                entry.snapshot.elapsed_ms = entry.started_at.elapsed().as_millis() as u64;
+                entry.snapshot.rounds_completed = snapshot.turns_executed as usize;
+                if let Some(ev) = snapshot.outcome.artifact_paths.first() {
+                    entry.snapshot.evidence_path = Some(ev.clone());
+                }
+            }
+        }
+        if !matches!(mapped_status, "running" | "queued") {
+            let _ = self.notify_tx.send(snapshot.agent_id.clone());
+        }
+        // Always emit using the parent conversation's real `self.run_id` so the frontend stream
+        // subscription displays live subagent transitions instead of dropping them!
         self.state.emit_app_event(
             "handler://task-stream",
             TaskStreamEvent::narration(
-                &snapshot.agent_id,
+                &self.run_id,
                 format!(
-                    "[Agent `{}` ({}) -> {} | fork_turns={} | outcome={}]",
+                    "[子智能体 `{}` ({}) -> {} | fork_turns={} | outcome={}]",
                     snapshot.agent_id,
                     snapshot.role,
                     snapshot.state.as_str(),
@@ -106,7 +155,7 @@ impl OrchestratorEventSink for TauriEventSink {
         self.state.emit_app_event(
             "handler://task-stream",
             TaskStreamEvent::narration(
-                agent_id,
+                &self.run_id,
                 format!(
                     "[Inbox -> `{agent_id}` from `{}`] {}",
                     message.from_agent,
@@ -161,6 +210,7 @@ impl AsyncLaneManager {
             ExecutionMode::MasterWorker => AgentMode::MasterWorker,
             ExecutionMode::Swarm => AgentMode::Cluster,
         };
+        let lanes = Arc::new(StdMutex::new(HashMap::new()));
         let orchestrator = state.map(|st| {
             let ceiling = PermissionCeiling::from_jev_guard_mode(
                 st.get_effective_jev_guard_mode(run_id),
@@ -169,7 +219,12 @@ impl AsyncLaneManager {
                 run_id,
                 agent_mode,
                 ceiling,
-                Arc::new(TauriEventSink::new(st.clone_lightweight_for_swarm())),
+                Arc::new(TauriEventSink::new(
+                    run_id.to_string(),
+                    st.clone_lightweight_for_swarm(),
+                    Arc::clone(&lanes),
+                    notify_tx.clone(),
+                )),
                 store,
             )
         });
@@ -180,7 +235,7 @@ impl AsyncLaneManager {
             sem: Arc::new(Semaphore::new(cap)),
             visited_cache: Arc::new(VisitedSurfaceCache::new()),
             parent_cancel: run_cancel.child_token(),
-            lanes: Arc::new(StdMutex::new(HashMap::new())),
+            lanes,
             notifications: Arc::new(StdMutex::new(Vec::new())),
             notify_tx,
             seq: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -227,17 +282,29 @@ impl AsyncLaneManager {
         self.close_lane(agent_id, Some(reason))
     }
 
-    /// Codex primitive `list_agents`: returns full agent tree (`Root -> Subagent`), fork_turns, host binding, and LaneOutcome.
+    /// Codex primitive `list_agents`: returns active/completed child subagents (`Root -> Subagent`),
+    /// excluding the synthetic `"root"` placeholder from the child array so neither UI nor Commander
+    /// mistakes `"root"` for an empty stuck subagent.
     pub fn list_agents_primitive(&self) -> Value {
-        let orch_agents = self
+        let all_orch_agents = self
             .orchestrator
             .as_ref()
             .map(UnifiedSwarmOrchestrator::list_agents)
             .unwrap_or_default();
+        let root_history_len = all_orch_agents
+            .iter()
+            .find(|a| a.agent_id == "root")
+            .map(|a| a.history_len)
+            .unwrap_or(0);
+        let child_agents: Vec<_> = all_orch_agents
+            .into_iter()
+            .filter(|a| a.agent_id != "root")
+            .collect();
         let legacy_lanes = self.snapshot_lanes(None);
         json!({
             "mode": self.exec_mode.as_v06_str(),
-            "agents": orch_agents,
+            "root_history_len": root_history_len,
+            "agents": child_agents,
             "lanes": legacy_lanes
         })
     }
@@ -299,8 +366,19 @@ impl AsyncLaneManager {
             target.clone(),
             host_env.to_string(),
             task_started,
+            Arc::clone(&self.lanes),
+            Arc::clone(&self.notifications),
+            self.notify_tx.clone(),
         );
         let snap = orch.followup_task(agent_id, next_task, executor)?;
+        {
+            let mut guard = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&snap.agent_id) {
+                entry.snapshot.status = "running".to_string();
+                entry.snapshot.objective = next_task.to_string();
+                entry.started_at = Instant::now();
+            }
+        }
         Ok(json!({
             "ok": true,
             "agent_id": snap.agent_id,
@@ -362,6 +440,9 @@ impl AsyncLaneManager {
             target.clone(),
             host_env.to_string(),
             task_started,
+            Arc::clone(&self.lanes),
+            Arc::clone(&self.notifications),
+            self.notify_tx.clone(),
         );
         let snap = orch.spawn_agent(
             SpawnAgentRequest {
@@ -379,11 +460,38 @@ impl AsyncLaneManager {
             },
             executor,
         )?;
+        // Bridge `spawn_agent` into `self.lanes` so active_count(), snapshot_lanes(), wrap-up
+        // summaries, and session reports uniformly see ALL orchestrator subagents!
+        {
+            let mut guard = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(
+                snap.agent_id.clone(),
+                AsyncLaneEntry {
+                    snapshot: AsyncLaneSnapshot {
+                        lane_id: snap.agent_id.clone(),
+                        agent: snap.role.clone(),
+                        objective: task.to_string(),
+                        status: "running".to_string(),
+                        jev_verdict: "Pending".to_string(),
+                        jev_rationale: None,
+                        rounds_completed: 0,
+                        max_rounds: 1,
+                        elapsed_ms: 0,
+                        summary: format!("已派发给 `{}` 执行中...", snap.role),
+                        evidence_path: None,
+                    },
+                    cancel: self.parent_cancel.child_token(),
+                    directives: VecDeque::new(),
+                    started_at: Instant::now(),
+                },
+            );
+        }
         Ok(json!({
             "spawned": true,
             "agent_id": snap.agent_id,
             "role": snap.role,
             "fork_turns": snap.fork_turns.as_str(),
+            "history_len": snap.history_len,
             "permission_ceiling": snap.permission_ceiling.as_str(),
             "state": snap.state.as_str()
         }))
@@ -426,6 +534,13 @@ impl AsyncLaneManager {
 
     pub fn cancel_all(&self) {
         self.parent_cancel.cancel();
+        if let Some(ref orch) = self.orchestrator {
+            for a in orch.list_agents() {
+                if a.agent_id != "root" {
+                    let _ = orch.close_agent(&a.agent_id, "parent_run_finished");
+                }
+            }
+        }
         let mut guard = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
         for entry in guard.values_mut() {
             entry.cancel.cancel();
@@ -921,6 +1036,9 @@ fn build_desktop_turn_executor(
     target: ResolvedLlmTarget,
     host_env: String,
     task_started: Instant,
+    lanes: Arc<StdMutex<HashMap<String, AsyncLaneEntry>>>,
+    notifications: Arc<StdMutex<Vec<LaneNotification>>>,
+    notify_tx: broadcast::Sender<String>,
 ) -> AgentTurnExecutor {
     Arc::new(move |ctx: AgentTurnContext| {
         let st = state.clone_lightweight_for_swarm();
@@ -930,6 +1048,9 @@ fn build_desktop_turn_executor(
         let cfg_c = cfg.clone();
         let tgt_c = target.clone();
         let host_c = host_env.clone();
+        let lanes_ref = Arc::clone(&lanes);
+        let notif_ref = Arc::clone(&notifications);
+        let notify_tx_c = notify_tx.clone();
         Box::pin(async move {
             let mut history_md = String::new();
             if ctx.fork_turns == ForkTurnsPolicy::None {
@@ -981,13 +1102,46 @@ fn build_desktop_turn_executor(
             )
             .await;
             let mut final_outcome = outcome;
-            if let Some(ev) = ev_opt {
-                if !final_outcome.artifact_paths.contains(&ev) {
-                    final_outcome.artifact_paths.push(ev);
+            if let Some(ref ev) = ev_opt {
+                if !final_outcome.artifact_paths.contains(ev) {
+                    final_outcome.artifact_paths.push(ev.clone());
                 }
             }
+            let final_status = match final_outcome.status.as_str() {
+                "failed" => "failed",
+                "cancelled" => "aborted",
+                _ => "completed",
+            };
+            let clean_summary = if summary.trim().is_empty() {
+                format!("子智能体 `{}` ({}) 已完成执行。", ctx.agent_id, ctx.role)
+            } else {
+                summary.clone()
+            };
+            {
+                let mut guard = lanes_ref.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = guard.get_mut(&ctx.agent_id) {
+                    entry.snapshot.status = final_status.to_string();
+                    entry.snapshot.summary = clean_summary.clone();
+                    entry.snapshot.jev_verdict = final_outcome.status.as_str().to_string();
+                    entry.snapshot.evidence_path = ev_opt.clone();
+                    entry.snapshot.elapsed_ms = entry.started_at.elapsed().as_millis() as u64;
+                    entry.snapshot.rounds_completed = entry.snapshot.rounds_completed.saturating_add(1);
+                }
+            }
+            {
+                let mut ng = notif_ref.lock().unwrap_or_else(|e| e.into_inner());
+                ng.push(LaneNotification {
+                    lane_id: ctx.agent_id.clone(),
+                    agent: ctx.role.clone(),
+                    status: final_status.to_string(),
+                    jev_verdict: final_outcome.status.as_str().to_string(),
+                    summary: clean_summary.clone(),
+                    evidence_path: ev_opt.clone(),
+                });
+            }
+            let _ = notify_tx_c.send(ctx.agent_id.clone());
             AgentTurnResult {
-                response_text: summary,
+                response_text: clean_summary,
                 outcome: final_outcome,
                 extra_turns: Vec::new(),
                 termination_override: None,

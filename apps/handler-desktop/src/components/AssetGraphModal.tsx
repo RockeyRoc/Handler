@@ -29,6 +29,7 @@ import {
   assetNodeUpsert,
   trafficReadPair,
 } from "../api/bridge";
+import { CapsuleSelect } from "./CapsuleSelect";
 import type {
   AssetAnchorRecord,
   AssetGraphViewDto,
@@ -489,28 +490,26 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
         {/* Optional Add / Import Drawer Bars */}
         {showAddForm && (
           <div className="px-5 py-2.5 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs">
-            <select
+            <CapsuleSelect
+              size="sm"
               value={newAssetType}
-              onChange={(e) => setNewAssetType(e.target.value as AssetType)}
-              className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
-            >
-              {Object.entries(ASSET_TYPE_LABELS).map(([k, lbl]) => (
-                <option key={k} value={k}>
-                  {lbl} ({k})
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setNewAssetType(v as AssetType)}
+              options={Object.entries(ASSET_TYPE_LABELS).map(([k, lbl]) => ({
+                value: k,
+                label: `${lbl} (${k})`,
+              }))}
+            />
             <input
               value={newAssetName}
               onChange={(e) => setNewAssetName(e.target.value)}
               placeholder="资产标识（如 https://api.example.com 或 /api/v1/users）"
-              className="flex-1 min-w-[220px] px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
+              className="flex-1 min-w-[220px] px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
             />
             <input
               value={newAssetSecondary}
               onChange={(e) => setNewAssetSecondary(e.target.value)}
               placeholder="附加字段（可选，如 Method / 指纹 / 参数名）"
-              className="w-56 px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
+              className="w-56 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
             />
             <button
               type="button"
@@ -754,22 +753,24 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                     <input
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
+                      className="w-full px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
                     />
                   </div>
 
                   <div className="space-y-1">
                     <label className="text-[11px] text-[var(--text-muted)]">测试状态</label>
-                    <select
+                    <CapsuleSelect
+                      size="xs"
+                      className="w-full"
                       value={editStatus}
-                      onChange={(e) => setEditStatus(e.target.value as AssetTestStatus)}
-                      className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-primary)]"
-                    >
-                      <option value="untested">未测 (untested)</option>
-                      <option value="in_progress">进行中 (in_progress)</option>
-                      <option value="tested">已测 (tested)</option>
-                      <option value="out_of_scope">越界屏蔽 (out_of_scope)</option>
-                    </select>
+                      onChange={(v) => setEditStatus(v as AssetTestStatus)}
+                      options={[
+                        { value: "untested", label: "未测 (untested)" },
+                        { value: "in_progress", label: "进行中 (in_progress)" },
+                        { value: "tested", label: "已测 (tested)" },
+                        { value: "out_of_scope", label: "越界屏蔽 (out_of_scope)" },
+                      ]}
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -827,19 +828,20 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             {(a.relation === "vuln_confirmed" || a.relation === "vuln_verify") && (
-                              <select
+                              <CapsuleSelect
+                                size="xs"
                                 value={a.severity || "medium"}
-                                onChange={(e) =>
-                                  void handleOverrideSeverity(a.id, e.target.value as VulnSeverity)
+                                onChange={(v) =>
+                                  void handleOverrideSeverity(a.id, v as VulnSeverity)
                                 }
-                                className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[10px]"
-                              >
-                                <option value="critical">严重</option>
-                                <option value="high">高危</option>
-                                <option value="medium">中危</option>
-                                <option value="low">低危</option>
-                                <option value="info">信息</option>
-                              </select>
+                                options={[
+                                  { value: "critical", label: "严重" },
+                                  { value: "high", label: "高危" },
+                                  { value: "medium", label: "中危" },
+                                  { value: "low", label: "低危" },
+                                  { value: "info", label: "信息" },
+                                ]}
+                              />
                             )}
                             <button
                               type="button"

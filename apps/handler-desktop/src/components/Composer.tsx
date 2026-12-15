@@ -1669,7 +1669,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] disabled:opacity-45 transition"
                 >
                   <Minimize2 className="w-3 h-3" />
-                  <span>{compactingContext ? "压缩中..." : "⤢ 压缩上下文"}</span>
+                  <span>{compactingContext ? "压缩中..." : "压缩上下文"}</span>
                 </button>
               </PortalPopover>
             </div>

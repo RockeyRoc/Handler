@@ -844,6 +844,32 @@ impl UnifiedSwarmOrchestrator {
         self.mode
     }
 
+    /// Appends a real conversation turn onto the `"root"` commander node so child subagents spawned
+    /// with `fork_turns = "all"` inherit genuine parent context (`history_len > 0`) instead of an empty vector.
+    pub fn record_root_turn(&self, role: impl Into<String>, content: impl Into<String>) {
+        let content_s = content.into();
+        let trimmed = content_s.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut g = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(root) = g.get_mut("root") {
+            let truncated: String = trimmed.chars().take(1200).collect();
+            root.turns.push(AgentTurn {
+                role: role.into(),
+                content: truncated,
+                timestamp: now.clone(),
+            });
+            if root.turns.len() > 24 {
+                let drop_n = root.turns.len() - 24;
+                root.turns.drain(..drop_n);
+            }
+            root.turns_executed = root.turns_executed.saturating_add(1);
+            root.last_confirmed_at = now;
+        }
+    }
+
     pub fn run_id(&self) -> &str {
         &self.run_id
     }

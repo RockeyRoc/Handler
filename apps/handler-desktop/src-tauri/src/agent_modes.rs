@@ -1753,7 +1753,7 @@ where
     let mut worker_nudged = false;
     let mut seen_injection_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for _iter in 0..8usize {
+    for _iter in 0..16usize {
         if sub_cancel.is_cancelled() {
             break;
         }
@@ -2059,6 +2059,26 @@ where
     {
         let g = store.lock().await;
         let _ = g.post_agent_message(&finding);
+    }
+
+    if final_summary.trim().is_empty() {
+        if !worker_steps.is_empty() {
+            let mut lines = vec![format!(
+                "子智能体 `{worker_id}` ({role}) 已完成 {} 项探测步骤：",
+                worker_steps.len()
+            )];
+            for st in worker_steps.iter().rev().take(6).rev() {
+                let preview = st
+                    .output_preview
+                    .as_deref()
+                    .map(|p| truncate_preview(p, 160).replace('\n', " "))
+                    .unwrap_or_else(|| st.detail.clone());
+                lines.push(format!("- **{}**: {}", st.title, preview));
+            }
+            final_summary = lines.join("\n");
+        } else {
+            final_summary = format!("子智能体 `{worker_id}` ({role}) 已结束本轮任务（无额外文本输出）。");
+        }
     }
 
     let final_elapsed = sub_started.elapsed().as_millis() as u64;

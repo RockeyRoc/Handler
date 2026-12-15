@@ -121,6 +121,8 @@ pub struct DesktopState {
     pub shared_http: reqwest::Client,
     pub run_background_tasks: Arc<StdMutex<HashMap<String, Vec<BackgroundTaskEntry>>>>,
     pub pending_user_injections: Arc<StdMutex<HashMap<String, std::collections::VecDeque<InjectedUserMessageDto>>>>,
+    pub live_compact_requests: Arc<StdMutex<HashSet<String>>>,
+    pub live_context_usage: Arc<StdMutex<HashMap<String, RunContextUsage>>>,
     pub active_subagent_dispatches: Arc<StdMutex<HashSet<String>>>,
 }
 
@@ -552,6 +554,8 @@ impl DesktopState {
                 .unwrap_or_else(|_| reqwest::Client::new()),
             run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
             pending_user_injections: Arc::new(StdMutex::new(HashMap::new())),
+            live_compact_requests: Arc::new(StdMutex::new(HashSet::new())),
+            live_context_usage: Arc::new(StdMutex::new(HashMap::new())),
             active_subagent_dispatches: Arc::new(StdMutex::new(HashSet::new())),
         };
         state.init_mcp_router_on_gateway();
@@ -643,6 +647,8 @@ impl DesktopState {
             shared_http: self.shared_http.clone(),
             run_background_tasks: Arc::clone(&self.run_background_tasks),
             pending_user_injections: Arc::clone(&self.pending_user_injections),
+            live_compact_requests: Arc::clone(&self.live_compact_requests),
+            live_context_usage: Arc::clone(&self.live_context_usage),
             active_subagent_dispatches: Arc::clone(&self.active_subagent_dispatches),
         }
     }
@@ -3404,15 +3410,41 @@ impl DesktopState {
         Ok(store.build_checkpoint(run_id)?)
     }
 
+    pub fn request_live_compaction(&self, run_id: &str) {
+        let key = run_id.trim();
+        if !key.is_empty() {
+            lock_or_recover(&self.live_compact_requests).insert(key.to_string());
+        }
+    }
+
+    pub fn take_live_compaction_request(&self, run_id: &str) -> bool {
+        let key = run_id.trim();
+        if key.is_empty() {
+            return false;
+        }
+        lock_or_recover(&self.live_compact_requests).remove(key)
+    }
+
+    pub fn update_live_context_usage(&self, usage: &RunContextUsage) {
+        lock_or_recover(&self.live_context_usage).insert(usage.run_id.clone(), usage.clone());
+        self.emit_app_event("handler://context-updated", usage);
+    }
+
     pub fn get_run_context_usage(
         &self,
         workspace_path: &Path,
         run_id: &str,
         max_ctx: usize,
     ) -> anyhow::Result<RunContextUsage> {
+        let effective_max = max_ctx.max(4_096);
+        if let Some(mut live) = lock_or_recover(&self.live_context_usage).get(run_id).cloned() {
+            live.max_ctx = effective_max;
+            live.usage_ratio = (live.used_tokens as f32 / effective_max as f32).clamp(0.0, 1.0);
+            return Ok(live);
+        }
         let ws = Workspace::open(workspace_path)?;
         let store = GraphStore::open(&ws.graph_db_path())?;
-        Ok(store.estimate_run_context_usage(run_id, max_ctx)?)
+        Ok(store.estimate_run_context_usage(run_id, effective_max)?)
     }
 
     pub fn compact_run_context(
@@ -3421,10 +3453,19 @@ impl DesktopState {
         run_id: &str,
         max_ctx: usize,
     ) -> anyhow::Result<CompactRunResultDto> {
+        let effective_max = max_ctx.max(4_096);
         let ws = Workspace::open(workspace_path)?;
         let store = GraphStore::open(&ws.graph_db_path())?;
-        let anchor = store.compact_run_context(run_id, max_ctx, 2)?;
-        let usage = store.estimate_run_context_usage(run_id, max_ctx)?;
+        // Signal any currently running agent loop for this run to also compact its live in-memory `messages`.
+        self.request_live_compaction(run_id);
+        let mut anchor = store.compact_run_context(run_id, effective_max, 2)?;
+        let mut usage = store.estimate_run_context_usage(run_id, effective_max)?;
+        // Preserve real cumulative token count across manual compactions if we have live API telemetry
+        if let Some(prev_live) = lock_or_recover(&self.live_context_usage).get(run_id).cloned() {
+            anchor.before_tokens = anchor.before_tokens.max(prev_live.used_tokens);
+            usage.cumulative_tokens = usage.cumulative_tokens.max(prev_live.cumulative_tokens);
+        }
+        self.update_live_context_usage(&usage);
         Ok(CompactRunResultDto { anchor, usage })
     }
 

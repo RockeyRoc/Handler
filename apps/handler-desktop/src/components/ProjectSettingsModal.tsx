@@ -89,6 +89,9 @@ const MEMORY_KIND_LABELS: Record<string, string> = {
   feedback: "经验反馈",
   user: "用户偏好",
   finding: "验证发现",
+  session_report: "会话战报",
+  global_asset: "全局资产",
+  lesson_learned: "攻防教训",
 };
 
 const BUILTIN_MCPS = [
@@ -822,7 +825,9 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {memories.map((m) => (
+                    {memories
+                      .filter((m) => !editingMemory?.slug || m.slug !== editingMemory.slug)
+                      .map((m) => (
                       <div
                         key={m.slug}
                         className="px-4 py-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center justify-between gap-3 transition"
@@ -830,7 +835,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                         <button
                           type="button"
                           onClick={() => void openMemoryForEdit(m.slug)}
-                          className="flex-1 min-w-0 text-left space-y-1"
+                          className="flex-1 min-w-0 text-left space-y-1 bg-transparent border-0 outline-none focus:outline-none rounded-xl"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] shrink-0">

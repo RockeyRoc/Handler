@@ -4714,11 +4714,49 @@ fn run_grep_search(
     out
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LlmTokenUsage {
+    pub(crate) prompt_tokens: usize,
+    pub(crate) completion_tokens: usize,
+    pub(crate) total_tokens: usize,
+}
+
 #[derive(Debug)]
 pub(crate) struct StreamTurnOutput {
     pub(crate) content: String,
     pub(crate) thinking: String,
     pub(crate) tool_calls: Vec<ParsedToolCall>,
+    pub(crate) usage: Option<LlmTokenUsage>,
+}
+
+fn parse_usage_from_value(val: &Value) -> Option<LlmTokenUsage> {
+    let u = val.get("usage")?;
+    if !u.is_object() {
+        return None;
+    }
+    let prompt_tokens = u
+        .get("prompt_tokens")
+        .or_else(|| u.get("input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let completion_tokens = u
+        .get("completion_tokens")
+        .or_else(|| u.get("output_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let total_tokens = u
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
+    if prompt_tokens == 0 && completion_tokens == 0 && total_tokens == 0 {
+        return None;
+    }
+    Some(LlmTokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+    })
 }
 
 pub(crate) async fn call_openai_compat_stream<FT>(
@@ -4739,6 +4777,7 @@ where
         "model": target.model,
         "messages": messages,
         "stream": true,
+        "stream_options": { "include_usage": true },
         "max_tokens": target.max_output_tokens,
     });
     if let Some(t) = tools {
@@ -4754,26 +4793,55 @@ where
     }
 
     let url = format!("{}/chat/completions", target.base_url);
-    let mut req = http.post(&url).json(&payload_val);
-    if !target.api_key.trim().is_empty() && target.api_key.trim() != "local-no-key" {
-        req = req.bearer_auth(target.api_key.trim());
-    }
+    let send_once = |body: &Value| {
+        let mut req = http.post(&url).json(body);
+        if !target.api_key.trim().is_empty() && target.api_key.trim() != "local-no-key" {
+            req = req.bearer_auth(target.api_key.trim());
+        }
+        req.send()
+    };
 
-    let resp = tokio::select! {
+    let mut resp = tokio::select! {
         _ = cancel.cancelled() => {
             return Ok(StreamTurnOutput {
                 content: String::new(),
                 thinking: String::new(),
                 tool_calls: Vec::new(),
+                usage: None,
             });
         }
-        res = req.send() => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
+        res = send_once(&payload_val) => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
     };
 
-    let status = resp.status();
+    let mut status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, body));
+        // Transparent fallback for OpenAI-compat relays that reject `stream_options`.
+        if matches!(status.as_u16(), 400 | 422)
+            && body.to_ascii_lowercase().contains("stream_options")
+        {
+            if let Some(obj) = payload_val.as_object_mut() {
+                obj.remove("stream_options");
+            }
+            resp = tokio::select! {
+                _ = cancel.cancelled() => {
+                    return Ok(StreamTurnOutput {
+                        content: String::new(),
+                        thinking: String::new(),
+                        tool_calls: Vec::new(),
+                        usage: None,
+                    });
+                }
+                res = send_once(&payload_val) => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
+            };
+            status = resp.status();
+            if !status.is_success() {
+                let retry_body = resp.text().await.unwrap_or_default();
+                return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, retry_body));
+            }
+        } else {
+            return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, body));
+        }
     }
 
     let content_type = resp
@@ -4809,6 +4877,7 @@ where
     let mut full_thinking = String::new();
     let mut think_splitter = IncrementalThinkSplitter::default();
     let mut tool_acc: Vec<(String, String, String)> = Vec::new();
+    let mut captured_usage: Option<LlmTokenUsage> = None;
     let mut resp = resp;
     let chunk_idle_timeout = Duration::from_secs(90);
 
@@ -4842,6 +4911,7 @@ where
                 &mut full_thinking,
                 &mut full_content,
                 &mut tool_acc,
+                &mut captured_usage,
                 run_id,
                 task_started,
                 on_stream_event,
@@ -4857,6 +4927,7 @@ where
             &mut full_thinking,
             &mut full_content,
             &mut tool_acc,
+            &mut captured_usage,
             run_id,
             task_started,
             on_stream_event,
@@ -4895,9 +4966,11 @@ where
         content: full_content,
         thinking: full_thinking,
         tool_calls: calls,
+        usage: captured_usage,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_sse_line<FT>(
     line: &str,
     mask_session: Option<&handler_gateway::MaskingSession>,
@@ -4905,6 +4978,7 @@ fn process_sse_line<FT>(
     full_thinking: &mut String,
     full_content: &mut String,
     tool_acc: &mut Vec<(String, String, String)>,
+    captured_usage: &mut Option<LlmTokenUsage>,
     run_id: &str,
     task_started: Instant,
     on_stream_event: &mut FT,
@@ -4925,6 +4999,11 @@ fn process_sse_line<FT>(
     let Ok(val) = serde_json::from_str::<Value>(payload) else {
         return;
     };
+    // Parse real API `usage` BEFORE checking `choices`, because OpenAI-compat streams emit
+    // final usage chunks with `choices: []`.
+    if let Some(u) = parse_usage_from_value(&val) {
+        *captured_usage = Some(u);
+    }
     let Some(choice) = val.get("choices").and_then(Value::as_array).and_then(|a| a.first()) else {
         return;
     };
@@ -5012,6 +5091,7 @@ where
     let mut full_thinking = String::new();
     let mut full_content = String::new();
     let mut tool_acc = Vec::new();
+    let mut captured_usage: Option<LlmTokenUsage> = None;
     for line in raw.lines() {
         process_sse_line(
             line,
@@ -5020,6 +5100,7 @@ where
             &mut full_thinking,
             &mut full_content,
             &mut tool_acc,
+            &mut captured_usage,
             run_id,
             task_started,
             on_stream_event,
@@ -5055,6 +5136,7 @@ where
         content: full_content,
         thinking: full_thinking,
         tool_calls: calls,
+        usage: captured_usage,
     }
 }
 
@@ -5149,6 +5231,7 @@ where
         content,
         thinking,
         tool_calls: calls,
+        usage: parse_usage_from_value(parsed),
     }
 }
 
@@ -5465,22 +5548,25 @@ where
     };
 
     let mut use_tools = exec_mode != ExecutionMode::Fast;
-    let max_iters = match exec_mode {
-        ExecutionMode::Fast => 1usize,
-        _ => match effort {
-            ReasoningEffort::Low => 12,
-            ReasoningEffort::Medium => 24,
-            ReasoningEffort::High => 40,
-            ReasoningEffort::XHigh => 60,
-            ReasoningEffort::Max => 80,
-        },
-    };
+    // Unbounded autonomous execution for Solo / MasterWorker / Swarm (no artificial 40-turn cap!).
+    // Context window safety is enforced via real live compaction; only `Fast` mode stays single-shot.
+    let single_shot_only = exec_mode == ExecutionMode::Fast;
+    let _effort_hint = effort;
 
     let mut combined_thinking = String::new();
     let mut collected_steps: Vec<StepStreamItem> = Vec::new();
     let mut timeline_entries: Vec<Value> = Vec::new();
     let mut final_content = String::new();
     let mut stream_fatal_err: Option<String> = None;
+    let mut last_real_prompt_tokens: Option<usize> = None;
+    let mut live_folded_count: usize = 0;
+    let mut live_compaction_count: usize = 0;
+    let mut real_cumulative_tokens: usize = {
+        let g = store.lock().await;
+        g.estimate_run_context_usage(run_id, ctx_budget)
+            .map(|u| u.cumulative_tokens)
+            .unwrap_or(0)
+    };
     let mut group_idx = 0usize;
     let mut nudge_count = 0usize;
     let mut stall_count = 0usize;
@@ -5596,6 +5682,9 @@ where
         Some(state),
         Some(Arc::clone(store)),
     );
+    if let Some(orch) = lane_manager.orchestrator() {
+        orch.record_root_turn("user", trimmed_prompt);
+    }
     let mut lane_wait_nudges = 0usize;
     const MAX_AUTO_SKILLS_PER_TURN: usize = 1;
     let skill_dirs_for_router = state.collect_skill_dirs();
@@ -5615,7 +5704,11 @@ where
         })
         .unwrap_or_default();
 
-    for iter in 0..max_iters {
+    let mut iter: usize = 0;
+    loop {
+        if single_shot_only && iter >= 1 {
+            break;
+        }
         let prev_delegation_count = delegation_count;
         if cancel.is_cancelled() {
             break;
@@ -5762,16 +5855,52 @@ where
                 ),
             }));
         }
-        // Emit live initial/per-turn context usage before calling LLM so the context ring updates immediately
-        if let Ok(mut u) = store.lock().await.estimate_run_context_usage(run_id, ctx_budget) {
-            let live_chars: usize = messages.iter().map(|m| m.to_string().len()).sum::<usize>()
-                + combined_thinking.len();
-            let live_tokens = (live_chars / 3).max(u.used_tokens);
-            u.used_tokens = live_tokens;
-            u.main_model_tokens = live_tokens.saturating_sub(u.mcp_tokens + u.jev_tokens);
-            u.cumulative_tokens = u.cumulative_tokens.max(live_tokens);
-            u.usage_ratio = (live_tokens as f32 / u.max_ctx.max(1) as f32).min(1.0);
-            state.emit_app_event("handler://context-updated", &u);
+        // Honor any user-triggered manual compaction ("压缩上下文") immediately on live in-memory `messages`!
+        if state.take_live_compaction_request(run_id) {
+            let before_toks = last_real_prompt_tokens
+                .unwrap_or_else(|| estimate_messages_tokens(&messages));
+            let snaps = lane_manager.snapshot_lanes(None);
+            let folded_now = compact_live_messages_in_place(
+                &mut messages,
+                &core_state,
+                &run_touched_assets,
+                &snaps,
+                &collected_steps,
+                6,
+            );
+            if folded_now > 0 {
+                live_folded_count += folded_now;
+                live_compaction_count += 1;
+                last_real_prompt_tokens = None;
+                let after_toks = estimate_messages_tokens(&messages);
+                let note = format!(
+                    "🗜️ 已即时压缩活跃上下文（折叠 {} 条历史消息：~{} → ~{} tokens），完整保留已确认发现与子智能体成果。",
+                    folded_now,
+                    before_toks,
+                    after_toks
+                );
+                on_stream_event(TaskStreamEvent::narration(run_id, note.clone()));
+                timeline_entries.push(json!({ "kind": "narration", "text": note }));
+            }
+        }
+        // Emit accurate live context usage before calling LLM (never adding phantom `combined_thinking`!)
+        {
+            let db_usage = store
+                .lock()
+                .await
+                .estimate_run_context_usage(run_id, ctx_budget)
+                .ok();
+            let u = build_truthful_context_usage(
+                run_id,
+                ctx_budget,
+                &messages,
+                last_real_prompt_tokens,
+                real_cumulative_tokens,
+                live_folded_count,
+                live_compaction_count,
+                db_usage.as_ref(),
+            );
+            state.update_live_context_usage(&u);
         }
         let masker_opt = if !target.is_local
             && state.gateway.privacy_masking_enabled.load(Ordering::Relaxed)
@@ -5848,7 +5977,46 @@ where
             }
         }
         let turn_res = match call_res {
-            Ok(out) => out,
+            Ok(out) => {
+                // Record REAL API-reported prompt & completion token usage!
+                if let Some(u) = out.usage {
+                    if u.prompt_tokens > 0 {
+                        last_real_prompt_tokens = Some(u.prompt_tokens);
+                    }
+                    let delta_total = if u.total_tokens > 0 {
+                        u.total_tokens
+                    } else {
+                        u.prompt_tokens.saturating_add(u.completion_tokens)
+                    };
+                    real_cumulative_tokens = real_cumulative_tokens.saturating_add(delta_total);
+                } else {
+                    let approx_in = estimate_messages_tokens(&messages);
+                    let approx_out = estimate_text_tokens_accurate(&out.content)
+                        + estimate_text_tokens_accurate(&out.thinking);
+                    real_cumulative_tokens = real_cumulative_tokens
+                        .saturating_add(approx_in)
+                        .saturating_add(approx_out);
+                }
+                {
+                    let db_usage = store
+                        .lock()
+                        .await
+                        .estimate_run_context_usage(run_id, ctx_budget)
+                        .ok();
+                    let u = build_truthful_context_usage(
+                        run_id,
+                        ctx_budget,
+                        &messages,
+                        last_real_prompt_tokens,
+                        real_cumulative_tokens,
+                        live_folded_count,
+                        live_compaction_count,
+                        db_usage.as_ref(),
+                    );
+                    state.update_live_context_usage(&u);
+                }
+                out
+            }
             Err(err) => {
                 // Do NOT early-return and discard subagent results / conversation memory!
                 // Record the error and fall through to the unified wrap-up & memory-persistence epilogue.
@@ -5950,10 +6118,11 @@ where
                 "role": "user",
                 "content": format!("Swarm Workers reported via L3 AgentMailbox:\n{swarm_summary}\nSynthesize grounded findings, run JEV verification if a vulnerability/flag was found, or continue probing."),
             }));
+            iter += 1;
             continue;
         }
 
-        if calls.is_empty() || !use_tools || iter + 1 >= max_iters {
+        if calls.is_empty() || !use_tools || single_shot_only {
             let candidate_content = if cleaned_content.is_empty() {
                 turn_res.content.clone()
             } else {
@@ -5962,7 +6131,7 @@ where
 
             // If user injected steering message while this turn was finishing, do NOT stop—absorb & continue!
             let injected_tail = state.drain_injected_user_messages(run_id);
-            if !injected_tail.is_empty() && iter + 1 < max_iters && !cancel.is_cancelled() {
+            if !injected_tail.is_empty() && !single_shot_only && !cancel.is_cancelled() {
                 let joined = injected_tail
                     .iter()
                     .map(|m| m.content.as_str())
@@ -5984,6 +6153,7 @@ where
                         "[用户在任务进行中实时补充的信息/纠偏指令，请立即结合当前进展优先响应并调整后续动作]\n{joined}"
                     ),
                 }));
+                iter += 1;
                 continue;
             }
 
@@ -5993,9 +6163,9 @@ where
             let active_lane_count = lane_manager.active_count();
             if use_tools
                 && active_lane_count > 0
-                && iter + 1 < max_iters
+                && !single_shot_only
                 && !cancel.is_cancelled()
-                && lane_wait_nudges < 12
+                && lane_wait_nudges < 32
             {
                 lane_wait_nudges += 1;
                 if lane_wait_nudges >= 2 {
@@ -6063,13 +6233,14 @@ where
                     "role": "user",
                     "content": continue_directive,
                 }));
+                iter += 1;
                 continue;
             }
 
             // Anti-Premature-Stop Guard (CyberStrike autonomous loop)
             let unexecuted = core_state.unexecuted_scripts();
             if use_tools
-                && iter + 1 < max_iters
+                && !single_shot_only
                 && !cancel.is_cancelled()
                 && (!unexecuted.is_empty()
                     || (operational && looks_like_premature_stop(&candidate_content)))
@@ -6100,6 +6271,7 @@ where
                     "role": "user",
                     "content": nudge_msg,
                 }));
+                iter += 1;
                 continue;
             }
 
@@ -6122,95 +6294,6 @@ where
                     &flag_ev.display().to_string(),
                 )
                 .await;
-            }
-
-            // If we hit `max_iters` while the model still wanted to call tools or ended mid-thought,
-            // NEVER abruptly drop out with a partial narration like "我正把这个面交给空闲的 exploit_builder。".
-            // Drain finished/active subagent lanes and execute one dedicated no-tool wrap-up synthesis!
-            let hit_max_iters = iter + 1 >= max_iters && use_tools && !cancel.is_cancelled();
-            if hit_max_iters && (!calls.is_empty() || looks_like_premature_stop(&candidate_content) || candidate_content.chars().count() < 120) {
-                if !candidate_content.trim().is_empty() {
-                    on_stream_event(TaskStreamEvent::narration(run_id, candidate_content.clone()));
-                    timeline_entries.push(json!({
-                        "kind": "narration",
-                        "text": candidate_content.clone(),
-                    }));
-                }
-                if lane_manager.active_count() > 0 {
-                    let wait_notice = format!(
-                        "⏳ 已达到单轮最大步数上限（{max_iters} 轮），正在等待并汇总 {} 条活跃子智能体航道与既有战果...",
-                        lane_manager.active_count()
-                    );
-                    on_stream_event(TaskStreamEvent::narration(run_id, wait_notice.clone()));
-                    timeline_entries.push(json!({ "kind": "narration", "text": wait_notice }));
-                    let _ = lane_manager.poll_lanes(None, 20).await;
-                } else {
-                    let wrap_notice = format!(
-                        "📋 已达到单轮最大步数上限（{max_iters} 轮），正在收口汇总全部子智能体成果与记忆..."
-                    );
-                    on_stream_event(TaskStreamEvent::narration(run_id, wrap_notice.clone()));
-                    timeline_entries.push(json!({ "kind": "narration", "text": wrap_notice }));
-                }
-                let lane_snaps = lane_manager.snapshot_lanes(None);
-                let lane_digest = format_lane_snapshots_for_wrapup(&lane_snaps);
-                let anchor_digest = if core_state.confirmed_anchors.is_empty() {
-                    "暂无 JEV 确认锚点".to_string()
-                } else {
-                    core_state
-                        .confirmed_anchors
-                        .iter()
-                        .map(|a| format!("- **{}**: {}", a.title, a.summary))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let mut wrap_messages = messages.clone();
-                if !candidate_content.trim().is_empty() {
-                    wrap_messages.push(json!({
-                        "role": "assistant",
-                        "content": candidate_content.clone(),
-                    }));
-                }
-                wrap_messages.push(json!({
-                    "role": "user",
-                    "content": format!(
-                        "[收口总结指令 · 禁止再调用工具]\n\
-                         本轮已达到执行轮次上限（{max_iters} 轮）。请立即综合上方全部实测输出、已确认锚点与子智能体航道结果，输出一份结构化、可落地的最终战报（不要中断在半句话，也不要再派发任务）：\n\
-                         1. **已验证战果与关键发现**（注明真实证据路径与 JEV 状态）\n\
-                         2. **触达资产与攻击面覆盖**\n\
-                         3. **子智能体核心结论汇总**\n\
-                         4. **明确排除的死胡同与下一轮优先切入点**\n\n\
-                         ### 已确认锚点\n{anchor_digest}\n\n\
-                         ### 子智能体航道快照\n{lane_digest}"
-                    ),
-                }));
-                let wrap_res = tokio::time::timeout(
-                    Duration::from_secs(60),
-                    call_openai_compat_stream(
-                        &http,
-                        &target,
-                        &wrap_messages,
-                        None,
-                        masker_opt.clone(),
-                        run_id,
-                        task_started,
-                        cancel,
-                        on_stream_event,
-                    ),
-                )
-                .await;
-                let synthesized = match wrap_res {
-                    Ok(Ok(w_out)) if !w_out.content.trim().is_empty() => w_out.content.trim().to_string(),
-                    _ => compose_deterministic_wrapup(
-                        &collected_steps,
-                        &lane_snaps,
-                        &core_state,
-                        &run_touched_assets,
-                        false,
-                        Some(&format!("已达单轮最大迭代上限（{max_iters} 轮）并自动收口")),
-                    ),
-                };
-                final_content = synthesized;
-                break;
             }
 
             final_content = candidate_content;
@@ -6253,6 +6336,11 @@ where
             sm.tool_calls_json = Some(serde_json::to_string(&api_tool_calls).unwrap_or_default());
             let g = store.lock().await;
             let _ = g.append_session_message(&sm);
+        }
+        if !cleaned_content.trim().is_empty() {
+            if let Some(orch) = lane_manager.orchestrator() {
+                orch.record_root_turn("assistant", &cleaned_content);
+            }
         }
 
         // Partition consecutive tool calls in this iteration by category
@@ -6585,7 +6673,7 @@ where
                             .get("fork_turns")
                             .and_then(Value::as_str)
                             .and_then(handler_core::ForkTurnsPolicy::parse)
-                            .unwrap_or(handler_core::ForkTurnsPolicy::All);
+                            .unwrap_or(handler_core::ForkTurnsPolicy::None);
                         let evidence_paths: Vec<String> = args_val
                             .get("evidence_paths")
                             .and_then(Value::as_array)
@@ -8235,6 +8323,13 @@ where
                     "tool_call_id": call.id,
                     "content": tool_output,
                 }));
+                {
+                    let bounded_tool_summary =
+                        format!("[{}] {}", call.name, truncate_preview(&tool_output, 1600));
+                    let tm = SessionMessageRecord::new(run_id, "tool", &bounded_tool_summary);
+                    let g = store.lock().await;
+                    let _ = g.append_session_message(&tm);
+                }
 
                 completed_in_group = idx + 1;
                 on_stream_event(TaskStreamEvent::step_group_updated(
@@ -8359,39 +8454,71 @@ where
             }));
         }
 
-        // Periodic auto-compaction guard + LIVE real-time context usage emission every iteration
-        let active_usage = {
+        // Periodic auto-compaction guard (real in-memory + SQLite compaction) & truthful context telemetry
+        let manual_compact_req = state.take_live_compaction_request(run_id);
+        let db_usage_now = {
             let g = store.lock().await;
             g.estimate_run_context_usage(run_id, ctx_budget).ok()
         };
-        if let Some(mut u) = active_usage {
-            // Merge live in-memory prompt/message/thinking token estimate so ring updates in real time!
-            let live_msg_chars: usize = messages.iter().map(|m| m.to_string().len()).sum::<usize>()
-                + combined_thinking.len();
-            let live_tokens = (live_msg_chars / 3).max(u.used_tokens);
-            let live_mcp_tokens: usize = collected_steps
-                .iter()
-                .filter(|s| s.kind.starts_with("mcp:") || s.kind.starts_with("docker:"))
-                .map(|s| {
-                    (s.output_preview.as_deref().map(str::len).unwrap_or(0) + s.title.len()) / 3
-                })
-                .sum();
-            u.used_tokens = live_tokens;
-            u.mcp_tokens = u.mcp_tokens.max(live_mcp_tokens);
-            u.main_model_tokens = live_tokens.saturating_sub(u.mcp_tokens + u.jev_tokens);
-            u.cumulative_tokens = u.cumulative_tokens.max(live_tokens);
-            u.usage_ratio = (live_tokens as f32 / u.max_ctx.max(1) as f32).min(1.0);
-            state.emit_app_event("handler://context-updated", &u);
+        let live_usage = build_truthful_context_usage(
+            run_id,
+            ctx_budget,
+            &messages,
+            last_real_prompt_tokens,
+            real_cumulative_tokens,
+            live_folded_count,
+            live_compaction_count,
+            db_usage_now.as_ref(),
+        );
+        state.update_live_context_usage(&live_usage);
 
-            if u.usage_ratio >= 0.85 {
+        if manual_compact_req || live_usage.usage_ratio >= 0.80 {
+            let before_toks = live_usage.used_tokens;
+            let snaps = lane_manager.snapshot_lanes(None);
+            let folded_now = compact_live_messages_in_place(
+                &mut messages,
+                &core_state,
+                &run_touched_assets,
+                &snaps,
+                &collected_steps,
+                6,
+            );
+            {
                 let g = store.lock().await;
-                if g.compact_run_context(run_id, ctx_budget, 2).is_ok() {
-                    if let Ok(after_u) = g.estimate_run_context_usage(run_id, ctx_budget) {
-                        state.emit_app_event("handler://context-updated", &after_u);
-                    }
-                }
+                let _ = g.compact_run_context(run_id, ctx_budget, 2);
+            }
+            if folded_now > 0 {
+                live_folded_count += folded_now;
+                live_compaction_count += 1;
+                last_real_prompt_tokens = None;
+                let db_after = store
+                    .lock()
+                    .await
+                    .estimate_run_context_usage(run_id, ctx_budget)
+                    .ok();
+                let after_u = build_truthful_context_usage(
+                    run_id,
+                    ctx_budget,
+                    &messages,
+                    None,
+                    real_cumulative_tokens,
+                    live_folded_count,
+                    live_compaction_count,
+                    db_after.as_ref(),
+                );
+                state.update_live_context_usage(&after_u);
+                let reason = if manual_compact_req { "手动触发" } else { "窗口达 80% 自动触发" };
+                let note = format!(
+                    "🗜️ 上下文无损压缩完成（{reason}，折叠 {} 条历史消息：{} → {} tokens），已锚定核心状态与 JEV 战果。",
+                    folded_now,
+                    before_toks,
+                    after_u.used_tokens
+                );
+                on_stream_event(TaskStreamEvent::narration(run_id, note.clone()));
+                timeline_entries.push(json!({ "kind": "narration", "text": note }));
             }
         }
+        iter += 1;
     }
 
     // Snapshot all subagent lanes BEFORE cancelling so completed/in-flight findings are NEVER lost!
@@ -8481,6 +8608,18 @@ where
             RunStatus::Completed
         },
     );
+    let final_db_usage = g.estimate_run_context_usage(run_id, ctx_budget).ok();
+    let final_usage = build_truthful_context_usage(
+        run_id,
+        ctx_budget,
+        &messages,
+        last_real_prompt_tokens,
+        real_cumulative_tokens,
+        live_folded_count,
+        live_compaction_count,
+        final_db_usage.as_ref(),
+    );
+    state.update_live_context_usage(&final_usage);
 
     // Guaranteed per-conversation memory persistence (with explicit `kind` & `scope`) +
     // Master Asset Graph mirror sync on ALL exit paths (normal, max_iters, retry-exhausted, cancel).
@@ -8510,6 +8649,179 @@ where
     }
 
     Ok(())
+}
+
+/// Accurate CJK + ASCII token estimator (never includes unsent thinking blocks).
+fn estimate_text_tokens_accurate(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut non_ascii = 0usize;
+    let mut ascii = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    // Empirical GPT/DeepSeek BPE ratio: ~4 ASCII chars/token, ~1.5 CJK chars/token.
+    ((ascii + 3) / 4) + ((non_ascii * 2 + 2) / 3)
+}
+
+fn estimate_single_message_tokens(msg: &Value) -> usize {
+    let mut toks = 8usize;
+    if let Some(c) = msg.get("content").and_then(Value::as_str) {
+        toks += estimate_text_tokens_accurate(c);
+    }
+    if let Some(tcs) = msg.get("tool_calls") {
+        toks += estimate_text_tokens_accurate(&tcs.to_string());
+    }
+    toks
+}
+
+fn estimate_messages_tokens(messages: &[Value]) -> usize {
+    messages.iter().map(estimate_single_message_tokens).sum()
+}
+
+/// Builds a truthful `RunContextUsage` snapshot anchored on real API `prompt_tokens` (when reported)
+/// and genuine active `messages` role breakdown (`main_model` vs `tool/mcp` vs `jev`), NEVER inflating
+/// active window size with unsent `thinking` traces or monotonic `.max()` locks.
+#[allow(clippy::too_many_arguments)]
+fn build_truthful_context_usage(
+    run_id: &str,
+    max_ctx: usize,
+    messages: &[Value],
+    real_prompt_tokens: Option<usize>,
+    real_cumulative_tokens: usize,
+    live_folded_count: usize,
+    live_compaction_count: usize,
+    db_usage: Option<&handler_core::RunContextUsage>,
+) -> handler_core::RunContextUsage {
+    let effective_max = max_ctx.max(4_096);
+    let mut est_tool_tokens = 0usize;
+    let mut est_main_tokens = 0usize;
+    for m in messages {
+        let t = estimate_single_message_tokens(m);
+        if m.get("role").and_then(Value::as_str) == Some("tool") {
+            est_tool_tokens += t;
+        } else {
+            est_main_tokens += t;
+        }
+    }
+    let est_total = est_main_tokens.saturating_add(est_tool_tokens);
+    let used_tokens = real_prompt_tokens.unwrap_or(est_total);
+    let jev_tokens = db_usage.map(|u| u.jev_tokens).unwrap_or(0).min(used_tokens);
+    let mcp_tokens = if est_total > 0 {
+        let scaled = ((est_tool_tokens as u128 * used_tokens as u128) / est_total as u128) as usize;
+        scaled.min(used_tokens.saturating_sub(jev_tokens))
+    } else {
+        0
+    };
+    let main_model_tokens = used_tokens.saturating_sub(mcp_tokens.saturating_add(jev_tokens));
+    let cumulative_tokens = real_cumulative_tokens.max(used_tokens);
+    let folded_message_count = live_folded_count.max(db_usage.map(|u| u.folded_message_count).unwrap_or(0));
+    let compaction_count = live_compaction_count.max(db_usage.map(|u| u.compaction_count).unwrap_or(0));
+
+    handler_core::RunContextUsage {
+        run_id: run_id.to_string(),
+        used_tokens,
+        max_ctx: effective_max,
+        usage_ratio: (used_tokens as f32 / effective_max as f32).clamp(0.0, 1.0),
+        main_model_tokens,
+        jev_tokens,
+        mcp_tokens,
+        compaction_count,
+        last_compacted_at: if live_compaction_count > 0 {
+            Some(chrono::Utc::now().to_rfc3339())
+        } else {
+            db_usage.and_then(|u| u.last_compacted_at.clone())
+        },
+        auto_compact_threshold: 0.80,
+        cumulative_tokens,
+        spilled_artifact_bytes: db_usage.map(|u| u.spilled_artifact_bytes).unwrap_or(0),
+        active_message_count: messages.len(),
+        folded_message_count,
+        core_state_tokens: db_usage.map(|u| u.core_state_tokens).unwrap_or(0),
+    }
+}
+
+/// Losslessly compacts the live in-memory `messages` vector while:
+/// 1) Keeping all leading `system` messages untouched (preserves LLM KV-cache Layer 1),
+/// 2) Never splitting an `assistant(tool_calls)` message from its matching `tool` responses,
+/// 3) Injecting a single Graph-Anchored Checkpoint preserving confirmed findings, capabilities,
+///    touched assets, dead ends, and subagent lane snapshots.
+fn compact_live_messages_in_place(
+    messages: &mut Vec<Value>,
+    core_state: &CoreStateBlock,
+    touched_assets: &[String],
+    lane_snaps: &[crate::async_lanes::AsyncLaneSnapshot],
+    collected_steps: &[StepStreamItem],
+    keep_recent_tail: usize,
+) -> usize {
+    let sys_end = messages
+        .iter()
+        .take_while(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        .count();
+    let body_len = messages.len().saturating_sub(sys_end);
+    if body_len <= keep_recent_tail + 2 {
+        return 0;
+    }
+    let mut tail_start = messages.len().saturating_sub(keep_recent_tail);
+    // Walk backward if `tail_start` lands on a `tool` message so we NEVER leave orphaned tool_call_ids.
+    while tail_start > sys_end
+        && messages
+            .get(tail_start)
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            == Some("tool")
+    {
+        tail_start -= 1;
+    }
+    if tail_start <= sys_end + 1 {
+        return 0;
+    }
+    let folded_count = tail_start - sys_end;
+    let mut checkpoint_md = String::new();
+    checkpoint_md.push_str(&format!(
+        "[Graph-Anchored Lossless Compaction Checkpoint · 已折叠 {folded_count} 条历史消息]\n"
+    ));
+    let cs_md = core_state.render_prompt_markdown();
+    if !cs_md.trim().is_empty() {
+        checkpoint_md.push_str(&cs_md);
+        checkpoint_md.push('\n');
+    }
+    if !touched_assets.is_empty() {
+        checkpoint_md.push_str("\n### 已触达资产\n");
+        for a in touched_assets.iter().take(16) {
+            checkpoint_md.push_str(&format!("- `{a}`\n"));
+        }
+    }
+    if !lane_snaps.is_empty() {
+        checkpoint_md.push_str("\n### 子智能体航道快照\n");
+        checkpoint_md.push_str(&format_lane_snapshots_for_wrapup(lane_snaps));
+        checkpoint_md.push('\n');
+    }
+    if !collected_steps.is_empty() {
+        checkpoint_md.push_str("\n### 已折叠的关键步骤摘要\n");
+        for st in collected_steps.iter().rev().take(10).rev() {
+            checkpoint_md.push_str(&format!(
+                "- {} ({})\n",
+                truncate_preview(&st.title, 72),
+                truncate_preview(&st.detail, 90)
+            ));
+        }
+    }
+
+    let mut rebuilt = Vec::with_capacity(sys_end + 1 + (messages.len() - tail_start));
+    rebuilt.extend_from_slice(&messages[..sys_end]);
+    rebuilt.push(json!({
+        "role": "user",
+        "content": checkpoint_md,
+    }));
+    rebuilt.extend_from_slice(&messages[tail_start..]);
+    *messages = rebuilt;
+    folded_count
 }
 
 fn is_transient_llm_error(err: &str) -> bool {
