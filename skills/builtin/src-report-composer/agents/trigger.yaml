@@ -1,8 +1,8 @@
 skill_id: src-report-composer
 version: "0.6.7"
-tech_stack: ["markdown", "src", "hackerone", "butian", "jev"]
-keywords: ["src", "report", "writeup", "butian", "hackerone", "报告", "漏洞报告", "证据链"]
-file_magic: ["scope.md", "inventory.json"]
+tech_stack: ["hackerone", "bugcrowd", "butian", "src-report"]
+keywords: ["writeup", "butian", "hackerone", "bugcrowd", "漏洞报告", "提交报告", "报告生成", "生成报告", "复现报告", "补天"]
+file_magic: []
 stages: ["reporting", "verification"]
 recommended_mcp: ["memory_search", "kb_search"]
 permission_ceiling: read_only

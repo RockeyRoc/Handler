@@ -991,6 +991,7 @@ impl SkillRouter {
 
             let trigger = load_skill_trigger_spec(&entry.skill_dir, &entry.meta);
             let mut score = 0usize;
+            let mut intent_score = 0usize;
             let mut has_strong_signal = false;
             let mut signals: Vec<String> = Vec::new();
             let mut seen_sig: HashSet<String> = HashSet::new();
@@ -998,6 +999,7 @@ impl SkillRouter {
             // Explicit `/slug` mention gets immediate top priority
             if explicit_mention {
                 score += 20;
+                intent_score += 20;
                 has_strong_signal = true;
                 if seen_sig.insert(format!("/{}", entry.meta.name)) {
                     signals.push(format!("/{}", entry.meta.name));
@@ -1010,14 +1012,16 @@ impl SkillRouter {
                 if t.len() < 2 {
                     continue;
                 }
-                if fp_joined.contains(&t) {
+                if contains_signal_token(&fp_joined, &t) {
                     score += 4;
+                    intent_score += 4;
                     has_strong_signal = true;
                     if seen_sig.insert(t.clone()) {
                         signals.push(t);
                     }
-                } else if task_low.contains(&t) {
+                } else if contains_signal_token(&task_low, &t) {
                     score += 3;
+                    intent_score += 3;
                     if t.len() >= 4 {
                         has_strong_signal = true;
                     }
@@ -1033,22 +1037,43 @@ impl SkillRouter {
                 if k.chars().count() < 2 {
                     continue;
                 }
-                if combined_hay.contains(&k) {
+                if contains_signal_token(&combined_hay, &k) {
                     score += 2;
+                    intent_score += 2;
                     if seen_sig.insert(k.clone()) {
                         signals.push(k);
                     }
                 }
             }
 
-            // File magic / workspace file matches (weight 4)
+            // File magic / workspace file matches (weight 4) — skip boilerplate workspace metadata
+            // files (e.g. `scope.md`, `inventory.json`, `workspace.toml`, `agents.md`) so auto-created
+            // project scaffolding NEVER causes false-positive skill activation on unrelated turns.
+            const BOILERPLATE_WS_FILES: &[&str] = &[
+                "scope.md",
+                "inventory.json",
+                "workspace.toml",
+                "workspace.toml.deleted",
+                "project_meta.json",
+                "agents.md",
+                "readme.md",
+                ".gitignore",
+            ];
+            let mut matched_file_magic = false;
             for fm in &trigger.file_magic {
                 let f = fm.trim().to_ascii_lowercase();
-                if f.is_empty() {
+                if f.is_empty() || BOILERPLATE_WS_FILES.iter().any(|b| *b == f) {
                     continue;
                 }
-                if ws_low.iter().any(|wf| wf.ends_with(&f) || wf.contains(&f)) {
+                if ws_low.iter().any(|wf| {
+                    let base = wf.rsplit(['/', '\\']).next().unwrap_or(wf.as_str());
+                    if BOILERPLATE_WS_FILES.iter().any(|b| *b == base) {
+                        return false;
+                    }
+                    base == f || wf.ends_with(&f)
+                }) {
                     score += 4;
+                    matched_file_magic = true;
                     has_strong_signal = true;
                     if seen_sig.insert(f.clone()) {
                         signals.push(f);
@@ -1056,10 +1081,19 @@ impl SkillRouter {
                 }
             }
 
-            // High-precision activation gate to minimize token overhead:
-            // require either explicit `/slug`, a concrete fingerprint/file_magic/tech_stack signal
-            // with score >= 4, or overwhelming multi-signal agreement (score >= 7).
-            if score < 4 || (!has_strong_signal && score < 7) {
+            // High-precision activation gate to eliminate noisy context injection:
+            // - Explicit `/slug` always passes.
+            // - Otherwise require genuine current-turn relevance (`intent_score >= 2` when backed by
+            //   a non-boilerplate topic `file_magic`, or `intent_score >= 4` on prompt/fingerprints alone)
+            //   plus strong signal / multi-signal agreement.
+            let passes_gate = if explicit_mention {
+                true
+            } else if matched_file_magic {
+                intent_score >= 2 && score >= 6
+            } else {
+                intent_score >= 4 && (has_strong_signal || score >= 6)
+            };
+            if !passes_gate {
                 continue;
             }
 
@@ -1168,6 +1202,34 @@ impl SkillRouter {
         scored.truncate(cap);
         scored
     }
+}
+
+fn contains_signal_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.is_empty() {
+        return false;
+    }
+    // For short pure-ASCII alphanumeric tokens (e.g. `jwt`, `src`, `api`, `otp`), require
+    // word-boundary matching so substrings inside unrelated words (like `bsrc` or `rapid`)
+    // never cause false-positive skill activations.
+    let short_ascii_word =
+        needle.len() <= 4 && needle.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !short_ascii_word {
+        return haystack.contains(needle);
+    }
+    let hay = haystack.as_bytes();
+    let ned = needle.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let pos = start + rel;
+        let end = pos + ned.len();
+        let left_ok = pos == 0 || !hay[pos - 1].is_ascii_alphanumeric();
+        let right_ok = end >= hay.len() || !hay[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
 }
 
 fn load_skill_trigger_spec(skill_dir: &Path, meta: &SkillMetadata) -> SkillTriggerSpec {

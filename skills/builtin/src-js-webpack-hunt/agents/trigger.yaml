@@ -1,8 +1,8 @@
 skill_id: src-js-webpack-hunt
 version: "0.6.7"
-tech_stack: ["webpack", "vite", "react", "vue", "javascript", "sourcemap"]
-keywords: ["js", "webpack", "chunk", "sourcemap", "frontend", "route", "api", "前端", "路由提取"]
-file_magic: [".js", ".map", "bundle.js"]
+tech_stack: ["webpack", "vite", "sourcemap", "chunkhash", "webpackjsonp"]
+keywords: ["webpack", "sourcemap", "source map", "chunk", "bundle", "前端路由", "路由提取", "js逆向", "反编译"]
+file_magic: [".map", "bundle.js", "app.js.map"]
 stages: ["surface_discovery", "verification"]
 recommended_mcp: ["playwright-mcp", "kali-mcp", "kb_search"]
 permission_ceiling: jev_auto

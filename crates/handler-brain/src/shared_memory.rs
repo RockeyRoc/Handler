@@ -1176,6 +1176,35 @@ impl SharedMemoryEngine {
         jev_summary: &str,
         open_leads: &str,
     ) -> BrainResult<(SharedMemoryRecord, PathBuf)> {
+        self.write_session_report_scoped(
+            MemoryScope::Project,
+            project_id,
+            workspace_root,
+            run_id,
+            title,
+            target,
+            touched_assets,
+            jev_summary,
+            open_leads,
+        )
+    }
+
+    /// v0.6.7+: Writes a `session_report` memory with explicit `scope` (`Project` for project
+    /// conversations, `Agent` for standalone conversations) and mirrors it to
+    /// `<workspace_root>/memory/sessions/<run_id>.md`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_session_report_scoped(
+        &self,
+        scope: MemoryScope,
+        project_id: &str,
+        workspace_root: &Path,
+        run_id: &str,
+        title: &str,
+        target: &str,
+        touched_assets: &[String],
+        jev_summary: &str,
+        open_leads: &str,
+    ) -> BrainResult<(SharedMemoryRecord, PathBuf)> {
         let safe_run = slugify_simple(run_id);
         let safe_proj = slugify_simple(project_id);
         let slug = format!("session-{safe_proj}-{safe_run}");
@@ -1188,9 +1217,14 @@ impl SharedMemoryEngine {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let scope_hint = match scope {
+            MemoryScope::Project => format!("项目内跨对话共享（`scope: project`, `project_id: {project_id}`），关联 `[[global-assets-{safe_proj}]]`"),
+            MemoryScope::Agent => "独立对话专属（`scope: agent`）".to_string(),
+            MemoryScope::Everywhere => "全局共享（`scope: everywhere`）".to_string(),
+        };
         let body = format!(
-            "**Why:** 对话 `{run_id}` 针对目标 `{target}` 的实战战报与资产触达沉淀。\n\n\
-             **How to apply:** 后续同项目对话应先检索本战报与 `[[global-assets-{safe_proj}]]`，避免重复测绘。\n\n\
+            "**Why:** 对话 `{run_id}` 针对目标 `{target}` 的实战战报与资产触达沉淀（范围：{scope_hint}）。\n\n\
+             **How to apply:** 后续同项目对话应先检索本战报与 `[[global-assets-{safe_proj}]]`，避免重复测绘与遗失上下文。\n\n\
              ## 触达资产\n{asset_links}\n\n\
              ## JEV 核验结论\n{}\n\n\
              ## 未尽线索\n{}\n",
@@ -1199,13 +1233,17 @@ impl SharedMemoryEngine {
         );
         let record = self.write(SharedMemoryWriteRequest {
             slug: Some(slug.clone()),
-            scope: MemoryScope::Project,
+            scope,
             project_id: Some(project_id.to_string()),
             agent_id: Some("main".to_string()),
             kind: MemoryKind::SessionReport,
             title: title.to_string(),
             body: body.clone(),
-            tags: vec!["session_report".to_string(), project_id.to_string()],
+            tags: vec![
+                "session_report".to_string(),
+                scope.as_str().to_string(),
+                project_id.to_string(),
+            ],
             verdict: Some(MemoryVerdict::Confirmed),
             evidence_path: None,
             pinned: false,
@@ -1217,7 +1255,8 @@ impl SharedMemoryEngine {
         let _ = fs::create_dir_all(&sessions_dir);
         let mirror_path = sessions_dir.join(format!("{run_id}.md"));
         let mirror_md = format!(
-            "---\nslug: {slug}\nkind: session_report\nproject_id: {project_id}\nrun_id: {run_id}\ntarget: {target}\nupdated_at: {}\n---\n\n# {title}\n\n{body}",
+            "---\nslug: {slug}\nkind: session_report\nscope: {}\nproject_id: {project_id}\nrun_id: {run_id}\ntarget: {target}\nupdated_at: {}\n---\n\n# {title}\n\n{body}",
+            scope.as_str(),
             Utc::now().to_rfc3339()
         );
         let _ = fs::write(&mirror_path, mirror_md);

@@ -1959,17 +1959,29 @@ impl DesktopState {
         workspace_path: &Path,
         remove_files: bool,
     ) -> anyhow::Result<Vec<WorkspaceSummaryDto>> {
-        let ws = Workspace::open(workspace_path)?;
-        if remove_files {
-            // Safety guard: only delete if workspace.toml is verified inside workspace_path.
-            if ws.config_path().is_file() {
-                fs::remove_dir_all(ws.root())?;
-            }
-        } else if ws.config_path().is_file() {
-            // Unregister workspace cleanly while preserving user files on disk.
-            let backup_cfg = ws.root().join("workspace.toml.deleted");
-            fs::rename(ws.config_path(), backup_cfg)?;
-        }
+        let wsl_distro = {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.shell.wsl_distro.clone()
+        };
+        delete_workspace_blocking(&self.brain_db_path, &wsl_distro, workspace_path, remove_files)?;
+        self.list_workspaces()
+    }
+
+    pub async fn delete_workspace_async(
+        &self,
+        workspace_path: PathBuf,
+        remove_files: bool,
+    ) -> anyhow::Result<Vec<WorkspaceSummaryDto>> {
+        let brain_db_path = self.brain_db_path.clone();
+        let wsl_distro = {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            cfg.shell.wsl_distro.clone()
+        };
+        tokio::task::spawn_blocking(move || {
+            delete_workspace_blocking(&brain_db_path, &wsl_distro, &workspace_path, remove_files)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("delete workspace worker join error: {e}"))??;
         self.list_workspaces()
     }
 
@@ -2273,7 +2285,11 @@ impl DesktopState {
                 }
             }
             if updated.is_empty() {
-                unregister_workspace_path(&self.brain_db_path, &ws_str);
+                let wsl_distro = {
+                    let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+                    cfg.shell.wsl_distro.clone()
+                };
+                unregister_workspace_path(&self.brain_db_path, &ws_str, &wsl_distro);
                 if self.is_safe_managed_standalone_dir(&ws_root) {
                     if let Err(err) = fs::remove_dir_all(&ws_root) {
                         anyhow::bail!(
@@ -3826,21 +3842,109 @@ fn register_workspace_path(brain_db_path: &Path, ws_path: &str) {
     }
 }
 
-fn unregister_workspace_path(brain_db_path: &Path, ws_path: &str) {
-    let trimmed = ws_path.trim();
-    if trimmed.is_empty() {
+fn normalize_registry_path_key(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn unregister_workspace_path(brain_db_path: &Path, ws_path: &str, wsl_distro: &str) {
+    let target_key = normalize_registry_path_key(ws_path);
+    if target_key.is_empty() {
         return;
     }
+    let resolved_target_key = normalize_registry_path_key(
+        &resolve_host_path_for_os(ws_path, wsl_distro)
+            .display()
+            .to_string(),
+    );
     let mut list = load_workspace_registry(brain_db_path);
-    let lower = trimmed.to_ascii_lowercase();
     let before = list.len();
-    list.retain(|x| x.to_ascii_lowercase() != lower);
+    list.retain(|x| {
+        let k = normalize_registry_path_key(x);
+        if k == target_key || k == resolved_target_key {
+            return false;
+        }
+        let rk = normalize_registry_path_key(
+            &resolve_host_path_for_os(x, wsl_distro)
+                .display()
+                .to_string(),
+        );
+        rk != target_key && rk != resolved_target_key
+    });
     if list.len() != before {
         let reg_path = workspace_registry_path(brain_db_path);
         if let Ok(raw) = serde_json::to_string_pretty(&list) {
             let _ = fs::write(reg_path, raw);
         }
     }
+}
+
+fn delete_workspace_blocking(
+    brain_db_path: &Path,
+    wsl_distro: &str,
+    workspace_path: &Path,
+    remove_files: bool,
+) -> anyhow::Result<()> {
+    let ws_opt = Workspace::open(workspace_path).ok();
+    let ws_root = ws_opt
+        .as_ref()
+        .map(|ws| ws.root().to_path_buf())
+        .unwrap_or_else(|| workspace_path.to_path_buf());
+    let cfg_path = ws_opt
+        .as_ref()
+        .map(|ws| ws.config_path())
+        .unwrap_or_else(|| ws_root.join("workspace.toml"));
+
+    // 1. Immediately unregister from workspace_registry.json so list_workspaces stops returning it
+    //    even if the directory lives outside the default workspace root (e.g., WSL/custom folder).
+    unregister_workspace_path(brain_db_path, &workspace_path.display().to_string(), wsl_distro);
+    unregister_workspace_path(brain_db_path, &ws_root.display().to_string(), wsl_distro);
+
+    // 2. Neutralize `workspace.toml` FIRST so directory scans immediately ignore this workspace
+    //    even if Windows/WSL briefly holds a file lock on SQLite WAL or another file during deletion.
+    if cfg_path.is_file() {
+        let backup_cfg = ws_root.join("workspace.toml.deleted");
+        if backup_cfg.is_file() {
+            let _ = fs::remove_file(&backup_cfg);
+        }
+        if fs::rename(&cfg_path, &backup_cfg).is_err() {
+            let _ = fs::remove_file(&cfg_path);
+        }
+    }
+
+    // 3. Optionally remove the workspace directory with short retry backoff for Windows handle release.
+    if remove_files && ws_root.is_dir() {
+        let mut last_err = None;
+        for delay_ms in [0u64, 60, 180] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            match fs::remove_dir_all(&ws_root) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            // If workspace.toml was already neutralized, do not fail the UI removal;
+            // only surface an error if workspace.toml somehow survived on disk.
+            if cfg_path.is_file() {
+                return Err(anyhow::anyhow!("删除项目目录失败: {err}"));
+            }
+            tracing::warn!(
+                path = %ws_root.display(),
+                error = %err,
+                "workspace unregistered and workspace.toml neutralized, but residual locked files remained during remove_dir_all"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Resolves the actual project directory whose files should be displayed/edited:

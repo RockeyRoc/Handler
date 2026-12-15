@@ -11,8 +11,9 @@ use handler_brain::{
 use handler_core::{
     format_attached_files_xml, parse_burp_xml, parse_har_json, parse_httpx_jsonl, parse_scope_txt,
     sha256_hex, AssetAnchorRelation, AssetNodeRecord, AssetNormalizer, AssetTestStatus,
-    AssetType, ChatAttachmentItem, ChatMessageRecord, FindingTrustState, ProjectMode, RunMode,
-    RunRecord, ScopeDecision, ScopeGuard, SkillRouter, VulnSeverity, Workspace,
+    AssetType, ChatAttachmentItem, ChatMessageRecord, FindingTrustState, HostExecContext,
+    ProjectMode, RunMode, RunRecord, ScopeDecision, ScopeGuard, SkillRouter, VulnSeverity,
+    Workspace,
 };
 use handler_store::GraphStore;
 use tempfile::TempDir;
@@ -186,6 +187,31 @@ fn t18_project_mode_scope_guard_and_mode_aware_skill_router() {
     assert!(
         !src_hits.iter().any(|c| c.slug.starts_with("ctf-")),
         "SRC mode must silently suppress ctf-* skills"
+    );
+
+    // Anti-noise regression: boilerplate `scope.md` / `inventory.json` in an SRC project must NEVER
+    // auto-activate unrelated skills (such as `src-authz-idor-matrix`) on an unrelated prompt!
+    let unrelated_hits = SkillRouter::match_skills_for_mode(
+        &[skills_dir],
+        "分析目标音频上传接口 /api/echo/s2tt 的分片上传行为并检查命令注入风险",
+        &["HTTP/1.1 200 OK\nContent-Type: application/json".to_string()],
+        &[
+            "scope.md".to_string(),
+            "inventory.json".to_string(),
+            "workspace.toml".to_string(),
+            "AGENTS.md".to_string(),
+        ],
+        ProjectMode::Src,
+        3,
+    );
+    assert!(
+        !unrelated_hits.iter().any(|c| c.slug == "src-authz-idor-matrix"),
+        "boilerplate scope.md must NEVER falsely trigger src-authz-idor-matrix, got: {:?}",
+        unrelated_hits.iter().map(|c| (&c.slug, &c.matched_signals)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        HostExecContext::map_host_path_to_linux(r"\\?\C:\Users\roc\AppData\Local\Handler\skills\a.py"),
+        "/mnt/c/Users/roc/AppData/Local/Handler/skills/a.py"
     );
 }
 

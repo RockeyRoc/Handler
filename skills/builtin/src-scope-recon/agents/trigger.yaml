@@ -1,8 +1,8 @@
 skill_id: src-scope-recon
 version: "0.6.7"
-tech_stack: ["src", "scope", "subfinder", "httpx", "dns", "osint"]
-keywords: ["src", "scope", "recon", "asset", "subdomain", "inventory", "资产测绘", "授权范围"]
-file_magic: ["scope.md", "scope.txt"]
+tech_stack: ["subfinder", "httpx", "amass", "dnsx", "fofa", "shodan", "osint"]
+keywords: ["scope", "recon", "asset", "subdomain", "inventory", "subfinder", "资产测绘", "子域名", "信息收集", "资产收集", "授权范围"]
+file_magic: ["scope.txt"]
 stages: ["surface_discovery", "verification"]
 recommended_mcp: ["cyberspace-map-mcp", "pd-recon-mcp", "osint-mcp-server"]
 permission_ceiling: jev_auto

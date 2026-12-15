@@ -313,6 +313,14 @@ impl DesktopState {
                 &nodes,
                 &anchors,
             );
+            self.emit_app_event(
+                "handler://asset-graph-updated",
+                &serde_json::json!({
+                    "workspace_path": ws.root().display().to_string(),
+                    "project_id": pid,
+                    "summary": summary,
+                }),
+            );
         }
     }
 

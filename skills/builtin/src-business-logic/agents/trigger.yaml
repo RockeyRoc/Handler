@@ -1,8 +1,8 @@
 skill_id: src-business-logic
 version: "0.6.7"
-tech_stack: ["rest", "api", "workflow", "ecommerce", "auth", "redis"]
-keywords: ["src", "business", "logic", "workflow", "idempotency", "payment", "otp", "业务逻辑", "竞态"]
-file_magic: ["scope.md", "openapi.yaml"]
+tech_stack: ["stripe", "alipay", "wechatpay", "checkout", "coupon", "workflow"]
+keywords: ["business logic", "idempotency", "race condition", "payment bypass", "coupon", "otp bypass", "业务逻辑", "支付绕过", "并发竞态", "条件竞争", "优惠券", "短信轰炸"]
+file_magic: []
 stages: ["verification"]
 recommended_mcp: ["burp-mcp", "caido-mcp", "yakit-mcp", "kali-mcp"]
 permission_ceiling: jev_auto

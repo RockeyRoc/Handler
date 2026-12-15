@@ -1667,16 +1667,39 @@ export function App() {
             );
           }}
           onDeleteWorkspace={async (wsPath, removeFiles) => {
-            const updated = await deleteWorkspace(wsPath, removeFiles);
-            await refreshBootstrap();
-            if (drilledProjectPath === wsPath) {
-              setDrilledProjectPath(null);
+            try {
+              const updated = await deleteWorkspace(wsPath, removeFiles);
+              const normTarget = wsPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+              const filtered = updated.filter(
+                (w) => w.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() !== normTarget,
+              );
+              setBootstrap((prev) =>
+                prev ? { ...prev, workspaces: filtered } : prev,
+              );
+              setOpenTabs((prev) =>
+                prev.filter(
+                  (t) =>
+                    (t.workspacePath ?? "")
+                      .replace(/\\/g, "/")
+                      .replace(/\/+$/, "")
+                      .toLowerCase() !== normTarget,
+                ),
+              );
+              if (drilledProjectPath === wsPath) {
+                setDrilledProjectPath(null);
+              }
+              if (selectedWorkspace === wsPath) {
+                const nextWs = filtered.find((w) => !w.is_standalone)?.path ?? filtered[0]?.path ?? "";
+                setSelectedWorkspace(nextWs);
+                setSelectedRunId("");
+                setRuns([]);
+                setSurface("welcome");
+              }
+              pushToast(removeFiles ? "项目及隔离工作区已删除" : "项目已从列表移除");
+              void refreshBootstrap();
+            } catch (err) {
+              pushToast(`删除项目失败：${String(err)}`);
             }
-            if (selectedWorkspace === wsPath) {
-              setSelectedWorkspace(updated[0]?.path ?? "");
-              setSurface("welcome");
-            }
-            pushToast(removeFiles ? "项目及隔离工作区已删除" : "项目已从列表移除");
           }}
           runs={runs}
           standaloneRuns={bootstrap.standalone_runs ?? []}

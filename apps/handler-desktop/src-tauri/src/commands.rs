@@ -102,13 +102,14 @@ pub fn set_workspace_hidden(
 }
 
 #[tauri::command]
-pub fn delete_workspace(
+pub async fn delete_workspace(
     state: State<'_, DesktopState>,
     workspace_path: String,
     remove_files: bool,
 ) -> Result<Vec<WorkspaceSummaryDto>, String> {
     state
-        .delete_workspace(&PathBuf::from(workspace_path), remove_files)
+        .delete_workspace_async(PathBuf::from(workspace_path), remove_files)
+        .await
         .map_err(err_str)
 }
 

@@ -1102,13 +1102,15 @@ impl HostExecContext {
         }
     }
 
-    /// Maps a Windows host path (or UNC `\\wsl.localhost\<distro>\...`) to a POSIX path inside WSL/Linux.
+    /// Maps a Windows host path (or UNC `\\wsl.localhost\<distro>\...` or `\\?\C:\...`) to a POSIX path inside WSL/Linux.
     pub fn map_host_path_to_linux(raw: &str) -> String {
         let trimmed = raw.trim();
-        if trimmed.starts_with('/') {
-            return trimmed.to_string();
+        let mut normalized = trimmed.replace('\\', "/");
+        if let Some(rest) = normalized.strip_prefix("//?/UNC/").or_else(|| normalized.strip_prefix("//?/unc/")) {
+            normalized = format!("//{rest}");
+        } else if let Some(rest) = normalized.strip_prefix("//?/") {
+            normalized = rest.to_string();
         }
-        let normalized = trimmed.replace('\\', "/");
         if let Some(rest) = normalized
             .strip_prefix("//wsl.localhost/")
             .or_else(|| normalized.strip_prefix("//wsl$/"))

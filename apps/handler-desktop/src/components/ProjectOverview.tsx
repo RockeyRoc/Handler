@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence } from "motion/react";
 import {
   Bot,
@@ -243,6 +244,41 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     setCreatingEntry(null);
     void loadOverviewMeta();
   }, [loadOverviewMeta, metaRefreshNonce]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlistenAssets: (() => void) | undefined;
+    let unlistenMemory: (() => void) | undefined;
+    void (async () => {
+      try {
+        unlistenAssets = await listen<{ project_id?: string }>(
+          "handler://asset-graph-updated",
+          (ev) => {
+            if (disposed) return;
+            if (!ev.payload?.project_id || ev.payload.project_id === workspace.slug) {
+              void loadOverviewMeta();
+            }
+          },
+        );
+        unlistenMemory = await listen<{ project_id?: string }>(
+          "handler://memory-updated",
+          (ev) => {
+            if (disposed) return;
+            if (!ev.payload?.project_id || ev.payload.project_id === workspace.slug) {
+              void loadOverviewMeta();
+            }
+          },
+        );
+      } catch {
+        // non-Tauri preview
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlistenAssets?.();
+      unlistenMemory?.();
+    };
+  }, [workspace.slug, loadOverviewMeta]);
 
   const safeRuns = Array.isArray(runs) ? runs : [];
   const safeFiles = Array.isArray(workspaceFiles) ? workspaceFiles : [];

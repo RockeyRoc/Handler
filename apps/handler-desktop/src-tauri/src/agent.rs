@@ -9,10 +9,12 @@ use handler_brain::{
     MemoryVerdict, PromptRole, SharedMemoryWriteRequest, TurnReminderContext,
 };
 use handler_core::{
-    is_loopback_url, resolve_host_path_for_os, CapabilityKind, ChatMessageRecord, ContextBudget,
-    CoreStateBlock, ExecutionMode, ExecutionStepRecord, GlobalConfig, GraphEdge, GraphNode,
-    NodeType, ReasoningEffort, RunStatus, SessionCapabilityRecord, SessionMessageRecord,
-    StateAnchor, StepKind, Verdict, Workspace,
+    is_loopback_url, resolve_host_path_for_os, AssetAnchorRecord, AssetAnchorRelation,
+    AssetNodeRecord, AssetNormalizer, AssetTestStatus, AssetType, CapabilityKind,
+    ChatMessageRecord, ContextBudget, CoreStateBlock, ExecutionMode, ExecutionStepRecord,
+    FindingTrustState, GlobalConfig, GraphEdge, GraphNode, NodeType, ProjectMode, ReasoningEffort,
+    RunStatus, ScopeGuard, SessionCapabilityRecord, SessionMessageRecord, StateAnchor, StepKind,
+    Verdict, VulnSeverity, Workspace,
 };
 use handler_gateway::resolve_secret_ref;
 use handler_judge::{CommandEvidence, HardGateOutcome, HardGateValidator, JudgeRequest};
@@ -1004,13 +1006,13 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "memory_write",
-                "description": "Write an atomic Shared Memory note. Findings targeting project/everywhere require Confirmed + non-empty evidence_path.",
+                "description": "Write an atomic Shared Memory note with explicit `kind` and `scope`. Use `scope='project'` for project-shared facts/assets/findings/session reports, `scope='agent'` for standalone/private notes, and `scope='everywhere'` for cross-project preferences/lessons. Findings targeting project/everywhere require Confirmed + non-empty evidence_path.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "slug": { "type": "string" },
                         "scope": { "type": "string", "enum": ["everywhere", "project", "agent"] },
-                        "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference", "finding"] },
+                        "kind": { "type": "string", "enum": ["session_report", "global_asset", "lesson_learned", "project", "finding", "reference", "feedback", "user"] },
                         "title": { "type": "string" },
                         "body": { "type": "string" },
                         "tags": { "type": "array", "items": { "type": "string" } },
@@ -1262,7 +1264,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "report_finding",
-                "description": "Submit a verified vulnerability or captured Flag to Track-A JEV verification with real disk evidence_path to record a Confirmed/Verify Finding node in the TDG causal graph.",
+                "description": "Submit a verified vulnerability or captured Flag to Track-A JEV verification with real disk evidence_path to record a Confirmed/Verify Finding node in the TDG causal graph and automatically sync it to the Project Master Asset Graph (全局态势图).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1270,9 +1272,45 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
                         "summary": { "type": "string" },
                         "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "info"] },
                         "evidence_path": { "type": "string" },
+                        "target_url": { "type": "string", "description": "Optional target URL/host/endpoint affected by this finding so it links directly to the Master Asset Graph" },
                         "requires_capability_ids": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["title", "summary", "evidence_path"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "report_asset",
+                "description": "Upload one or more discovered assets (root_domain, subdomain, site, service, endpoint, parameter, fingerprint, credential_ref) into the Project Master Asset Graph (全局态势图), automatically linked to the active Motivation Graph node and mirrored to assets/inventory.json & memory/global_assets.md.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "asset_type": { "type": "string", "enum": ["root_domain", "subdomain", "site", "service", "endpoint", "parameter", "fingerprint", "credential_ref"] },
+                        "display_name": { "type": "string", "description": "Canonical host, URL, endpoint path, service, or fingerprint value" },
+                        "secondary": { "type": "string", "description": "Optional secondary key (e.g. HTTP method for endpoint, port for service)" },
+                        "parent_key": { "type": "string", "description": "Optional parent canonical key or host URL" },
+                        "test_status": { "type": "string", "enum": ["untested", "in_progress", "tested", "out_of_scope"] },
+                        "metadata_json": { "type": "string", "description": "Optional JSON object string with tech stack, status code, or notes" },
+                        "relation": { "type": "string", "enum": ["discovered", "tested"] },
+                        "assets": {
+                            "type": "array",
+                            "description": "Optional batch list of asset objects to upload in one call",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "asset_type": { "type": "string" },
+                                    "display_name": { "type": "string" },
+                                    "secondary": { "type": "string" },
+                                    "parent_key": { "type": "string" },
+                                    "test_status": { "type": "string" },
+                                    "metadata_json": { "type": "string" }
+                                },
+                                "required": ["asset_type", "display_name"]
+                            }
+                        }
+                    }
                 }
             }
         }),
@@ -1944,7 +1982,7 @@ fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
         | "poll_agent_lanes"
         | "send_lane_directive"
         | "close_agent_lane" => ("subagent", "多智能体协同"),
-        "update_core_state" | "record_wp_step" | "report_capability" | "report_finding"
+        "update_core_state" | "record_wp_step" | "report_asset" | "report_capability" | "report_finding"
         | "memory_search" | "memory_read" | "memory_write" | "memory_link" => {
             ("memory", "记忆与图谱")
         }
@@ -2025,6 +2063,19 @@ fn format_step_title(name: &str, args: &Value) -> String {
         "stop_background_task" => {
             let tid = args.get("task_id").and_then(Value::as_str).unwrap_or("");
             format!("停止后台任务: {tid}")
+        }
+        "report_asset" => {
+            let disp = args
+                .get("display_name")
+                .and_then(Value::as_str)
+                .map(|s| truncate_preview(s, 44))
+                .or_else(|| {
+                    args.get("assets")
+                        .and_then(Value::as_array)
+                        .map(|a| format!("{} 项批量资产", a.len()))
+                })
+                .unwrap_or_else(|| "项目资产".to_string());
+            format!("同步资产至全局态势图: {disp}")
         }
         "read_file" | "Read" => {
             let p = args
@@ -3565,11 +3616,16 @@ pub(crate) async fn execute_agent_tool(
             }
         }
         "memory_write" => {
+            let default_scope = if ws.config().is_standalone {
+                MemoryScope::Agent
+            } else {
+                MemoryScope::Project
+            };
             let scope = args
                 .get("scope")
                 .and_then(Value::as_str)
                 .and_then(MemoryScope::parse)
-                .unwrap_or(MemoryScope::Project);
+                .unwrap_or(default_scope);
             let kind = args
                 .get("kind")
                 .and_then(Value::as_str)
@@ -3606,12 +3662,21 @@ pub(crate) async fn execute_agent_tool(
             };
             match state.shared_memory.write(req_w) {
                 Ok(rec) => {
+                    state.emit_app_event(
+                        "handler://memory-updated",
+                        &json!({
+                            "project_id": ws.config().project_slug,
+                            "slug": rec.slug,
+                            "kind": rec.kind.as_str(),
+                            "scope": rec.scope.as_str(),
+                        }),
+                    );
                     let txt = serde_json::to_string_pretty(&rec).unwrap_or_default();
                     let item = StepStreamItem {
                         id: call.id.clone(),
                         kind: "memory".to_string(),
-                        title: format!("写入记忆: {title}"),
-                        detail: format!("{} ({})", rec.slug, rec.scope.as_str()),
+                        title: format!("写入记忆 [{}|{}]: {title}", rec.kind.as_str(), rec.scope.as_str()),
+                        detail: format!("{} ({} / {})", rec.slug, rec.kind.as_str(), rec.scope.as_str()),
                         status: Some("done".to_string()),
                         output_preview: Some(truncate_preview(&txt, 1800)),
                         exit_code: Some(0),
@@ -4745,6 +4810,7 @@ where
     let mut think_splitter = IncrementalThinkSplitter::default();
     let mut tool_acc: Vec<(String, String, String)> = Vec::new();
     let mut resp = resp;
+    let chunk_idle_timeout = Duration::from_secs(90);
 
     loop {
         let next_chunk = tokio::select! {
@@ -4752,7 +4818,13 @@ where
                 // Preserve any partial thinking/content already streamed before interruption.
                 break;
             }
-            c = resp.chunk() => c.map_err(|e| format!("读取响应流失败: {e}"))?,
+            c = tokio::time::timeout(chunk_idle_timeout, resp.chunk()) => {
+                match c {
+                    Ok(Ok(bytes_opt)) => bytes_opt,
+                    Ok(Err(e)) => return Err(format!("读取响应流失败: {e}")),
+                    Err(_) => return Err("上游响应流空闲超时（90s 无新分片）".to_string()),
+                }
+            }
         };
         let Some(bytes) = next_chunk else {
             break;
@@ -5348,6 +5420,7 @@ where
                             | "Skill"
                             | "deliver_files"
                             | "record_wp_step"
+                            | "report_asset"
                             | "report_capability"
                             | "report_finding"
                             | "mcp_discover_tools"
@@ -5407,6 +5480,7 @@ where
     let mut collected_steps: Vec<StepStreamItem> = Vec::new();
     let mut timeline_entries: Vec<Value> = Vec::new();
     let mut final_content = String::new();
+    let mut stream_fatal_err: Option<String> = None;
     let mut group_idx = 0usize;
     let mut nudge_count = 0usize;
     let mut stall_count = 0usize;
@@ -5440,6 +5514,67 @@ where
             .and_then(|ns| ns.first().map(|n| n.id.clone()))
             .unwrap_or_else(|| milestone_id.clone())
     };
+    let mut run_touched_assets: Vec<String> = Vec::new();
+    if !ws.config().is_standalone {
+        let mut any_asset_seeded = false;
+        // Auto-ingest structured asset/traffic attachments uploaded in project conversations
+        for att in &req.attachments {
+            let low_name = att.name.to_ascii_lowercase();
+            let detected_fmt = if low_name.ends_with(".har") {
+                Some("har")
+            } else if low_name.ends_with(".xml") {
+                Some("burp_xml")
+            } else if low_name.ends_with(".jsonl") || low_name.ends_with(".ndjson") {
+                Some("httpx")
+            } else if (low_name.contains("scope") || low_name.contains("asset") || low_name.contains("target") || low_name.contains("subdomain"))
+                && (low_name.ends_with(".txt") || low_name.ends_with(".md"))
+            {
+                Some("scope_txt")
+            } else {
+                None
+            };
+            if let Some(fmt) = detected_fmt {
+                let raw_p = PathBuf::from(&att.path);
+                let att_path = if raw_p.is_absolute() {
+                    raw_p
+                } else {
+                    ws.root().join(&raw_p)
+                };
+                if let Ok(raw) = fs::read_to_string(&att_path) {
+                    if !raw.trim().is_empty()
+                        && (fmt != "burp_xml" || raw.contains("<items") || raw.contains("<item>"))
+                    {
+                        if let Ok(res) = state.asset_import_batch(ws.root(), fmt, &raw) {
+                            if res.nodes_upserted > 0 || res.traffic_inserted > 0 {
+                                any_asset_seeded = true;
+                                run_touched_assets.push(format!("attachment:{}", att.name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        {
+            let g = store.lock().await;
+            let hints = [req.target.trim(), trimmed_prompt];
+            if sync_hints_to_asset_graph(
+                ws,
+                &g,
+                run_id,
+                &root_milestone_id,
+                &hints,
+                AssetAnchorRelation::Discovered,
+                &mut run_touched_assets,
+            )
+            .is_some()
+            {
+                any_asset_seeded = true;
+            }
+            if any_asset_seeded {
+                state.refresh_asset_mirrors(ws, &g);
+            }
+        }
+    }
     let mut stage_hub_ids: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mode_lane_upper = match exec_mode {
@@ -5652,66 +5787,73 @@ where
             None
         };
 
-        let turn_res = match call_openai_compat_stream(
-            &http,
-            &target,
-            &messages,
-            tools_arg,
-            masker_opt.clone(),
-            run_id,
-            task_started,
-            cancel,
-            on_stream_event,
-        )
-        .await
-        {
-            Ok(out) => out,
-            Err(err) if use_tools && (err.contains("HTTP 400") || err.contains("HTTP 422")) => {
-                use_tools = false;
-                call_openai_compat_stream(
-                    &http,
-                    &target,
-                    &messages,
-                    None,
-                    masker_opt,
-                    run_id,
-                    task_started,
-                    cancel,
-                    on_stream_event,
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!(e))?
-            }
-            Err(err) => {
-                let err_reply = format!(
-                    "⚠️ 模型调用失败（`{}/{}` @ `{}`）：\n\n```\n{}\n```",
-                    target.provider_id, target.model, target.base_url, err
-                );
-                on_stream_event(TaskStreamEvent::content_delta(run_id, err_reply.clone()));
-                on_stream_event(TaskStreamEvent::final_report(run_id, err_reply.clone(), None));
-                let elapsed_err = task_started.elapsed().as_millis() as u64;
-                let mut assistant_msg = ChatMessageRecord::new(run_id, "assistant", err_reply);
-                assistant_msg.thinking = if combined_thinking.is_empty() {
-                    None
-                } else {
-                    Some(combined_thinking)
-                };
-                if !collected_steps.is_empty() || !timeline_entries.is_empty() {
-                    assistant_msg.steps_json = Some(
-                        json!({
-                            "version": 2,
-                            "elapsed_ms": elapsed_err,
-                            "entries": timeline_entries,
-                        })
-                        .to_string(),
-                    );
+        let mut call_res: Result<StreamTurnOutput, String> = Err("未执行模型调用".to_string());
+        for attempt in 0..=2usize {
+            let attempt_res = call_openai_compat_stream(
+                &http,
+                &target,
+                &messages,
+                tools_arg,
+                masker_opt.clone(),
+                run_id,
+                task_started,
+                cancel,
+                on_stream_event,
+            )
+            .await;
+            match attempt_res {
+                Ok(out) => {
+                    call_res = Ok(out);
+                    break;
                 }
-                assistant_msg.model_used = Some(format!("{}/{}", target.provider_id, target.model));
-                assistant_msg.elapsed_ms = Some(elapsed_err);
-                let g = store.lock().await;
-                g.insert_chat_message(&assistant_msg)?;
-                let _ = g.update_run_status(run_id, RunStatus::Aborted);
-                return Ok(());
+                Err(err) if use_tools && (err.contains("HTTP 400") || err.contains("HTTP 422")) => {
+                    use_tools = false;
+                    call_res = call_openai_compat_stream(
+                        &http,
+                        &target,
+                        &messages,
+                        None,
+                        masker_opt.clone(),
+                        run_id,
+                        task_started,
+                        cancel,
+                        on_stream_event,
+                    )
+                    .await;
+                    break;
+                }
+                Err(err) if attempt < 2 && !cancel.is_cancelled() && is_transient_llm_error(&err) => {
+                    let backoff_secs = if attempt == 0 { 2 } else { 5 };
+                    let notice = format!(
+                        "⚡ 上游模型瞬时波动/流空闲超时（{}），{}s 后自动重试（第 {}/2 次）...",
+                        truncate_preview(&err, 90),
+                        backoff_secs,
+                        attempt + 1
+                    );
+                    on_stream_event(TaskStreamEvent::narration(run_id, notice.clone()));
+                    timeline_entries.push(json!({ "kind": "narration", "text": notice }));
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            call_res = Err(err);
+                            break;
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                    }
+                    call_res = Err(err);
+                }
+                Err(err) => {
+                    call_res = Err(err);
+                    break;
+                }
+            }
+        }
+        let turn_res = match call_res {
+            Ok(out) => out,
+            Err(err) => {
+                // Do NOT early-return and discard subagent results / conversation memory!
+                // Record the error and fall through to the unified wrap-up & memory-persistence epilogue.
+                stream_fatal_err = Some(err);
+                break;
             }
         };
 
@@ -5980,6 +6122,95 @@ where
                     &flag_ev.display().to_string(),
                 )
                 .await;
+            }
+
+            // If we hit `max_iters` while the model still wanted to call tools or ended mid-thought,
+            // NEVER abruptly drop out with a partial narration like "我正把这个面交给空闲的 exploit_builder。".
+            // Drain finished/active subagent lanes and execute one dedicated no-tool wrap-up synthesis!
+            let hit_max_iters = iter + 1 >= max_iters && use_tools && !cancel.is_cancelled();
+            if hit_max_iters && (!calls.is_empty() || looks_like_premature_stop(&candidate_content) || candidate_content.chars().count() < 120) {
+                if !candidate_content.trim().is_empty() {
+                    on_stream_event(TaskStreamEvent::narration(run_id, candidate_content.clone()));
+                    timeline_entries.push(json!({
+                        "kind": "narration",
+                        "text": candidate_content.clone(),
+                    }));
+                }
+                if lane_manager.active_count() > 0 {
+                    let wait_notice = format!(
+                        "⏳ 已达到单轮最大步数上限（{max_iters} 轮），正在等待并汇总 {} 条活跃子智能体航道与既有战果...",
+                        lane_manager.active_count()
+                    );
+                    on_stream_event(TaskStreamEvent::narration(run_id, wait_notice.clone()));
+                    timeline_entries.push(json!({ "kind": "narration", "text": wait_notice }));
+                    let _ = lane_manager.poll_lanes(None, 20).await;
+                } else {
+                    let wrap_notice = format!(
+                        "📋 已达到单轮最大步数上限（{max_iters} 轮），正在收口汇总全部子智能体成果与记忆..."
+                    );
+                    on_stream_event(TaskStreamEvent::narration(run_id, wrap_notice.clone()));
+                    timeline_entries.push(json!({ "kind": "narration", "text": wrap_notice }));
+                }
+                let lane_snaps = lane_manager.snapshot_lanes(None);
+                let lane_digest = format_lane_snapshots_for_wrapup(&lane_snaps);
+                let anchor_digest = if core_state.confirmed_anchors.is_empty() {
+                    "暂无 JEV 确认锚点".to_string()
+                } else {
+                    core_state
+                        .confirmed_anchors
+                        .iter()
+                        .map(|a| format!("- **{}**: {}", a.title, a.summary))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                let mut wrap_messages = messages.clone();
+                if !candidate_content.trim().is_empty() {
+                    wrap_messages.push(json!({
+                        "role": "assistant",
+                        "content": candidate_content.clone(),
+                    }));
+                }
+                wrap_messages.push(json!({
+                    "role": "user",
+                    "content": format!(
+                        "[收口总结指令 · 禁止再调用工具]\n\
+                         本轮已达到执行轮次上限（{max_iters} 轮）。请立即综合上方全部实测输出、已确认锚点与子智能体航道结果，输出一份结构化、可落地的最终战报（不要中断在半句话，也不要再派发任务）：\n\
+                         1. **已验证战果与关键发现**（注明真实证据路径与 JEV 状态）\n\
+                         2. **触达资产与攻击面覆盖**\n\
+                         3. **子智能体核心结论汇总**\n\
+                         4. **明确排除的死胡同与下一轮优先切入点**\n\n\
+                         ### 已确认锚点\n{anchor_digest}\n\n\
+                         ### 子智能体航道快照\n{lane_digest}"
+                    ),
+                }));
+                let wrap_res = tokio::time::timeout(
+                    Duration::from_secs(60),
+                    call_openai_compat_stream(
+                        &http,
+                        &target,
+                        &wrap_messages,
+                        None,
+                        masker_opt.clone(),
+                        run_id,
+                        task_started,
+                        cancel,
+                        on_stream_event,
+                    ),
+                )
+                .await;
+                let synthesized = match wrap_res {
+                    Ok(Ok(w_out)) if !w_out.content.trim().is_empty() => w_out.content.trim().to_string(),
+                    _ => compose_deterministic_wrapup(
+                        &collected_steps,
+                        &lane_snaps,
+                        &core_state,
+                        &run_touched_assets,
+                        false,
+                        Some(&format!("已达单轮最大迭代上限（{max_iters} 轮）并自动收口")),
+                    ),
+                };
+                final_content = synthesized;
+                break;
             }
 
             final_content = candidate_content;
@@ -6879,6 +7110,130 @@ where
                         };
                         (format!("WP milestone node `{new_id}` recorded."), item)
                     }
+                    "report_asset" => {
+                        let relation = match args_val
+                            .get("relation")
+                            .and_then(Value::as_str)
+                            .unwrap_or("discovered")
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "tested" => AssetAnchorRelation::Tested,
+                            _ => AssetAnchorRelation::Discovered,
+                        };
+                        let raw_items: Vec<Value> = if let Some(arr) = args_val.get("assets").and_then(Value::as_array) {
+                            arr.clone()
+                        } else if args_val.get("display_name").and_then(Value::as_str).is_some() {
+                            vec![args_val.clone()]
+                        } else {
+                            Vec::new()
+                        };
+
+                        if raw_items.is_empty() {
+                            let msg = "report_asset 需要提供 `display_name` + `asset_type` 或 `assets` 数组。".to_string();
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "memory".to_string(),
+                                title: "资产上报参数为空".to_string(),
+                                detail: msg.clone(),
+                                status: Some("error".to_string()),
+                                output_preview: Some(msg.clone()),
+                                exit_code: Some(1),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(1),
+                            };
+                            (msg, item)
+                        } else {
+                            let mut saved_labels: Vec<String> = Vec::new();
+                            let mut out_of_scope_count = 0usize;
+                            let mut errors: Vec<String> = Vec::new();
+                            {
+                                let g = store.lock().await;
+                                for entry in &raw_items {
+                                    let a_type = entry
+                                        .get("asset_type")
+                                        .and_then(Value::as_str)
+                                        .and_then(AssetType::parse)
+                                        .unwrap_or(AssetType::Site);
+                                    let disp = entry
+                                        .get("display_name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .trim();
+                                    if disp.is_empty() {
+                                        continue;
+                                    }
+                                    let secondary = entry.get("secondary").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                                    let parent_key = entry.get("parent_key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                                    let status_override = entry.get("test_status").and_then(Value::as_str).map(AssetTestStatus::parse);
+                                    let metadata_json = entry
+                                        .get("metadata_json")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("{}")
+                                        .to_string();
+                                    match upsert_asset_with_hierarchy_and_anchor(
+                                        ws,
+                                        &g,
+                                        run_id,
+                                        &milestone_id,
+                                        a_type,
+                                        disp,
+                                        secondary,
+                                        parent_key,
+                                        status_override,
+                                        &metadata_json,
+                                        relation,
+                                        &mut run_touched_assets,
+                                    ) {
+                                        Ok(saved) => {
+                                            if saved.test_status == AssetTestStatus::OutOfScope {
+                                                out_of_scope_count += 1;
+                                            }
+                                            saved_labels.push(format!(
+                                                "{} ({})",
+                                                saved.display_name,
+                                                saved.asset_type.as_str()
+                                            ));
+                                        }
+                                        Err(e) => errors.push(format!("{disp}: {e}")),
+                                    }
+                                }
+                                if !saved_labels.is_empty() {
+                                    state.refresh_asset_mirrors(ws, &g);
+                                }
+                            }
+                            let summary_out = format!(
+                                "已同步 {} 项资产至项目全局态势图并关联动机图节点 `{}`{}{}",
+                                saved_labels.len(),
+                                milestone_id,
+                                if out_of_scope_count > 0 {
+                                    format!("（其中 {out_of_scope_count} 项超出 scope.md 边界已标红）")
+                                } else {
+                                    String::new()
+                                },
+                                if errors.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("\n忽略项: {}", errors.join("; "))
+                                }
+                            );
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "memory".to_string(),
+                                title: format!("同步资产至全局态势图 ({} 项)", saved_labels.len()),
+                                detail: truncate_preview(&saved_labels.join(", "), 120),
+                                status: Some(if saved_labels.is_empty() { "error" } else { "done" }.to_string()),
+                                output_preview: Some(summary_out.clone()),
+                                exit_code: Some(if saved_labels.is_empty() { 1 } else { 0 }),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(2),
+                            };
+                            (summary_out, item)
+                        }
+                    }
                     "report_capability" => {
                         let kind_str = args_val.get("kind").and_then(Value::as_str).unwrap_or("endpoint");
                         let cap_kind = CapabilityKind::parse(kind_str).unwrap_or(CapabilityKind::Endpoint);
@@ -7107,6 +7462,44 @@ where
                                         termination_reason: None,
                                         created_at: chrono::Utc::now().to_rfc3339(),
                                     });
+                                    // Link Motivation Graph capability node <-> Master Asset Graph
+                                    if !ws.config().is_standalone {
+                                        if let Some(asset_id) = sync_hints_to_asset_graph(
+                                            ws,
+                                            &g,
+                                            run_id,
+                                            &cid,
+                                            &[target_location, label, detail, req.target.trim()],
+                                            AssetAnchorRelation::Tested,
+                                            &mut run_touched_assets,
+                                        ) {
+                                            if final_state.is_jev_verified()
+                                                && matches!(
+                                                    cap_kind,
+                                                    CapabilityKind::Rce
+                                                        | CapabilityKind::FileRead
+                                                        | CapabilityKind::FileWrite
+                                                        | CapabilityKind::Credential
+                                                )
+                                            {
+                                                let sev = match cap_kind {
+                                                    CapabilityKind::Rce => VulnSeverity::Critical,
+                                                    CapabilityKind::FileRead | CapabilityKind::FileWrite => VulnSeverity::High,
+                                                    _ => VulnSeverity::Medium,
+                                                };
+                                                let _ = g.promote_jev_finding_to_asset(
+                                                    &asset_id,
+                                                    run_id,
+                                                    &cid,
+                                                    FindingTrustState::Confirmed,
+                                                    sev,
+                                                    label,
+                                                    cap_node.evidence_sha256.as_deref(),
+                                                );
+                                            }
+                                            state.refresh_asset_mirrors(ws, &g);
+                                        }
+                                    }
                                 }
                                 let tag = format!("[{}:{}] {label}", cap_kind.as_str(), final_state.as_str());
                                 if !core_state.capabilities.contains(&tag) {
@@ -7152,6 +7545,7 @@ where
                         let f_summary = args_val.get("summary").and_then(Value::as_str).unwrap_or("").trim();
                         let f_sev = args_val.get("severity").and_then(Value::as_str).unwrap_or("high").trim();
                         let f_ev = args_val.get("evidence_path").and_then(Value::as_str).unwrap_or("").trim();
+                        let f_target_url = args_val.get("target_url").and_then(Value::as_str).unwrap_or("").trim();
                         let req_caps: Vec<String> = args_val
                             .get("requires_capability_ids")
                             .and_then(Value::as_array)
@@ -7303,12 +7697,45 @@ where
                                     detail: truncate_preview(f_summary, 180),
                                     status: "done".to_string(),
                                     evidence_path: Some(resolved_f_ev_str.clone()),
-                                    node_id: Some(effective_fid),
+                                    node_id: Some(effective_fid.clone()),
                                     elapsed_ms: Some(1),
                                     exit_code: Some(0),
                                     termination_reason: None,
                                     created_at: chrono::Utc::now().to_rfc3339(),
                                 });
+                                // Sync Motivation Graph finding node <-> Master Asset Graph (Zero-Schrödinger gated!)
+                                if !ws.config().is_standalone {
+                                    if let Some(asset_id) = sync_hints_to_asset_graph(
+                                        ws,
+                                        &g,
+                                        run_id,
+                                        &effective_fid,
+                                        &[f_target_url, f_title, f_summary, req.target.trim()],
+                                        AssetAnchorRelation::Tested,
+                                        &mut run_touched_assets,
+                                    ) {
+                                        let trust_state = if final_ver_state.is_jev_verified() {
+                                            Some(FindingTrustState::Confirmed)
+                                        } else if v_status == handler_core::VerdictStatus::NeedsVerify {
+                                            Some(FindingTrustState::Verify)
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(ts) = trust_state {
+                                            let vuln_sev = VulnSeverity::parse(f_sev).unwrap_or(VulnSeverity::High);
+                                            let _ = g.promote_jev_finding_to_asset(
+                                                &asset_id,
+                                                run_id,
+                                                &effective_fid,
+                                                ts,
+                                                vuln_sev,
+                                                f_title,
+                                                f_node.evidence_sha256.as_deref(),
+                                            );
+                                        }
+                                        state.refresh_asset_mirrors(ws, &g);
+                                    }
+                                }
                             }
                             if final_ver_state.is_jev_verified() {
                                 core_state.confirmed_anchors.push(StateAnchor {
@@ -7967,39 +8394,40 @@ where
         }
     }
 
-    // Ensure any lingering background async Swarm lanes are gracefully cancelled on run exit.
+    // Snapshot all subagent lanes BEFORE cancelling so completed/in-flight findings are NEVER lost!
+    let final_lane_snapshots = lane_manager.snapshot_lanes(None);
     lane_manager.cancel_all();
 
     let elapsed_ms = task_started.elapsed().as_millis() as u64;
     let was_cancelled = cancel.is_cancelled();
-    if final_content.trim().is_empty() {
-        if !collected_steps.is_empty() {
-            let mut summary_lines = vec![if was_cancelled {
-                format!(
-                    "### ⏹ 任务已由用户手动中断（已完整保留此前 {} 项执行记录）",
-                    collected_steps.len()
-                )
-            } else {
-                format!(
-                    "### 本轮执行进展汇总（已完成 {} 项操作）",
-                    collected_steps.len()
-                )
-            }];
-            for st in collected_steps.iter().rev().take(6).rev() {
-                let preview = st
-                    .output_preview
-                    .as_deref()
-                    .map(|p| truncate_preview(p, 180).replace('\n', " "))
-                    .unwrap_or_else(|| st.detail.clone());
-                summary_lines.push(format!("- **{}**: {}", st.title, preview));
-            }
-            if !core_state.confirmed_anchors.is_empty() {
-                summary_lines.push("\n**已确认关键线索**：".to_string());
-                for a in &core_state.confirmed_anchors {
-                    summary_lines.push(format!("- {} ({})", a.title, a.summary));
-                }
-            }
-            final_content = summary_lines.join("\n");
+    if let Some(ref err_msg) = stream_fatal_err {
+        let mut fallback = compose_deterministic_wrapup(
+            &collected_steps,
+            &final_lane_snapshots,
+            &core_state,
+            &run_touched_assets,
+            was_cancelled,
+            Some(&format!(
+                "上游模型调用在自动重试后仍中断（`{}/{}`）：{}",
+                target.provider_id,
+                target.model,
+                truncate_preview(err_msg, 220)
+            )),
+        );
+        if !final_content.trim().is_empty() {
+            fallback = format!("{}\n\n---\n\n{}", final_content.trim(), fallback);
+        }
+        final_content = fallback;
+    } else if final_content.trim().is_empty() {
+        if !collected_steps.is_empty() || !final_lane_snapshots.is_empty() {
+            final_content = compose_deterministic_wrapup(
+                &collected_steps,
+                &final_lane_snapshots,
+                &core_state,
+                &run_touched_assets,
+                was_cancelled,
+                None,
+            );
         } else if !combined_thinking.is_empty() {
             final_content = if was_cancelled {
                 "⏹ 任务已由用户手动中断（上方已保留此前的思考过程与上下文记录，可随时继续追问）。".to_string()
@@ -8010,7 +8438,7 @@ where
             final_content = "⏹ 任务已由用户手动中断（已保留上下文记录）。".to_string();
         }
     } else if was_cancelled {
-        final_content.push_str("\n\n> ⏹ 任务已由用户手动中断（上方已完整保留全部已完成步骤与输出）。");
+        final_content.push_str("\n\n> ⏹ 任务已由用户手动中断（上方已完整保留全部已完成步骤、子智能体结果与记忆沉淀）。");
     }
 
     on_stream_event(TaskStreamEvent::final_report(
@@ -8043,14 +8471,30 @@ where
 
     let g = store.lock().await;
     g.insert_chat_message(&assistant_msg)?;
-    let _ = g.append_session_message(&SessionMessageRecord::new(run_id, "assistant", final_content));
+    let _ = g.append_session_message(&SessionMessageRecord::new(run_id, "assistant", &final_content));
+    let _ = g.upsert_core_state_block(&core_state);
     let _ = g.update_run_status(
         run_id,
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || stream_fatal_err.is_some() {
             RunStatus::Aborted
         } else {
             RunStatus::Completed
         },
+    );
+
+    // Guaranteed per-conversation memory persistence (with explicit `kind` & `scope`) +
+    // Master Asset Graph mirror sync on ALL exit paths (normal, max_iters, retry-exhausted, cancel).
+    persist_conversation_memory_and_assets(
+        state,
+        ws,
+        &g,
+        run_id,
+        &req.target,
+        trimmed_prompt,
+        &core_state,
+        &final_lane_snapshots,
+        &run_touched_assets,
+        &final_content,
     );
 
     if let Ok(rec) = g.get_run(run_id) {
@@ -8066,6 +8510,471 @@ where
     }
 
     Ok(())
+}
+
+fn is_transient_llm_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("超时")
+        || low.contains("timeout")
+        || low.contains("timed out")
+        || low.contains("connection reset")
+        || low.contains("broken pipe")
+        || low.contains("unexpected eof")
+        || low.contains("读取响应流失败")
+        || low.contains("请求模型失败")
+        || low.contains("http 429")
+        || low.contains("http 500")
+        || low.contains("http 502")
+        || low.contains("http 503")
+        || low.contains("http 504")
+        || low.contains("http 529")
+        || low.contains("overloaded")
+        || low.contains("rate limit")
+}
+
+fn format_lane_snapshots_for_wrapup(snaps: &[crate::async_lanes::AsyncLaneSnapshot]) -> String {
+    if snaps.is_empty() {
+        return "无子智能体航道记录。".to_string();
+    }
+    snaps
+        .iter()
+        .take(24)
+        .map(|s| {
+            format!(
+                "- `{}` ({}, {}): JEV={} | {}",
+                s.lane_id,
+                s.agent,
+                s.status,
+                s.jev_verdict,
+                truncate_preview(
+                    if s.summary.trim().is_empty() {
+                        &s.objective
+                    } else {
+                        &s.summary
+                    },
+                    220
+                )
+                .replace('\n', " ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn compose_deterministic_wrapup(
+    collected_steps: &[StepStreamItem],
+    lane_snaps: &[crate::async_lanes::AsyncLaneSnapshot],
+    core_state: &CoreStateBlock,
+    touched_assets: &[String],
+    was_cancelled: bool,
+    reason_banner: Option<&str>,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(banner) = reason_banner {
+        lines.push(format!("### ⚠️ 本轮自动收口汇总（{banner}）"));
+    } else if was_cancelled {
+        lines.push(format!(
+            "### ⏹ 任务已由用户手动中断（已完整保留 {} 项步骤与 {} 条子智能体航道记录）",
+            collected_steps.len(),
+            lane_snaps.len()
+        ));
+    } else {
+        lines.push(format!(
+            "### 📋 本轮执行进展汇总（已完成 {} 项步骤、{} 条子智能体航道）",
+            collected_steps.len(),
+            lane_snaps.len()
+        ));
+    }
+
+    if !core_state.confirmed_anchors.is_empty() {
+        lines.push("\n#### 已确认关键发现 / JEV 锚点".to_string());
+        for a in &core_state.confirmed_anchors {
+            let ev = a
+                .evidence_path
+                .as_deref()
+                .map(|p| format!(" · 证据: `{p}`"))
+                .unwrap_or_default();
+            lines.push(format!("- **{}**: {}{}", a.title, a.summary, ev));
+        }
+    }
+
+    if !touched_assets.is_empty() {
+        lines.push("\n#### 触达资产（已同步至全局态势图）".to_string());
+        for a in touched_assets.iter().take(12) {
+            lines.push(format!("- `{a}`"));
+        }
+    }
+
+    if !lane_snaps.is_empty() {
+        lines.push("\n#### 子智能体航道成果".to_string());
+        lines.push(format_lane_snapshots_for_wrapup(lane_snaps));
+    }
+
+    if !collected_steps.is_empty() {
+        lines.push("\n#### 最近关键执行步骤".to_string());
+        for st in collected_steps.iter().rev().take(8).rev() {
+            let preview = st
+                .output_preview
+                .as_deref()
+                .map(|p| truncate_preview(p, 180).replace('\n', " "))
+                .unwrap_or_else(|| st.detail.clone());
+            lines.push(format!("- **{}**: {}", st.title, preview));
+        }
+    }
+
+    if !core_state.dead_ends.is_empty() {
+        lines.push("\n#### 已排除路径 / 死胡同".to_string());
+        for d in core_state.dead_ends.iter().take(6) {
+            lines.push(format!("- {d}"));
+        }
+    }
+
+    lines.push("\n> 💾 本轮战报、资产与子智能体线索已自动写入会话记忆（`session_report`），可直接继续追问接续推进。".to_string());
+    lines.join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_asset_with_hierarchy_and_anchor(
+    ws: &Workspace,
+    g: &GraphStore,
+    run_id: &str,
+    graph_node_id: &str,
+    asset_type: AssetType,
+    display_name: &str,
+    secondary: Option<&str>,
+    explicit_parent_key: Option<&str>,
+    status_override: Option<AssetTestStatus>,
+    metadata_json: &str,
+    relation: AssetAnchorRelation,
+    touched_assets: &mut Vec<String>,
+) -> anyhow::Result<AssetNodeRecord> {
+    let pid = &ws.config().project_slug;
+    let scope_guard = if ws.config().project_mode == ProjectMode::Src {
+        fs::read_to_string(ws.scope_md_path())
+            .ok()
+            .map(|md| ScopeGuard::from_markdown(&md))
+    } else {
+        None
+    };
+
+    let mut parent_id: Option<String> = None;
+    if let Some(pk) = explicit_parent_key {
+        if let Ok(Some(parent_node)) = g.get_asset_node_by_canonical(pid, pk) {
+            parent_id = Some(parent_node.id);
+        } else if let Some(site_key) = AssetNormalizer::canonical_key(AssetType::Site, pk, None) {
+            if let Ok(Some(parent_node)) = g.get_asset_node_by_canonical(pid, &site_key) {
+                parent_id = Some(parent_node.id);
+            }
+        }
+    }
+
+    // Auto-create parent Site hierarchy when an Endpoint URL is uploaded
+    if parent_id.is_none() && asset_type == AssetType::Endpoint {
+        if let Some(host_url) = extract_origin_from_url_or_host(display_name) {
+            if let Some(site_key) = AssetNormalizer::canonical_key(AssetType::Site, &host_url, None) {
+                let mut site_node = AssetNodeRecord::new(pid, AssetType::Site, &site_key, &host_url);
+                if let Some(ref sg) = scope_guard {
+                    if !sg.check_target(ProjectMode::Src, &host_url).is_allowed() {
+                        site_node.test_status = AssetTestStatus::OutOfScope;
+                    }
+                }
+                if let Ok(saved_site) = g.upsert_asset_node(&site_node) {
+                    parent_id = Some(saved_site.id);
+                }
+            }
+        }
+    }
+
+    let ckey = AssetNormalizer::canonical_key(asset_type, display_name, secondary)
+        .unwrap_or_else(|| format!("{}:{}", asset_type.as_str(), display_name.trim().to_ascii_lowercase()));
+    let mut node = AssetNodeRecord::new(pid, asset_type, &ckey, display_name.trim());
+    node.parent_id = parent_id;
+    node.metadata_json = if metadata_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        metadata_json.to_string()
+    };
+    if let Some(st) = status_override {
+        node.test_status = st;
+    } else if relation == AssetAnchorRelation::Tested {
+        node.test_status = AssetTestStatus::Tested;
+    }
+    if let Some(ref sg) = scope_guard {
+        if matches!(asset_type, AssetType::RootDomain | AssetType::Subdomain | AssetType::Site | AssetType::Endpoint)
+            && !sg.check_target(ProjectMode::Src, display_name).is_allowed()
+        {
+            node.test_status = AssetTestStatus::OutOfScope;
+        }
+    }
+
+    let saved = g.upsert_asset_node(&node)?;
+    if !graph_node_id.trim().is_empty() {
+        let anchor = AssetAnchorRecord::new(&saved.id, run_id, graph_node_id, relation);
+        let _ = g.insert_asset_anchor(&anchor);
+    }
+    if !touched_assets.iter().any(|x| x.eq_ignore_ascii_case(&saved.display_name)) {
+        touched_assets.push(saved.display_name.clone());
+    }
+    Ok(saved)
+}
+
+fn extract_origin_from_url_or_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        if let Some(host) = parsed.host_str() {
+            let scheme = parsed.scheme();
+            if let Some(port) = parsed.port() {
+                return Some(format!("{scheme}://{host}:{port}"));
+            }
+            return Some(format!("{scheme}://{host}"));
+        }
+    }
+    None
+}
+
+fn extract_asset_candidates_from_text(text: &str) -> Vec<(AssetType, String)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw_tok in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`' | '，' | '。' | '、'
+            )
+    }) {
+        let tok = raw_tok.trim_matches(|c: char| matches!(c, '.' | ':' | '!' | '?'));
+        if tok.len() < 4 || tok.len() > 240 {
+            continue;
+        }
+        if tok.starts_with("http://") || tok.starts_with("https://") {
+            if let Ok(parsed) = reqwest::Url::parse(tok) {
+                if let Some(host) = parsed.host_str() {
+                    let has_path = parsed.path().len() > 1;
+                    let kind = if has_path {
+                        AssetType::Endpoint
+                    } else {
+                        AssetType::Site
+                    };
+                    let val = tok.split('#').next().unwrap_or(tok).to_string();
+                    if seen.insert(val.to_ascii_lowercase()) {
+                        out.push((kind, val));
+                    }
+                    let origin = if let Some(port) = parsed.port() {
+                        format!("{}://{host}:{port}", parsed.scheme())
+                    } else {
+                        format!("{}://{host}", parsed.scheme())
+                    };
+                    if has_path && seen.insert(origin.to_ascii_lowercase()) {
+                        out.push((AssetType::Site, origin));
+                    }
+                }
+            }
+            continue;
+        }
+        let cleaned_domain = tok.trim_start_matches("*.");
+        if cleaned_domain.contains('.')
+            && !cleaned_domain.contains('/')
+            && cleaned_domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            let parts: Vec<&str> = cleaned_domain.split('.').collect();
+            if parts.len() >= 2
+                && parts.iter().all(|p| !p.is_empty())
+                && parts.last().is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+            {
+                let kind = if parts.len() == 2 {
+                    AssetType::RootDomain
+                } else {
+                    AssetType::Subdomain
+                };
+                if seen.insert(cleaned_domain.to_ascii_lowercase()) {
+                    out.push((kind, cleaned_domain.to_ascii_lowercase()));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_hints_to_asset_graph(
+    ws: &Workspace,
+    g: &GraphStore,
+    run_id: &str,
+    graph_node_id: &str,
+    raw_hints: &[&str],
+    relation: AssetAnchorRelation,
+    touched_assets: &mut Vec<String>,
+) -> Option<String> {
+    let mut primary_asset_id: Option<String> = None;
+    for hint in raw_hints {
+        if hint.trim().is_empty() {
+            continue;
+        }
+        for (a_type, val) in extract_asset_candidates_from_text(hint).into_iter().take(6) {
+            if let Ok(saved) = upsert_asset_with_hierarchy_and_anchor(
+                ws,
+                g,
+                run_id,
+                graph_node_id,
+                a_type,
+                &val,
+                None,
+                None,
+                None,
+                "{}",
+                relation,
+                touched_assets,
+            ) {
+                if primary_asset_id.is_none() {
+                    primary_asset_id = Some(saved.id);
+                }
+            }
+        }
+    }
+    primary_asset_id
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_conversation_memory_and_assets(
+    state: &DesktopState,
+    ws: &Workspace,
+    g: &GraphStore,
+    run_id: &str,
+    target: &str,
+    user_prompt: &str,
+    core_state: &CoreStateBlock,
+    lane_snaps: &[crate::async_lanes::AsyncLaneSnapshot],
+    touched_assets: &[String],
+    final_content: &str,
+) {
+    let pid = &ws.config().project_slug;
+    let scope = if ws.config().is_standalone {
+        MemoryScope::Agent
+    } else {
+        MemoryScope::Project
+    };
+
+    let mut all_assets: Vec<String> = touched_assets.to_vec();
+    if !ws.config().is_standalone {
+        if let Ok(nodes) = g.list_asset_nodes(pid) {
+            if let Ok(anchors) = g.list_asset_anchors(pid, None) {
+                let run_asset_ids: std::collections::HashSet<&str> = anchors
+                    .iter()
+                    .filter(|a| a.run_id == run_id)
+                    .map(|a| a.asset_id.as_str())
+                    .collect();
+                for n in nodes {
+                    if run_asset_ids.contains(n.id.as_str())
+                        && !all_assets.iter().any(|x| x.eq_ignore_ascii_case(&n.display_name))
+                    {
+                        all_assets.push(n.display_name);
+                    }
+                }
+            }
+        }
+    }
+    if all_assets.is_empty() && !target.trim().is_empty() {
+        all_assets.push(truncate_preview(target.trim(), 120));
+    }
+
+    let mut jev_lines: Vec<String> = core_state
+        .confirmed_anchors
+        .iter()
+        .map(|a| {
+            let ev = a
+                .evidence_path
+                .as_deref()
+                .map(|p| format!(" (`{p}`)"))
+                .unwrap_or_default();
+            format!("- **{}**: {}{}", a.title, a.summary, ev)
+        })
+        .collect();
+    if let Ok(nodes) = g.list_nodes(run_id) {
+        for n in nodes {
+            if matches!(n.node_type, NodeType::Finding | NodeType::Capability) {
+                let line = format!(
+                    "- [{}|{}] {}: {}",
+                    n.node_type.as_str(),
+                    n.verdict_status.map(|v| v.as_str()).unwrap_or("recorded"),
+                    n.title,
+                    truncate_preview(&n.summary, 140)
+                );
+                if !jev_lines.contains(&line) {
+                    jev_lines.push(line);
+                }
+            }
+        }
+    }
+    let jev_summary = if jev_lines.is_empty() {
+        truncate_preview(final_content.trim(), 360)
+    } else {
+        jev_lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
+    };
+
+    let mut lead_lines: Vec<String> = Vec::new();
+    for h in core_state.active_hypotheses.iter().take(6) {
+        lead_lines.push(format!("- 假设: {h}"));
+    }
+    for s in lane_snaps.iter().take(8) {
+        if !s.summary.trim().is_empty() {
+            lead_lines.push(format!(
+                "- 子智能体 `{}` ({}): {}",
+                s.agent,
+                s.status,
+                truncate_preview(&s.summary, 160).replace('\n', " ")
+            ));
+        }
+    }
+    for d in core_state.dead_ends.iter().take(4) {
+        lead_lines.push(format!("- 已排除: {d}"));
+    }
+    let open_leads = lead_lines.join("\n");
+
+    let run_title = g
+        .get_run(run_id)
+        .ok()
+        .and_then(|r| {
+            r.title
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    if !r.goal.trim().is_empty() {
+                        Some(truncate_preview(&r.goal, 48))
+                    } else {
+                        None
+                    }
+                })
+        })
+        .unwrap_or_else(|| truncate_preview(user_prompt, 48));
+
+    if let Ok((rec, _)) = state.shared_memory.write_session_report_scoped(
+        scope,
+        pid,
+        ws.root(),
+        run_id,
+        &format!("会话战报 · {run_title}"),
+        if target.trim().is_empty() {
+            pid
+        } else {
+            target.trim()
+        },
+        &all_assets,
+        &jev_summary,
+        &open_leads,
+    ) {
+        state.emit_app_event(
+            "handler://memory-updated",
+            &json!({
+                "project_id": pid,
+                "slug": rec.slug,
+                "kind": rec.kind.as_str(),
+                "scope": rec.scope.as_str(),
+            }),
+        );
+    }
+
+    if !ws.config().is_standalone {
+        state.refresh_asset_mirrors(ws, g);
+    }
 }
 
 /// Inspects the latest tool outputs in the current turn to detect when reconnaissance or a `SURFACE`

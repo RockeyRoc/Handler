@@ -1,8 +1,8 @@
 skill_id: src-authz-idor-matrix
 version: "0.6.7"
-tech_stack: ["rest", "api", "rbac", "abac", "jwt", "oauth", "session"]
-keywords: ["src", "idor", "bola", "bfla", "authz", "unauthorized", "越权", "未授权", "权限校验"]
-file_magic: ["scope.md", "openapi.yaml"]
+tech_stack: ["rbac", "abac", "jwt", "oauth2", "casbin", "acl"]
+keywords: ["idor", "bola", "bfla", "authz", "unauthorized", "privilege escalation", "越权", "水平越权", "垂直越权", "未授权访问", "双账号", "鉴权矩阵"]
+file_magic: []
 stages: ["verification"]
 recommended_mcp: ["burp-mcp", "caido-mcp", "yakit-mcp", "kali-mcp"]
 permission_ceiling: jev_auto

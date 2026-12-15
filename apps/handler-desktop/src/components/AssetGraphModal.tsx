@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   CheckCircle2,
@@ -144,6 +145,31 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     if (!open) return;
     void loadGraph();
   }, [open, loadGraph]);
+
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        unlisten = await listen<{ project_id?: string }>(
+          "handler://asset-graph-updated",
+          (ev) => {
+            if (disposed) return;
+            if (!ev.payload?.project_id || ev.payload.project_id === workspace.slug) {
+              void loadGraph();
+            }
+          },
+        );
+      } catch {
+        // non-Tauri preview
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [open, workspace.slug, loadGraph]);
 
   const selectedNode = useMemo<AssetNodeRecord | null>(() => {
     if (!data || !selectedNodeId) return null;
