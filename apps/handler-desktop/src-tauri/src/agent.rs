@@ -723,7 +723,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read text file contents from the workspace or host path.",
+                "description": "Read text/code files AND rich documents (.pdf, .docx, .xlsx, .pptx, .odt, .rtf, .doc, UTF-16/GB18030) from the workspace or host path with automatic text extraction.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1430,25 +1430,22 @@ fn build_agent_system_prompt(
         };
         let mode_orchestration_rule = match exec_mode {
             ExecutionMode::MasterWorker => {
-                "  10. **MasterWorker (Commander + Built-in Specialists)**: You are the **Commander** (planner & orchestrator). Run at most 1–2 quick recon probes directly; once multiple endpoints, hypotheses, or fuzzing/audit angles appear, **immediately parallelize 2–4 built-in specialists** (`delegate_to_worker` / `spawn_agent` / `followup_task` / `wait_agent`) instead of grinding solo loops. Use `fork_turns='all'` for same-surface deep dives and `fork_turns='none'` for independent review. Subagents inherit the active main model route (using the `Soldier` slot only when a Handler routing group is selected). External CLIs are disabled in MasterWorker.\n"
+                "  8. **Subagent Delegation (MasterWorker — ClawsGO Lean Parallelism)**: You are the Commander. Keep the main context clean & low-token: run at most 1–2 fast probes yourself, then immediately parallelize 2–3 built-in specialists (`spawn_agent` / `delegate_to_worker`, roles: `recon_scout`/`web_auditor`/`crypto_decoder`/`pwn_reverse`/`exploit_builder`/`forensics_observer`/`ai_security_auditor`) whenever ≥2 surfaces/hypotheses or heavy/noisy scans appear. Use `fork_turns='none'` + a 3-line brief by default (only `'all'` when deep history is required), reuse idle experts via `followup_task`, collect with `wait_agent`, and `interrupt_agent` on overload. External CLIs are disabled in MasterWorker.\n"
             }
             ExecutionMode::Swarm => {
-                "  10. **Cluster (Swarm) Orchestration**: Only mode permitted to spawn external CLIs (`codex`/`claude`/`grok`/`cyberstrike`/`opencode`) alongside built-in specialists via `spawn_agent` / `spawn_agent_lane`. Reuse idle agents with `followup_task`, deliver passive hints via `send_message`, soft-interrupt off-track agents via `interrupt_agent`, and wait event-driven via `wait_agent`.\n"
+                "  8. **Subagent & External CLI Orchestration (Cluster)**: Parallelize built-in specialists and external CLIs (`codex`/`claude`/`grok`/`cyberstrike`/`opencode`) via `spawn_agent` / `spawn_agent_lane` (5 default, 8 max). Default `fork_turns='none'` with crisp bounded briefs for lean tokens; reuse idle agents with `followup_task`, steer via `send_message`, collect with `wait_agent`, and `interrupt_agent` on overload.\n"
             }
             _ => "",
         };
         prompt.push_str(&format!(
-            "  4. For any target, project, script, or workspace task, NEVER stop halfway after writing a script, stating a plan, or spawning background subagents—immediately execute and keep progressing until JEV-verified completion or all high-priority surfaces are exhausted.\n\
-               5. Whenever you invoke any tool, first write one crisp sentence in the user's language (using backticks around filenames or commands) explaining what you are about to check, run, or edit.\n\
-               6. **Active Handler Arsenal Inventory & Progressive Efficiency (MANDATORY)**:\n\
-                  - **All Enabled MCP Servers** (pick the best-fit server — do NOT default only to `kali-mcp`! Call direct tools `mcp__kali_mcp__*`/`mcp__cyberchef__*`/`cve_*`/`kb_*`/`container_*` OR discover+call ANY server via `mcp_discover_tools` + `mcp_call_server`): {}\n\
-                  - **Docker Workbench**: {}\n\
-                  - **Ready Kali CLI Tools**: [{}]\n\
-                  - **Skills & Knowledge Base**: Mount domain playbooks on demand with `Skill` (e.g. web/sqli/ssrf/jwt/pwn/crypto/forensics/ai-security) and ALWAYS query `kb_search` / `memory_search` for prior writeups & recipes before brute-forcing!\n\
-                  - **NO Single-Request Loops / Foreground Blocking**: NEVER chain >3 single `kali_http_raw_replay` or `kali_host_exec` calls in a row; batch into ONE compact Python script in `scratch/` or delegate to specialists. NEVER block >20s in `kali_host_exec` (use `start_background_task` or `kali_dir_fuzz`).\n\
-               7. **Specialist & External CLI Subagents**: When using `spawn_agent_lane`, `delegate_to_worker`, or `dispatch_swarm_legion`, choose the best fit from: {}.\n\
-               8. **Dual-Channel Capabilities & Findings (`report_capability` / `report_finding`)**: Whenever you confirm a real capability or verified finding, call `report_capability` or `report_finding` ONCE per distinct item with a real `evidence_path` under `artifacts/`.\n\
-               9. **Path Hygiene**: Check the L2 Capabilities Backpack and Workspace Artifact Index BEFORE reading files again.\n{}",
+            "  4. Never stop halfway after writing a script or spawning subagents—execute and drive to JEV-verified completion or surface exhaustion.\n\
+               5. Before tool calls, write one crisp sentence in the user's language explaining what you will check/run.\n\
+               6. **Runtime Arsenal (Lean Direct-Tool Routing)**:\n\
+                  - **Enabled MCPs**: {}\n\
+                  - **Docker**: {} | **Kali CLI**: [{}]\n\
+                  - **Subagent Roster**: {}\n\
+                  - **Efficiency**: Prefer direct MCP tools (`cyberchef_*`/`cve_*`/`memory_search`/`kb_search`/`osint_recon`/`aig_audit`/`semgrep_scan`/`kali_*`) and batch >3 probes into one `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
+               7. **Hygiene**: Check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence.\n{}",
             if mcp_inventory_summary.is_empty() {
                 "builtin MCPs".to_string()
             } else {
@@ -2491,8 +2488,11 @@ pub(crate) async fn execute_agent_tool(
                     fallback_note = format!(" · 自动定位自 `{alt_rel}`");
                 }
             }
-            match fs::read(&target_path) {
-                Ok(raw_bytes) => {
+            let rich_doc = crate::doc_reader::try_extract_rich_document(&target_path, &cfg.shell.wsl_distro);
+            let read_result: std::io::Result<(String, Option<String>, bool)> = if let Some(doc) = rich_doc {
+                Ok((doc.text, Some(doc.format_label), false))
+            } else {
+                fs::read(&target_path).map(|raw_bytes| {
                     let non_utf8 = std::str::from_utf8(&raw_bytes).is_err();
                     let nul_count = raw_bytes.iter().take(4096).filter(|&&b| b == 0).count();
                     let text = if nul_count > 16 {
@@ -2526,6 +2526,11 @@ pub(crate) async fn execute_agent_tool(
                             lossy.into_owned()
                         }
                     };
+                    (text, None, non_utf8)
+                })
+            };
+            match read_result {
+                Ok((text, doc_fmt, non_utf8)) => {
                     let lines: Vec<&str> = text.lines().collect();
                     let start = args
                         .get("offset")
@@ -2543,6 +2548,10 @@ pub(crate) async fn execute_agent_tool(
                             .unwrap_or_else(|| (start + 250).min(lines.len()))
                     };
                     let slice = lines[start..end].join("\n");
+                    let fmt_tag = doc_fmt
+                        .as_deref()
+                        .map(|f| format!(", {f}"))
+                        .unwrap_or_else(|| if non_utf8 { ", lossy-utf8".to_string() } else { String::new() });
                     let item = StepStreamItem {
                         id: call.id.clone(),
                         kind: "read_file".to_string(),
@@ -2551,7 +2560,7 @@ pub(crate) async fn execute_agent_tool(
                             "{} ({} lines read{}{})",
                             target_path.display(),
                             end.saturating_sub(start),
-                            if non_utf8 { ", lossy-utf8" } else { "" },
+                            fmt_tag,
                             fallback_note
                         ),
                         status: Some("done".to_string()),
@@ -5432,9 +5441,11 @@ where
         Some(Arc::clone(store)),
     );
     let mut lane_wait_nudges = 0usize;
+    const MAX_AUTO_SKILLS_PER_TURN: usize = 1;
     let skill_dirs_for_router = state.collect_skill_dirs();
     let mut activated_skill_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut observed_fingerprints: Vec<String> = Vec::new();
+    let mut last_skill_router_fp_len: usize = usize::MAX;
     if !req.target.trim().is_empty() {
         observed_fingerprints.push(req.target.trim().to_string());
     }
@@ -5453,30 +5464,44 @@ where
         if cancel.is_cancelled() {
             break;
         }
-        // v0.6.6 §6.3: Zero-LLM fingerprint-driven SkillRouter (< 2ms).
-        // Matches both builtin (`agents/trigger.yaml`) and store-installed (`.handler/auto-trigger.yaml`) skills.
-        if exec_mode != ExecutionMode::Fast {
+        // v0.6.6 Lean Zero-LLM SkillRouter (< 2ms):
+        // - Run only on iter 0 or when new target fingerprints arrive (no redundant scans).
+        // - Cap auto-activations to MAX_AUTO_SKILLS_PER_TURN (1) to keep token usage lean;
+        //   explicit `/slug` invocations always bypass the cap.
+        // - Never insert a system message mid-turn (iter > 0), preserving LLM KV prompt cache.
+        let has_explicit_slash_skill = trimmed_prompt.contains('/');
+        let should_run_skill_router = exec_mode != ExecutionMode::Fast
+            && (iter == 0 || observed_fingerprints.len() != last_skill_router_fp_len)
+            && (activated_skill_slugs.len() < MAX_AUTO_SKILLS_PER_TURN || has_explicit_slash_skill);
+        if should_run_skill_router {
+            last_skill_router_fp_len = observed_fingerprints.len();
+            let router_top_k = if has_explicit_slash_skill { 2 } else { 1 };
             let matched_cards = handler_core::SkillRouter::match_skills(
                 &skill_dirs_for_router,
                 trimmed_prompt,
                 &observed_fingerprints,
                 &workspace_file_names,
-                2,
+                router_top_k,
             );
             let mut newly_activated_cards = Vec::new();
             for card in matched_cards {
+                let is_explicit = card.score >= 20;
+                if !is_explicit && activated_skill_slugs.len() >= MAX_AUTO_SKILLS_PER_TURN {
+                    break;
+                }
                 if activated_skill_slugs.insert(card.slug.clone()) {
+                    let rendered_card = card.render_activation_card();
                     let step_item = StepStreamItem {
                         id: format!("skill_auto_{}_{}", iter, card.slug),
                         kind: format!("skill:auto:{}", card.slug),
-                        title: format!("自动激活技能: {} ({})", card.title, card.slug),
+                        title: format!("按需激活技能: {} ({})", card.title, card.slug),
                         detail: format!(
                             "命中信号: {} · 推荐 MCP: {}",
                             card.matched_signals.join(", "),
                             card.recommended_mcp.join(", ")
                         ),
                         status: Some("done".to_string()),
-                        output_preview: Some(truncate_preview(&card.render_activation_card(), 1000)),
+                        output_preview: Some(truncate_preview(&rendered_card, 400)),
                         exit_code: Some(0),
                         verdict_status: None,
                         evidence_path: None,
@@ -5487,35 +5512,45 @@ where
                     on_stream_event(TaskStreamEvent::step_group_updated(
                         run_id,
                         sg_id.clone(),
-                        "SkillRouter 自动激活",
+                        "SkillRouter 轻量指针",
                         vec![step_item.clone()],
                     ));
                     timeline_entries.push(json!({
                         "kind": "step_group",
                         "group_id": sg_id,
-                        "label": "SkillRouter 自动激活",
+                        "label": "SkillRouter 轻量指针",
                         "items": [step_item],
                     }));
-                    newly_activated_cards.push(card.render_activation_card());
+                    newly_activated_cards.push(rendered_card);
                 }
             }
             if !newly_activated_cards.is_empty() {
-                let skill_msg = json!({
-                    "role": "system",
-                    "content": format!(
-                        "## SkillRouter 自动激活卡片（请优先按以下 Skill 工作流与脚本执行）\n\n{}",
-                        newly_activated_cards.join("\n")
-                    ),
-                });
-                // Insert BEFORE the trailing user/tool turn (after static Layer-1 system prefix at index 0)
-                // so strict Anthropic/DeepSeek/OpenAI chat APIs never see a trailing `system` message.
-                let insert_pos = messages
-                    .iter()
-                    .position(|m| m.get("role").and_then(Value::as_str) != Some("system"))
-                    .unwrap_or(messages.len())
-                    .max(1)
-                    .min(messages.len());
-                messages.insert(insert_pos, skill_msg);
+                let pointer_body = format!(
+                    "[SkillRouter 轻量指针]\n{}",
+                    newly_activated_cards.join("")
+                );
+                if iter == 0 {
+                    // Before first LLM call: place right after static Layer-1 system prompt so prefix caches cleanly.
+                    let insert_pos = messages
+                        .iter()
+                        .position(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+                        .unwrap_or(messages.len())
+                        .max(1)
+                        .min(messages.len());
+                    messages.insert(
+                        insert_pos,
+                        json!({
+                            "role": "system",
+                            "content": pointer_body,
+                        }),
+                    );
+                } else {
+                    // Mid-turn activation: append at tail to preserve 100% of prior LLM KV prompt cache.
+                    messages.push(json!({
+                        "role": "user",
+                        "content": pointer_body,
+                    }));
+                }
             }
         }
         // Drain reactive Codex-style async Swarm lane completions & JEV verdicts into Main Agent context
@@ -6945,6 +6980,12 @@ where
                                 };
 
                                 // Run independent JEV adjudication (HardGate / `judge` route group with fork_turns = none).
+                                // Pass BOTH label AND full detail so JEV sees the complete route/parameter context.
+                                let rich_cap_hypothesis = if detail.is_empty() {
+                                    label.to_string()
+                                } else {
+                                    format!("{label} — {}", truncate_preview(detail, 260))
+                                };
                                 let jev_bound = crate::agent_modes::run_jev_finding_validation_bound(
                                     state,
                                     ws,
@@ -6952,7 +6993,7 @@ where
                                     run_id,
                                     &milestone_id,
                                     &cfg,
-                                    label,
+                                    &rich_cap_hypothesis,
                                     "report_capability",
                                     &ev_preview,
                                     &resolved_ev_str,
@@ -7001,8 +7042,11 @@ where
                                 cap_node.jev_verdict_id = final_vid;
                                 cap_node.verified_at = final_vat;
                                 cap_node.verification_state = Some(final_state);
-                                // H-05: No uncalibrated fixed 0.95 confidence! Only set Confirmed when JevVerified.
-                                cap_node.confidence = None;
+                                // Propagate real calibrated JEV confidence when available (no hardcoded guesses).
+                                cap_node.confidence = jev_bound
+                                    .as_ref()
+                                    .map(|(v, _)| v.confidence())
+                                    .filter(|c| *c > 0.0);
                                 cap_node.verdict_status = if final_state.is_jev_verified() {
                                     Some(handler_core::VerdictStatus::Confirmed)
                                 } else {
@@ -7131,6 +7175,11 @@ where
                             let ev_preview = f_ev_content.unwrap();
                             let resolved_f_ev_str = resolved_f_ev.unwrap().display().to_string();
                             wp_step_index += 1;
+                            let rich_finding_hypothesis = if f_summary.is_empty() {
+                                f_title.to_string()
+                            } else {
+                                format!("{f_title} — {}", truncate_preview(f_summary, 280))
+                            };
                             let jev_bound = crate::agent_modes::run_jev_finding_validation_bound(
                                 state,
                                 ws,
@@ -7138,7 +7187,7 @@ where
                                 run_id,
                                 &milestone_id,
                                 &cfg,
-                                f_title,
+                                &rich_finding_hypothesis,
                                 "report_finding",
                                 &ev_preview,
                                 &resolved_f_ev_str,
@@ -7177,7 +7226,10 @@ where
                             .with_evidence_path(&resolved_f_ev_str)
                             .with_parent_nodes(if req_caps.is_empty() { vec![milestone_id.clone()] } else { req_caps.clone() });
                             f_node.verdict_status = Some(v_status);
-                            f_node.confidence = None; // H-05: use verification_state badges instead of uncalibrated fixed scores
+                            f_node.confidence = jev_bound
+                                .as_ref()
+                                .map(|(v, _)| v.confidence())
+                                .filter(|c| *c > 0.0);
                             f_node.evidence_sha256 = Some(live_sha256);
                             f_node.jev_verdict_id = final_vid;
                             f_node.verified_at = final_vat;

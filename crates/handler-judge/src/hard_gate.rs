@@ -13,6 +13,70 @@ fn default_flag_regex() -> &'static Regex {
     })
 }
 
+fn direct_rce_id_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\buid=\d+\([a-zA-Z0-9_.\-]+\)\s+gid=\d+\([a-zA-Z0-9_.\-]+\)").unwrap()
+    })
+}
+
+fn direct_passwd_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^root:[x*]:0:0:").unwrap())
+}
+
+fn direct_win_system_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bnt authority\\system\b").unwrap())
+}
+
+/// Checks whether command output contains unambiguous, non-source-code deterministic proof
+/// matching the hypothesis (e.g., POSIX `uid=0(root) gid=0(root)`, `/etc/passwd`, `NT AUTHORITY\SYSTEM`).
+fn matches_direct_exploitation_proof(hypothesis: &str, output: &str) -> Option<&'static str> {
+    let hyp = hypothesis.to_ascii_lowercase();
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Guard against matching string literals inside source code or shell echo commands
+    let lower_out = trimmed.to_ascii_lowercase();
+    let looks_like_code_or_error = lower_out.contains("echo \"uid=")
+        || lower_out.contains("echo 'uid=")
+        || lower_out.contains("syntaxerror:")
+        || lower_out.contains("traceback (most recent call last)");
+    if looks_like_code_or_error {
+        return None;
+    }
+
+    let claims_rce = hyp.contains("rce")
+        || hyp.contains("exec")
+        || hyp.contains("command")
+        || hyp.contains("shell")
+        || hyp.contains("root")
+        || hyp.contains("代码执行")
+        || hyp.contains("命令执行")
+        || hyp.contains("提权");
+    if claims_rce && direct_rce_id_regex().is_match(trimmed) {
+        return Some("POSIX id execution proof (`uid=... gid=...`)");
+    }
+    if claims_rce && direct_win_system_regex().is_match(trimmed) {
+        return Some("Windows SYSTEM execution proof (`NT AUTHORITY\\SYSTEM`)");
+    }
+
+    let claims_file_read = hyp.contains("file")
+        || hyp.contains("lfi")
+        || hyp.contains("passwd")
+        || hyp.contains("read")
+        || hyp.contains("traversal")
+        || hyp.contains("文件读取")
+        || hyp.contains("任意文件");
+    if claims_file_read && direct_passwd_regex().is_match(trimmed) {
+        return Some("POSIX /etc/passwd read proof (`root:x:0:0:`)");
+    }
+
+    None
+}
+
 /// Level-1 deterministic, zero-token verification gate (`design_v0_1.md` §3.2).
 #[derive(Debug, Clone, Default)]
 pub struct HardGateValidator;
@@ -123,11 +187,17 @@ fn evaluate_command_evidence(
         });
     }
 
+    let direct_proof_label = if cmd.expected_regex.is_none() {
+        matches_direct_exploitation_proof(&req.hypothesis, &cmd.output_preview)
+    } else {
+        None
+    };
+
     let matched = if let Some(ref pattern) = cmd.expected_regex {
         let re = Regex::new(pattern)?;
         re.is_match(&cmd.output_preview)
     } else {
-        default_flag_regex().is_match(&cmd.output_preview)
+        default_flag_regex().is_match(&cmd.output_preview) || direct_proof_label.is_some()
     };
 
     if cmd.exit_code == Some(0) && matched {
@@ -137,13 +207,21 @@ fn evaluate_command_evidence(
                     .to_string(),
             });
         }
-        return Ok(HardGateOutcome::Decided(Verdict::Confirmed {
-            confidence: 1.0,
-            source: JudgeSource::HardGate,
-            summary: format!(
+        let summary = if let Some(proof_kind) = direct_proof_label {
+            format!(
+                "HardGate confirmed direct {proof_kind} via '{}': {}",
+                cmd.command, req.hypothesis
+            )
+        } else {
+            format!(
                 "Command '{}' exited 0 and matched verification pattern: {}",
                 cmd.command, req.hypothesis
-            ),
+            )
+        };
+        return Ok(HardGateOutcome::Decided(Verdict::Confirmed {
+            confidence: if direct_proof_label.is_some() { 0.96 } else { 1.0 },
+            source: JudgeSource::HardGate,
+            summary,
             evidence_path: req.evidence_path.clone(),
         }));
     }

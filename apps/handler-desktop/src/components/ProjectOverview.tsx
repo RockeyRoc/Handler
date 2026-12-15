@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   Bot,
@@ -12,7 +12,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  GitBranch,
   Play,
   Plug,
   Plus,
@@ -28,6 +27,7 @@ import {
   getProjectMeta,
   memoryList,
   openLocalPath,
+  uploadWorkspaceFile,
 } from "../api/bridge";
 import type {
   CapabilityCheckpoint,
@@ -49,7 +49,7 @@ interface ProjectOverviewProps {
   mcpCount?: number;
   metaRefreshNonce?: number;
   onSelectRun: (runId: string) => void;
-  onOpenProjectGraph: () => void;
+  onOpenProjectGraph?: () => void;
   onOpenProjectSettings: (tab?: ProjectSettingsTab, memorySlug?: string | null) => void;
   onRefreshWorkspaceFiles?: () => Promise<void> | void;
   onStatusToast: (msg: string) => void;
@@ -135,7 +135,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   mcpCount = 0,
   metaRefreshNonce = 0,
   onSelectRun,
-  onOpenProjectGraph,
   onOpenProjectSettings,
   onRefreshWorkspaceFiles,
   onStatusToast,
@@ -155,6 +154,49 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
   const [creatingEntry, setCreatingEntry] = useState<"file" | "dir" | null>(null);
   const [newEntryPath, setNewEntryPath] = useState("");
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const comma = res.indexOf(",");
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+      reader.readAsDataURL(file);
+    });
+
+  const handleUploadLocalFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingFiles(true);
+    let uploadedCount = 0;
+    let lastRelPath = "";
+    try {
+      for (const file of Array.from(files)) {
+        const b64 = await readFileAsBase64(file);
+        const uploaded = await uploadWorkspaceFile(workspace.path, file.name, b64);
+        uploadedCount += 1;
+        lastRelPath = uploaded.relative_path;
+      }
+      await onRefreshWorkspaceFiles?.();
+      setExpandedDirs((prev) => ({ ...prev, uploads: true }));
+      if (uploadedCount === 1) {
+        onStatusToast(`已上传文件至 ${lastRelPath}`);
+      } else if (uploadedCount > 1) {
+        onStatusToast(`已上传 ${uploadedCount} 个文件至 uploads/`);
+      }
+    } catch (e) {
+      onStatusToast(`上传文件失败: ${String(e)}`);
+    } finally {
+      setUploadingFiles(false);
+      if (uploadInputRef.current) {
+        uploadInputRef.current.value = "";
+      }
+    }
+  };
 
   const loadOverviewMeta = useCallback(async () => {
     try {
@@ -324,15 +366,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={onOpenProjectGraph}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
-                  title="打开项目全局动机图"
-                >
-                  <GitBranch className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>动机图</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => onOpenProjectSettings("basics")}
                   className="p-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
                   title="项目设置"
@@ -497,14 +530,19 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   <span>文件</span>
                 </span>
                 <div className="flex items-center gap-0.5">
+                  <input
+                    ref={uploadInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void handleUploadLocalFiles(e.target.files)}
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setCreatingEntry((v) => (v === "file" ? null : "file"));
-                      setNewEntryPath("");
-                    }}
-                    className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                    title="新建文件"
+                    disabled={uploadingFiles}
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 transition"
+                    title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包等）"
                   >
                     <FilePlus className="w-3.5 h-3.5" />
                   </button>

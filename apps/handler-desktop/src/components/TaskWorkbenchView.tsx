@@ -200,7 +200,7 @@ function renderInlineFormatted(text: string): React.ReactNode {
 function renderMarkdownBlocks(markdown: string): React.ReactNode {
   const segments = markdown.split(/(```[\s\S]*?```)/g);
   return (
-    <div className="space-y-2.5 text-[13px] leading-relaxed text-[var(--text-secondary)] min-w-0 max-w-full overflow-x-hidden break-words">
+    <div className="space-y-2.5 text-[14px] leading-[1.72] tracking-[0.004em] text-[#e5e5e5] min-w-0 max-w-full overflow-x-hidden break-words">
       {segments.map((seg, sIdx) => {
         if (seg.startsWith("```") && seg.endsWith("```")) {
           const inner = seg.slice(3, -3);
@@ -362,6 +362,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   });
   const [containerWidth, setContainerWidth] = useState(0);
   const [resizingDrawer, setResizingDrawer] = useState(false);
+  const resizingDrawerRef = useRef(false);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequestEvent[]>([]);
 
@@ -399,6 +400,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     if (!el || typeof ResizeObserver === "undefined") return;
     setContainerWidth(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
+      if (resizingDrawerRef.current) return;
       for (const entry of entries) {
         setContainerWidth(entry.contentRect.width);
       }
@@ -423,15 +425,17 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
 
   const startDrawerResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const drawerEl = rightDrawerRef.current;
     const startX = e.clientX;
-    const startWidth = rightDrawerRef.current?.offsetWidth || effectiveDrawerWidth;
+    const startWidth = drawerEl?.offsetWidth || effectiveDrawerWidth;
     let latestWidth = startWidth;
     let rafId = 0;
+    if (drawerEl) {
+      drawerEl.style.width = `${startWidth}px`;
+    }
+    resizingDrawerRef.current = true;
     setResizingDrawer(true);
-    const prevCursor = document.body.style.cursor;
-    const prevSelect = document.body.style.userSelect;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
+    document.body.classList.add("is-resizing-panel");
 
     const onMove = (ev: PointerEvent) => {
       const cap = activeEditorFile ? 380 : maxRightWidth;
@@ -453,10 +457,16 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         window.cancelAnimationFrame(rafId);
         rafId = 0;
       }
-      setResizingDrawer(false);
+      if (rightDrawerRef.current) {
+        rightDrawerRef.current.style.width = `${latestWidth}px`;
+      }
+      resizingDrawerRef.current = false;
+      document.body.classList.remove("is-resizing-panel");
       onDrawerWidthChange(latestWidth);
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevSelect;
+      setResizingDrawer(false);
+      if (containerRef.current) {
+        setContainerWidth(containerRef.current.clientWidth);
+      }
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", cleanup);
       window.removeEventListener("pointercancel", cleanup);
@@ -990,7 +1000,11 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   return (
     <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden">
       {/* Main Conversational & Layered Execution Stream */}
-      <div className="flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-x-hidden">
+      <div
+        className={`flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-x-hidden ${
+          resizingDrawer ? "pointer-events-none select-none" : ""
+        }`}
+      >
         {/* Compact Run Header */}
         <div
           className={`${
@@ -1042,11 +1056,21 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           <div className="max-w-3xl mx-auto space-y-5 min-w-0 max-w-full break-words">
             {chatMessages.map((msg) => {
               if (msg.role === "user") {
+                const isMidRunInjection = msg.model_used === "user_injection";
                 return (
                   <div
                     key={msg.id}
-                    className="ml-auto max-w-[85%] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] px-4 py-2.5 text-sm text-[var(--text-primary)] whitespace-pre-wrap break-words"
+                    className={`ml-auto max-w-[82%] rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
+                      isMidRunInjection
+                        ? "bg-sky-500/10 border border-sky-500/30 text-sky-100"
+                        : "bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                    }`}
                   >
+                    {isMidRunInjection && (
+                      <div className="text-[10px] font-mono text-sky-300/90 mb-1">
+                        ↳ 任务中实时补充指令
+                      </div>
+                    )}
                     {msg.content}
                   </div>
                 );

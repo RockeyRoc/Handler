@@ -28,23 +28,67 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#10b981",
     tags: ["Spring Boot", "Actuator", "CVE 联邦"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#0d131a" />
-        <g stroke="#10b981" strokeOpacity="0.25" strokeWidth="1">
-          <line x1="20" y1="32" x2="300" y2="32" />
-          <line x1="20" y1="72" x2="300" y2="72" />
-          <line x1="20" y1="112" x2="300" y2="112" />
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-spring-bg" cx="50%" cy="48%" r="65%">
+            <stop offset="0%" stopColor="#10b981" stopOpacity="0.22" />
+            <stop offset="60%" stopColor="#0f1b1a" stopOpacity="0.95" />
+            <stop offset="100%" stopColor="#090d11" />
+          </radialGradient>
+          <linearGradient id="sc-spring-line" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#34d399" stopOpacity="0.25" />
+            <stop offset="50%" stopColor="#34d399" stopOpacity="0.9" />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.9" />
+          </linearGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-spring-bg)" />
+        {/* Architectural isometric grid */}
+        <g stroke="#34d399" strokeOpacity="0.09" strokeWidth="1">
+          <path d="M0 44h360M0 88h360M0 132h360M60 0v176M120 0v176M180 0v176M240 0v176M300 0v176" />
         </g>
-        <rect x="22" y="18" width="96" height="34" rx="8" fill="#111b24" stroke="#10b981" strokeWidth="1.5" />
-        <text x="70" y="39" textAnchor="middle" fill="#a7f3d0" fontSize="10" fontFamily="monospace">/actuator/env</text>
-        <rect x="142" y="18" width="76" height="34" rx="8" fill="#111b24" stroke="#38bdf8" strokeWidth="1.2" />
-        <text x="180" y="39" textAnchor="middle" fill="#bae6fd" fontSize="10" fontFamily="monospace">CVE-2026</text>
-        <rect x="236" y="18" width="64" height="34" rx="8" fill="#064e3b" stroke="#34d399" strokeWidth="1.5" />
-        <text x="268" y="39" textAnchor="middle" fill="#ecfdf5" fontSize="10" fontFamily="monospace">JEV ✓</text>
-        <path d="M118 35 L142 35 M218 35 L236 35" stroke="#34d399" strokeWidth="1.6" />
-        <rect x="22" y="68" width="278" height="54" rx="8" fill="#0f172a" stroke="#1e293b" />
-        <text x="34" y="88" fill="#6ee7b7" fontSize="9.5" fontFamily="monospace">GET /actuator/health -&gt; 200 OK (184ms)</text>
-        <text x="34" y="106" fill="#94a3b8" fontSize="9.5" fontFamily="monospace">sha256: 9f4c2a1b... · Skill: attack-surface-mapper</text>
+        {/* Radar sweep rings */}
+        <g fill="none" stroke="#34d399" strokeOpacity="0.24">
+          <circle cx="180" cy="88" r="56" strokeDasharray="3 4" />
+          <circle cx="180" cy="88" r="36" strokeOpacity="0.38" />
+        </g>
+        {/* Connecting topology beams */}
+        <g fill="none" stroke="url(#sc-spring-line)" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M74 62 C110 62, 118 88, 146 88" />
+          <path d="M74 114 C110 114, 118 88, 146 88" />
+          <path d="M214 88 C242 88, 248 64, 282 64" />
+          <path d="M214 88 C242 88, 248 112, 282 112" />
+        </g>
+        {/* Left Microservice Endpoint Nodes */}
+        <g>
+          <rect x="26" y="46" width="52" height="32" rx="8" fill="#0d1917" stroke="#34d399" strokeOpacity="0.7" strokeWidth="1.3" />
+          <circle cx="40" cy="62" r="4" fill="#34d399" />
+          <path d="M49 59h20M49 65h14" stroke="#a7f3d0" strokeWidth="1.4" strokeLinecap="round" />
+          <rect x="26" y="98" width="52" height="32" rx="8" fill="#0d1917" stroke="#34d399" strokeOpacity="0.55" strokeWidth="1.3" />
+          <circle cx="40" cy="114" r="4" fill="#38bdf8" />
+          <path d="M49 111h20M49 117h12" stroke="#bae6fd" strokeWidth="1.4" strokeLinecap="round" />
+        </g>
+        {/* Center Spring Hexagonal Core */}
+        <g transform="translate(180 88)">
+          <polygon points="0,-32 28,-16 28,16 0,32 -28,16 -28,-16" fill="#091a16" stroke="#34d399" strokeWidth="1.8" />
+          <polygon points="0,-22 19,-11 19,11 0,22 -19,11 -19,-11" fill="#10b981" fillOpacity="0.16" stroke="#6ee7b7" strokeWidth="1" />
+          {/* Spring leaf motif */}
+          <path d="M-8 6 C-8 -6, 6 -12, 11 -8 C11 2, 2 10, -8 6 Z" fill="#34d399" fillOpacity="0.85" />
+          <path d="M-7 6 L7 -5" stroke="#06221b" strokeWidth="1.5" strokeLinecap="round" />
+        </g>
+        {/* Right CVE & JEV Verified Shield Nodes */}
+        <g>
+          <rect x="282" y="48" width="52" height="32" rx="8" fill="#0d1722" stroke="#38bdf8" strokeOpacity="0.75" strokeWidth="1.3" />
+          <path d="M294 64h28" stroke="#38bdf8" strokeOpacity="0.4" strokeWidth="1" />
+          <circle cx="297" cy="58" r="2.5" fill="#fbbf24" />
+          <path d="M304 58h18M295 70h26" stroke="#bae6fd" strokeWidth="1.4" strokeLinecap="round" />
+
+          <rect x="282" y="96" width="52" height="32" rx="8" fill="#072119" stroke="#34d399" strokeWidth="1.5" />
+          <path d="M308 103 l10 4 v6 c0 5-4 8-10 10 c-6-2-10-5-10-10 v-6 z" fill="#10b981" fillOpacity="0.22" stroke="#34d399" strokeWidth="1.3" />
+          <path d="M304 112 l3 3 5-6" stroke="#a7f3d0" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+        {/* Subtle pulse dots */}
+        <circle cx="116" cy="76" r="2.5" fill="#6ee7b7" />
+        <circle cx="246" cy="100" r="2.5" fill="#7dd3fc" />
       </svg>
     ),
   },
@@ -61,17 +105,53 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#6366f1",
     tags: ["CTF", "CyberChef", "防 502 背压"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#10111c" />
-        <rect x="20" y="18" width="128" height="44" rx="8" fill="#181a2c" stroke="#6366f1" strokeWidth="1.4" />
-        <text x="32" y="36" fill="#c7d2fe" fontSize="10" fontFamily="monospace">SkillRouter 自动激活</text>
-        <text x="32" y="52" fill="#818cf8" fontSize="9" fontFamily="monospace">ctf-fast-triage</text>
-        <rect x="164" y="18" width="136" height="44" rx="8" fill="#181a2c" stroke="#f59e0b" strokeWidth="1.4" />
-        <text x="176" y="36" fill="#fde68a" fontSize="10" fontFamily="monospace">cyberchef_magic</text>
-        <text x="176" y="52" fill="#fbbf24" fontSize="9" fontFamily="monospace">JWT / Base64 / Hex</text>
-        <rect x="20" y="76" width="280" height="46" rx="8" fill="#0f172a" stroke="#312e81" />
-        <text x="32" y="96" fill="#34d399" fontSize="10" fontFamily="monospace">FLAG CAPTURED · Verified by JEV</text>
-        <text x="32" y="112" fill="#94a3b8" fontSize="9" fontFamily="monospace">Backpressure: Healthy (3-way cap · 0x 502)</text>
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-ctf-bg" cx="55%" cy="42%" r="68%">
+            <stop offset="0%" stopColor="#6366f1" stopOpacity="0.28" />
+            <stop offset="58%" stopColor="#121324" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#0a0b12" />
+          </radialGradient>
+          <linearGradient id="sc-ctf-flag" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#a5b4fc" />
+            <stop offset="100%" stopColor="#6366f1" />
+          </linearGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-ctf-bg)" />
+        {/* Orbital cipher rings */}
+        <g fill="none" stroke="#818cf8">
+          <ellipse cx="180" cy="112" rx="116" ry="30" strokeOpacity="0.18" strokeWidth="1.2" />
+          <ellipse cx="180" cy="112" rx="80" ry="20" strokeOpacity="0.34" strokeWidth="1.2" strokeDasharray="4 4" />
+          <ellipse cx="180" cy="112" rx="46" ry="12" strokeOpacity="0.55" strokeWidth="1.3" />
+        </g>
+        {/* Isometric stacked prism layers (multi-layer cipher decode) */}
+        <g strokeWidth="1.4" strokeLinejoin="round">
+          <polygon points="180,104 236,120 180,136 124,120" fill="#1e1b4b" fillOpacity="0.7" stroke="#6366f1" strokeOpacity="0.7" />
+          <polygon points="180,90 224,103 180,116 136,103" fill="#312e81" fillOpacity="0.65" stroke="#818cf8" />
+          <polygon points="180,78 212,88 180,98 148,88" fill="#4338ca" fillOpacity="0.55" stroke="#a5b4fc" />
+        </g>
+        {/* Glowing CTF Flag Pole & Pennant */}
+        <g>
+          <line x1="180" y1="88" x2="180" y2="26" stroke="#e0e7ff" strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M181 28 L234 42 L181 58 Z" fill="url(#sc-ctf-flag)" fillOpacity="0.92" stroke="#e0e7ff" strokeWidth="1.1" strokeLinejoin="round" />
+          <circle cx="180" cy="25" r="3.2" fill="#fde68a" />
+        </g>
+        {/* CyberChef amber signal wave & backpressure meter */}
+        <path
+          d="M28 146 L68 146 L82 132 L96 154 L112 138 L128 146 L168 146"
+          fill="none"
+          stroke="#fbbf24"
+          strokeOpacity="0.78"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <g stroke="#818cf8" strokeOpacity="0.65" strokeWidth="1.2" strokeLinecap="round">
+          <path d="M62 42v8M58 46h8" />
+          <path d="M294 52v6M291 55h6" />
+          <circle cx="298" cy="134" r="14" fill="#1e1b4b" fillOpacity="0.45" stroke="#34d399" strokeOpacity="0.75" />
+          <path d="M292 134 l4 4 8-8" stroke="#6ee7b7" strokeWidth="1.7" />
+        </g>
       </svg>
     ),
   },
@@ -88,14 +168,57 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#14b8a6",
     tags: ["IDOR / BOLA", "JWT", "三门禁差分"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#0c1518" />
-        <rect x="20" y="20" width="280" height="100" rx="8" fill="#0f1e22" stroke="#14b8a6" strokeOpacity="0.5" />
-        <text x="34" y="40" fill="#99f6e4" fontSize="10" fontFamily="monospace">ENDPOINT             ROLE-A   ROLE-B   DIFF</text>
-        <line x1="30" y1="48" x2="290" y2="48" stroke="#134e4a" />
-        <text x="34" y="66" fill="#e2e8f0" fontSize="9.5" fontFamily="monospace">/api/v1/orders/1042   200      403     SAFE</text>
-        <text x="34" y="86" fill="#fca5a5" fontSize="9.5" fontFamily="monospace">/api/v1/export/1042   200      200     VERIFY</text>
-        <text x="34" y="106" fill="#6ee7b7" fontSize="9.5" fontFamily="monospace">/api/v1/profile/me    200      401     SAFE</text>
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-api-bg" cx="50%" cy="50%" r="65%">
+            <stop offset="0%" stopColor="#14b8a6" stopOpacity="0.22" />
+            <stop offset="60%" stopColor="#0d181b" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#080d10" />
+          </radialGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-api-bg)" />
+        {/* Dual Tenant Rings (Left Role A, Right Role B) */}
+        <g fill="none">
+          <circle cx="66" cy="88" r="30" fill="#14b8a6" fillOpacity="0.1" stroke="#2dd4bf" strokeWidth="1.6" />
+          <circle cx="66" cy="88" r="18" stroke="#5eead4" strokeOpacity="0.55" strokeDasharray="3 3" />
+          <circle cx="66" cy="80" r="6" stroke="#99f6e4" strokeWidth="1.5" />
+          <path d="M55 99 c2-7 20-7 22 0" stroke="#99f6e4" strokeWidth="1.5" strokeLinecap="round" />
+
+          <circle cx="294" cy="88" r="30" fill="#f43f5e" fillOpacity="0.08" stroke="#fb7185" strokeWidth="1.6" />
+          <circle cx="294" cy="88" r="18" stroke="#fda4af" strokeOpacity="0.5" strokeDasharray="3 3" />
+          <circle cx="294" cy="80" r="6" stroke="#fecdd3" strokeWidth="1.5" />
+          <path d="M283 99 c2-7 20-7 22 0" stroke="#fecdd3" strokeWidth="1.5" strokeLinecap="round" />
+        </g>
+        {/* Center 3x3 Access Control Diff Matrix */}
+        <g transform="translate(132 40)">
+          <rect x="0" y="0" width="96" height="96" rx="12" fill="#0b1719" stroke="#2dd4bf" strokeOpacity="0.65" strokeWidth="1.4" />
+          {[0, 1, 2].map((r) =>
+            [0, 1, 2].map((c) => {
+              const isAnomaly = r === 1 && c === 2;
+              const isAllowed = r === c;
+              return (
+                <rect
+                  key={`${r}-${c}`}
+                  x={12 + c * 26}
+                  y={12 + r * 26}
+                  width="20"
+                  height="20"
+                  rx="5"
+                  fill={isAnomaly ? "#f43f5e" : isAllowed ? "#14b8a6" : "#13292e"}
+                  fillOpacity={isAnomaly ? 0.72 : isAllowed ? 0.52 : 0.75}
+                  stroke={isAnomaly ? "#fda4af" : isAllowed ? "#5eead4" : "#1f454c"}
+                  strokeWidth="1.2"
+                />
+              );
+            }),
+          )}
+        </g>
+        {/* Cross-boundary differential probe beams */}
+        <g fill="none" strokeWidth="1.5" strokeLinecap="round">
+          <path d="M96 88 H132" stroke="#2dd4bf" />
+          <path d="M228 88 H264" stroke="#fb7185" strokeDasharray="4 3" />
+          <circle cx="246" cy="88" r="3.5" fill="#fb7185" />
+        </g>
       </svg>
     ),
   },
@@ -112,20 +235,42 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#22c55e",
     tags: ["ELF Pwn", "APK / JADX", "符号审计"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#0d1410" />
-        <rect x="20" y="18" width="132" height="104" rx="8" fill="#111d16" stroke="#22c55e" strokeOpacity="0.55" />
-        <text x="32" y="38" fill="#86efac" fontSize="10" fontFamily="monospace">ELF / APK TRIAGE</text>
-        <text x="32" y="58" fill="#d1fae5" fontSize="9" fontFamily="monospace">ARCH:   x86_64</text>
-        <text x="32" y="74" fill="#fde68a" fontSize="9" fontFamily="monospace">PIE:    Disabled</text>
-        <text x="32" y="90" fill="#d1fae5" fontSize="9" fontFamily="monospace">NX:     Enabled</text>
-        <text x="32" y="106" fill="#fda4af" fontSize="9" fontFamily="monospace">RELRO:  Partial</text>
-        <rect x="166" y="18" width="134" height="104" rx="8" fill="#111d16" stroke="#1e293b" />
-        <text x="178" y="38" fill="#93c5fd" fontSize="10" fontFamily="monospace">0x4011a0 &lt;main&gt;</text>
-        <text x="178" y="58" fill="#94a3b8" fontSize="9" fontFamily="monospace">push rbp</text>
-        <text x="178" y="74" fill="#94a3b8" fontSize="9" fontFamily="monospace">mov  rbp, rsp</text>
-        <text x="178" y="90" fill="#fbbf24" fontSize="9" fontFamily="monospace">call check_auth</text>
-        <text x="178" y="106" fill="#94a3b8" fontSize="9" fontFamily="monospace">leave; ret</text>
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-bin-bg" cx="46%" cy="50%" r="65%">
+            <stop offset="0%" stopColor="#22c55e" stopOpacity="0.22" />
+            <stop offset="60%" stopColor="#0d1711" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#080d0a" />
+          </radialGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-bin-bg)" />
+        {/* PCB circuit traces */}
+        <g fill="none" stroke="#22c55e" strokeOpacity="0.28" strokeWidth="1.3" strokeLinecap="round">
+          <path d="M26 52 H78 L94 68 H120" />
+          <path d="M26 88 H120" />
+          <path d="M26 124 H78 L94 108 H120" />
+          <path d="M210 68 H246 L264 50 H330" />
+          <path d="M210 88 H330" />
+          <path d="M210 108 H246 L264 126 H330" />
+        </g>
+        {/* Central Silicon Die / ELF Binary Core */}
+        <g transform="translate(120 44)">
+          <rect x="0" y="0" width="90" height="88" rx="14" fill="#0a1911" stroke="#4ade80" strokeWidth="1.7" />
+          <rect x="12" y="12" width="66" height="64" rx="8" fill="#14532d" fillOpacity="0.32" stroke="#86efac" strokeOpacity="0.55" strokeWidth="1.1" />
+          {/* Memory segment bars inside silicon core */}
+          <rect x="20" y="21" width="50" height="8" rx="3" fill="#4ade80" fillOpacity="0.72" />
+          <rect x="20" y="34" width="38" height="8" rx="3" fill="#fbbf24" fillOpacity="0.78" />
+          <rect x="20" y="47" width="46" height="8" rx="3" fill="#38bdf8" fillOpacity="0.65" />
+          <rect x="20" y="60" width="28" height="8" rx="3" fill="#fb7185" fillOpacity="0.7" />
+        </g>
+        {/* Right Call-Graph Constellation */}
+        <g>
+          <circle cx="286" cy="50" r="8" fill="#0c1f14" stroke="#86efac" strokeWidth="1.4" />
+          <circle cx="312" cy="88" r="10" fill="#14532d" fillOpacity="0.65" stroke="#4ade80" strokeWidth="1.6" />
+          <circle cx="286" cy="126" r="8" fill="#0c1f14" stroke="#fbbf24" strokeWidth="1.4" />
+          <path d="M292 56 L306 80 M306 96 L292 120" stroke="#86efac" strokeOpacity="0.6" strokeWidth="1.3" />
+          <circle cx="312" cy="88" r="3" fill="#dcfce7" />
+        </g>
       </svg>
     ),
   },
@@ -142,17 +287,49 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#06b6d4",
     tags: ["A.I.G", "Ollama / vLLM", "MCP 审计"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#0b151a" />
-        <rect x="20" y="20" width="280" height="44" rx="8" fill="#10212b" stroke="#06b6d4" strokeWidth="1.4" />
-        <text x="34" y="39" fill="#67e8f9" fontSize="10" fontFamily="monospace">aig_audit · AI-Infra &amp; Skill Intent Guard</text>
-        <text x="34" y="54" fill="#94a3b8" fontSize="9" fontFamily="monospace">Ollama:11434 · vLLM:8000 · ComfyUI:8188 · MCP</text>
-        <rect x="20" y="76" width="134" height="44" rx="8" fill="#0f172a" stroke="#164e63" />
-        <text x="32" y="96" fill="#34d399" fontSize="9.5" fontFamily="monospace">SKILL.md Intent: PASS</text>
-        <text x="32" y="111" fill="#94a3b8" fontSize="8.5" fontFamily="monospace">0 hidden directives</text>
-        <rect x="166" y="76" width="134" height="44" rx="8" fill="#0f172a" stroke="#7c2d12" />
-        <text x="178" y="96" fill="#fdba74" fontSize="9.5" fontFamily="monospace">CVE Federation</text>
-        <text x="178" y="111" fill="#94a3b8" fontSize="8.5" fontFamily="monospace">cvelistV5 + OSV + KEV</text>
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-ai-bg" cx="50%" cy="46%" r="65%">
+            <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.26" />
+            <stop offset="60%" stopColor="#0c1820" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#070c11" />
+          </radialGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-ai-bg)" />
+        {/* Neural MCP Mesh Connections */}
+        <g stroke="#22d3ee" strokeOpacity="0.32" strokeWidth="1.3">
+          <line x1="72" y1="52" x2="180" y2="88" />
+          <line x1="72" y1="124" x2="180" y2="88" />
+          <line x1="288" y1="52" x2="180" y2="88" />
+          <line x1="288" y1="124" x2="180" y2="88" />
+          <line x1="72" y1="52" x2="72" y2="124" strokeDasharray="3 3" />
+          <line x1="288" y1="52" x2="288" y2="124" strokeDasharray="3 3" />
+        </g>
+        {/* Outer AI Service / MCP Nodes */}
+        {[
+          { cx: 72, cy: 52, color: "#38bdf8" },
+          { cx: 72, cy: 124, color: "#a78bfa" },
+          { cx: 288, cy: 52, color: "#34d399" },
+          { cx: 288, cy: 124, color: "#fbbf24" },
+        ].map((n, i) => (
+          <g key={i}>
+            <circle cx={n.cx} cy={n.cy} r="16" fill="#09151d" stroke={n.color} strokeOpacity="0.7" strokeWidth="1.4" />
+            <circle cx={n.cx} cy={n.cy} r="5.5" fill={n.color} fillOpacity="0.88" />
+          </g>
+        ))}
+        {/* Center A.I.G Hexagonal Guardian Shield */}
+        <g transform="translate(180 88)">
+          <circle cx="0" cy="0" r="46" fill="none" stroke="#22d3ee" strokeOpacity="0.22" strokeDasharray="4 4" />
+          <path
+            d="M0 -34 L30 -20 V4 C30 22, 16 34, 0 40 C-16 34, -30 22, -30 4 V-20 Z"
+            fill="#0a222d"
+            stroke="#22d3ee"
+            strokeWidth="1.8"
+          />
+          <circle cx="0" cy="-2" r="10" fill="#06b6d4" fillOpacity="0.25" stroke="#67e8f9" strokeWidth="1.4" />
+          <circle cx="0" cy="-2" r="3.5" fill="#ecfeff" />
+          <path d="M-12 18 H12" stroke="#67e8f9" strokeOpacity="0.7" strokeWidth="1.5" strokeLinecap="round" />
+        </g>
       </svg>
     ),
   },
@@ -169,14 +346,48 @@ const PRACTICE_SCENARIOS: PracticeScenarioItem[] = [
     accent: "#f97316",
     tags: ["Semgrep SAST", "OSV / Trivy", "白盒审计"],
     previewSvg: (
-      <svg viewBox="0 0 320 140" className="w-full h-full">
-        <rect width="320" height="140" fill="#17110d" />
-        <rect x="20" y="18" width="280" height="104" rx="8" fill="#1e1611" stroke="#f97316" strokeOpacity="0.5" />
-        <text x="34" y="38" fill="#fdba74" fontSize="10" fontFamily="monospace">semgrep_scan · OWASP Top 10 + OSV</text>
-        <line x1="30" y1="46" x2="290" y2="46" stroke="#431407" />
-        <text x="34" y="66" fill="#fca5a5" fontSize="9.5" fontFamily="monospace">[HIGH] src/auth/jwt.py:42  alg=none accepted</text>
-        <text x="34" y="84" fill="#fde68a" fontSize="9.5" fontFamily="monospace">[MED]  src/api/dl.py:88   path traversal check</text>
-        <text x="34" y="104" fill="#86efac" fontSize="9.5" fontFamily="monospace">[DEPS] OSV + GHSA + KEV checked (15m TTL)</text>
+      <svg viewBox="0 0 360 176" className="w-full h-full" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="sc-sast-bg" cx="56%" cy="48%" r="65%">
+            <stop offset="0%" stopColor="#f97316" stopOpacity="0.24" />
+            <stop offset="60%" stopColor="#1b140f" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#0d0a08" />
+          </radialGradient>
+        </defs>
+        <rect width="360" height="176" fill="url(#sc-sast-bg)" />
+        {/* Left stylized source code window */}
+        <g transform="translate(30 30)">
+          <rect x="0" y="0" width="152" height="116" rx="12" fill="#130f0c" stroke="#fb923c" strokeOpacity="0.55" strokeWidth="1.4" />
+          <path d="M0 24 H152" stroke="#fb923c" strokeOpacity="0.25" />
+          <circle cx="14" cy="12" r="2.6" fill="#fb7185" />
+          <circle cx="24" cy="12" r="2.6" fill="#fbbf24" />
+          <circle cx="34" cy="12" r="2.6" fill="#34d399" />
+          {/* Abstract code syntax bars */}
+          <rect x="16" y="38" width="54" height="6" rx="3" fill="#fdba74" fillOpacity="0.55" />
+          <rect x="78" y="38" width="44" height="6" rx="3" fill="#94a3b8" fillOpacity="0.35" />
+          <rect x="26" y="54" width="84" height="6" rx="3" fill="#94a3b8" fillOpacity="0.35" />
+          {/* Highlighted vulnerable AST line */}
+          <rect x="12" y="68" width="128" height="16" rx="5" fill="#ef4444" fillOpacity="0.18" stroke="#f87171" strokeOpacity="0.7" strokeWidth="1" />
+          <rect x="26" y="73" width="68" height="6" rx="3" fill="#fca5a5" />
+          <rect x="102" y="73" width="28" height="6" rx="3" fill="#fbbf24" />
+          <rect x="16" y="96" width="62" height="6" rx="3" fill="#86efac" fillOpacity="0.55" />
+        </g>
+        {/* Right Dependency Supply-Chain Tree + Inspection Lens */}
+        <g fill="none" stroke="#fdba74" strokeWidth="1.5" strokeLinecap="round">
+          <path d="M182 76 C210 76, 214 54, 244 54" stroke="#f87171" />
+          <path d="M182 76 C210 76, 214 114, 244 114" stroke="#34d399" strokeOpacity="0.75" />
+          <path d="M262 54 L296 76 M262 114 L296 76" strokeOpacity="0.45" />
+        </g>
+        <g>
+          <circle cx="254" cy="54" r="11" fill="#2b1212" stroke="#f87171" strokeWidth="1.6" />
+          <circle cx="254" cy="54" r="4" fill="#fca5a5" />
+          <circle cx="254" cy="114" r="11" fill="#0d2219" stroke="#34d399" strokeWidth="1.6" />
+          <path d="M249 114 l3.5 3.5 6.5-7" stroke="#6ee7b7" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          {/* Magnifier lens over supply-chain root */}
+          <circle cx="302" cy="80" r="18" fill="#1e150e" stroke="#fb923c" strokeWidth="1.8" />
+          <circle cx="302" cy="80" r="9" fill="#f97316" fillOpacity="0.22" stroke="#fdba74" strokeWidth="1.2" />
+          <line x1="315" y1="93" x2="332" y2="110" stroke="#fdba74" strokeWidth="2.8" strokeLinecap="round" />
+        </g>
       </svg>
     ),
   },
@@ -215,7 +426,7 @@ export const PracticeGalleryView: React.FC<PracticeGalleryViewProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {PRACTICE_SCENARIOS.map((sc) => (
           <button
             key={sc.id}
@@ -223,22 +434,24 @@ export const PracticeGalleryView: React.FC<PracticeGalleryViewProps> = ({
             onClick={() => setSelected(sc)}
             className="group rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] overflow-hidden text-left transition flex flex-col"
           >
-            <div className="h-32 w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#0b0f14] relative">
-              {sc.previewSvg}
-              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/65 border border-white/10 text-[10px] text-zinc-200 backdrop-blur-sm">
+            <div className="h-36 w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#0b0f14] relative">
+              <div className="w-full h-full transition-transform duration-300 group-hover:scale-[1.03]">
+                {sc.previewSvg}
+              </div>
+              <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/65 border border-white/10 text-[10px] font-medium text-zinc-100 backdrop-blur-md">
                 {sc.category}
               </span>
             </div>
-            <div className="p-3.5 space-y-1.5 flex-1 flex flex-col justify-between">
+            <div className="p-4 space-y-1.5 flex-1 flex flex-col justify-between">
               <div className="space-y-1">
-                <div className="text-[13px] font-semibold text-[var(--text-primary)] group-hover:text-white transition">
+                <div className="text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-white transition">
                   {sc.title}
                 </div>
-                <p className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
+                <p className="text-[12px] text-[var(--text-secondary)] leading-relaxed line-clamp-2">
                   {sc.subtitle}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1 pt-2">
+              <div className="flex flex-wrap gap-1.5 pt-2.5">
                 {sc.tags.map((t) => (
                   <span
                     key={t}
@@ -263,7 +476,7 @@ export const PracticeGalleryView: React.FC<PracticeGalleryViewProps> = ({
             className="w-full max-w-xl rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden animate-popover-in"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="relative h-48 w-full bg-[#0b0f14] border-b border-[var(--border-subtle)]">
+            <div className="relative h-52 w-full bg-[#0b0f14] border-b border-[var(--border-subtle)]">
               {selected.previewSvg}
               <button
                 type="button"
@@ -273,7 +486,7 @@ export const PracticeGalleryView: React.FC<PracticeGalleryViewProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
-              <span className="absolute bottom-3 left-4 px-2.5 py-0.5 rounded-full bg-black/70 border border-white/15 text-[11px] text-zinc-100">
+              <span className="absolute bottom-3 left-4 px-2.5 py-0.5 rounded-full bg-black/70 border border-white/15 text-[11px] text-zinc-100 backdrop-blur-md">
                 {selected.category}
               </span>
             </div>

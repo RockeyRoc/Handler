@@ -94,6 +94,7 @@ interface ComposerProps {
   onStatusToast?: (msg: string) => void;
   compact?: boolean;
   contextUsage?: RunContextUsage | null;
+  showContextRing?: boolean;
   compactingContext?: boolean;
   onCompactContext?: () => Promise<void>;
   jevGuardMode?: JevGuardMode;
@@ -225,6 +226,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onStatusToast,
   compact = false,
   contextUsage = null,
+  showContextRing = true,
   compactingContext = false,
   onCompactContext,
   jevGuardMode = "request_review",
@@ -1357,8 +1359,9 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           </div>
 
-          {/* Right Side: Context Progress Ring + Send / Cancel Button */}
+          {/* Right Side: Context Progress Ring (Task Conversation Only) + Send / Cancel Button */}
           <div className="flex items-center gap-2 shrink-0">
+            {showContextRing && (
             <div className="relative">
               <button
                 ref={contextRingRef}
@@ -1466,6 +1469,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 </button>
               </PortalPopover>
             </div>
+            )}
 
             {/* v0.6.1 JEV Track-B Permission Mode Icon Button (🔒 Request Review / 🛡️ JEV Auto-Judge / ⚠️ Turbo) */}
             <div className="relative">

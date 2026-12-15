@@ -849,48 +849,49 @@ pub struct MatchedSkillCard {
 }
 
 impl MatchedSkillCard {
-    /// Renders a compact progressive activation card for injection before an LLM turn.
+    /// Renders an ultra-compact progressive-disclosure pointer (~70% fewer tokens than dumping
+    /// full `workflow_excerpt`). The agent only invokes `Skill("<slug>")` or reads `workflow.md`
+    /// if it genuinely needs the full step-by-step playbook.
     pub fn render_activation_card(&self) -> String {
-        let scripts_line = if self.script_exec_paths_linux.is_empty() {
-            "无附加脚本".to_string()
+        let scripts_part = if self.script_exec_paths_linux.is_empty() {
+            String::new()
         } else {
-            self.script_exec_paths_linux
+            let list = self
+                .script_exec_paths_linux
                 .iter()
-                .take(4)
+                .take(2)
                 .map(|s| format!("`{s}`"))
                 .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let assets_line = if self.asset_paths.is_empty() {
-            "无".to_string()
-        } else {
-            self.asset_paths
-                .iter()
-                .take(4)
-                .map(|s| format!("`{s}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
+                .join(", ");
+            format!(" | 脚本: {list}")
         };
         let mcp_line = if self.recommended_mcp.is_empty() {
             "kali-mcp".to_string()
         } else {
-            self.recommended_mcp.join(", ")
+            self.recommended_mcp
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
         };
+        let brief_summary: String = self.summary.trim().chars().take(120).collect();
+        let top_signals = self
+            .matched_signals
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
-            "[SkillRouter 自动激活 · `{}` ({}) | 命中信号: {}]\n\
-- **摘要**: {}\n\
-- **推荐 MCP**: {}\n\
-- **可直接调用脚本 (WSL/Linux 路径)**: {}\n\
-- **资产/载荷清单**: {}\n\
-- **核心工作流要点**:\n{}\n",
+            "- `{}` ({}) | 命中: {} | MCP: {}{}\n  摘要: {}（如需完整步骤请调用 `Skill(\"{}\")`）\n",
             self.slug,
             self.source_group,
-            self.matched_signals.join(", "),
-            self.summary,
+            top_signals,
             mcp_line,
-            scripts_line,
-            assets_line,
-            self.workflow_excerpt
+            scripts_part,
+            brief_summary,
+            self.slug
         )
     }
 }
@@ -936,12 +937,14 @@ impl SkillRouter {
         for entry in registry.list() {
             let trigger = load_skill_trigger_spec(&entry.skill_dir, &entry.meta);
             let mut score = 0usize;
+            let mut has_strong_signal = false;
             let mut signals: Vec<String> = Vec::new();
             let mut seen_sig: HashSet<String> = HashSet::new();
 
             // Explicit `/slug` mention gets immediate top priority
             if task_low.contains(&format!("/{}", entry.meta.name.to_ascii_lowercase())) {
                 score += 20;
+                has_strong_signal = true;
                 if seen_sig.insert(format!("/{}", entry.meta.name)) {
                     signals.push(format!("/{}", entry.meta.name));
                 }
@@ -955,11 +958,15 @@ impl SkillRouter {
                 }
                 if fp_joined.contains(&t) {
                     score += 4;
+                    has_strong_signal = true;
                     if seen_sig.insert(t.clone()) {
                         signals.push(t);
                     }
                 } else if task_low.contains(&t) {
                     score += 3;
+                    if t.len() >= 4 {
+                        has_strong_signal = true;
+                    }
                     if seen_sig.insert(t.clone()) {
                         signals.push(t);
                     }
@@ -988,14 +995,17 @@ impl SkillRouter {
                 }
                 if ws_low.iter().any(|wf| wf.ends_with(&f) || wf.contains(&f)) {
                     score += 4;
+                    has_strong_signal = true;
                     if seen_sig.insert(f.clone()) {
                         signals.push(f);
                     }
                 }
             }
 
-            // Threshold >= 4 prevents noisy false activations on unrelated prompts
-            if score < 4 {
+            // High-precision activation gate to minimize token overhead:
+            // require either explicit `/slug`, a concrete fingerprint/file_magic/tech_stack signal
+            // with score >= 4, or overwhelming multi-signal agreement (score >= 7).
+            if score < 4 || (!has_strong_signal && score < 7) {
                 continue;
             }
 

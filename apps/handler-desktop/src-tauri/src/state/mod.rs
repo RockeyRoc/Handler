@@ -773,7 +773,8 @@ impl DesktopState {
         if !workspace_path.as_os_str().is_empty() {
             if let Ok(ws) = Workspace::open(workspace_path) {
                 if let Ok(store) = GraphStore::open(&ws.graph_db_path()) {
-                    let user_msg = ChatMessageRecord::new(clean_run, "user", clean_text);
+                    let mut user_msg = ChatMessageRecord::new(clean_run, "user", clean_text);
+                    user_msg.model_used = Some("user_injection".to_string());
                     let _ = store.insert_chat_message(&user_msg);
                     let _ = store.append_session_message(
                         &handler_core::SessionMessageRecord::new(clean_run, "user", clean_text),
@@ -2484,7 +2485,22 @@ Add-Type -TypeDefinition $code -Language CSharp
                 http_diff: None,
             });
         }
-        let raw = fs::read_to_string(evidence_path)?;
+        let wsl_distro = GlobalConfig::load(&self.config_path)
+            .map(|c| c.shell.wsl_distro)
+            .unwrap_or_default();
+        let raw = if let Some(doc) =
+            crate::doc_reader::try_extract_rich_document(evidence_path, &wsl_distro)
+        {
+            format!("[已自动解析文档格式: {}]\n\n{}", doc.format_label, doc.text)
+        } else {
+            match fs::read_to_string(evidence_path) {
+                Ok(s) => s,
+                Err(_) => {
+                    let bytes = fs::read(evidence_path)?;
+                    String::from_utf8_lossy(&bytes).into_owned()
+                }
+            }
+        };
         let total_bytes = raw.len();
         let http_diff = serde_json::from_str::<HttpDiffEvidence>(&raw).ok();
         let cap = max_bytes.max(1024);
@@ -2795,6 +2811,9 @@ Add-Type -TypeDefinition $code -Language CSharp
         self.set_session_jev_guard_mode(&run_id, effective_jev_mode);
         {
             let mut guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.contains_key(&run_id) {
+                anyhow::bail!("当前会话正在执行中，请等待本轮完成或使用实时补充指令");
+            }
             guard.insert(run_id.clone(), cancel.clone());
         }
 

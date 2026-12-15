@@ -1,6 +1,11 @@
 import React, { useState } from "react";
-import { ArrowLeft, ChevronRight, FolderOpen, GitBranch, Server, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, FolderOpen, GitBranch, Server } from "lucide-react";
 import { pickLocalDirectory, upsertSshHost } from "../api/bridge";
+import {
+  AddSshHostModal,
+  DEFAULT_SSH_HOST_FORM,
+  type SshHostFormState,
+} from "./AddSshHostModal";
 
 export const GIT_AUDIT_HANDOFF_PROMPT =
   "克隆这个 Git 仓库并通读代码，告诉我项目架构、暴露面清单、潜在安全风险与可验证的审计切入点：";
@@ -23,12 +28,9 @@ export const HandoffView: React.FC<HandoffViewProps> = ({
   const [pickingFolder, setPickingFolder] = useState(false);
   const [sshModalOpen, setSshModalOpen] = useState(false);
   const [sshSaving, setSshSaving] = useState(false);
-  const [sshAlias, setSshAlias] = useState("");
-  const [sshHost, setSshHost] = useState("");
-  const [sshPort, setSshPort] = useState("22");
-  const [sshUser, setSshUser] = useState("root");
-  const [sshPrivateKey, setSshPrivateKey] = useState("");
-  const [sshNotes, setSshNotes] = useState("");
+  const [sshForm, setSshForm] = useState<SshHostFormState>({
+    ...DEFAULT_SSH_HOST_FORM,
+  });
 
   const handlePickLocalFolder = async () => {
     setPickingFolder(true);
@@ -46,30 +48,28 @@ export const HandoffView: React.FC<HandoffViewProps> = ({
 
   const handleSaveSsh = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sshHost.trim()) {
-      onStatusToast("请填写远程主机 IP 或域名");
+    if (!sshForm.alias.trim() || !sshForm.username.trim() || !sshForm.host.trim()) {
+      onStatusToast("请填写别名、用户名和主机地址");
       return;
     }
     setSshSaving(true);
     try {
-      const alias = sshAlias.trim() || sshHost.trim();
+      const alias = sshForm.alias.trim();
       const updated = await upsertSshHost({
         alias,
-        host: sshHost.trim(),
-        port: Math.max(1, Math.min(65535, Number(sshPort) || 22)),
-        username: sshUser.trim() || "root",
-        private_key: sshPrivateKey.trim() || null,
-        sync_ssh_config: true,
-        notes: sshNotes.trim(),
+        host: sshForm.host.trim(),
+        port: Math.max(1, Math.min(65535, Number(sshForm.port) || 22)),
+        username: sshForm.username.trim() || "root",
+        private_key: sshForm.private_key.trim() ? sshForm.private_key : null,
+        sync_ssh_config: sshForm.sync_ssh_config,
+        notes: sshForm.notes,
       });
       const created =
-        updated.find((h) => h.alias === alias || h.host === sshHost.trim()) ??
+        updated.find((h) => h.alias === alias && h.kind === "ssh") ??
+        updated.find((h) => h.host === sshForm.host.trim() && h.kind === "ssh") ??
         updated[updated.length - 1];
       setSshModalOpen(false);
-      setSshAlias("");
-      setSshHost("");
-      setSshPrivateKey("");
-      setSshNotes("");
+      setSshForm({ ...DEFAULT_SSH_HOST_FORM });
       await onSshHostSaved(created?.id || `ssh_${alias}`, alias);
     } catch (err) {
       onStatusToast(`保存 SSH 远程服务器失败: ${String(err)}`);
@@ -128,7 +128,10 @@ export const HandoffView: React.FC<HandoffViewProps> = ({
         {/* 2. Remote SSH Server */}
         <button
           type="button"
-          onClick={() => setSshModalOpen(true)}
+          onClick={() => {
+            setSshForm({ ...DEFAULT_SSH_HOST_FORM });
+            setSshModalOpen(true);
+          }}
           className="w-full p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition flex items-center justify-between gap-4"
         >
           <div className="flex items-center gap-3.5 min-w-0">
@@ -170,106 +173,15 @@ export const HandoffView: React.FC<HandoffViewProps> = ({
         </button>
       </div>
 
-      {/* Add SSH Remote Server Modal */}
-      {sshModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm px-4"
-          onClick={() => setSshModalOpen(false)}
-        >
-          <form
-            onSubmit={(e) => void handleSaveSsh(e)}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-5 space-y-3.5 animate-popover-in"
-          >
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold text-[var(--text-primary)]">
-                添加 SSH 远程服务器
-              </div>
-              <button
-                type="button"
-                onClick={() => setSshModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                <span>别名 (Alias)</span>
-                <input
-                  value={sshAlias}
-                  onChange={(e) => setSshAlias(e.target.value)}
-                  placeholder="如 vps-kali"
-                  className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-400"
-                />
-              </label>
-              <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                <span>主机地址 (IP/域名) *</span>
-                <input
-                  required
-                  value={sshHost}
-                  onChange={(e) => setSshHost(e.target.value)}
-                  placeholder="192.168.1.10"
-                  className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-400"
-                />
-              </label>
-              <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                <span>用户名</span>
-                <input
-                  value={sshUser}
-                  onChange={(e) => setSshUser(e.target.value)}
-                  placeholder="root"
-                  className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-400"
-                />
-              </label>
-              <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                <span>端口</span>
-                <input
-                  value={sshPort}
-                  onChange={(e) => setSshPort(e.target.value)}
-                  placeholder="22"
-                  className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-400"
-                />
-              </label>
-            </div>
-            <label className="block space-y-1 text-[11px] text-[var(--text-secondary)]">
-              <span>SSH 私钥内容（可选，经 DPAPI 安全加密存储）</span>
-              <textarea
-                rows={3}
-                value={sshPrivateKey}
-                onChange={(e) => setSshPrivateKey(e.target.value)}
-                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----（留空则复用 ~/.ssh/config）"
-                className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs font-mono text-[var(--text-primary)] outline-none focus:border-sky-400"
-              />
-            </label>
-            <label className="block space-y-1 text-[11px] text-[var(--text-secondary)]">
-              <span>备注（可选）</span>
-              <input
-                value={sshNotes}
-                onChange={(e) => setSshNotes(e.target.value)}
-                placeholder="如 渗透测试跳板机 / 内网靶场"
-                className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none focus:border-sky-400"
-              />
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setSshModalOpen(false)}
-                className="px-4 py-1.5 rounded-full bg-[var(--bg-card)] text-xs text-[var(--text-secondary)]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={sshSaving}
-                className="px-4 py-1.5 rounded-full bg-sky-500 hover:bg-sky-400 text-zinc-950 text-xs font-semibold disabled:opacity-50"
-              >
-                {sshSaving ? "保存中..." : "保存并切换主机"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Shared Add SSH Remote Server Modal (identical to HostsView) */}
+      <AddSshHostModal
+        open={sshModalOpen}
+        saving={sshSaving}
+        form={sshForm}
+        onChange={setSshForm}
+        onClose={() => setSshModalOpen(false)}
+        onSubmit={(e) => void handleSaveSsh(e)}
+      />
     </div>
   );
 };

@@ -3,6 +3,7 @@ pub mod agent_modes;
 pub mod agent_wiring;
 pub mod async_lanes;
 pub mod commands;
+pub mod doc_reader;
 pub mod host_pty;
 pub mod hosts;
 pub mod state;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -24,7 +24,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { createWorkspaceEntry, openLocalPath } from "../api/bridge";
+import { createWorkspaceEntry, openLocalPath, uploadWorkspaceFile } from "../api/bridge";
 import type {
   ActivityLogEntry,
   CapabilityKind,
@@ -418,6 +418,46 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [terminalSubMode, setTerminalSubMode] = useState<"pty" | "stream">("pty");
   const [creatingKind, setCreatingKind] = useState<"file" | "dir" | null>(null);
   const [createDraft, setCreateDraft] = useState("");
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const drawerUploadRef = useRef<HTMLInputElement>(null);
+
+  const handleDrawerUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !workspacePath) return;
+    setUploadingFiles(true);
+    let count = 0;
+    let lastRel = "";
+    try {
+      for (const file of Array.from(files)) {
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || "");
+            const comma = res.indexOf(",");
+            resolve(comma >= 0 ? res.slice(comma + 1) : res);
+          };
+          reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+          reader.readAsDataURL(file);
+        });
+        const uploaded = await uploadWorkspaceFile(workspacePath, file.name, b64);
+        count += 1;
+        lastRel = uploaded.relative_path;
+      }
+      await onRefreshFiles();
+      setExpandedDirs((prev) => ({ ...prev, uploads: true }));
+      if (count === 1) {
+        onStatusToast(`已上传文件至 ${lastRel}`);
+      } else if (count > 1) {
+        onStatusToast(`已上传 ${count} 个文件至 uploads/`);
+      }
+    } catch (e) {
+      onStatusToast(`上传文件失败: ${String(e)}`);
+    } finally {
+      setUploadingFiles(false);
+      if (drawerUploadRef.current) {
+        drawerUploadRef.current.value = "";
+      }
+    }
+  };
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
   const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
   const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
@@ -1002,28 +1042,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const ptySessionKey = `conv:${graph?.run.id || workspacePath || "default"}`;
 
+  if (!open) return null;
+
   return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.aside
-          ref={drawerRef}
-          key="right-drawer"
-          initial={{ width: 0, opacity: 0, x: 24 }}
-          animate={{ width, opacity: 1, x: 0 }}
-          exit={{ width: 0, opacity: 0, x: 24 }}
-          transition={
-            isResizing
-              ? { duration: 0 }
-              : {
-                  delay: 0.03,
-                  type: "spring",
-                  stiffness: 360,
-                  damping: 25,
-                  mass: 0.88,
-                }
-          }
-          className="shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col overflow-hidden min-w-0"
-        >
+    <aside
+      ref={drawerRef}
+      style={isResizing ? undefined : { width: `${width}px` }}
+      className={`shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col overflow-hidden min-w-0 ${
+        isResizing ? "will-change-[width] pointer-events-none select-none" : ""
+      }`}
+    >
           {/* Drawer Tab Header (All Capsule Pills) */}
           <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center gap-1 overflow-x-auto bg-[var(--bg-rail-deep)]/40 shrink-0">
             {tabs.map((tab) => {
@@ -1842,14 +1870,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      ref={drawerUploadRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => void handleDrawerUploadFiles(e.target.files)}
+                    />
                     <button
                       type="button"
-                      onClick={() => {
-                        setCreatingKind("file");
-                        setCreateDraft("");
-                      }}
-                      className="p-1.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-                      title="新建文件"
+                      disabled={uploadingFiles || !workspacePath}
+                      onClick={() => drawerUploadRef.current?.click()}
+                      className="p-1.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-50 transition"
+                      title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包等）"
                     >
                       <FilePlus2 className="w-3.5 h-3.5" />
                     </button>
@@ -2036,8 +2069,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               />
             )}
           </div>
-        </motion.aside>
-      )}
-    </AnimatePresence>
+    </aside>
   );
 });

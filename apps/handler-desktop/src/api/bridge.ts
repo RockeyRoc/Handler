@@ -3264,13 +3264,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.6.4",
-    latest_version: "0.6.4",
-    release_notes: "当前已是最新稳定版本 v0.6.4。",
+    current_version: "0.6.6",
+    latest_version: "0.6.6",
+    release_notes: "当前已是最新稳定版本 v0.6.6。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.6.4)。",
+    message: "已是最新版本 (v0.6.6)。",
   };
 }
 

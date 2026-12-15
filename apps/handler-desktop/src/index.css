@@ -8,21 +8,23 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-rail: #212121;
-  --bg-rail-deep: #18181a;
+  --bg-rail: #1e1e1e;
+  --bg-rail-deep: #151516;
   --bg-canvas: #171717;
-  --bg-card: #262626;
-  --bg-card-hover: #2c2c2c;
-  --bg-popover: #2e2e2e;
-  --border-subtle: rgba(255, 255, 255, 0.08);
+  --bg-card: #242424;
+  --bg-card-hover: #2b2b2b;
+  --bg-popover: #2a2a2a;
+  --border-subtle: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #fafafa;
-  --text-secondary: #a1a1a1;
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
   --text-muted: #737373;
   --accent-primary: #e5e5e5;
   --accent-fg: #171717;
   --brand-logo-primary: #e5e7eb;
   --brand-logo-accent: #38bdf8;
+  --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 [data-theme="light"] {
@@ -82,8 +84,23 @@ body,
   margin: 0;
   background-color: var(--bg-rail);
   color: var(--text-primary);
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-sans, "Inter", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono, "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+body.is-resizing-panel,
+body.is-resizing-panel * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 [data-density="compact"] {

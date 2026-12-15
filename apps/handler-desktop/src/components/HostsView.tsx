@@ -45,6 +45,7 @@ import {
 } from "../api/bridge";
 import { CapsuleSelect } from "./CapsuleSelect";
 import { CapsuleSwitch } from "./CapsuleSwitch";
+import { AddSshHostModal } from "./AddSshHostModal";
 import type {
   HostOverviewDto,
   HostPoolConfigDto,
@@ -56,6 +57,7 @@ import type {
 
 interface HostsViewProps {
   onStatusToast: (msg: string) => void;
+  onHostsChanged?: () => void | Promise<void>;
 }
 
 function clampPercent(val?: number | null): number {
@@ -73,7 +75,10 @@ function decodeBase64Bytes(b64: string): Uint8Array {
   return bytes;
 }
 
-export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
+export const HostsView: React.FC<HostsViewProps> = ({
+  onStatusToast,
+  onHostsChanged,
+}) => {
   const [hosts, setHosts] = useState<HostOverviewDto[]>([]);
   const [loadingHosts, setLoadingHosts] = useState(true);
   const [selectedHostId, setSelectedHostId] = useState<string>("host_local");
@@ -458,6 +463,7 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
         setSelectedHostId(target.id);
       }
       setShowSshModal(false);
+      void onHostsChanged?.();
       onStatusToast(
         editingHostId
           ? `已更新 SSH 主机 ${payload.alias}`
@@ -476,6 +482,7 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
       setHosts(updated);
       setHostPoolCfg((prev) => ({ ...prev, windows_shell: shellId }));
       setPtyEpoch((e) => e + 1);
+      void onHostsChanged?.();
       onStatusToast(`默认 Windows Shell 已切换为 ${shellId}`);
     } catch (err) {
       onStatusToast(`切换 Windows Shell 失败: ${String(err)}`);
@@ -516,6 +523,7 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
       });
       setHosts(updated);
       setShowWslModal(false);
+      void onHostsChanged?.();
       onStatusToast(`已添加 WSL 主机: ${selectedDistroName.trim()}`);
     } catch (err) {
       onStatusToast(`添加 WSL 主机失败: ${String(err)}`);
@@ -555,6 +563,7 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
       if (selectedHostId === host.id) {
         setSelectedHostId(updated[0]?.id ?? "host_local");
       }
+      void onHostsChanged?.();
       onStatusToast(`已移除 WSL 主机 ${host.label}`);
     } catch (err) {
       onStatusToast(`移除 WSL 主机失败: ${String(err)}`);
@@ -566,8 +575,9 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
       const updated = await deleteSshHost(host.id);
       setHosts(updated);
       if (selectedHostId === host.id) {
-        setSelectedHostId(updated[0]?.id ?? "wsl_kali");
+        setSelectedHostId(updated[0]?.id ?? "host_local");
       }
+      void onHostsChanged?.();
       onStatusToast(`已删除主机 ${host.alias} 并清理 SSH 配置块`);
     } catch (err) {
       onStatusToast(`删除主机失败: ${String(err)}`);
@@ -578,6 +588,7 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
     try {
       const updated = await setDefaultHost(host.id);
       setHosts(updated);
+      void onHostsChanged?.();
       onStatusToast(`已将 ${host.label} 设为默认执行环境`);
     } catch (err) {
       onStatusToast(`设置默认主机失败: ${String(err)}`);
@@ -1267,158 +1278,17 @@ export const HostsView: React.FC<HostsViewProps> = ({ onStatusToast }) => {
         </div>
       )}
 
-      {/* Add / Edit SSH Host Modal */}
-      {showSshModal && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleSaveSshHost(e)}
-            className="w-full max-w-lg rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-6 space-y-4 shadow-2xl text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  {editingHostId ? "编辑 SSH 远程主机" : "添加 SSH 远程服务器"}
-                </h2>
-                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  私钥通过 Windows DPAPI 加密后写入本地保险库，绝不以明文或仓库文件形式提交。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowSshModal(false)}
-                className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  别名 (Alias)
-                </label>
-                <input
-                  required
-                  value={sshForm.alias}
-                  onChange={(e) =>
-                    setSshForm((f) => ({ ...f, alias: e.target.value }))
-                  }
-                  placeholder="例如：kali-vps-hk"
-                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  用户名 (Username)
-                </label>
-                <input
-                  required
-                  value={sshForm.username}
-                  onChange={(e) =>
-                    setSshForm((f) => ({ ...f, username: e.target.value }))
-                  }
-                  placeholder="root / kali"
-                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  主机地址 (Host / IP)
-                </label>
-                <input
-                  required
-                  value={sshForm.host}
-                  onChange={(e) =>
-                    setSshForm((f) => ({ ...f, host: e.target.value }))
-                  }
-                  placeholder="192.168.10.25"
-                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[var(--text-primary)] outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  SSH 端口
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={sshForm.port}
-                  onChange={(e) =>
-                    setSshForm((f) => ({
-                      ...f,
-                      port: Number(e.target.value) || 22,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[var(--text-primary)] outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
-                SSH 私钥（可选 · DPAPI 加密存储）
-              </label>
-              <textarea
-                rows={4}
-                value={sshForm.private_key}
-                onChange={(e) =>
-                  setSshForm((f) => ({ ...f, private_key: e.target.value }))
-                }
-                placeholder={
-                  editingHasKey
-                    ? "已存有加密私钥；如需替换请粘贴新私钥，留空则保持不变"
-                    : "-----BEGIN OPENSSH PRIVATE KEY----- ..."
-                }
-                className="w-full p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] text-[var(--text-secondary)]">
-                Planner 备注（注入系统提示词中的可用环境说明）
-              </label>
-              <textarea
-                rows={2}
-                value={sshForm.notes}
-                onChange={(e) =>
-                  setSshForm((f) => ({ ...f, notes: e.target.value }))
-                }
-                placeholder="例如：内网跳板机，预装 httpx/nuclei/ffuf，仅用于授权资产扫描"
-                className="w-full p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none"
-              />
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={sshForm.sync_ssh_config}
-                onChange={(e) =>
-                  setSshForm((f) => ({ ...f, sync_ssh_config: e.target.checked }))
-                }
-              />
-              <span>同步写入 ~/.ssh/config（托管区块，删除主机时自动清理）</span>
-            </label>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowSshModal(false)}
-                className="px-4 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={savingHost}
-                className="px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-medium disabled:opacity-50"
-              >
-                {savingHost ? "保存中..." : "保存主机"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Add / Edit SSH Host Modal (Shared with HandoffView) */}
+      <AddSshHostModal
+        open={showSshModal}
+        editingHostId={editingHostId}
+        editingHasKey={editingHasKey}
+        saving={savingHost}
+        form={sshForm}
+        onChange={setSshForm}
+        onClose={() => setShowSshModal(false)}
+        onSubmit={(e) => void handleSaveSshHost(e)}
+      />
     </div>
   );
 };

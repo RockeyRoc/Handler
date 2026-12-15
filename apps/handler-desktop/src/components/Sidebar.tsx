@@ -294,23 +294,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }
 
   return (
-    <motion.aside
+    <aside
       ref={sidebarRef}
-      key="sidebar-expanded"
-      initial={{ width: Math.max(180, width - 36), opacity: 0.75, x: -12 }}
-      animate={{ width, opacity: 1, x: 0 }}
-      transition={
-        isResizing
-          ? { duration: 0 }
-          : {
-              delay: 0.03,
-              type: "spring",
-              stiffness: 360,
-              damping: 23,
-              mass: 0.88,
-            }
-      }
-      className="shrink-0 h-full flex flex-col bg-[var(--bg-rail)] select-none px-2.5 py-2.5 gap-2 overflow-hidden"
+      style={isResizing ? undefined : { width: `${width}px` }}
+      className={`shrink-0 h-full flex flex-col bg-[var(--bg-rail)] select-none px-2.5 py-2.5 gap-2 overflow-hidden ${
+        isResizing ? "will-change-[width]" : ""
+      }`}
     >
       {/* Top Space Switcher Header (Screenshot 5 Style) */}
       <div
@@ -555,11 +544,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span>返回</span>
                 </button>
 
-                {/* Active Project Card: clicking AGAIN opens Project Settings Modal (Image 4)! */}
+                {/* Active Project Card:
+                    - Only opens Project Settings when ALREADY on Project Home (surface === "project").
+                    - Otherwise navigates cleanly back to Project Home! */}
                 <button
                   type="button"
-                  onClick={() => onOpenProjectSettings(drilledWs.path)}
-                  title="点击打开项目设置"
+                  onClick={() => {
+                    if (surface === "project") {
+                      onOpenProjectSettings(drilledWs.path);
+                    } else {
+                      onSelectWorkspaceProject(drilledWs.path);
+                    }
+                  }}
+                  title={
+                    surface === "project"
+                      ? "点击打开项目设置"
+                      : "点击返回项目首页"
+                  }
                   className="w-full text-left px-3 py-2.5 rounded-2xl bg-[var(--bg-card)]/80 hover:bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition space-y-1 group"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -569,7 +570,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {label}
                       </span>
                     </span>
-                    <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 transition" />
+                    {surface === "project" && (
+                      <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 transition" />
+                    )}
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5">
                     <span>{runs.length} 个任务</span>
@@ -1284,6 +1287,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         </div>
       </div>
-    </motion.aside>
+    </aside>
   );
 };

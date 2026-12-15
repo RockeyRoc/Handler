@@ -102,6 +102,10 @@ interface LiveRunStreamState {
   running: boolean;
   events: TaskStreamEvent[];
   optimisticMessages: ChatMessageRecord[];
+  /** Number of persisted `chatMessages` present when this live turn started,
+   *  preventing repeated follow-up prompts (e.g. "继续找到flag") from colliding
+   *  with identical messages from earlier turns. */
+  basePersistedCount: number;
 }
 
 export function App() {
@@ -226,6 +230,7 @@ export function App() {
   const runsRef = useRef<RunRecord[]>([]);
   const bootstrapRef = useRef<DesktopBootstrapState | null>(null);
   const streamEventIdsByRunRef = useRef<Map<string, Set<string>>>(new Map());
+  const launchingRunIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     selectedWorkspaceRef.current = selectedWorkspace;
@@ -331,9 +336,23 @@ export function App() {
     if (surface !== "task" || !selectedRunId) return chatMessages;
     const live = liveStreamsByRunId[selectedRunId];
     if (!live || live.optimisticMessages.length === 0) return chatMessages;
-    const extras = live.optimisticMessages.filter(
-      (om) => !chatMessages.some((m) => m.role === om.role && m.content === om.content),
-    );
+    const baseCount = Math.min(live.basePersistedCount ?? 0, chatMessages.length);
+    const persistedSinceTurnStart = chatMessages.slice(baseCount);
+    const consumedPersistedIdx = new Set<number>();
+    const extras: ChatMessageRecord[] = [];
+    for (const om of live.optimisticMessages) {
+      const matchIdx = persistedSinceTurnStart.findIndex(
+        (m, idx) =>
+          !consumedPersistedIdx.has(idx) &&
+          m.role === om.role &&
+          m.content.trim() === om.content.trim(),
+      );
+      if (matchIdx >= 0) {
+        consumedPersistedIdx.add(matchIdx);
+      } else {
+        extras.push(om);
+      }
+    }
     return extras.length > 0 ? [...chatMessages, ...extras] : chatMessages;
   }, [surface, selectedRunId, chatMessages, liveStreamsByRunId]);
 
@@ -401,11 +420,12 @@ export function App() {
     const boot = await getBootstrapState();
     mergeBootstrapPreservingStandalone(boot);
     applyTheme(boot.general_settings.theme, boot.general_settings.density);
-    if (
-      boot.host_environments.length > 0 &&
-      !boot.host_environments.some((h) => h.id === selectedHostEnv)
-    ) {
-      setSelectedHostEnv(boot.host_environments[0].id);
+    if (boot.host_environments.length > 0) {
+      setSelectedHostEnv((prev) =>
+        boot.host_environments.some((h) => h.id === prev)
+          ? prev
+          : boot.host_environments[0].id,
+      );
     }
     if (boot.routing_groups.length > 0) {
       setSelectedGroup((prev) =>
@@ -563,9 +583,11 @@ export function App() {
     setWorkspaceFiles(files);
 
     const targetRunId =
-      preferRunId && runList.some((r) => r.id === preferRunId)
-        ? preferRunId
-        : runList[0]?.id ?? null;
+      preferRunId === null
+        ? null
+        : preferRunId && runList.some((r) => r.id === preferRunId)
+          ? preferRunId
+          : runList[0]?.id ?? null;
     const matchedTargetRun = targetRunId
       ? runList.find((r) => r.id === targetRunId) ?? null
       : null;
@@ -696,15 +718,16 @@ export function App() {
   const startLeftSidebarResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      const asideEl = sidebarAsideRef.current;
       const startX = e.clientX;
-      const startWidth = sidebarAsideRef.current?.offsetWidth || sidebarWidth;
+      const startWidth = asideEl?.offsetWidth || sidebarWidth;
       let latestWidth = startWidth;
       let rafId = 0;
+      if (asideEl) {
+        asideEl.style.width = `${startWidth}px`;
+      }
       setResizingLeft(true);
-      const prevCursor = document.body.style.cursor;
-      const prevSelect = document.body.style.userSelect;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
+      document.body.classList.add("is-resizing-panel");
 
       const onMove = (ev: PointerEvent) => {
         const maxLeft = Math.min(420, Math.max(200, window.innerWidth - 480));
@@ -726,10 +749,12 @@ export function App() {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        setResizingLeft(false);
+        if (sidebarAsideRef.current) {
+          sidebarAsideRef.current.style.width = `${latestWidth}px`;
+        }
+        document.body.classList.remove("is-resizing-panel");
         setSidebarWidth(latestWidth);
-        document.body.style.cursor = prevCursor;
-        document.body.style.userSelect = prevSelect;
+        setResizingLeft(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", cleanup);
         window.removeEventListener("pointercancel", cleanup);
@@ -807,6 +832,7 @@ export function App() {
             running: true,
             events: [],
             optimisticMessages: [],
+            basePersistedCount: 0,
           };
           let nextEvents: TaskStreamEvent[];
           if (ev.event === "thought_delta") {
@@ -1118,9 +1144,18 @@ export function App() {
       surface === "task" && selectedRunId && selectedWorkspace,
     );
     const activeRunId = continueExistingRun ? selectedRunId : null;
+    if (
+      activeRunId &&
+      (launchingRunIdsRef.current.has(activeRunId) || liveStreamsByRunId[activeRunId]?.running)
+    ) {
+      await handleInjectMessage();
+      return;
+    }
     const effectiveRunId =
       activeRunId ??
       `run_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
+    if (launchingRunIdsRef.current.has(effectiveRunId)) return;
+    launchingRunIdsRef.current.add(effectiveRunId);
     const effectiveWsPath = continueExistingRun ? selectedWorkspace : selectedWorkspace;
     const draftTarget = target.trim();
     const effectiveGoal = goal.trim() || trimmedPrompt.slice(0, 80);
@@ -1139,16 +1174,15 @@ export function App() {
       content: trimmedPrompt,
       created_at: new Date().toISOString(),
     };
+    const basePersistedCount = continueExistingRun ? chatMessages.length : 0;
 
     setLiveStreamsByRunId((prev) => ({
       ...prev,
       [effectiveRunId]: {
         running: true,
         events: [],
-        optimisticMessages: [
-          ...(prev[effectiveRunId]?.optimisticMessages ?? []),
-          optimisticUserMsg,
-        ],
+        optimisticMessages: [optimisticUserMsg],
+        basePersistedCount,
       },
     }));
 
@@ -1260,9 +1294,13 @@ export function App() {
             running: false,
             events: [],
             optimisticMessages: [],
+            basePersistedCount: 0,
           },
         };
       });
+      if (selectedRunIdRef.current === res.run_id) {
+        setPendingInjections([]);
+      }
     } catch (e) {
       pushToast(`执行失败: ${String(e)}`);
       appendLog("error", "Launch Error", String(e));
@@ -1287,6 +1325,7 @@ export function App() {
           running: false,
           events: [],
           optimisticMessages: [],
+          basePersistedCount: 0,
         };
         return {
           ...prev,
@@ -1298,6 +1337,7 @@ export function App() {
         };
       });
     } finally {
+      launchingRunIdsRef.current.delete(effectiveRunId);
       setLiveStreamsByRunId((prev) => {
         const cur = prev[effectiveRunId];
         if (!cur || !cur.running) return prev;
@@ -1315,27 +1355,6 @@ export function App() {
     if (!rid || !text) return;
     setPrompt("");
     const wsPath = selectedWorkspaceRef.current || selectedWorkspace || "";
-    const optimisticInjected: ChatMessageRecord = {
-      id: `optimistic_inj_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
-      run_id: rid,
-      role: "user",
-      content: text,
-      created_at: new Date().toISOString(),
-    };
-    setLiveStreamsByRunId((prev) => {
-      const cur = prev[rid] ?? {
-        running: true,
-        events: [],
-        optimisticMessages: [],
-      };
-      return {
-        ...prev,
-        [rid]: {
-          ...cur,
-          optimisticMessages: [...cur.optimisticMessages, optimisticInjected],
-        },
-      };
-    });
     try {
       const dto = await injectRunUserMessage(wsPath, rid, text);
       setPendingInjections((prev) =>
@@ -1369,7 +1388,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.6.4 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.6.6 工作台与 6520 本地路由网关...
       </div>
     );
   }
@@ -1386,13 +1405,16 @@ export function App() {
       selectedWorkspace={selectedWorkspace}
       onSelectWorkspace={(wsPath) => {
         setSelectedWorkspace(wsPath);
+        setSelectedRunId(null);
+        setGraph(null);
+        setChatMessages([]);
+        setContextUsage(null);
+        setTarget("");
+        setGoal("");
         if (wsPath) {
-          void refreshWorkspaceData(wsPath);
+          void refreshWorkspaceData(wsPath, null);
         } else {
           setRuns([]);
-          setSelectedRunId(null);
-          setGraph(null);
-          setChatMessages([]);
         }
       }}
       defaultWorkDir={bootstrap.general_settings.default_work_dir ?? "~/handler-work"}
@@ -1461,7 +1483,8 @@ export function App() {
       onFileUploaded={(f) => setWorkspaceFiles((prev) => [f, ...prev])}
       onStatusToast={pushToast}
       compact={surface === "task"}
-      contextUsage={contextUsage}
+      contextUsage={surface === "task" ? contextUsage : null}
+      showContextRing={surface === "task"}
       compactingContext={compactingContext}
       onCompactContext={selectedRunId ? handleCompactContext : undefined}
     />
@@ -1573,6 +1596,14 @@ export function App() {
           onSelectWorkspaceProject={(wsPath) => {
             setSelectedWorkspace(wsPath);
             setDrilledProjectPath(wsPath);
+            setSelectedRunId(null);
+            setGraph(null);
+            setChatMessages([]);
+            setContextUsage(null);
+            setTarget("");
+            setGoal("");
+            setPrompt("");
+            setActiveTabId(null);
             setSurface("project");
             void refreshWorkspaceData(wsPath, null);
           }}
@@ -1767,7 +1798,11 @@ export function App() {
         )}
 
         {/* Inset Rounded Main Canvas (#171717) */}
-        <main className="flex-1 min-w-0 min-h-0 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden relative flex flex-col">
+        <main
+          className={`flex-1 min-w-0 min-h-0 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden relative flex flex-col ${
+            resizingLeft ? "pointer-events-none select-none" : ""
+          }`}
+        >
           {surface === "welcome" && (
             <WelcomeView
               greeting={localGreeting()}
@@ -1804,7 +1839,17 @@ export function App() {
                 });
                 await refreshBootstrap();
                 setSelectedWorkspace(created.path);
+                setDrilledProjectPath(created.path);
+                setSelectedRunId(null);
+                setGraph(null);
+                setChatMessages([]);
+                setContextUsage(null);
+                setTarget("");
+                setGoal("");
+                setPrompt("");
+                setActiveTabId(null);
                 setSurface("project");
+                void refreshWorkspaceData(created.path, null);
                 pushToast(`已接力本地项目文件夹「${created.display_name || folderName}」`);
               }}
               onSshHostSaved={async (hostId, alias) => {
@@ -1977,7 +2022,12 @@ export function App() {
             />
           )}
 
-          {surface === "hosts" && <HostsView onStatusToast={pushToast} />}
+          {surface === "hosts" && (
+            <HostsView
+              onStatusToast={pushToast}
+              onHostsChanged={() => void refreshBootstrap()}
+            />
+          )}
 
           {surface === "kb" && (
             <KnowledgeBaseView
