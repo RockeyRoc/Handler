@@ -113,7 +113,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     <header
       data-tauri-drag-region
       onDoubleClick={handleMaximize}
-      className="app-drag-region h-9 shrink-0 flex items-center justify-between px-3 select-none border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]"
+      className="app-drag-region h-9 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-rail)]"
     >
       {/* Left: Brand only — task tabs live in the Center Column header (ClawsGO layout) */}
       <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">

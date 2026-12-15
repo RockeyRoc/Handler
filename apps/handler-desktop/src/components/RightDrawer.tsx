@@ -1048,12 +1048,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     <aside
       ref={drawerRef}
       style={isResizing ? undefined : { width: `${width}px` }}
-      className={`shrink-0 h-full border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col overflow-hidden min-w-0 ${
+      className={`shrink-0 h-full bg-[var(--bg-rail)] flex flex-col overflow-hidden min-w-0 ${
         isResizing ? "will-change-[width] pointer-events-none select-none" : ""
       }`}
     >
-          {/* Drawer Tab Header (All Capsule Pills) */}
-          <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center gap-1 overflow-x-auto bg-[var(--bg-rail-deep)]/40 shrink-0">
+          {/* Drawer Tab Header (Flush top rail capsule pills — ClawsGO layout, never covered by task tabs) */}
+          <div className="h-11 px-3 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -1061,10 +1061,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   key={tab.id}
                   type="button"
                   onClick={() => onSelectTab(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition ${
                     active
                       ? "text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {active && (
@@ -1075,7 +1075,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                         stiffness: 420,
                         damping: 26,
                       }}
-                      className="absolute inset-0 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] -z-0"
+                      className="absolute inset-0 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)]/60 -z-0"
                     />
                   )}
                   <span className="relative z-10 inline-flex items-center gap-1.5">

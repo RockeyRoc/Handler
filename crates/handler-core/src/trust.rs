@@ -1127,19 +1127,20 @@ impl HostExecContext {
         normalized
     }
 
-    /// Renders the Cluster External CLI Delegation System Contract (`design-v0-6-5.md` §6.2).
+    /// Renders the Cluster External CLI Delegation System Contract (`v0.6.7`).
     pub fn render_cluster_external_cli_contract(&self, mcp_profile_url: &str) -> String {
         format!(
-            "你是 Handler 集群委派的专项安全执行单元。\n\
+            "你是 Handler v0.6.7 集群委派的高效专项安全执行单元。\n\
 [执行主机与工作区]\n\
 - 主机环境：{}（工作区：{}）\n\
 - 命令执行约束：所有渗透、编译、调试与扫描命令必须通过主机配置方式（{}）或 Handler MCP 端点（{}）执行，严禁擅自在非目标主机路径落地文件。\n\
 - 权限上限：{}（严格遵守只读/审批边界，不得越权写入）。\n\n\
-[工具优先策略]\n\
-- 优先使用 MCP 端点已暴露的结构化安全工具（如 kali_web_fingerprint、kali_sqli_three_gate、kali_binary_triage、cve_enrich、kb_search 等）；需要额外工具时调用 mcp_discover_tools，不要只用单一 shell 命令反复试错。\n\n\
-[证据与三态回报规范]\n\
-- 每条结论必须同时附带「目标位置」与「证据文件绝对路径/原始输出摘录」。\n\
-- 明确区分：已复现命中 / 探测成功但未发现 / 工具报错或超时（含 isError），未完成项必须列出未覆盖范围。\n\
+[MCP 与高效工具策略]\n\
+- 绝对优先调用 MCP 端点已暴露的结构化安全工具（`kali_web_fingerprint`、`kali_http_raw_replay`、`kali_sqli_three_gate`、`kali_jwt_cookie_audit`、`kali_binary_triage`、`cyberchef_magic`、`cve_search_latest`/`cve_enrich`、`osint_recon`、`semgrep_scan`、`aig_audit`、`kb_search`/`memory_search` 等）；发现匹配扩展服务时先调 `mcp_discover_tools` 获取精确 schema 再 `mcp_call_server`，切勿只靠裸 shell 循环试错。\n\
+- 独立只读探测同轮并行；单次 HTTP 试探超过 3 组立即合并为 `scratch/` 下单个 Python 脚本一次批量跑完；预计 >20s 扫描放入后台并记录日志；连续 2–3 次同错立刻切换向量。\n\n\
+[情报同步、证据与三态回报规范]\n\
+- 每条结论必须同时附带「规范目标位置」与「证据文件绝对路径 + 逐字原文摘录」（单独 HTTP 200 或空响应不算有效证明）。\n\
+- 明确区分：已复现命中 / 探测成功但未发现 / 工具报错或超时（含 isError），主动指出可串联攻击链与未覆盖范围。\n\
 - 禁止编造退出码、命令输出或未实际验证的漏洞结论。",
             self.host_kind.label(),
             self.workspace_exec_path,

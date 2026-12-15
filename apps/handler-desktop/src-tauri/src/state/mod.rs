@@ -360,7 +360,23 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
     fs::create_dir_all(prompts_dir)?;
     for (name, content) in EMBEDDED_PROMPTS {
         let target = prompts_dir.join(name);
-        if !target.is_file() {
+        let should_upgrade = if !target.is_file() {
+            true
+        } else {
+            fs::read_to_string(&target)
+                .map(|existing| {
+                    let first_line = existing.lines().next().unwrap_or("");
+                    !existing.contains("v0.6.7")
+                        && (first_line.contains("v0.6.")
+                            || first_line.contains("Handler")
+                            || first_line.contains("Scoped Execution Worker")
+                            || first_line.contains("Coordinator Role Contract")
+                            || first_line.contains("Cluster DAG Orchestrator")
+                            || first_line.contains("Read-Only Verification Observer"))
+                })
+                .unwrap_or(false)
+        };
+        if should_upgrade {
             fs::write(&target, content)?;
         }
     }

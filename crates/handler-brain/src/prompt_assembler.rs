@@ -93,11 +93,12 @@ impl AssembledThreeLayerPrompt {
 }
 
 const STATIC_CORE_PREFIX: &str = "\
-# Handler Core Execution Contract (Cached Static Prefix)
-- **Zero-Hallucination & Confirmed Evidence Iron Law**: Never claim a vulnerability, file edit, or command result without real observed tool output and a disk `evidence_path` under `artifacts/`.
-- **Dedicated File Tools Priority**: ALWAYS prefer dedicated file tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`) over raw shell commands (`cat`, `sed`, `grep`, `find`) for inspecting or modifying project files.
-- **Tool Description Rule**: Every tool invocation `description` argument (when provided) MUST concisely explain the intent in the user's language.
-- **Anti-Premature-Stop & Anti-Stall**: Drive operational tasks autonomously until verified completion; if 3 consecutive probes hit the same dead end, pivot strategy or escalate via Decision Gate.";
+# Handler Core Execution Contract (v0.6.7 Cached Static Prefix)
+- **Zero-Hallucination & Confirmed Evidence Iron Law**: Never claim a vulnerability, file edit, or command result without real observed tool output and a disk `evidence_path` under `artifacts/`. Bare HTTP 200 or empty responses are not proof.
+- **MCP-First & Dedicated Tool Leverage**: ALWAYS prefer specialized MCP tools (`kali_*`, `cyberchef_*`, `cve_*`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, plus `mcp_discover_tools` -> `mcp_call_server` for enabled servers like `burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`playwright-mcp`/`trivy-mcp`/`ghidra-mcp`) and dedicated file tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`) over raw shell loops (`cat`, `sed`, `grep`, `find`, serial `curl`).
+- **Parallel Batching & Script Compression**: Emit independent read-only probes/MCP calls in ONE turn; compress >3 repetitive HTTP/payload tests into ONE `scratch/` Python script; run >20s scans via `start_background_task`.
+- **Tool Description & Concise Output**: Every tool `description` concisely states intent in the user's language; responses stay sharp, structured, and free of filler.
+- **Anti-Premature-Stop & Fast Pivot**: Drive authorized tasks autonomously to JEV-verified completion or surface exhaustion; after 2–3 identical dead ends, immediately pivot vector, query `kb_search`/`memory_search`, or escalate via Decision Gate.";
 
 /// Assembles the 3-layer KV-Cache-friendly prompt (`design-v0-6.md` §3.1).
 pub fn assemble_three_layer_prompt(

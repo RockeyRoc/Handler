@@ -1480,22 +1480,22 @@ fn build_agent_system_prompt(
         };
         let mode_orchestration_rule = match exec_mode {
             ExecutionMode::MasterWorker => {
-                "  8. **Subagent Delegation (MasterWorker — ClawsGO Lean Parallelism)**: You are the Commander. Keep the main context clean & low-token: run at most 1–2 fast probes yourself, then immediately parallelize 2–3 built-in specialists (`spawn_agent` / `delegate_to_worker`, roles: `recon_scout`/`web_auditor`/`crypto_decoder`/`pwn_reverse`/`exploit_builder`/`forensics_observer`/`ai_security_auditor`) whenever ≥2 surfaces/hypotheses or heavy/noisy scans appear. Use `fork_turns='none'` + a 3-line brief by default (only `'all'` when deep history is required), reuse idle experts via `followup_task`, collect with `wait_agent`, and `interrupt_agent` on overload. External CLIs are disabled in MasterWorker.\n"
+                "  8. **Context-Rich Subagent Delegation (MasterWorker)**: You are the Commander. Keep your context lean & high-signal: run at most 1–2 parallel kickoff probes (`memory_search`/`kb_search` + quick recon + `report_asset`), then immediately fan out 2–3 built-in specialists (`spawn_agent` / `delegate_to_worker`: `recon_scout`/`web_auditor`/`crypto_decoder`/`pwn_reverse`/`exploit_builder`/`forensics_observer`/`ai_security_auditor`) whenever ≥2 surfaces, attack chains, or noisy scans appear. Every brief MUST carry discovered endpoints/versions/creds + priority MCP tools + verifiable `artifacts/` criteria. Default `fork_turns='none'`, reuse idle experts via `followup_task`, collect with `wait_agent`, and `interrupt_agent` on `[TargetBackpressure]` or loops. External CLIs are disabled in MasterWorker.\n"
             }
             ExecutionMode::Swarm => {
-                "  8. **Subagent & External CLI Orchestration (Cluster)**: Parallelize built-in specialists and external CLIs (`codex`/`claude`/`grok`/`cyberstrike`/`opencode`) via `spawn_agent` / `spawn_agent_lane` (5 default, 8 max). Default `fork_turns='none'` with crisp bounded briefs for lean tokens; reuse idle agents with `followup_task`, steer via `send_message`, collect with `wait_agent`, and `interrupt_agent` on overload.\n"
+                "  8. **Parallel DAG & External CLI Orchestration (Cluster)**: After fast parallel kickoff + `report_asset`, immediately fan out independent lanes via `spawn_agent` / `spawn_agent_lane` (5 default, 8 max) across built-in specialists and external CLIs (`codex`/`claude`/`grok`/`cyberstrike`/`opencode`). Pass context-rich briefs (observed intel + priority MCPs + objective `artifacts/` proof criteria), default `fork_turns='none'`, prioritize multi-step attack chains, reuse idle agents via `followup_task`, steer via `send_message`, collect with `wait_agent`, and `interrupt_agent` on overload.\n"
             }
             _ => "",
         };
         prompt.push_str(&format!(
-            "  4. Never stop halfway after writing a script or spawning subagents—execute and drive to JEV-verified completion or surface exhaustion.\n\
-               5. Before tool calls, write one crisp sentence in the user's language explaining what you will check/run.\n\
-               6. **Runtime Arsenal (Lean Direct-Tool Routing)**:\n\
+            "  4. **Autonomous Drive & Anti-Loop**: Never stop halfway after writing a script or spawning subagents—execute and drive to JEV-verified completion or surface exhaustion; never ask unnecessary permission inside authorized scope. After 2–3 identical dead ends, immediately pivot vector or query `kb_search`/`memory_search`.\n\
+               5. **ReAct Micro-Narration**: Before each tool batch, write one crisp sentence in the user's language stating your hypothesis and what you are testing; emit 2–6 independent read-only probes/MCP calls in ONE turn.\n\
+               6. **Runtime Arsenal (MCP-First High-Efficiency Routing)**:\n\
                   - **Enabled MCPs**: {}\n\
                   - **Docker**: {} | **Kali CLI**: [{}]\n\
                   - **Subagent Roster**: {}\n\
-                  - **Efficiency**: Prefer direct MCP tools (`cyberchef_*`/`cve_*`/`memory_search`/`kb_search`/`osint_recon`/`aig_audit`/`semgrep_scan`/`kali_*`) and batch >3 probes into one `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
-               7. **Hygiene**: Check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence.\n{}",
+                  - **Tool Leverage**: Always call specialized MCPs BEFORE raw shell: `cyberchef_*` (decode/JWT), `cve_search_latest`/`cve_enrich` (immediately on any version banner), `osint_*`/`pd-recon-mcp`/`cyberspace-map-mcp`/`kali_web_fingerprint`/`kali_dir_fuzz` (recon), `kali_http_raw_replay`/`kali_sqli_three_gate`/`kali_jwt_cookie_audit`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`playwright-mcp` (web/SPA/proxy), `semgrep_scan`/`trivy-mcp`/`cloud-audit-mcp`/`aig_audit`/`kali_binary_triage`/`ghidra-mcp` (code/cloud/AI/RE), `memory_search`/`kb_search` (recall). For any enabled MCP not directly top-level, call `mcp_discover_tools` -> `mcp_call_server` with exact schema JSON args. Batch >3 HTTP/payload probes into ONE `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
+               7. **Intel Sync & Grounded Hygiene**: Immediately log every discovered domain/URL/API/tech/service with `report_asset` to sync the Master Asset Graph; actively connect findings into attack chains; check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence (bare HTTP 200 is not proof).\n{}",
             if mcp_inventory_summary.is_empty() {
                 "builtin MCPs".to_string()
             } else {

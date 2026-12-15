@@ -1583,8 +1583,8 @@ export function App() {
         }
       />
 
-      {/* Body: Left Rail + Rounded Inset Main Canvas */}
-      <div className="flex-1 flex min-h-0 overflow-hidden pr-2 pb-2">
+      {/* Body: Left Rail + Center Rounded Capsule Card (+ Independent Right Drawer in task mode) */}
+      <div className="flex-1 flex min-h-0 overflow-hidden pr-2 pb-1.5 bg-[var(--bg-rail)]">
         <Sidebar
           collapsed={sidebarCollapsed}
           width={sidebarWidth}
@@ -1845,17 +1845,18 @@ export function App() {
           </div>
         )}
 
-        {/* Inset Rounded Main Canvas (#171717) */}
+        {/* Center Workspace: in task mode TaskWorkbenchView owns the independent Center Rounded Capsule Card + external RightDrawer */}
         <main
-          className={`flex-1 min-w-0 min-h-0 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden relative flex flex-col ${
-            resizingLeft ? "pointer-events-none select-none" : ""
-          }`}
+          className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col ${
+            surface === "task"
+              ? "bg-transparent"
+              : "my-1 rounded-[22px] bg-[var(--bg-canvas)] border border-[var(--border-strong)]/65 shadow-[0_0_0_1px_rgba(255,255,255,0.02)]"
+          } ${resizingLeft ? "pointer-events-none select-none" : ""}`}
         >
-          {/* Center-column Multi-task Tab Strip (ClawsGO layout: sits cleanly inside the center workspace) */}
-          {openTabs.length > 0 && (
-            <div className="h-10 shrink-0 px-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+          {/* Center-only Open Task Tabs for non-task surfaces (task surface renders tabs strictly inside its own Center Rounded Capsule Card) */}
+          {surface !== "task" && openTabs.length > 0 && (
+            <div className="h-11 shrink-0 px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]">
               {openTabs.map((tab) => {
-                const active = tab.id === activeTabId && surface === "task";
                 const isLive = runningRunIds.has(tab.runId);
                 return (
                   <div
@@ -1863,12 +1864,17 @@ export function App() {
                     onClick={() => {
                       void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
                     }}
-                    className={`group flex items-center gap-1.5 px-3 py-1 rounded-full text-xs cursor-pointer transition max-w-[200px] shrink-0 ${
-                      active
-                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-strong)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)] border border-transparent"
-                    }`}
+                    className="group flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer transition max-w-[185px] shrink-0 text-[var(--text-muted)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)] border border-transparent"
+                    title={tab.label}
                   >
+                    <span
+                      className={`w-3 h-3 rounded-full border shrink-0 ${
+                        isLive
+                          ? "border-amber-400/80 border-dashed animate-spin"
+                          : "border-[var(--text-muted)]/45 border-dashed"
+                      }`}
+                    />
+                    <span className="truncate">{tab.label}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1881,21 +1887,13 @@ export function App() {
                           setGoal("");
                           setPrompt("");
                           setContextUsage(null);
-                          setSurface("welcome");
                         }
                       }}
-                      className="p-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition shrink-0"
+                      className="p-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition shrink-0"
                       title="关闭标签页"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-2.5 h-2.5" />
                     </button>
-                    {isLive && (
-                      <span
-                        className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
-                        title="运行中"
-                      />
-                    )}
-                    <span className="truncate">{tab.label}</span>
                   </div>
                 );
               })}
@@ -2025,6 +2023,30 @@ export function App() {
               workspacePath={selectedWorkspace}
               runId={selectedRunId}
               selectedHostEnv={selectedHostEnv}
+              openTabs={openTabs}
+              activeTabId={activeTabId}
+              runningRunIds={runningRunIds}
+              onSelectTab={(tab) => {
+                void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
+              }}
+              onCloseTab={(tabId) => {
+                const remaining = openTabs.filter((t) => t.id !== tabId);
+                setOpenTabs(remaining);
+                if (activeTabId === tabId) {
+                  if (remaining.length > 0) {
+                    const next = remaining[remaining.length - 1];
+                    void openTaskSurface(next.workspacePath, next.runId, next.label);
+                  } else {
+                    setActiveTabId(null);
+                    setSelectedRunId(null);
+                    setTarget("");
+                    setGoal("");
+                    setPrompt("");
+                    setContextUsage(null);
+                    setSurface("welcome");
+                  }
+                }
+              }}
               workspaceFiles={workspaceFiles}
               graph={graph}
               chatMessages={displayedChatMessages}
