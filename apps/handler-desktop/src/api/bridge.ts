@@ -4805,3 +4805,16 @@ export async function evolutionGetSkilloptTelemetry(
   }
   return [];
 }
+
+export async function readAttachmentDataUrl(
+  workspacePath: string | null | undefined,
+  filePath: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("read_attachment_data_url", {
+      workspacePath: workspacePath ?? null,
+      filePath,
+    });
+  }
+  return "";
+}

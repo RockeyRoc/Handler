@@ -93,9 +93,9 @@ impl GraphStore {
     }
 
     fn configure_and_init(conn: Connection) -> StoreResult<Self> {
-        let _ = conn.busy_timeout(std::time::Duration::from_secs(15));
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(4));
         conn.execute_batch(
-            "PRAGMA busy_timeout = 15000;\nPRAGMA foreign_keys = ON;\nPRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;\nPRAGMA mmap_size = 67108864;\nPRAGMA temp_store = MEMORY;\n",
+            "PRAGMA busy_timeout = 4000;\nPRAGMA foreign_keys = ON;\nPRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;\nPRAGMA mmap_size = 0;\nPRAGMA temp_store = MEMORY;\n",
         )?;
         conn.execute_batch(INIT_SQL)?;
         migrate_v03_schema(&conn)?;
@@ -1780,8 +1780,14 @@ impl GraphStore {
 
     /// Inserts a multi-turn chat message for a conversation run.
     pub fn insert_chat_message(&self, msg: &ChatMessageRecord) -> StoreResult<()> {
+        self.upsert_chat_message(msg)
+    }
+
+    /// Inserts or updates a persisted chat message (`INSERT OR REPLACE`) so live assistant turns
+    /// can checkpoint progress incrementally without losing history on unexpected crashes.
+    pub fn upsert_chat_message(&self, msg: &ChatMessageRecord) -> StoreResult<()> {
         self.conn.execute(
-            "INSERT INTO chat_messages (id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, attachments_json, created_at)
+            "INSERT OR REPLACE INTO chat_messages (id, run_id, role, content, thinking, steps_json, model_used, elapsed_ms, attachments_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 msg.id,

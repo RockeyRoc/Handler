@@ -1139,7 +1139,11 @@ impl DesktopState {
                     }
                 };
                 let wsl_dir = wsl_path.replace('\'', "'\\''");
-                let combined = format!("cd '{wsl_dir}' 2>/dev/null || true\n{cmd_owned}");
+                // Flush Linux ext4 page cache (`sync`) on exit so Windows 9P (`\\wsl.localhost\`)
+                // readers NEVER observe 4096-byte NUL holes in files written by background tasks.
+                let combined = format!(
+                    "cd '{wsl_dir}' 2>/dev/null || true\n{cmd_owned}\n__rc=$?\nsync 2>/dev/null || true\nexit $__rc"
+                );
                 handler_runner::build_stdin_script(&combined, req_cfg.wsl_proxy_inherit)
             } else if cfg!(windows) {
                 format!("{cmd_owned}\n")

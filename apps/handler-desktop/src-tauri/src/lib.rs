@@ -433,6 +433,7 @@ pub fn run() {
             commands::traffic_read_pair,
             commands::upload_composer_attachment,
             commands::stage_local_attachment_paths,
+            commands::read_attachment_data_url,
             commands::kb_evolution_list_proposals,
             commands::kb_evolution_stage_proposal,
             commands::kb_evolution_approve,

@@ -233,7 +233,9 @@ impl McpTransport for StdioMcpTransport {
                 let Ok(parsed) = serde_json::from_str::<JsonRpcResponse>(trimmed) else {
                     continue;
                 };
-                if parsed.id == Some(id) || parsed.id.is_none() {
+                // Strictly require matching request `id` (skip unsolicited server notifications
+                // like `notifications/progress` or `notifications/message` which have `id: None`!).
+                if parsed.id == Some(id) {
                     return Ok(parsed);
                 }
             }
@@ -681,6 +683,12 @@ impl McpTransport for SseMcpTransport {
             }
         };
         let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             self.pending.lock().await.remove(&id);
@@ -690,20 +698,31 @@ impl McpTransport for SseMcpTransport {
             )));
         }
 
-        // Some hybrid servers return the JSON-RPC response inline in the 200 POST body
+        // Some hybrid/Streamable-HTTP servers return the JSON-RPC response inline in the 200 POST body
+        // (as JSON or `text/event-stream`), while pure HTTP+SSE servers (e.g. Yakit) return `202 Accepted`
+        // or a status JSON ack `{"status":"accepted"}` and deliver the real JSON-RPC reply over the SSE stream.
         let trimmed = body.trim();
-        let rpc_resp = if trimmed.starts_with('{') {
-            if let Ok(inline_resp) = serde_json::from_str::<JsonRpcResponse>(trimmed) {
-                self.pending.lock().await.remove(&id);
-                inline_resp
-            } else {
-                tokio::time::timeout(Duration::from_secs(self.timeout_secs), rx)
-                    .await
-                    .map_err(|_| McpError::Timeout(self.timeout_secs))?
-                    .map_err(|_| {
-                        McpError::Transport("SSE stream closed before delivering JSON-RPC response".to_string())
-                    })?
-            }
+        let inline_match: Option<JsonRpcResponse> = if content_type.contains("event-stream")
+            || trimmed.starts_with("event:")
+            || trimmed.starts_with("data:")
+        {
+            trimmed
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("data:").map(str::trim))
+                .filter(|d| d.starts_with('{'))
+                .filter_map(|d| serde_json::from_str::<JsonRpcResponse>(d).ok())
+                .find(|r| r.id == Some(id) && (r.result.is_some() || r.error.is_some()))
+        } else if trimmed.starts_with('{') {
+            serde_json::from_str::<JsonRpcResponse>(trimmed)
+                .ok()
+                .filter(|r| r.id == Some(id) && (r.result.is_some() || r.error.is_some()))
+        } else {
+            None
+        };
+
+        let rpc_resp = if let Some(inline_resp) = inline_match {
+            self.pending.lock().await.remove(&id);
+            inline_resp
         } else {
             tokio::time::timeout(Duration::from_secs(self.timeout_secs), rx)
                 .await

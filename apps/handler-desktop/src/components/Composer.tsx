@@ -536,6 +536,11 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [selectedWorkspace, onFileUploaded, onStatusToast]);
 
   const handleSendWithAttachments = () => {
+    const stillUploading = attachedFiles.some((f) => f.status === "uploading");
+    if (stillUploading) {
+      onStatusToast?.("附件正在上传处理中，请稍候 1 秒后再发送…");
+      return;
+    }
     const ready = attachedFiles.filter((f) => f.status !== "uploading");
     if (!prompt.trim() && ready.length === 0) return;
     setAttachedFiles([]);

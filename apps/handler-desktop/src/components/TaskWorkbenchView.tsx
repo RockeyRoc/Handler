@@ -21,6 +21,7 @@ import {
 import {
   answerPermission,
   exportRunWriteup,
+  readAttachmentDataUrl,
   readEvidenceFile,
   subscribePermissionRequested,
 } from "../api/bridge";
@@ -410,6 +411,58 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   }, []);
 
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
+  const [imagePreviewMap, setImagePreviewMap] = useState<Record<string, string>>({});
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+
+  const isImageAttachment = (att: { name: string; file_type?: string }): boolean => {
+    const ft = (att.file_type || "").toLowerCase();
+    if (ft.includes("image") || ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ft)) {
+      return true;
+    }
+    const low = att.name.toLowerCase();
+    return (
+      low.endsWith(".png") ||
+      low.endsWith(".jpg") ||
+      low.endsWith(".jpeg") ||
+      low.endsWith(".webp") ||
+      low.endsWith(".gif") ||
+      low.endsWith(".bmp")
+    );
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    const toLoad: string[] = [];
+    for (const msg of chatMessages) {
+      if (msg.role !== "user" || !msg.attachments_json) continue;
+      try {
+        const arr = JSON.parse(msg.attachments_json);
+        if (Array.isArray(arr)) {
+          for (const att of arr) {
+            if (att?.path && att?.name && isImageAttachment(att) && !imagePreviewMap[att.path]) {
+              toLoad.push(att.path);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (toLoad.length === 0) return;
+    const unique = Array.from(new Set(toLoad));
+    for (const p of unique) {
+      void readAttachmentDataUrl(workspacePath, p)
+        .then((dataUrl) => {
+          if (!disposed && dataUrl) {
+            setImagePreviewMap((prev) => (prev[p] ? prev : { ...prev, [p]: dataUrl }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+    };
+  }, [chatMessages, workspacePath, imagePreviewMap]);
 
   const maxRightWidth =
     containerWidth > 0 ? Math.max(260, Math.min(840, containerWidth - 360)) : 840;
@@ -1066,41 +1119,87 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                     // ignore
                   }
                 }
+                const imgAttachments = msgAttachments.filter((att) => isImageAttachment(att));
+                const fileAttachments = msgAttachments.filter((att) => !isImageAttachment(att));
                 return (
-                  <div
-                    key={msg.id}
-                    className={`ml-auto max-w-[82%] rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
-                      isMidRunInjection
-                        ? "bg-sky-500/10 border border-sky-500/30 text-sky-100"
-                        : "bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {isMidRunInjection && (
-                      <div className="text-[10px] font-mono text-sky-300/90 mb-1">
-                        ↳ 任务中实时补充指令
+                  <div key={msg.id} className="ml-auto max-w-[82%] flex flex-col items-end gap-2">
+                    {/* Image attachment thumbnails displayed ABOVE user bubble (reference Figure 8) */}
+                    {imgAttachments.length > 0 && (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {imgAttachments.map((att) => {
+                          const src = imagePreviewMap[att.path];
+                          return (
+                            <button
+                              key={att.path}
+                              type="button"
+                              onClick={() => {
+                                if (src) {
+                                  setLightboxImage({ src, name: att.name });
+                                } else {
+                                  setActiveEditorFile(att.path);
+                                }
+                              }}
+                              className="group relative w-24 h-24 rounded-2xl overflow-hidden bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-sky-400/70 transition shrink-0"
+                              title={`点击查看大图: ${att.name}`}
+                            >
+                              {src ? (
+                                <img
+                                  src={src}
+                                  alt={att.name}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex flex-col items-center justify-center p-2 text-[10px] font-mono text-[var(--text-muted)]">
+                                  <span className="truncate max-w-full">{att.name}</span>
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
-                    {msgAttachments.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 mb-2">
-                        {msgAttachments.map((att) => (
-                          <button
-                            key={att.path}
-                            type="button"
-                            onClick={() => setActiveEditorFile(att.path)}
-                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-sky-400/60 text-[11px] font-mono text-sky-300 transition"
-                            title={`点击预览: ${att.path}`}
-                          >
-                            <span>📎 {att.name}</span>
-                            {att.pages ? (
-                              <span className="text-[10px] text-[var(--text-muted)]">
-                                ({att.pages}p)
-                              </span>
-                            ) : null}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {msg.content}
+
+                    <div
+                      className={`w-fit max-w-full rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
+                        isMidRunInjection
+                          ? "bg-sky-500/10 border border-sky-500/30 text-sky-100"
+                          : "bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {isMidRunInjection && (
+                        <div className="text-[10px] font-mono text-sky-300/90 mb-1">
+                          ↳ 任务中实时补充指令
+                        </div>
+                      )}
+                      {/* Non-image attachments rendered as crisp blue clickable file links (reference Figure 9) */}
+                      {fileAttachments.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-1.5">
+                          {fileAttachments.map((att) => {
+                            const isMd = att.name.toLowerCase().endsWith(".md");
+                            return (
+                              <button
+                                key={att.path}
+                                type="button"
+                                onClick={() => setActiveEditorFile(att.path)}
+                                className="inline-flex items-center gap-1 text-[13px] font-medium text-sky-400 hover:text-sky-300 hover:underline bg-transparent border-0 p-0 cursor-pointer transition"
+                                title={`点击查看文件: ${att.path}`}
+                              >
+                                {isMd ? (
+                                  <span className="text-[10px] font-mono font-bold text-sky-400/90">M↓</span>
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5 text-sky-400/90 shrink-0" />
+                                )}
+                                <span>{att.name}</span>
+                                {att.pages ? (
+                                  <span className="text-[10px] text-sky-300/70">({att.pages}p)</span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {msg.content}
+                    </div>
                   </div>
                 );
               }
@@ -1416,6 +1515,38 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 ? previewEvidence.dto.content
                 : "(Artifact file not found on disk)"}
             </pre>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Image Attachment Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="relative max-w-[88vw] max-h-[88vh] flex flex-col items-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-between gap-4 px-1">
+              <span className="text-xs font-mono text-zinc-200 truncate">
+                {lightboxImage.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="p-1.5 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 transition"
+                title="关闭预览"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.name}
+              className="max-w-[86vw] max-h-[80vh] rounded-2xl border border-white/15 shadow-2xl object-contain"
+            />
           </div>
         </div>
       )}

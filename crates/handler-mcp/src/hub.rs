@@ -335,7 +335,25 @@ impl McpHub {
             )
             .await?;
 
-        let call_res: McpCallResult = serde_json::from_value(raw_result)?;
+        let call_res: McpCallResult = match serde_json::from_value::<McpCallResult>(raw_result.clone()) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                // Gracefully coerce non-standard or empty MCP server payloads instead of failing
+                // with `invalid type: null, expected struct McpCallResult`.
+                let fallback_text = match raw_result {
+                    Value::Null => "(empty MCP result)".to_string(),
+                    Value::String(s) => s,
+                    other => serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string()),
+                };
+                McpCallResult {
+                    content: vec![crate::protocol::McpContentItem {
+                        kind: "text".to_string(),
+                        text: Some(fallback_text),
+                    }],
+                    is_error: false,
+                }
+            }
+        };
         let combined_text = call_res
             .content
             .iter()

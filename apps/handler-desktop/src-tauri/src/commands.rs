@@ -38,13 +38,25 @@ fn err_str(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-pub fn get_bootstrap_state(state: State<'_, DesktopState>) -> Result<DesktopBootstrapState, String> {
-    state.bootstrap_state().map_err(err_str)
+pub async fn get_bootstrap_state(
+    state: State<'_, DesktopState>,
+) -> Result<DesktopBootstrapState, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.bootstrap_state())
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn list_workspaces(state: State<'_, DesktopState>) -> Result<Vec<WorkspaceSummaryDto>, String> {
-    state.list_workspaces().map_err(err_str)
+pub async fn list_workspaces(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<WorkspaceSummaryDto>, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_workspaces())
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -160,23 +172,27 @@ pub async fn create_host_directory(
 }
 
 #[tauri::command]
-pub fn list_chat_messages(
+pub async fn list_chat_messages(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<Vec<ChatMessageRecord>, String> {
-    state
-        .list_chat_messages(&PathBuf::from(workspace_path), &run_id)
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_chat_messages(&PathBuf::from(workspace_path), &run_id))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn list_runs(
+pub async fn list_runs(
     state: State<'_, DesktopState>,
     workspace_path: String,
 ) -> Result<Vec<RunRecord>, String> {
-    state
-        .list_runs(&PathBuf::from(workspace_path))
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_runs(&PathBuf::from(workspace_path)))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
@@ -235,24 +251,29 @@ pub fn reorder_runs(
 }
 
 #[tauri::command]
-pub fn get_graph(
+pub async fn get_graph(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<ResearchGraph, String> {
-    state
-        .get_graph(&PathBuf::from(workspace_path), &run_id)
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.get_graph(&PathBuf::from(workspace_path), &run_id))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn read_evidence_file(
+pub async fn read_evidence_file(
     state: State<'_, DesktopState>,
     evidence_path: String,
     max_bytes: Option<usize>,
 ) -> Result<EvidencePreviewDto, String> {
-    state
-        .read_evidence_file(&PathBuf::from(evidence_path), max_bytes.unwrap_or(65_536))
+    let st = state.clone_lightweight_for_swarm();
+    let max_b = max_bytes.unwrap_or(65_536);
+    tokio::task::spawn_blocking(move || st.read_evidence_file(&PathBuf::from(evidence_path), max_b))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
@@ -649,14 +670,18 @@ pub fn mark_node_stale(
 }
 
 #[tauri::command]
-pub fn get_capability_checkpoint(
+pub async fn get_capability_checkpoint(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<CapabilityCheckpoint, String> {
-    state
-        .get_capability_checkpoint(&PathBuf::from(workspace_path), &run_id)
-        .map_err(err_str)
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.get_capability_checkpoint(&PathBuf::from(workspace_path), &run_id)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
 }
 
 #[tauri::command]
@@ -673,22 +698,26 @@ pub fn list_missing_skills(
 // ---- v0.3 Workspace Files & Project Meta ----
 
 #[tauri::command]
-pub fn list_workspace_files(
+pub async fn list_workspace_files(
     state: State<'_, DesktopState>,
     workspace_path: String,
 ) -> Result<Vec<WorkspaceFileDto>, String> {
-    state
-        .list_workspace_files(&PathBuf::from(workspace_path))
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_workspace_files(&PathBuf::from(workspace_path)))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn get_project_meta(
+pub async fn get_project_meta(
     state: State<'_, DesktopState>,
     workspace_path: String,
 ) -> Result<ProjectMetaDto, String> {
-    state
-        .get_project_meta(&PathBuf::from(workspace_path))
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.get_project_meta(&PathBuf::from(workspace_path)))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
 }
 
@@ -1172,28 +1201,38 @@ pub async fn dispatch_to_agent(
 }
 
 #[tauri::command]
-pub fn get_run_context_usage(
+pub async fn get_run_context_usage(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
     max_ctx: Option<usize>,
 ) -> Result<RunContextUsage, String> {
-    state
-        .get_run_context_usage(&PathBuf::from(workspace_path), &run_id, max_ctx.unwrap_or(262_144))
-        .map_err(err_str)
+    let st = state.clone_lightweight_for_swarm();
+    let max_c = max_ctx.unwrap_or(262_144);
+    tokio::task::spawn_blocking(move || {
+        st.get_run_context_usage(&PathBuf::from(workspace_path), &run_id, max_c)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn compact_run_context(
+pub async fn compact_run_context(
     app: AppHandle,
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
     max_ctx: Option<usize>,
 ) -> Result<CompactRunResultDto, String> {
-    let res = state
-        .compact_run_context(&PathBuf::from(workspace_path), &run_id, max_ctx.unwrap_or(262_144))
-        .map_err(err_str)?;
+    let st = state.clone_lightweight_for_swarm();
+    let max_c = max_ctx.unwrap_or(262_144);
+    let res = tokio::task::spawn_blocking(move || {
+        st.compact_run_context(&PathBuf::from(workspace_path), &run_id, max_c)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)?;
     let _ = app.emit("handler://context-updated", &res.usage);
     Ok(res)
 }
@@ -1682,29 +1721,79 @@ pub fn list_orchestration_runs(
 }
 
 #[tauri::command]
-pub fn list_subagents(
+pub async fn list_subagents(
     state: State<'_, DesktopState>,
     run_id: Option<String>,
 ) -> Result<Vec<crate::state::SubagentSummaryDto>, String> {
-    state.list_subagents(run_id.as_deref()).map_err(err_str)
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_subagents(run_id.as_deref()))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn get_subagent_parts(
+pub async fn get_subagent_parts(
     state: State<'_, DesktopState>,
     dispatch_id: String,
 ) -> Result<crate::state::SubagentPartsDto, String> {
-    state.get_subagent_parts(&dispatch_id).map_err(err_str)
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.get_subagent_parts(&dispatch_id))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn list_pending_gates(
+pub async fn list_pending_gates(
     state: State<'_, DesktopState>,
     run_id: Option<String>,
 ) -> Result<Vec<handler_core::OrchestrationGate>, String> {
-    state
-        .list_pending_gates(run_id.as_deref())
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.list_pending_gates(run_id.as_deref()))
+        .await
+        .map_err(err_str)?
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn read_attachment_data_url(
+    workspace_path: Option<String>,
+    file_path: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        use base64::Engine as _;
+        let p = PathBuf::from(file_path.trim());
+        let resolved = if p.is_absolute() && p.is_file() {
+            p
+        } else if let Some(ws_raw) = workspace_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let joined = PathBuf::from(ws_raw).join(&p);
+            if joined.is_file() { joined } else { p }
+        } else {
+            p
+        };
+        let bytes = std::fs::read(&resolved).map_err(|e| format!("读取附件图片失败: {e}"))?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("图片附件超过 8MB 预览限制".to_string());
+        }
+        let ext = resolved
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "svg" => "image/svg+xml",
+            _ => "image/png",
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(format!("data:{mime};base64,{b64}"))
+    })
+    .await
+    .map_err(err_str)?
 }
 
 #[tauri::command]

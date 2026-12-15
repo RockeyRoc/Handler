@@ -49,11 +49,8 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   openTabs,
   activeTabId,
-  runningRunIds,
   currentSubagentCount,
   currentBackgroundTaskCount,
-  onSelectTab,
-  onCloseTab,
   rightDrawerOpen,
   onToggleRightDrawer,
   onOpenDrawerTab,
@@ -118,7 +115,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       onDoubleClick={handleMaximize}
       className="app-drag-region h-9 shrink-0 flex items-center justify-between px-3 select-none border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]"
     >
-      {/* Left: Brand & Multi-task Tab Strip */}
+      {/* Left: Brand only — task tabs live in the Center Column header (ClawsGO layout) */}
       <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
         <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] shrink-0 pr-2">
           <HandlerLogo size={18} />
@@ -128,43 +125,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)]">
             v0.6.7
           </span>
-        </div>
-
-        <div className="app-no-drag flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {openTabs.map((tab) => {
-            const active = tab.id === activeTabId;
-            const isLive = Boolean(runningRunIds?.has(tab.runId));
-            return (
-              <div
-                key={tab.id}
-                onClick={() => onSelectTab(tab)}
-                className={`group flex items-center gap-1.5 px-3 py-1 rounded-full text-xs cursor-pointer transition max-w-[190px] ${
-                  active
-                    ? "bg-[var(--bg-canvas)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {isLive && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
-                    title="运行中"
-                  />
-                )}
-                <span className="truncate">{tab.label}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tab.id);
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                  title="关闭标签页"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
         </div>
       </div>
 

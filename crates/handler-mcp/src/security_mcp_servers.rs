@@ -423,9 +423,28 @@ impl BuiltinMcpServer for OsintMcpServer {
     async fn call_tool(&self, tool_name: &str, arguments: Value) -> McpResult<McpCallResult> {
         let out = match tool_name {
             "osint_dns_lookup" => {
-                let host = arguments.get("host").and_then(Value::as_str).unwrap_or("").trim();
+                let raw_host = arguments
+                    .get("host")
+                    .or_else(|| arguments.get("domain"))
+                    .or_else(|| arguments.get("hostname"))
+                    .or_else(|| arguments.get("target"))
+                    .or_else(|| arguments.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let host = raw_host
+                    .strip_prefix("https://")
+                    .or_else(|| raw_host.strip_prefix("http://"))
+                    .unwrap_or(raw_host)
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .split(':')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
                 if host.is_empty() {
-                    return Ok(text_err("host is required"));
+                    return Ok(text_err("host/domain is required"));
                 }
                 let mut addrs: Vec<String> = match (host, 80).to_socket_addrs() {
                     Ok(iter) => iter.map(|sa| sa.ip().to_string()).collect(),
@@ -436,11 +455,23 @@ impl BuiltinMcpServer for OsintMcpServer {
                 text_ok(serde_json::to_string_pretty(&json!({ "host": host, "ips": addrs })).unwrap_or_default())
             }
             "osint_http_fingerprint" => {
-                let url = arguments.get("url").and_then(Value::as_str).unwrap_or("").trim();
-                if url.is_empty() {
+                let raw_url = arguments
+                    .get("url")
+                    .or_else(|| arguments.get("target"))
+                    .or_else(|| arguments.get("host"))
+                    .or_else(|| arguments.get("domain"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if raw_url.is_empty() {
                     return Ok(text_err("url is required"));
                 }
-                match self.http.get(url).send().await {
+                let url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                    raw_url.to_string()
+                } else {
+                    format!("https://{raw_url}")
+                };
+                match self.http.get(&url).send().await {
                     Ok(resp) => {
                         let status = resp.status().as_u16();
                         let final_url = resp.url().to_string();

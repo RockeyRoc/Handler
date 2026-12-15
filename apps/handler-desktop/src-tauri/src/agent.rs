@@ -2695,7 +2695,7 @@ pub(crate) async fn execute_agent_tool(
             if let Some(parent) = target_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            match fs::write(&target_path, content) {
+            match write_file_atomic(&target_path, content.as_bytes()) {
                 Ok(_) => {
                     let item = StepStreamItem {
                         id: call.id.clone(),
@@ -2765,7 +2765,7 @@ pub(crate) async fn execute_agent_tool(
                         } else {
                             text.replacen(old_s, new_s, 1)
                         };
-                        match fs::write(&target_path, &updated) {
+                        match write_file_atomic(&target_path, updated.as_bytes()) {
                             Ok(_) => {
                                 let item = StepStreamItem {
                                     id: call.id.clone(),
@@ -3419,7 +3419,7 @@ pub(crate) async fn execute_agent_tool(
             let (inner_tool, inner_args) = match mode {
                 "subdomains" => ("osint_subdomains_crtsh", json!({ "domain": target })),
                 "rdap" => ("osint_whois_rdap", json!({ "domain": target })),
-                "dns" => ("osint_dns_lookup", json!({ "domain": target })),
+                "dns" => ("osint_dns_lookup", json!({ "host": target, "domain": target })),
                 "robots" => ("osint_robots_sitemap", json!({ "url": target })),
                 _ => {
                     if target.starts_with("http://") || target.starts_with("https://") {
@@ -3829,7 +3829,15 @@ pub(crate) async fn execute_agent_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let raw_tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            // Some models pass `arguments` as a stringified JSON string — normalize cleanly to Object.
+            let tool_args = match raw_tool_args {
+                Value::String(ref s) if s.trim().starts_with('{') => {
+                    serde_json::from_str::<Value>(s.trim()).unwrap_or_else(|_| json!({}))
+                }
+                Value::Null => json!({}),
+                other => other,
+            };
 
             // Check whether user switched a dual-mode server (e.g. cyberchef-mcp) to external Docker/stdio in mcp_servers_v2
             let v2_record = state.load_mcp_v2_servers().into_iter().find(|s| {
@@ -3948,11 +3956,12 @@ pub(crate) async fn execute_agent_tool(
                         });
                     match server_cfg_opt {
                         Some((scfg, mcp_timeout, cached_tools)) => {
-                            if action == "list_tools" && !cached_tools.is_empty() {
+                            if action == "list_tools" && tool_name.is_empty() && !cached_tools.is_empty() {
                                 let out_txt = serde_json::to_string_pretty(&json!({
                                     "server": scfg.name,
                                     "tool_count": cached_tools.len(),
-                                    "tools": cached_tools
+                                    "tools": cached_tools,
+                                    "hint": "Pass `tool_name` with `action='list_tools'` to inspect the exact JSON input_schema of any specific tool."
                                 }))
                                 .unwrap_or_default();
                                 let item = StepStreamItem {
@@ -3980,10 +3989,22 @@ pub(crate) async fn execute_agent_tool(
                                 {
                                     Ok(hub) => {
                                         let (is_err, out_txt) = if action == "list_tools" {
+                                            let filter_low = tool_name.to_ascii_lowercase();
                                             let list: Vec<_> = hub
                                                 .list_tools()
                                                 .into_iter()
-                                                .map(|t| json!({"name": t.tool_name, "description": t.description}))
+                                                .filter(|t| {
+                                                    filter_low.is_empty()
+                                                        || t.tool_name.to_ascii_lowercase().contains(&filter_low)
+                                                })
+                                                .take(if filter_low.is_empty() { 40 } else { 15 })
+                                                .map(|t| {
+                                                    json!({
+                                                        "name": t.tool_name,
+                                                        "description": t.description,
+                                                        "input_schema": t.input_schema
+                                                    })
+                                                })
                                                 .collect();
                                             (false, serde_json::to_string_pretty(&list).unwrap_or_default())
                                         } else {
@@ -4816,13 +4837,26 @@ where
     let mut status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        // Transparent fallback for OpenAI-compat relays that reject `stream_options`.
-        if matches!(status.as_u16(), 400 | 422)
-            && body.to_ascii_lowercase().contains("stream_options")
-        {
+        let low_body = body.to_ascii_lowercase();
+        let mut retry_needed = false;
+        // Transparent fallback #1: OpenAI-compat relays that reject `stream_options`.
+        if matches!(status.as_u16(), 400 | 422) && low_body.contains("stream_options") {
             if let Some(obj) = payload_val.as_object_mut() {
                 obj.remove("stream_options");
+                retry_needed = true;
             }
+        }
+        // Transparent fallback #2: text-only models that reject multimodal `image_url` content arrays.
+        if matches!(status.as_u16(), 400 | 422)
+            && (low_body.contains("image")
+                || low_body.contains("vision")
+                || low_body.contains("multimodal")
+                || low_body.contains("content"))
+            && flatten_multimodal_images_in_payload(&mut payload_val)
+        {
+            retry_needed = true;
+        }
+        if retry_needed {
             resp = tokio::select! {
                 _ = cancel.cancelled() => {
                     return Ok(StreamTurnOutput {
@@ -5471,6 +5505,28 @@ where
         }
     }
 
+    // Upgrade the latest user message to OpenAI multimodal Vision format (`content: [{type:"text"}, {type:"image_url"}]`)
+    // whenever image attachments were uploaded, so vision-capable models can directly inspect screenshots/diagrams!
+    if !req.attachments.is_empty() {
+        let image_parts = build_vision_image_parts(ws, &req.attachments);
+        if !image_parts.is_empty() {
+            if let Some(last_user) = messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                let text_body = last_user
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&effective_user_turn)
+                    .to_string();
+                let mut parts = vec![json!({ "type": "text", "text": text_body })];
+                parts.extend(image_parts);
+                last_user["content"] = Value::Array(parts);
+            }
+        }
+    }
+
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(cfg.runtime.default_timeout_secs.max(300)))
         .build()?;
@@ -5558,6 +5614,10 @@ where
     let mut timeline_entries: Vec<Value> = Vec::new();
     let mut final_content = String::new();
     let mut stream_fatal_err: Option<String> = None;
+    let live_assistant_msg_id = format!("asst_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let mut script_nudge_used = false;
+    let mut turn_initial_created_scripts: std::collections::HashSet<String> =
+        core_state.created_scripts.iter().cloned().collect();
     let mut last_real_prompt_tokens: Option<usize> = None;
     let mut live_folded_count: usize = 0;
     let mut live_compaction_count: usize = 0;
@@ -6237,19 +6297,30 @@ where
                 continue;
             }
 
-            // Anti-Premature-Stop Guard (CyberStrike autonomous loop)
-            let unexecuted = core_state.unexecuted_scripts();
+            // Anti-Premature-Stop Guard (CyberStrike autonomous loop):
+            // Only nudge for scripts newly created in THIS turn (never stale prior-turn scripts)
+            // and at most ONCE per script batch so the guard never nags 4 times in a row.
+            let unexecuted: Vec<String> = core_state
+                .unexecuted_scripts()
+                .into_iter()
+                .filter(|s| !turn_initial_created_scripts.contains(s))
+                .collect();
+            let should_script_nudge = !unexecuted.is_empty() && !script_nudge_used;
             if use_tools
                 && !single_shot_only
                 && !cancel.is_cancelled()
-                && (!unexecuted.is_empty()
+                && (should_script_nudge
                     || (operational && looks_like_premature_stop(&candidate_content)))
-                && nudge_count < 4
+                && nudge_count < 3
             {
                 nudge_count += 1;
-                let nudge_msg = if !unexecuted.is_empty() {
+                let nudge_msg = if should_script_nudge {
+                    script_nudge_used = true;
+                    for s in &unexecuted {
+                        turn_initial_created_scripts.insert(s.clone());
+                    }
                     format!(
-                        "你已创建脚本 `{}` 但尚未执行。请立即调用 `run_shell` 运行该脚本并基于真实回显继续推进 CyberStrike `{}` 阶段，不要停下来等待用户追问。",
+                        "你已创建脚本 `{}` 但尚未执行。请调用 `run_shell` / `start_background_task` / `kali_host_exec` 运行该脚本（若策略已切换可忽略此提醒并继续推进 `{}` 阶段）。",
                         unexecuted.join(", "),
                         phase_display(&core_state.phase)
                     )
@@ -8518,6 +8589,35 @@ where
                 timeline_entries.push(json!({ "kind": "narration", "text": note }));
             }
         }
+        // Crash-safe incremental checkpoint: persist in-progress steps & thinking to SQLite every
+        // iteration so even an unexpected process crash/force-close NEVER loses conversation history!
+        if !collected_steps.is_empty() || !timeline_entries.is_empty() || !combined_thinking.is_empty() {
+            let ckpt_elapsed = task_started.elapsed().as_millis() as u64;
+            let mut ckpt_msg = ChatMessageRecord::new(
+                run_id,
+                "assistant",
+                "⏳ 任务执行中（进度已实时落盘存档，若意外中断可无损恢复步骤记录）…",
+            );
+            ckpt_msg.id = live_assistant_msg_id.clone();
+            ckpt_msg.thinking = if combined_thinking.trim().is_empty() {
+                None
+            } else {
+                Some(combined_thinking.clone())
+            };
+            ckpt_msg.steps_json = Some(
+                json!({
+                    "version": 2,
+                    "elapsed_ms": ckpt_elapsed,
+                    "entries": timeline_entries,
+                })
+                .to_string(),
+            );
+            ckpt_msg.model_used = Some(format!("{}/{}", target.provider_id, target.model));
+            ckpt_msg.elapsed_ms = Some(ckpt_elapsed);
+            let g = store.lock().await;
+            let _ = g.upsert_chat_message(&ckpt_msg);
+            let _ = g.upsert_core_state_block(&core_state);
+        }
         iter += 1;
     }
 
@@ -8587,6 +8687,7 @@ where
         None
     };
     let mut assistant_msg = ChatMessageRecord::new(run_id, "assistant", &final_content);
+    assistant_msg.id = live_assistant_msg_id.clone();
     assistant_msg.thinking = if combined_thinking.trim().is_empty() {
         None
     } else {
@@ -8597,7 +8698,7 @@ where
     assistant_msg.elapsed_ms = Some(elapsed_ms);
 
     let g = store.lock().await;
-    g.insert_chat_message(&assistant_msg)?;
+    g.upsert_chat_message(&assistant_msg)?;
     let _ = g.append_session_message(&SessionMessageRecord::new(run_id, "assistant", &final_content));
     let _ = g.upsert_core_state_block(&core_state);
     let _ = g.update_run_status(
@@ -8669,10 +8770,144 @@ fn estimate_text_tokens_accurate(text: &str) -> usize {
     ((ascii + 3) / 4) + ((non_ascii * 2 + 2) / 3)
 }
 
+fn write_file_atomic(target_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(parent) = target_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_name = format!(
+        ".handler_tmp_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10]
+    );
+    let tmp_path = target_path
+        .parent()
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    match fs::rename(&tmp_path, target_path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Fallback on Windows when replacing an existing file across UNC/Plan9 shares
+            let _ = fs::remove_file(target_path);
+            let res = fs::rename(&tmp_path, target_path).or_else(|_| fs::write(target_path, bytes));
+            let _ = fs::remove_file(&tmp_path);
+            res
+        }
+    }
+}
+
+fn is_image_attachment(att: &handler_core::ChatAttachmentItem) -> bool {
+    let ft = att.file_type.to_ascii_lowercase();
+    if ft.contains("image") || matches!(ft.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return true;
+    }
+    let low = att.name.to_ascii_lowercase();
+    low.ends_with(".png")
+        || low.ends_with(".jpg")
+        || low.ends_with(".jpeg")
+        || low.ends_with(".webp")
+        || low.ends_with(".gif")
+}
+
+fn build_vision_image_parts(
+    ws: &Workspace,
+    attachments: &[handler_core::ChatAttachmentItem],
+) -> Vec<Value> {
+    use base64::Engine as _;
+    let mut parts = Vec::new();
+    for att in attachments.iter().filter(|a| is_image_attachment(a)).take(6) {
+        let raw_p = PathBuf::from(&att.path);
+        let resolved = if raw_p.is_absolute() && raw_p.is_file() {
+            raw_p
+        } else {
+            ws.root().join(&raw_p)
+        };
+        let Ok(bytes) = fs::read(&resolved) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > 6 * 1024 * 1024 {
+            continue;
+        }
+        let low = att.name.to_ascii_lowercase();
+        let mime = if low.ends_with(".jpg") || low.ends_with(".jpeg") {
+            "image/jpeg"
+        } else if low.ends_with(".webp") {
+            "image/webp"
+        } else if low.ends_with(".gif") {
+            "image/gif"
+        } else {
+            "image/png"
+        };
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": {
+                "url": format!("data:{mime};base64,{b64}")
+            }
+        }));
+    }
+    parts
+}
+
+fn flatten_multimodal_images_in_payload(payload: &mut Value) -> bool {
+    let Some(msgs) = payload.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for msg in msgs {
+        let Some(arr) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text_parts = Vec::new();
+        let mut img_cnt = 0usize;
+        for part in arr {
+            match part.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        text_parts.push(t.to_string());
+                    }
+                }
+                Some("image_url") => {
+                    img_cnt += 1;
+                }
+                _ => {}
+            }
+        }
+        if img_cnt > 0 {
+            let mut merged = text_parts.join("\n");
+            merged.push_str(&format!(
+                "\n\n[注：当前所选模型暂不支持原生视觉输入，已省略 {img_cnt} 张图片二进制流；如需识图请切换至支持视觉的模型]"
+            ));
+            msg["content"] = Value::String(merged);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn estimate_single_message_tokens(msg: &Value) -> usize {
     let mut toks = 8usize;
     if let Some(c) = msg.get("content").and_then(Value::as_str) {
         toks += estimate_text_tokens_accurate(c);
+    } else if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+        for part in arr {
+            match part.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        toks += estimate_text_tokens_accurate(t);
+                    }
+                }
+                Some("image_url") => {
+                    // Standard vision tile budget (~1024 tokens per image instead of raw base64 chars/4).
+                    toks += 1024;
+                }
+                _ => {}
+            }
+        }
     }
     if let Some(tcs) = msg.get("tool_calls") {
         toks += estimate_text_tokens_accurate(&tcs.to_string());

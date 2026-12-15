@@ -452,9 +452,39 @@ pub fn record_script_tracking(core: &mut CoreStateBlock, tool_name: &str, args: 
             || low.ends_with(".pl")
             || low.ends_with(".ps1")
     };
+    let mark_executed_in_text = |core: &mut CoreStateBlock, text: &str| {
+        for script in &core.created_scripts {
+            if text.contains(script) && !core.executed_scripts.contains(script) {
+                core.executed_scripts.push(script.clone());
+            }
+        }
+    };
+    let record_created_from_cmd = |core: &mut CoreStateBlock, cmd: &str| {
+        if let Ok(re_write) =
+            Regex::new(r"(?:>|tee)\s+['\x22]?([A-Za-z0-9_./-]+\.(?:py|sh|js|rb|pl|ps1))")
+        {
+            for cap in re_write.captures_iter(cmd) {
+                if let Some(m) = cap.get(1) {
+                    let name = Path::new(m.as_str())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(m.as_str())
+                        .to_string();
+                    if !core.created_scripts.contains(&name) {
+                        core.created_scripts.push(name);
+                    }
+                }
+            }
+        }
+    };
+
     match tool_name {
-        "write_file" => {
-            if let Some(p) = args.get("path").and_then(Value::as_str) {
+        "write_file" | "Write" => {
+            if let Some(p) = args
+                .get("file_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+            {
                 let name = Path::new(p.trim())
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -465,31 +495,39 @@ pub fn record_script_tracking(core: &mut CoreStateBlock, tool_name: &str, args: 
                 }
             }
         }
-        "run_shell" => {
-            if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-                // Detect script creation via redirection (`> foo.py` or `cat <<EOF > foo.py`)
-                if let Ok(re_write) =
-                    Regex::new(r"(?:>|tee)\s+['\x22]?([A-Za-z0-9_./-]+\.(?:py|sh|js|rb|pl|ps1))")
+        "run_shell" | "start_background_task" | "mcp__kali_mcp__kali_host_exec" | "kali_host_exec" => {
+            if let Some(cmd) = args
+                .get("command")
+                .or_else(|| args.get("cmd"))
+                .and_then(Value::as_str)
+            {
+                record_created_from_cmd(core, cmd);
+                mark_executed_in_text(core, cmd);
+            }
+        }
+        "mcp_call_server" => {
+            if let Some(inner) = args.get("arguments") {
+                if let Some(cmd) = inner
+                    .get("command")
+                    .or_else(|| inner.get("cmd"))
+                    .or_else(|| inner.get("script"))
+                    .and_then(Value::as_str)
                 {
-                    for cap in re_write.captures_iter(cmd) {
-                        if let Some(m) = cap.get(1) {
-                            let name = Path::new(m.as_str())
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(m.as_str())
-                                .to_string();
-                            if !core.created_scripts.contains(&name) {
-                                core.created_scripts.push(name);
-                            }
-                        }
-                    }
+                    record_created_from_cmd(core, cmd);
+                    mark_executed_in_text(core, cmd);
+                } else if let Some(raw_s) = inner.as_str() {
+                    mark_executed_in_text(core, raw_s);
                 }
-                // Detect script execution (`python3 foo.py`, `bash foo.sh`, `./foo.py`)
-                for script in &core.created_scripts {
-                    if cmd.contains(script) && !core.executed_scripts.contains(script) {
-                        core.executed_scripts.push(script.clone());
-                    }
-                }
+            }
+        }
+        "spawn_agent" | "delegate_to_worker" | "followup_task" => {
+            if let Some(task_s) = args
+                .get("task")
+                .or_else(|| args.get("objective"))
+                .or_else(|| args.get("next_task"))
+                .and_then(Value::as_str)
+            {
+                mark_executed_in_text(core, task_s);
             }
         }
         _ => {}

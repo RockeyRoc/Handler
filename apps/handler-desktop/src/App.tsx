@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 import {
   cancelActiveTask,
   cancelBackgroundTask,
@@ -1850,6 +1851,56 @@ export function App() {
             resizingLeft ? "pointer-events-none select-none" : ""
           }`}
         >
+          {/* Center-column Multi-task Tab Strip (ClawsGO layout: sits cleanly inside the center workspace) */}
+          {openTabs.length > 0 && (
+            <div className="h-10 shrink-0 px-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              {openTabs.map((tab) => {
+                const active = tab.id === activeTabId && surface === "task";
+                const isLive = runningRunIds.has(tab.runId);
+                return (
+                  <div
+                    key={tab.id}
+                    onClick={() => {
+                      void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
+                    }}
+                    className={`group flex items-center gap-1.5 px-3 py-1 rounded-full text-xs cursor-pointer transition max-w-[200px] shrink-0 ${
+                      active
+                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)] border border-transparent"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenTabs((prev) => prev.filter((t) => t.id !== tab.id));
+                        if (activeTabId === tab.id) {
+                          setActiveTabId(null);
+                          setSelectedRunId(null);
+                          setTarget("");
+                          setGoal("");
+                          setPrompt("");
+                          setContextUsage(null);
+                          setSurface("welcome");
+                        }
+                      }}
+                      className="p-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition shrink-0"
+                      title="关闭标签页"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                    {isLive && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0"
+                        title="运行中"
+                      />
+                    )}
+                    <span className="truncate">{tab.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {surface === "welcome" && (
             <WelcomeView
               greeting={localGreeting()}
