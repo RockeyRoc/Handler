@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelActiveTask,
   cancelBackgroundTask,
@@ -44,24 +44,35 @@ import {
   toggleEgressLock,
   updateSessionModelState,
 } from "./api/bridge";
-import { ArsenalView } from "./components/ArsenalView";
 import type { BackgroundTaskItem } from "./components/BackgroundTasksDrawer";
 import { Composer } from "./components/Composer";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { GlobalSearchModal } from "./components/GlobalSearchModal";
-import { HostsView } from "./components/HostsView";
-import { KnowledgeBaseView } from "./components/KnowledgeBaseView";
 import { ProjectOverview } from "./components/ProjectOverview";
 import {
   ProjectSettingsModal,
   type ProjectSettingsTab,
 } from "./components/ProjectSettingsModal";
-import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TeamRoomModal } from "./components/TeamRoomModal";
-import { TaskWorkbenchView } from "./components/TaskWorkbenchView";
 import { TitleBar, type OpenTabItem } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
+
+const ArsenalView = lazy(() =>
+  import("./components/ArsenalView").then((m) => ({ default: m.ArsenalView })),
+);
+const HostsView = lazy(() =>
+  import("./components/HostsView").then((m) => ({ default: m.HostsView })),
+);
+const KnowledgeBaseView = lazy(() =>
+  import("./components/KnowledgeBaseView").then((m) => ({ default: m.KnowledgeBaseView })),
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
+const TaskWorkbenchView = lazy(() =>
+  import("./components/TaskWorkbenchView").then((m) => ({ default: m.TaskWorkbenchView })),
+);
 import type {
   ActivityLogEntry,
   AppSurface,
@@ -1394,7 +1405,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.6.6 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.6.7 工作台与 6520 本地路由网关...
       </div>
     );
   }
@@ -1935,6 +1946,7 @@ export function App() {
           )}
 
           {surface === "task" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载任务工作台...</div>}>
             <TaskWorkbenchView
               workspacePath={selectedWorkspace}
               runId={selectedRunId}
@@ -2038,23 +2050,29 @@ export function App() {
               onStatusToast={pushToast}
               composerElement={composerElement}
             />
+            </Suspense>
           )}
 
           {surface === "hosts" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载主机池...</div>}>
             <HostsView
               onStatusToast={pushToast}
               onHostsChanged={() => void refreshBootstrap()}
             />
+            </Suspense>
           )}
 
           {surface === "kb" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载知识库...</div>}>
             <KnowledgeBaseView
               gatewayListen={bootstrap.gateway_status.listen}
               onStatusToast={pushToast}
             />
+            </Suspense>
           )}
 
           {surface === "arsenal" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载军火库...</div>}>
             <ArsenalView
               workspacePath={selectedWorkspace}
               selectedRunId={selectedRunId}
@@ -2083,9 +2101,11 @@ export function App() {
               }}
               onStatusToast={pushToast}
             />
+            </Suspense>
           )}
 
           {surface === "settings" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载设置中心...</div>}>
             <SettingsView
               bootstrap={bootstrap}
               onRefreshBootstrap={refreshBootstrap}
@@ -2097,6 +2117,7 @@ export function App() {
               updateDownloadProgress={updateDownloadProgress}
               onStatusToast={pushToast}
             />
+            </Suspense>
           )}
 
           {/* Subtle Bottom Toast */}

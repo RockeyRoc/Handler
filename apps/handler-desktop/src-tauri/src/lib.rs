@@ -148,7 +148,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.6.0")
+                        .tooltip("Handler v0.6.7")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {

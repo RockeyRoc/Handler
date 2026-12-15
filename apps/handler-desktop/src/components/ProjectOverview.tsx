@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import {
   Bot,
@@ -40,7 +40,9 @@ import type {
   WorkspaceFileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
-import { AssetGraphModal } from "./AssetGraphModal";
+const AssetGraphModal = lazy(() =>
+  import("./AssetGraphModal").then((m) => ({ default: m.AssetGraphModal })),
+);
 import type { ProjectSettingsTab } from "./ProjectSettingsModal";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
@@ -837,15 +839,19 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
       </div>
-      <AssetGraphModal
-        open={assetGraphModalOpen}
-        workspace={workspace}
-        onClose={() => setAssetGraphModalOpen(false)}
-        onJumpToRun={onSelectRun}
-        onLaunchWithTarget={onLaunchWithTarget}
-        onStatusToast={onStatusToast}
-        onAssetGraphChanged={() => void loadOverviewMeta()}
-      />
+      {assetGraphModalOpen && (
+        <Suspense fallback={null}>
+          <AssetGraphModal
+            open={assetGraphModalOpen}
+            workspace={workspace}
+            onClose={() => setAssetGraphModalOpen(false)}
+            onJumpToRun={onSelectRun}
+            onLaunchWithTarget={onLaunchWithTarget}
+            onStatusToast={onStatusToast}
+            onAssetGraphChanged={() => void loadOverviewMeta()}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

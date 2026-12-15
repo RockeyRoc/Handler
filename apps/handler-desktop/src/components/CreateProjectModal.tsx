@@ -106,6 +106,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [pickingDir, setPickingDir] = useState(false);
 
   if (!open) return null;
 
@@ -130,6 +131,8 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   };
 
   const handleBrowse = async () => {
+    if (pickingDir) return;
+    setPickingDir(true);
     setBrowseError(null);
     try {
       const picked = await pickLocalDirectory(hostId, sourceDir || undefined);
@@ -152,6 +155,8 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       setBrowseError(String(e));
       setBrowserOpen(true);
       await loadDirectoryListing(sourceDir || undefined);
+    } finally {
+      setPickingDir(false);
     }
   };
 
@@ -319,11 +324,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
               <div className="flex items-center justify-center flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={pickingDir}
                   onClick={() => void handleBrowse()}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] disabled:opacity-55 text-xs font-medium text-[var(--text-primary)] transition"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
-                  <span>系统选择器</span>
+                  <span>{pickingDir ? "等待选择..." : "系统选择器"}</span>
                 </button>
                 <button
                   type="button"

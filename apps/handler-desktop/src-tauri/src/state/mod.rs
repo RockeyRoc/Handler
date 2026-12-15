@@ -1973,6 +1973,29 @@ impl DesktopState {
         self.list_workspaces()
     }
 
+    /// Non-blocking async folder picker running Win32 IFileOpenDialog / PowerShell / WSL probes
+    /// on a dedicated blocking thread pool so the Tauri WebView2 UI thread NEVER freezes ("未响应").
+    pub async fn pick_local_directory_async(
+        &self,
+        host_id: Option<String>,
+        initial_dir: Option<String>,
+    ) -> anyhow::Result<Option<String>> {
+        let (wsl_distro, raw_default_work) = {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            (cfg.shell.wsl_distro.clone(), cfg.runtime.default_work_dir.clone())
+        };
+        tokio::task::spawn_blocking(move || {
+            pick_local_directory_blocking(
+                &wsl_distro,
+                &raw_default_work,
+                host_id.as_deref(),
+                initial_dir.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("folder picker task failed: {e}"))?
+    }
+
     pub fn pick_local_directory(
         &self,
         host_id: Option<&str>,
@@ -1982,138 +2005,33 @@ impl DesktopState {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             (cfg.shell.wsl_distro.clone(), cfg.runtime.default_work_dir.clone())
         };
+        pick_local_directory_blocking(&wsl_distro, &raw_default_work, host_id, initial_dir)
+    }
 
-        #[cfg(windows)]
-        {
-            let mut seed_path = initial_dir
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| resolve_host_path_for_os(s, &wsl_distro));
-
-            if seed_path.is_none() && host_id == Some("wsl_kali") {
-                if raw_default_work.trim().starts_with('/') {
-                    let _ = ensure_wsl_linux_dir(&wsl_distro, raw_default_work.trim());
-                }
-                let candidate = resolve_host_path_for_os(&raw_default_work, &wsl_distro);
-                if candidate.exists() {
-                    seed_path = Some(candidate);
-                } else {
-                    let home_candidate = PathBuf::from(format!(r"\\wsl.localhost\{wsl_distro}\home"));
-                    if home_candidate.exists() {
-                        seed_path = Some(home_candidate);
-                    }
-                }
-            }
-
-            let initial_arg = seed_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-                .replace('\'', "''");
-
-            // Use Vista+ IFileOpenDialog (FOS_PICKFOLDERS) instead of WinForms FolderBrowserDialog,
-            // which supports browsing and creating folders inside WSL UNC shares (\\wsl.localhost\...).
-            let ps_script = format!(
-                r#"
-$code = @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class HandlerFolderPicker {{
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
-    private static extern void SHCreateItemFromParsingName(string pszPath, IntPtr pbc, [In] ref Guid riid, out IShellItem ppv);
-
-    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileOpenDialog {{
-        [PreserveSig] int Show(IntPtr parent);
-        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
-        void SetFileTypeIndex(uint iFileType);
-        void GetFileTypeIndex(out uint piFileType);
-        void Advise(IntPtr pfde, out uint pdwCookie);
-        void Unadvise(uint dwCookie);
-        void SetOptions(uint fos);
-        void GetOptions(out uint pfos);
-        void SetDefaultFolder(IShellItem psi);
-        void SetFolder(IShellItem psi);
-        void GetFolder(out IShellItem ppsi);
-        void GetCurrentSelection(out IShellItem ppsi);
-        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
-        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
-        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
-        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
-        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
-        void GetResult(out IShellItem ppsi);
-    }}
-
-    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
-    private class FileOpenDialogRCW {{ }}
-
-    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItem {{
-        void BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, out IntPtr ppv);
-        void GetParent(out IShellItem ppsi);
-        void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
-        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
-        void Compare(IShellItem psi, uint hint, out int piOrder);
-    }}
-
-    public static string Pick(string initialDir) {{
-        var dialog = (IFileOpenDialog)new FileOpenDialogRCW();
-        uint options;
-        dialog.GetOptions(out options);
-        dialog.SetOptions(options | 0x20u | 0x40u); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
-        dialog.SetTitle("选择文件夹（支持 Kali WSL 与新建目录）");
-        if (!string.IsNullOrWhiteSpace(initialDir)) {{
-            try {{
-                Guid iid = typeof(IShellItem).GUID;
-                IShellItem item;
-                SHCreateItemFromParsingName(initialDir, IntPtr.Zero, ref iid, out item);
-                dialog.SetFolder(item);
-            }} catch {{ }}
-        }}
-        if (dialog.Show(IntPtr.Zero) == 0) {{
-            IShellItem res;
-            dialog.GetResult(out res);
-            string path;
-            res.GetDisplayName(0x80058000u, out path); // SIGDN_FILESYSPATH
-            return path;
-        }}
-        return string.Empty;
-    }}
-}}
-'@
-Add-Type -TypeDefinition $code -Language CSharp
-[HandlerFolderPicker]::Pick('{initial_arg}')
-"#
-            );
-
-            let output = hidden_std_command("powershell.exe")
-                .args(["-NoProfile", "-Sta", "-Command", &ps_script])
-                .output();
-            if let Ok(out) = output {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Ok(Some(s));
-                }
-            }
-            return Ok(None);
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (host_id, initial_dir, wsl_distro, raw_default_work);
-            if let Ok(out) = std::process::Command::new("zenity")
-                .args(["--file-selection", "--directory", "--title=选择源文件夹"])
-                .output()
-            {
-                if out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Ok(Some(s));
-                    }
-                }
-            }
-            Ok(None)
-        }
+    pub async fn list_host_directories_async(
+        &self,
+        host_id: Option<String>,
+        path: Option<String>,
+    ) -> anyhow::Result<(String, Vec<HostDirEntryDto>)> {
+        let (wsl_distro, raw_default_work, ws_root) = {
+            let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                cfg.shell.wsl_distro.clone(),
+                cfg.runtime.default_work_dir.clone(),
+                cfg.workspace_root_path(),
+            )
+        };
+        tokio::task::spawn_blocking(move || {
+            list_host_directories_blocking(
+                &wsl_distro,
+                &raw_default_work,
+                ws_root,
+                host_id.as_deref(),
+                path.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("list directories task failed: {e}"))?
     }
 
     pub fn list_host_directories(
@@ -2129,109 +2047,26 @@ Add-Type -TypeDefinition $code -Language CSharp
                 cfg.workspace_root_path(),
             )
         };
+        list_host_directories_blocking(&wsl_distro, &raw_default_work, ws_root, host_id, path)
+    }
 
-        let is_kali = host_id == Some("wsl_kali")
-            || path
-                .as_deref()
-                .is_some_and(|p| p.trim().starts_with('/') || p.to_ascii_lowercase().starts_with(r"\\wsl"));
-
-        if is_kali && cfg!(windows) {
-            let linux_path = match path.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(p) if p.starts_with('/') => p.to_string(),
-                Some(p) if p == "~" || p.starts_with("~/") => {
-                    resolve_wsl_tilde_path(&wsl_distro, p)
-                }
-                Some(p) => handler_runner::win_to_wsl_path(p)
-                    .unwrap_or_else(|_| resolve_wsl_tilde_path(&wsl_distro, &raw_default_work)),
-                None => {
-                    let resolved = resolve_wsl_tilde_path(&wsl_distro, raw_default_work.trim());
-                    let _ = ensure_wsl_linux_dir(&wsl_distro, &resolved);
-                    resolved
-                }
-            };
-            let unc_path = resolve_host_path_for_os(&linux_path, &wsl_distro);
-            if !unc_path.exists() {
-                let _ = ensure_wsl_linux_dir(&wsl_distro, &linux_path);
-            }
-            let mut items = Vec::new();
-            if let Ok(entries) = fs::read_dir(&unc_path) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if !name.starts_with('.') {
-                            let child_linux = if linux_path == "/" {
-                                format!("/{name}")
-                            } else {
-                                format!("{}/{name}", linux_path.trim_end_matches('/'))
-                            };
-                            items.push(HostDirEntryDto {
-                                name,
-                                path: child_linux,
-                                is_dir: true,
-                            });
-                        }
-                    }
-                }
-            } else {
-                // Fallback direct listing via wsl.exe if UNC needs cold mount
-                let script = format!("ls -1Ap '{}'\n", linux_path.replace('\'', "'\\''"));
-                let out = hidden_std_command("wsl.exe")
-                    .args(["-d", &wsl_distro, "--", "bash", "-c", &script])
-                    .output()?;
-                if !out.status.success() {
-                    anyhow::bail!(
-                        "无法读取 Kali WSL 目录 `{}`: {}",
-                        linux_path,
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    );
-                }
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some(dir_name) = line.trim().strip_suffix('/') {
-                        if !dir_name.starts_with('.') {
-                            let child_linux = if linux_path == "/" {
-                                format!("/{dir_name}")
-                            } else {
-                                format!("{}/{dir_name}", linux_path.trim_end_matches('/'))
-                            };
-                            items.push(HostDirEntryDto {
-                                name: dir_name.to_string(),
-                                path: child_linux,
-                                is_dir: true,
-                            });
-                        }
-                    }
-                }
-            }
-            items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-            return Ok((linux_path, items));
-        }
-
-        let target_dir = path
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| resolve_host_path_for_os(s, &wsl_distro))
-            .unwrap_or(ws_root);
-        if !target_dir.exists() {
-            fs::create_dir_all(&target_dir)?;
-        }
-        let mut items = Vec::new();
-        for entry in fs::read_dir(&target_dir)? {
-            let entry = entry?;
-            let p = entry.path();
-            if p.is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with('.') {
-                    items.push(HostDirEntryDto {
-                        name,
-                        path: p.display().to_string(),
-                        is_dir: true,
-                    });
-                }
-            }
-        }
-        items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        Ok((target_dir.display().to_string(), items))
+    pub async fn create_host_directory_async(
+        &self,
+        host_id: Option<String>,
+        path: String,
+    ) -> anyhow::Result<String> {
+        let wsl_distro = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shell
+            .wsl_distro
+            .clone();
+        tokio::task::spawn_blocking(move || {
+            create_host_directory_blocking(&wsl_distro, host_id.as_deref(), &path)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("create directory task failed: {e}"))?
     }
 
     pub fn create_host_directory(
@@ -2239,27 +2074,14 @@ Add-Type -TypeDefinition $code -Language CSharp
         host_id: Option<&str>,
         path: &str,
     ) -> anyhow::Result<String> {
-        let wsl_distro = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.wsl_distro.clone();
-        let trimmed = path.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("目录路径不能为空");
-        }
-        if cfg!(windows)
-            && (host_id == Some("wsl_kali") || trimmed.starts_with('/') || trimmed.to_ascii_lowercase().starts_with(r"\\wsl"))
-        {
-            let linux_path = if trimmed.starts_with('/') {
-                trimmed.to_string()
-            } else if trimmed == "~" || trimmed.starts_with("~/") {
-                resolve_wsl_tilde_path(&wsl_distro, trimmed)
-            } else {
-                handler_runner::win_to_wsl_path(trimmed)?
-            };
-            ensure_wsl_linux_dir(&wsl_distro, &linux_path)?;
-            return Ok(linux_path);
-        }
-        let host_p = resolve_host_path_for_os(trimmed, &wsl_distro);
-        fs::create_dir_all(&host_p)?;
-        Ok(host_p.display().to_string())
+        let wsl_distro = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shell
+            .wsl_distro
+            .clone();
+        create_host_directory_blocking(&wsl_distro, host_id, path)
     }
 
     pub fn list_chat_messages(
@@ -4261,4 +4083,280 @@ fn render_grounded_writeup_markdown(graph: &ResearchGraph) -> String {
         md.push_str("- Prioritize parameterized queries, strict server-side input validation, and auth boundary checks on all confirmed endpoints.\n");
     }
     md
+}
+
+fn pick_local_directory_blocking(
+    wsl_distro: &str,
+    raw_default_work: &str,
+    host_id: Option<&str>,
+    initial_dir: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        let mut seed_path = initial_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| resolve_host_path_for_os(s, wsl_distro));
+
+        if seed_path.is_none() && host_id == Some("wsl_kali") {
+            if raw_default_work.trim().starts_with('/') {
+                let _ = ensure_wsl_linux_dir(wsl_distro, raw_default_work.trim());
+            }
+            let candidate = resolve_host_path_for_os(raw_default_work, wsl_distro);
+            if candidate.exists() {
+                seed_path = Some(candidate);
+            } else {
+                let home_candidate = PathBuf::from(format!(r"\\wsl.localhost\{wsl_distro}\home"));
+                if home_candidate.exists() {
+                    seed_path = Some(home_candidate);
+                }
+            }
+        }
+
+        let initial_arg = seed_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+            .replace('\'', "''");
+
+        // Use Vista+ IFileOpenDialog (FOS_PICKFOLDERS) on an isolated blocking STA PowerShell process
+        // so the Tauri/WebView2 main UI message loop stays 100% responsive while browsing Windows/WSL paths.
+        let ps_script = format!(
+            r#"
+$code = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class HandlerFolderPicker {{
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    private static extern void SHCreateItemFromParsingName(string pszPath, IntPtr pbc, [In] ref Guid riid, out IShellItem ppv);
+
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileOpenDialog {{
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+    }}
+
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class FileOpenDialogRCW {{ }}
+
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem {{
+        void BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }}
+
+    public static string Pick(string initialDir) {{
+        var dialog = (IFileOpenDialog)new FileOpenDialogRCW();
+        uint options;
+        dialog.GetOptions(out options);
+        dialog.SetOptions(options | 0x20u | 0x40u); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+        dialog.SetTitle("选择文件夹（支持 Kali WSL 与新建目录）");
+        if (!string.IsNullOrWhiteSpace(initialDir)) {{
+            try {{
+                Guid iid = typeof(IShellItem).GUID;
+                IShellItem item;
+                SHCreateItemFromParsingName(initialDir, IntPtr.Zero, ref iid, out item);
+                dialog.SetFolder(item);
+            }} catch {{ }}
+        }}
+        if (dialog.Show(IntPtr.Zero) == 0) {{
+            IShellItem res;
+            dialog.GetResult(out res);
+            string path;
+            res.GetDisplayName(0x80058000u, out path); // SIGDN_FILESYSPATH
+            return path;
+        }}
+        return string.Empty;
+    }}
+}}
+'@
+Add-Type -TypeDefinition $code -Language CSharp
+[HandlerFolderPicker]::Pick('{initial_arg}')
+"#
+        );
+
+        let output = hidden_std_command("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-Sta", "-NonInteractive", "-Command", &ps_script])
+            .output();
+        if let Ok(out) = output {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (host_id, initial_dir, wsl_distro, raw_default_work);
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title=选择源文件夹"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(s));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn list_host_directories_blocking(
+    wsl_distro: &str,
+    raw_default_work: &str,
+    ws_root: PathBuf,
+    host_id: Option<&str>,
+    path: Option<&str>,
+) -> anyhow::Result<(String, Vec<HostDirEntryDto>)> {
+    let is_kali = host_id == Some("wsl_kali")
+        || path
+            .as_deref()
+            .is_some_and(|p| p.trim().starts_with('/') || p.to_ascii_lowercase().starts_with(r"\\wsl"));
+
+    if is_kali && cfg!(windows) {
+        let linux_path = match path.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) if p.starts_with('/') => p.to_string(),
+            Some(p) if p == "~" || p.starts_with("~/") => {
+                resolve_wsl_tilde_path(wsl_distro, p)
+            }
+            Some(p) => handler_runner::win_to_wsl_path(p)
+                .unwrap_or_else(|_| resolve_wsl_tilde_path(wsl_distro, raw_default_work)),
+            None => {
+                let resolved = resolve_wsl_tilde_path(wsl_distro, raw_default_work.trim());
+                let _ = ensure_wsl_linux_dir(wsl_distro, &resolved);
+                resolved
+            }
+        };
+        let unc_path = resolve_host_path_for_os(&linux_path, wsl_distro);
+        if !unc_path.exists() {
+            let _ = ensure_wsl_linux_dir(wsl_distro, &linux_path);
+        }
+        let mut items = Vec::new();
+        if let Ok(entries) = fs::read_dir(&unc_path) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if !name.starts_with('.') {
+                        let child_linux = if linux_path == "/" {
+                            format!("/{name}")
+                        } else {
+                            format!("{}/{name}", linux_path.trim_end_matches('/'))
+                        };
+                        items.push(HostDirEntryDto {
+                            name,
+                            path: child_linux,
+                            is_dir: true,
+                        });
+                    }
+                }
+            }
+        } else {
+            let script = format!("ls -1Ap '{}'\n", linux_path.replace('\'', "'\\''"));
+            let out = hidden_std_command("wsl.exe")
+                .args(["-d", wsl_distro, "--", "bash", "-c", &script])
+                .output()?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "无法读取 Kali WSL 目录 `{}`: {}",
+                    linux_path,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if let Some(dir_name) = line.trim().strip_suffix('/') {
+                    if !dir_name.starts_with('.') {
+                        let child_linux = if linux_path == "/" {
+                            format!("/{dir_name}")
+                        } else {
+                            format!("{}/{dir_name}", linux_path.trim_end_matches('/'))
+                        };
+                        items.push(HostDirEntryDto {
+                            name: dir_name.to_string(),
+                            path: child_linux,
+                            is_dir: true,
+                        });
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        return Ok((linux_path, items));
+    }
+
+    let target_dir = path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| resolve_host_path_for_os(s, wsl_distro))
+        .unwrap_or(ws_root);
+    if !target_dir.exists() {
+        fs::create_dir_all(&target_dir)?;
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&target_dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with('.') {
+                items.push(HostDirEntryDto {
+                    name,
+                    path: p.display().to_string(),
+                    is_dir: true,
+                });
+            }
+        }
+    }
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok((target_dir.display().to_string(), items))
+}
+
+fn create_host_directory_blocking(
+    wsl_distro: &str,
+    host_id: Option<&str>,
+    path: &str,
+) -> anyhow::Result<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("目录路径不能为空");
+    }
+    if cfg!(windows)
+        && (host_id == Some("wsl_kali") || trimmed.starts_with('/') || trimmed.to_ascii_lowercase().starts_with(r"\\wsl"))
+    {
+        let linux_path = if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else if trimmed == "~" || trimmed.starts_with("~/") {
+            resolve_wsl_tilde_path(wsl_distro, trimmed)
+        } else {
+            handler_runner::win_to_wsl_path(trimmed)?
+        };
+        ensure_wsl_linux_dir(wsl_distro, &linux_path)?;
+        return Ok(linux_path);
+    }
+    let host_p = resolve_host_path_for_os(trimmed, wsl_distro);
+    fs::create_dir_all(&host_p)?;
+    Ok(host_p.display().to_string())
 }

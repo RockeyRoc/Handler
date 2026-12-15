@@ -48,7 +48,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
                 {greeting}
               </h1>
               <p className="text-sm text-[var(--text-secondary)]">
-                Handler v0.6.6 — 自主攻防编排引擎与零幻觉安全第二大脑
+                Handler v0.6.7 — 自主攻防编排引擎与零幻觉安全第二大脑
               </p>
             </div>
 

@@ -523,6 +523,11 @@ export const SubagentGlyphIcon: React.FC<{
 };
 
 const MCP_ICON_RULES: Array<[string[], string]> = [
+  [["burp", "portswigger"], "/icons/mcp/burp.png"],
+  [["caido"], "/icons/mcp/caido.png"],
+  [["pd-recon", "projectdiscovery", "subfinder", "httpx", "katana", "nuclei"], "/icons/mcp/projectdiscovery.png"],
+  [["cyberspace", "fofa", "quake", "hunter"], "/icons/mcp/cyberspace.png"],
+  [["hexstrike"], "/icons/mcp/hexstrike.png"],
   [["docker"], "/icons/mcp/docker.svg"],
   [["kali"], "/icons/mcp/kali.svg"],
   [["cyberchef"], "/icons/mcp/cyberchef.png"],
@@ -537,7 +542,7 @@ const MCP_ICON_RULES: Array<[string[], string]> = [
   [["aig", "zhuque", "tencent"], "/icons/mcp/aig.png"],
   [["jadx", "apk"], "/icons/mcp/jadx.png"],
   [["cloud", "k8s", "kubernetes", "aws"], "/icons/mcp/kubernetes.svg"],
-  [["osint", "nuclei", "shodan", "projectdiscovery"], "/icons/mcp/osint.png"],
+  [["osint", "shodan"], "/icons/mcp/osint.png"],
   [["fetch", "web-recon"], "/icons/mcp/fetch.svg"],
   [["codex", "redteam"], "/icons/codex-color.svg"],
   [["github"], "/icons/github.svg"],

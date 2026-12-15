@@ -1623,62 +1623,38 @@ impl DesktopState {
         Ok(saved_str)
     }
 
+    pub async fn open_local_path_async(&self, raw_path: String) -> anyhow::Result<()> {
+        let wsl_distro = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shell
+            .wsl_distro
+            .clone();
+        tokio::task::spawn_blocking(move || open_local_path_blocking(&wsl_distro, &raw_path))
+            .await
+            .map_err(|e| anyhow::anyhow!("open_local_path task failed: {e}"))?
+    }
+
     pub fn open_local_path(&self, raw_path: &str) -> anyhow::Result<()> {
-        let wsl_distro = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.wsl_distro.clone();
-        let trimmed = raw_path.trim();
-        if cfg!(windows) && trimmed.starts_with('/') {
-            let _ = ensure_wsl_linux_dir(&wsl_distro, trimmed);
-        }
-        let p = resolve_host_path_for_os(trimmed, &wsl_distro);
-        let target = if p.exists() {
-            p
-        } else if let Some(parent) = p.parent() {
-            if parent.exists() {
-                parent.to_path_buf()
-            } else {
-                fs::create_dir_all(parent)?;
-                parent.to_path_buf()
-            }
-        } else {
-            anyhow::bail!("path does not exist: {}", raw_path);
-        };
-        #[cfg(target_os = "windows")]
-        {
-            std::process::Command::new("explorer.exe")
-                .arg(&target)
-                .spawn()?;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open").arg(&target).spawn()?;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            std::process::Command::new("xdg-open").arg(&target).spawn()?;
-        }
-        Ok(())
+        let wsl_distro = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shell
+            .wsl_distro
+            .clone();
+        open_local_path_blocking(&wsl_distro, raw_path)
+    }
+
+    pub async fn open_external_url_async(&self, raw_url: String) -> anyhow::Result<()> {
+        tokio::task::spawn_blocking(move || open_external_url_blocking(&raw_url))
+            .await
+            .map_err(|e| anyhow::anyhow!("open_external_url task failed: {e}"))?
     }
 
     pub fn open_external_url(&self, raw_url: &str) -> anyhow::Result<()> {
-        let trimmed = raw_url.trim();
-        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-            anyhow::bail!("only http:// or https:// URLs are permitted");
-        }
-        #[cfg(target_os = "windows")]
-        {
-            hidden_std_command("cmd")
-                .args(["/C", "start", "", trimmed])
-                .spawn()?;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open").arg(trimmed).spawn()?;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            std::process::Command::new("xdg-open").arg(trimmed).spawn()?;
-        }
-        Ok(())
+        open_external_url_blocking(raw_url)
     }
 
     pub async fn probe_gateway_port(&self, port: u16) -> PortProbeResult {
@@ -2952,8 +2928,74 @@ async fn fetch_release_via_github_api(
     ))
 }
 
+fn open_local_path_blocking(wsl_distro: &str, raw_path: &str) -> anyhow::Result<()> {
+    let trimmed = raw_path.trim();
+    if cfg!(windows) && trimmed.starts_with('/') {
+        let _ = ensure_wsl_linux_dir(wsl_distro, trimmed);
+    }
+    let p = resolve_host_path_for_os(trimmed, wsl_distro);
+    let target = if p.exists() {
+        p
+    } else if let Some(parent) = p.parent() {
+        if parent.exists() {
+            parent.to_path_buf()
+        } else {
+            fs::create_dir_all(parent)?;
+            parent.to_path_buf()
+        }
+    } else {
+        anyhow::bail!("path does not exist: {}", raw_path);
+    };
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&target).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&target).spawn()?;
+    }
+    Ok(())
+}
+
+fn open_external_url_blocking(raw_url: &str) -> anyhow::Result<()> {
+    let trimmed = raw_url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        anyhow::bail!("only http:// or https:// URLs are permitted");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        hidden_std_command("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(trimmed).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(trimmed).spawn()?;
+    }
+    Ok(())
+}
+
 fn default_changelog_markdown() -> &'static str {
-    "## v0.6.1 (2026-12-11)\n\
+    "## v0.6.7 (2026-12-15)\n\
+    - SRC 实战模式（src / pentest / ctf / audit）与确定性 ScopeGuard 护栏、模式感知 SkillRouter\n\
+    - 项目级全局态势图（资产母图）卡片与 3 栏工作台（Burp XML / HAR / httpx / scope.txt 批量导入、人工覆写锁定与 HTTP 流量时间线）\n\
+    - 双层项目记忆（会话战报 / 全局资产 / 攻防教训）+ 证据驱动自进化引擎（SurpriseScore + ReasoningBank 双轨蒸馏 + KbSanitizer 脱敏门禁 + 知识库 Diff 审阅与一键回滚）\n\
+    - Composer 顶部附件展示行（Tauri 原生拖拽 / Web 拖拽 / + 多选 / Ctrl+V 粘贴 + SHA-256 去重落盘）\n\
+    - 精选网安 MCP 发现库扩充至 18 项（全量官网真实图标）、新增 6 项 SRC 工业级技能包（总计 54 项）与纯正 Apache-2.0 仓库治理\n\n\
+    ## v0.6.6 (2026-12-14)\n\
+    - 统一内置 Rust memory-mcp 与三段宽松混合检索、目标健康度背压与温和护栏、9 项一等 MCP 工具提权与 5 源实时 cve-mcp\n\
+    - CapabilitySanitizer + 四态互斥计数 + JEV 前后双锁、ClawsGO Bento 首页与 PDF/DOCX 富文档解析\n\n\
+    ## v0.6.1 (2026-12-11)\n\
     - JEV 双轨防线与输入栏权限选择器（🔒 请求批准 / 🛡️ JEV 裁决 / ⚠️ Turbo），Track-B 15s 超时自动降级人工审批，Track-A 反幻觉与能力提取全模式常开\n\
     - 右侧 Docked 6 标签工作台（概览 / 文件 / 攻击图 / 终端 / 子智能体 / 后台任务），彻底消除全屏抽屉遮罩\n\
     - Windows Docker PTY 修复：严格解析 docker.exe、自动剥离 \\\\?\\ UNC 卷挂载前缀、2.5s Daemon/镜像预检与一键拉取引导\n\

@@ -48,7 +48,7 @@ pub fn list_workspaces(state: State<'_, DesktopState>) -> Result<Vec<WorkspaceSu
 }
 
 #[tauri::command]
-pub fn create_workspace(
+pub async fn create_workspace(
     state: State<'_, DesktopState>,
     slug: String,
     display_name: Option<String>,
@@ -113,13 +113,14 @@ pub fn delete_workspace(
 }
 
 #[tauri::command]
-pub fn pick_local_directory(
+pub async fn pick_local_directory(
     state: State<'_, DesktopState>,
     host_id: Option<String>,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, String> {
     state
-        .pick_local_directory(host_id.as_deref(), initial_dir.as_deref())
+        .pick_local_directory_async(host_id, initial_dir)
+        .await
         .map_err(err_str)
 }
 
@@ -130,13 +131,14 @@ pub struct HostDirListingDto {
 }
 
 #[tauri::command]
-pub fn list_host_directories(
+pub async fn list_host_directories(
     state: State<'_, DesktopState>,
     host_id: Option<String>,
     path: Option<String>,
 ) -> Result<HostDirListingDto, String> {
     let (current_path, entries) = state
-        .list_host_directories(host_id.as_deref(), path.as_deref())
+        .list_host_directories_async(host_id, path)
+        .await
         .map_err(err_str)?;
     Ok(HostDirListingDto {
         current_path,
@@ -145,13 +147,14 @@ pub fn list_host_directories(
 }
 
 #[tauri::command]
-pub fn create_host_directory(
+pub async fn create_host_directory(
     state: State<'_, DesktopState>,
     host_id: Option<String>,
     path: String,
 ) -> Result<String, String> {
     state
-        .create_host_directory(host_id.as_deref(), &path)
+        .create_host_directory_async(host_id, path)
+        .await
         .map_err(err_str)
 }
 
@@ -1282,13 +1285,13 @@ pub async fn download_release_update(
 }
 
 #[tauri::command]
-pub fn open_local_path(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
-    state.open_local_path(&path).map_err(err_str)
+pub async fn open_local_path(state: State<'_, DesktopState>, path: String) -> Result<(), String> {
+    state.open_local_path_async(path).await.map_err(err_str)
 }
 
 #[tauri::command]
-pub fn open_external_url(state: State<'_, DesktopState>, url: String) -> Result<(), String> {
-    state.open_external_url(&url).map_err(err_str)
+pub async fn open_external_url(state: State<'_, DesktopState>, url: String) -> Result<(), String> {
+    state.open_external_url_async(url).await.map_err(err_str)
 }
 
 #[tauri::command]
@@ -2488,7 +2491,7 @@ pub fn traffic_read_pair(
 }
 
 #[tauri::command]
-pub fn upload_composer_attachment(
+pub async fn upload_composer_attachment(
     state: State<'_, DesktopState>,
     workspace_path: Option<String>,
     file_name: String,
@@ -2505,7 +2508,7 @@ pub fn upload_composer_attachment(
 }
 
 #[tauri::command]
-pub fn stage_local_attachment_paths(
+pub async fn stage_local_attachment_paths(
     state: State<'_, DesktopState>,
     workspace_path: Option<String>,
     source_paths: Vec<String>,

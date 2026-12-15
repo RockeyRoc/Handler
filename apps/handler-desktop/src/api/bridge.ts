@@ -3237,7 +3237,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.6.0",
+    version: "0.6.7",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3270,7 +3270,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.6.0",
+      current_version: "0.6.7",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3282,13 +3282,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.6.6",
-    latest_version: "0.6.6",
-    release_notes: "当前已是最新稳定版本 v0.6.6。",
+    current_version: "0.6.7",
+    latest_version: "0.6.7",
+    release_notes: "当前已是最新稳定版本 v0.6.7。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.6.6)。",
+    message: "已是最新版本 (v0.6.7)。",
   };
 }
 
