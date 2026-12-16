@@ -1,26 +1,35 @@
 # Changelog
 
-## [v0.6.7] - 2026-12-15
+## [v0.6.7] - 2026-12-16
 
-### SRC Combat Mode, Master Asset Graph, Self-Evolution & Pure Apache-2.0 Governance
-- **Composer Attachment Strip & Unified Drag-Drop (`Composer.tsx`, `TaskWorkbenchView.tsx`, `state/assets.rs`, `handler-store`)**:
+### SRC Combat Mode, Master Asset Graph, Self-Evolution, High-Stability Runtime, MCP-First Prompts & Cohesive Dark/Light UI
+- **Composer Attachment Strip, Unified Drag-Drop & Native Multimodal Vision (`Composer.tsx`, `TaskWorkbenchView.tsx`, `state/assets.rs`, `agent.rs`, `handler-store`)**:
   - Added a collapsible Attachment Strip strictly above the Composer top bar unifying Tauri native drag-drop (`tauri://drag-drop`), Web drag-drop overlay, `+` multi-file picker, and `Ctrl+V` clipboard paste (`paste_YYYYMMDD_HHMMSS.png`).
-  - Added SHA-256 deduplicated persistence under `<workspace>/uploads/`, `doc_reader.rs` preview metadata extraction, compact `<attached_files>` XML injection on send, and persisted `chat_messages.attachments_json` clickable chips.
-- **Project Mode (`src` / `pentest` / `ctf` / `audit`) & Deterministic Scope Guard (`handler-core/src/assets.rs`, `workspace.rs`, `skills.rs`, `CreateProjectModal.tsx`, `ProjectSettingsModal.tsx`)**:
-  - Added Project Mode selectors in both Create Project and Project Settings modals, persisting to `workspace.toml` and `project_meta.json`.
-  - Auto-scaffolds `scope.md`, `assets/traffic/`, `runs/`, `memory/sessions/`, `reports/`, and `uploads/` for SRC projects while staying backward-compatible with legacy project layouts.
-  - Implemented `ScopeGuard` for 100% deterministic blocking of out-of-scope hosts and blacklisted paths, plus mode-aware `SkillRouter::match_skills_for_mode` (boosting `src-*` and suppressing `ctf-*` in SRC mode).
-- **Project-Level Master Asset Graph & Workbench (`handler-core/src/assets.rs`, `handler-store/src/assets_store.rs`, `ProjectOverview.tsx`, `AssetGraphModal.tsx`)**:
+  - Added SHA-256 deduplicated persistence under `<workspace>/uploads/`, `doc_reader.rs` preview metadata extraction, compact `<attached_files>` XML injection on send, and persisted `chat_messages.attachments_json`.
+  - Added native OpenAI-compatible Vision `image_url` payloads (with automatic plain-text fallback for non-vision models), rounded square image thumbnails with click-to-zoom lightbox above user bubbles, and clickable blue file links for non-image attachments.
+- **Project Mode (`src` / `pentest` / `ctf` / `audit`), Deterministic Scope Guard & Precise SkillRouter (`handler-core/src/{assets.rs, workspace.rs, skills.rs}`, `CreateProjectModal.tsx`, `ProjectSettingsModal.tsx`)**:
+  - Added Project Mode selectors in both Create Project and Project Settings modals, auto-scaffolding `scope.md` and standard directories for SRC projects while staying backward-compatible with legacy project layouts.
+  - Implemented `ScopeGuard` for 100% deterministic blocking of out-of-scope hosts/paths, plus boilerplate-denylisted, word-boundary, intent-scored `SkillRouter` gating and Windows `\\?\` -> WSL path normalization.
+- **Project-Level Master Asset Graph, Workbench & Real-Time Conversation Sync (`handler-core/src/assets.rs`, `handler-store/src/assets_store.rs`, `agent.rs`, `ProjectOverview.tsx`, `AssetGraphModal.tsx`)**:
   - Migrated `handler.db` with `asset_nodes`, `asset_anchors`, and `traffic_evidence` tables, `AssetNormalizer` deterministic deduplication, `manual_override = 1` overwrite lock, and JEV-only (`Confirmed` / `Verify`) vulnerability promotion.
-  - Added the `全局态势图` summary card between `文件` and `记忆` in Project Overview plus the 3-column `AssetGraphModal` workbench supporting `scope.txt`, `httpx` JSONL, Burp XML, and HAR 1.2 batch import, HTTP Request/Response timeline inspection, and sub-run motivation graph navigation.
-- **Dual-Layer Project Memory & Evidence-Driven Self-Evolution Engine (`handler-brain/src/{shared_memory.rs, evolution.rs, kb_evolution.rs}`, `KnowledgeBaseView.tsx`)**:
-  - Extended `MemoryKind` with `session_report`, `global_asset`, and `lesson_learned`, synced bi-directionally to `memory/global_assets.md` and `memory/sessions/<run_id>.md`, with MIRAS decay governance and `<= 1200 tokens` startup digests.
+  - Added `report_asset` tool and automatic Master Asset Graph sync from run targets/attachments, `report_capability`, and `report_finding` with live `handler://asset-graph-updated` UI refresh.
+  - Added the `全局态势图` summary card and 3-column `AssetGraphModal` workbench supporting `scope.txt`, `httpx` JSONL, Burp XML, and HAR 1.2 batch import, HTTP Request/Response timeline inspection, and sub-run motivation graph navigation.
+- **Dual-Layer Project Memory & Evidence-Driven Self-Evolution Engine (`handler-brain/src/{shared_memory.rs, evolution.rs, kb_evolution.rs}`, `KnowledgeBaseView.tsx`, `ProjectSettingsModal.tsx`)**:
+  - Extended `MemoryKind` with `session_report`, `global_asset`, and `lesson_learned` (synced bi-directionally to `memory/global_assets.md` & `memory/sessions/<run_id>.md`, startup digest capped `<= 1200 tokens`), guaranteeing per-conversation typed/scoped memory persistence on every exit path.
   - Implemented deterministic `SurpriseScore` gating, ReasoningBank positive/negative dual-track distillation, `KbSanitizer` zero-leak redaction gate, Unified Diff proposals with `.kb_history/` one-click rollback and instant SQLite FTS5 incremental reindexing, and `evolution_telemetry` aggregation for `skillopt`.
-- **18 Curated Security MCPs & 6 SRC Industrial Skills (`state/mcp_bus.rs`, `skills/builtin/src-*`, `skills/registry.json`)**:
-  - Expanded Discover catalog from 12 to 18 MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`).
-  - Shipped 6 new industrial SRC skills (`src-scope-recon`, `src-js-webpack-hunt`, `src-authz-idor-matrix`, `src-business-logic`, `src-api-graphql-audit`, `src-report-composer`), bringing built-in skills from 48 to 54.
+- **18 Curated Security MCPs (Official Logos), 6 SRC Industrial Skills & Protocol Hardening (`state/mcp_bus.rs`, `handler-mcp/src/{transport.rs, hub.rs, security_mcp_servers.rs}`, `skills/builtin/src-*`)**:
+  - Expanded Discover catalog from 12 to 18 MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`) with official logos and shipped 6 industrial SRC skills (48 → 54 built-in skills).
+  - Hardened `StdioMcpTransport` (strict JSON-RPC `id` matching fixing `playwright-mcp`), `SseMcpTransport` (Streamable HTTP SSE + strict response validation fixing `yakit-mcp`), `osint_*` parameter aliases, and `mcp_call_server` stringified-JSON parsing + real `input_schema` feedback.
+- **Multi-Conversation Stability, Unbounded Autonomous Engine, Real Usage & Live Compaction (`handler-store/src/store.rs`, `commands.rs`, `async_lanes.rs`, `agent.rs`, `agent_modes.rs`, `state/mod.rs`)**:
+  - Eliminated multi-conversation freezes/crashes and history loss via `PRAGMA mmap_size = 0`, `busy_timeout = 4000`, 14 async `spawn_blocking` Tauri commands, per-iteration incremental `upsert_chat_message` checkpointing, immediate async project deletion, non-blocking folder picker/opener, atomic WSL file writes (`write_file_atomic`), and 90s SSE chunk idle timeout with transient retries.
+  - Fixed subagent content visibility (`TauriEventSink` real `run_id` + `AsyncLaneManager` bridging), removed artificial 40-iteration caps for `Solo`/`MasterWorker`/`Swarm`, added real API `usage` metering (`stream_options: { include_usage: true }`) and live in-memory compaction (80% auto or manual), and tuned script-tracking / anti-premature-stop guard.
+- **MCP-First System Prompt Overhaul (`prompts/*.md`, `prompt_assembler.rs`, `agent.rs`, `agent_modes.rs`, `trust.rs`, `state/mod.rs`)**:
+  - Upgraded all 11 prompt templates and 5 Rust runtime prompt layers with ReAct brevity, parallel read-only batching, explicit MCP-first tool routing matrices, `scratch/` batch scripting, chain-first prioritization, context-rich subagent delegation, and automatic startup upgrade of legacy `~/.handler/prompts/*.md`.
+- **Cohesive Matte Dark/Light UI, Gradient Text Fade & Silky Glide Animations (`index.css`, `App.tsx`, `TaskWorkbenchView.tsx`, `Sidebar.tsx`, `RightDrawer.tsx`, `Composer.tsx`, `HostsView.tsx`, `WelcomeView.tsx`, `ProjectOverview.tsx`, `AssetGraphModal.tsx`, `elkLayout.ts`)**:
+  - Redesigned the center workspace into a borderless deep-black rounded panel (`#111112` inset into `#1c1c1e` surrounding rail), resolved all 29 broken Tailwind v3 CSS-var border opacity classes that produced harsh white lines, and scoped the center-only task tab bar to `welcome` / `project` / `task`.
+  - Added `.fade-text-right` / `.fade-scroll-right` smooth dissolve masks for overflowing labels, silky 280ms width-glide expand/collapse animations on both Left Sidebar and Right Drawer (with fixed-width inner surfaces preventing text reflow), spring-sliding active tab pills, full capsule controls across `HostsView` & `AssetGraphModal`, and comprehensive Light Mode semantic color tokens (including high-contrast severity tiles on the Global Asset Situation card and workbench).
 - **Pure Apache-2.0 Governance & `T17–T22` Benchmark Gate (`LICENSE`, `NOTICE`, `.gitignore`, `handler-bench/tests/regression_t17_t22.rs`)**:
-  - Aligned `LICENSE`, `NOTICE`, all 12 crate `Cargo.toml` manifests, `apps/handler-desktop/package.json`, and `tauri.conf.json` to `Apache-2.0`; ignored internal `DESIGN_*.md` design documents; verified `T01–T22` + 5 micro-benchmarks 100% PASS.
+  - Aligned `LICENSE`, `NOTICE`, all 12 crate `Cargo.toml` manifests, `apps/handler-desktop/package.json`, and `tauri.conf.json` to `Apache-2.0`; ignored internal `DESIGN_*.md` design documents; reduced initial frontend JS chunk by ~90%; verified `T01–T22` + 5 micro-benchmarks 100% PASS.
 
 ## [v0.6.6] - 2026-12-14
 
