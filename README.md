@@ -24,19 +24,28 @@
 
 ### v0.6.7 Key Highlights | 核心升级
 
-* **SRC Combat Mode (`src` / `pentest` / `ctf` / `audit`) & Deterministic Scope Guard**:
-  * Project-level mode switching in both **New Project** and **Project Settings**, driving `scope.md` authorization guards, backpressure tuning, directory initialization (`assets/`, `runs/`, `memory/`, `reports/`, `uploads/`), and mode-aware `SkillRouter` weighting.
-* **Project-Level Master Asset Graph (全局态势图母图)**:
-  * Cross-conversation `asset_nodes`, `asset_anchors`, and `traffic_evidence` SQLite schema separating target assets from per-run exploration graphs, with deterministic `AssetNormalizer` deduplication, `manual_override` protection, Burp XML / HAR / `httpx` JSONL / `scope.txt` import, HTTP request/response timeline, and JEV-only vulnerability severity promotion.
+* **SRC Combat Mode (`src` / `pentest` / `ctf` / `audit`), Deterministic Scope Guard & Precise `SkillRouter`**:
+  * Project-level mode switching in both **New Project** and **Project Settings**, driving `scope.md` authorization guards, backpressure tuning, directory initialization (`assets/`, `runs/`, `memory/`, `reports/`, `uploads/`), and boilerplate-denylisted, word-boundary, intent-scored `SkillRouter` activation (plus Windows `\\?\` -> WSL path normalization).
+* **Project-Level Master Asset Graph (全局态势图母图) & Real-Time Conversation Sync**:
+  * Cross-conversation `asset_nodes`, `asset_anchors`, and `traffic_evidence` SQLite schema separating target assets from per-run exploration graphs, with deterministic `AssetNormalizer` deduplication, `manual_override` protection, Burp XML / HAR / `httpx` JSONL / `scope.txt` import, HTTP request/response timeline, JEV-only severity promotion, and real-time conversation sync (`report_asset` / `report_capability` / `report_finding` → `handler://asset-graph-updated`).
 * **Dual-Layer Project Memory & Evidence-Driven Self-Evolution Engine**:
-  * Extends `SharedMemoryEngine` with `session_report`, `global_asset`, and `lesson_learned` types, bidirectional Markdown mirrors (`memory/global_assets.md`, `memory/sessions/<run_id>.md`), exponential decay governance, and `<= 1200 tokens` startup digest.
+  * Extends `SharedMemoryEngine` with `session_report`, `global_asset`, and `lesson_learned` types, bidirectional Markdown mirrors (`memory/global_assets.md`, `memory/sessions/<run_id>.md`), guaranteed per-conversation typed/scoped session memory on every exit path, exponential decay governance, and `<= 1200 tokens` startup digest.
   * Introduces `crates/handler-brain/src/evolution.rs` & `kb_evolution.rs`: deterministic `SurpriseScore` gating, ReasoningBank positive/negative dual-track distillation, `KbSanitizer` zero-leak customer redaction gate, Diff proposal review + `.kb_history/` rollback + FTS5 incremental reindex, and `evolution_telemetry` bridge to `skillopt`.
-* **18 Curated Security MCPs & 6 SRC Industrial Skills**:
-  * Expands Discover catalog from 12 to 18 curated MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`) and ships 6 multi-asset SRC skills (`src-scope-recon`, `src-js-webpack-hunt`, `src-authz-idor-matrix`, `src-business-logic`, `src-api-graphql-audit`, `src-report-composer`).
-* **Composer Attachment Strip & Native Drag-Drop**:
-  * Compact Attachment Strip above the Composer top bar unifying Tauri native drag-drop, `+` multi-file picker, and `Ctrl+V` paste with `uploads/` SHA-256 deduplication, `doc_reader.rs` preview extraction, `<attached_files>` injection, and persisted `chat_messages.attachments_json` badges.
-* **Pure Apache-2.0 Repository Governance & `T01`–`T22` Benchmark Gate**:
-  * Standardized `LICENSE`, `NOTICE`, workspace/desktop `Apache-2.0` metadata, and design-doc exclusion rules.
+* **18 Curated Security MCPs (Official Logos), 54 Built-In Skills & MCP Protocol Hardening**:
+  * Expands Discover catalog from 12 to 18 curated MCPs (`burp-mcp`, `caido-mcp`, `pd-recon-mcp`, `cyberspace-map-mcp`, `github-mcp`, `hexstrike-mcp`) with official icons and ships 6 multi-asset SRC skills (48 → 54 built-in skills).
+  * Hardens `StdioMcpTransport` (strict JSON-RPC `id` matching), `SseMcpTransport` (Streamable HTTP SSE + response validation), `osint_*` parameter aliases, and `mcp_call_server` stringified-JSON parsing + real `input_schema` feedback.
+* **Composer Attachment Strip, Native Drag-Drop & Multimodal Vision**:
+  * Compact Attachment Strip above the Composer top bar unifying Tauri native drag-drop, `+` multi-file picker, and `Ctrl+V` paste with `uploads/` SHA-256 deduplication, `doc_reader.rs` preview extraction, `<attached_files>` injection, and persisted `chat_messages.attachments_json`.
+  * Native OpenAI-compatible Vision `image_url` payloads (with transparent plain-text fallback for non-vision models), rounded square image thumbnails with fullscreen lightbox above user bubbles, and clickable blue links for non-image files.
+* **High-Stability Multi-Conversation Engine, Unbounded Loop, Real Usage & Live Compaction**:
+  * Eliminates multi-conversation freezes/crashes and history loss (`PRAGMA mmap_size = 0`, `busy_timeout = 4000`, 14 async `spawn_blocking` Tauri commands, per-iteration `upsert_chat_message` checkpointing, instant async project deletion, non-blocking folder picker/opener, atomic WSL file writes, and 90s SSE chunk idle timeout with transient retries).
+  * Fixes subagent content visibility (`TauriEventSink` real `run_id` + `AsyncLaneManager` sync), removes artificial 40-iteration caps (`Solo`/`MasterWorker`/`Swarm`), adds real API `usage` metering (`stream_options: { include_usage: true }`) and live in-memory context compaction (80% auto or manual).
+* **MCP-First System Prompt Overhaul (`v0.6.7`)**:
+  * Upgrades all 11 `prompts/*.md` templates and 5 Rust runtime prompt layers with ReAct brevity, parallel read-only batching, explicit MCP-first tool routing tables, `scratch/` batch scripting, chain-first prioritization, context-rich subagent delegation, and automatic startup upgrade of `~/.handler/prompts/*.md`.
+* **Cohesive Matte Dark/Light UI, Gradient Text Fade & Silky Glide Animations**:
+  * Borderless deep-black rounded center canvas (`#111112` inset into `#1c1c1e` surrounding rail), scoped center-only task tab bar (`welcome` / `project` / `task`), `.fade-text-right` / `.fade-scroll-right` smooth dissolve masks, silky 280ms width-glide expand/collapse animations for Left Sidebar & Right Drawer, unified capsule controls across `HostsView` & `AssetGraphModal`, and full Light Mode semantic color tokens (including high-contrast severity tiles on Global Asset Situation).
+* **Pure Apache-2.0 Repository Governance, 90% Lighter Startup Bundle & `T01`–`T22` Benchmark Gate**:
+  * Standardized `LICENSE`, `NOTICE`, workspace/desktop `Apache-2.0` metadata, Vite chunk splitting (~90% smaller startup JS), and design-doc exclusion rules.
 
 ### v0.6.6 Key Highlights | 既往核心升级
 
@@ -100,9 +109,9 @@ flowchart TD
     GW["Local Gateway (handler-gateway @ 127.0.0.1:6520)<br/>legion/judge/local Delegent Router · /v1/responses · /v1/messages · /mcp?profile="]
     SWARM["Unified Orchestrator (handler-swarm)<br/>6 Codex Primitives · fork_turns(all|none) · PermissionCeiling · ProcessTree H-06"]
     MCP["Native Rust MCP Bus (handler-mcp)<br/>15-Tool kali-mcp · cyberchef · cve · kb · docker · aig · osint · semgrep · trivy"]
-    STORE["Research Graph (handler-store · handler.db)<br/>Hash-Bound JEV · LaneOutcome · Verdict History · Gatyusha STALE"]
+    STORE["Research Graph & Master Assets (handler-store · handler.db)<br/>Asset Nodes & Anchors · Hash-Bound JEV · LaneOutcome · Gatyusha STALE"]
     JUDGE["Two-Stage Arbiter (handler-judge)<br/>Level-0 HardGate + Independent judge Group (fork_turns=none)"]
-    BRAIN["Second Brain & Bench (handler-brain · handler-bench)<br/>FTS5 Recall · SkillOpt · T01–T11 + 5 Offline Micro-Benchmarks"]
+    BRAIN["Second Brain, Self-Evolution & Bench (handler-brain · handler-bench)<br/>Dual-Layer Memory · KB Evolution · SkillOpt · T01–T22 + 5 Micro-Benchmarks"]
 
     UI --> GW
     CLI --> GW
@@ -120,10 +129,10 @@ flowchart TD
 ### 1. Run Tests, Offline Benchmark & Build from Source
 
 ```powershell
-# Run all Rust workspace tests (12 crates, including handler-bench T01-T11 & 5 micro-benchmarks)
+# Run all Rust workspace tests (12 crates, including handler-bench T01-T22 & 5 micro-benchmarks)
 cargo test --workspace
 
-# Run T01-T11 regression matrix & v0.6.5 quantitative benchmark report
+# Run T01-T22 regression matrix & quantitative benchmark report
 cargo test -p handler-bench -- --nocapture
 
 # Run Tauri v2 desktop backend tests
