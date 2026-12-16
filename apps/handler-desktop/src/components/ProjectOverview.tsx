@@ -695,65 +695,73 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </button>
               </div>
 
-              {/* 4 High-Contrast Severity Badges + NeedsVerify pill */}
+              {/* 4 High-Contrast Severity Badges (Dark & Light semantic tokens) */}
               <div className="grid grid-cols-4 gap-1.5 text-center font-mono">
-                <div className="px-1.5 py-1.5 rounded-xl bg-rose-600/20 border border-rose-500/40">
-                  <div className="text-[13px] font-bold text-rose-300">
+                <div className="px-1.5 py-2 rounded-2xl bg-[var(--sev-critical-bg)] border border-[var(--sev-critical-border)]">
+                  <div className="text-[14px] font-bold text-[var(--sev-critical-text)] leading-tight">
                     {assetSummary?.critical_count ?? 0}
                   </div>
-                  <div className="text-[9px] text-rose-200/80">严重</div>
+                  <div className="text-[10px] font-sans font-medium text-[var(--sev-critical-sub)] mt-0.5">
+                    严重
+                  </div>
                 </div>
-                <div className="px-1.5 py-1.5 rounded-xl bg-orange-500/20 border border-orange-500/40">
-                  <div className="text-[13px] font-bold text-orange-300">
+                <div className="px-1.5 py-2 rounded-2xl bg-[var(--sev-high-bg)] border border-[var(--sev-high-border)]">
+                  <div className="text-[14px] font-bold text-[var(--sev-high-text)] leading-tight">
                     {assetSummary?.high_count ?? 0}
                   </div>
-                  <div className="text-[9px] text-orange-200/80">高危</div>
+                  <div className="text-[10px] font-sans font-medium text-[var(--sev-high-sub)] mt-0.5">
+                    高危
+                  </div>
                 </div>
-                <div className="px-1.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40">
-                  <div className="text-[13px] font-bold text-amber-300">
+                <div className="px-1.5 py-2 rounded-2xl bg-[var(--sev-medium-bg)] border border-[var(--sev-medium-border)]">
+                  <div className="text-[14px] font-bold text-[var(--sev-medium-text)] leading-tight">
                     {assetSummary?.medium_count ?? 0}
                   </div>
-                  <div className="text-[9px] text-amber-200/80">中危</div>
+                  <div className="text-[10px] font-sans font-medium text-[var(--sev-medium-sub)] mt-0.5">
+                    中危
+                  </div>
                 </div>
-                <div className="px-1.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-500/40">
-                  <div className="text-[13px] font-bold text-sky-300">
+                <div className="px-1.5 py-2 rounded-2xl bg-[var(--sev-low-bg)] border border-[var(--sev-low-border)]">
+                  <div className="text-[14px] font-bold text-[var(--sev-low-text)] leading-tight">
                     {assetSummary?.low_count ?? 0}
                   </div>
-                  <div className="text-[9px] text-sky-200/80">低危</div>
+                  <div className="text-[10px] font-sans font-medium text-[var(--sev-low-sub)] mt-0.5">
+                    低危
+                  </div>
                 </div>
               </div>
 
               {/* Structured Asset Counters Row */}
-              <div className="grid grid-cols-3 gap-1.5 text-[10px] text-[var(--text-secondary)]">
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+              <div className="grid grid-cols-3 gap-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>域名</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.domain_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.domain_count ?? 0}</span>
                 </div>
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>站点</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.site_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.site_count ?? 0}</span>
                 </div>
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>接口</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.endpoint_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.endpoint_count ?? 0}</span>
                 </div>
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>参数</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.parameter_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.parameter_count ?? 0}</span>
                 </div>
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>指纹</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.fingerprint_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.fingerprint_count ?? 0}</span>
                 </div>
-                <div className="px-2 py-1 rounded-lg bg-[var(--bg-canvas)] flex items-center justify-between">
+                <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between">
                   <span>服务</span>
-                  <span className="font-mono text-[var(--text-primary)]">{assetSummary?.service_count ?? 0}</span>
+                  <span className="font-mono font-medium text-[var(--text-primary)]">{assetSummary?.service_count ?? 0}</span>
                 </div>
               </div>
 
               {/* Coverage Progress Bar */}
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
                   <span>
                     测试覆盖率 ({assetSummary?.tested_in_scope ?? 0}/{assetSummary?.total_in_scope ?? 0})
                   </span>
@@ -764,9 +772,9 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                     {(assetSummary?.coverage_pct ?? 0).toFixed(0)}%
                   </span>
                 </div>
-                <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                <div className="h-1.5 rounded-full bg-[var(--bg-rail-deep)] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-emerald-400 transition-all"
+                    className="h-full rounded-full bg-emerald-500 transition-all"
                     style={{ width: `${Math.min(100, Math.max(0, assetSummary?.coverage_pct ?? 0))}%` }}
                   />
                 </div>

@@ -83,11 +83,26 @@ const TEST_STATUS_LABELS: Record<AssetTestStatus, { label: string; cls: string }
 };
 
 const SEVERITY_BADGE: Record<string, { label: string; cls: string }> = {
-  critical: { label: "严重", cls: "bg-rose-600/25 text-rose-300 border-rose-500/50" },
-  high: { label: "高危", cls: "bg-orange-500/25 text-orange-300 border-orange-500/50" },
-  medium: { label: "中危", cls: "bg-amber-500/25 text-amber-300 border-amber-500/50" },
-  low: { label: "低危", cls: "bg-sky-500/25 text-sky-300 border-sky-500/50" },
-  info: { label: "信息", cls: "bg-zinc-500/20 text-zinc-300 border-zinc-500/40" },
+  critical: {
+    label: "严重",
+    cls: "bg-[var(--sev-critical-bg)] text-[var(--sev-critical-text)] border-[var(--sev-critical-border)]",
+  },
+  high: {
+    label: "高危",
+    cls: "bg-[var(--sev-high-bg)] text-[var(--sev-high-text)] border-[var(--sev-high-border)]",
+  },
+  medium: {
+    label: "中危",
+    cls: "bg-[var(--sev-medium-bg)] text-[var(--sev-medium-text)] border-[var(--sev-medium-border)]",
+  },
+  low: {
+    label: "低危",
+    cls: "bg-[var(--sev-low-bg)] text-[var(--sev-low-text)] border-[var(--sev-low-border)]",
+  },
+  info: {
+    label: "信息",
+    cls: "bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
+  },
 };
 
 export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
@@ -436,19 +451,19 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             {summary && (
               <div className="hidden lg:flex items-center gap-1.5 text-[10px] font-mono">
-                <span className="px-2 py-0.5 rounded-full bg-rose-600/25 text-rose-300 border border-rose-500/40">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-critical-bg)] text-[var(--sev-critical-text)] border border-[var(--sev-critical-border)]">
                   严重 {summary.critical_count}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-orange-500/25 text-orange-300 border border-orange-500/40">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-high-bg)] text-[var(--sev-high-text)] border border-[var(--sev-high-border)]">
                   高危 {summary.high_count}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-300 border border-amber-500/40">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-medium-bg)] text-[var(--sev-medium-text)] border border-[var(--sev-medium-border)]">
                   中危 {summary.medium_count}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-sky-500/25 text-sky-300 border border-sky-500/40">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-low-bg)] text-[var(--sev-low-text)] border border-[var(--sev-low-border)]">
                   低危 {summary.low_count}
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-zinc-500/20 text-zinc-300 border border-zinc-500/35">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
                   覆盖率 {summary.coverage_pct.toFixed(0)}%
                 </span>
               </div>

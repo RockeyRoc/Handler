@@ -35,6 +35,22 @@
   --tab-ring-active: rgba(255, 255, 255, 0.5);
   --graph-edge-bg: #18181b;
   --graph-edge-text: #a1a1aa;
+  --sev-critical-bg: rgba(225, 29, 72, 0.16);
+  --sev-critical-border: rgba(244, 63, 94, 0.34);
+  --sev-critical-text: #fda4af;
+  --sev-critical-sub: rgba(254, 205, 211, 0.8);
+  --sev-high-bg: rgba(249, 115, 22, 0.16);
+  --sev-high-border: rgba(249, 115, 22, 0.34);
+  --sev-high-text: #fdba74;
+  --sev-high-sub: rgba(254, 215, 170, 0.8);
+  --sev-medium-bg: rgba(245, 158, 11, 0.16);
+  --sev-medium-border: rgba(245, 158, 11, 0.34);
+  --sev-medium-text: #fcd34d;
+  --sev-medium-sub: rgba(253, 230, 138, 0.8);
+  --sev-low-bg: rgba(14, 165, 233, 0.16);
+  --sev-low-border: rgba(14, 165, 233, 0.34);
+  --sev-low-text: #7dd3fc;
+  --sev-low-sub: rgba(186, 230, 253, 0.8);
   --border-subtle: rgba(255, 255, 255, 0.055);
   --border-strong: rgba(255, 255, 255, 0.105);
   --text-primary: #f2f2f3;
@@ -77,6 +93,22 @@
   --tab-ring-active: rgba(15, 23, 42, 0.58);
   --graph-edge-bg: #f1f5f9;
   --graph-edge-text: #475569;
+  --sev-critical-bg: #fff1f2;
+  --sev-critical-border: #fecdd3;
+  --sev-critical-text: #be123c;
+  --sev-critical-sub: #9f1239;
+  --sev-high-bg: #fff7ed;
+  --sev-high-border: #fed7aa;
+  --sev-high-text: #c2410c;
+  --sev-high-sub: #9a3412;
+  --sev-medium-bg: #fffbeb;
+  --sev-medium-border: #fde68a;
+  --sev-medium-text: #b45309;
+  --sev-medium-sub: #92400e;
+  --sev-low-bg: #f0f9ff;
+  --sev-low-border: #bae6fd;
+  --sev-low-text: #0369a1;
+  --sev-low-sub: #075985;
   --border-subtle: rgba(15, 23, 42, 0.085);
   --border-strong: rgba(15, 23, 42, 0.16);
   --text-primary: #0f172a;
@@ -104,6 +136,10 @@
 [data-theme="light"] .text-amber-300:not(.keep-dark *),
 [data-theme="light"] .text-amber-200:not(.keep-dark *) {
   color: #b45309;
+}
+[data-theme="light"] .text-orange-300:not(.keep-dark *),
+[data-theme="light"] .text-orange-200:not(.keep-dark *) {
+  color: #c2410c;
 }
 [data-theme="light"] .text-rose-300:not(.keep-dark *),
 [data-theme="light"] .text-rose-200:not(.keep-dark *) {
@@ -174,6 +210,22 @@
     --tab-ring-active: rgba(15, 23, 42, 0.58);
     --graph-edge-bg: #f1f5f9;
     --graph-edge-text: #475569;
+    --sev-critical-bg: #fff1f2;
+    --sev-critical-border: #fecdd3;
+    --sev-critical-text: #be123c;
+    --sev-critical-sub: #9f1239;
+    --sev-high-bg: #fff7ed;
+    --sev-high-border: #fed7aa;
+    --sev-high-text: #c2410c;
+    --sev-high-sub: #9a3412;
+    --sev-medium-bg: #fffbeb;
+    --sev-medium-border: #fde68a;
+    --sev-medium-text: #b45309;
+    --sev-medium-sub: #92400e;
+    --sev-low-bg: #f0f9ff;
+    --sev-low-border: #bae6fd;
+    --sev-low-text: #0369a1;
+    --sev-low-sub: #075985;
     --border-subtle: rgba(15, 23, 42, 0.085);
     --border-strong: rgba(15, 23, 42, 0.16);
     --text-primary: #0f172a;
