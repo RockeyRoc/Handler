@@ -531,7 +531,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                   animate={{ opacity: 1, height: "auto" }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.15, ease: "easeOut" }}
-                  className="overflow-hidden border-l border-[var(--border-subtle)]/50 ml-3"
+                  className="overflow-hidden border-l border-white/[0.05] ml-3"
                 >
                   {renderTree(node.children, depth + 1)}
                 </motion.div>
@@ -670,7 +670,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3 py-2 border-b border-[var(--border-subtle)]/60 text-[var(--text-secondary)]">
+            <td className="px-3 py-2 border-b border-white/[0.05] text-[var(--text-secondary)]">
               {children}
             </td>
           ),

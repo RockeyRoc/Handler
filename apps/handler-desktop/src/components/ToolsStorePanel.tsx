@@ -426,7 +426,7 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/50">
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.045]">
                         <span
                           className={`inline-flex items-center gap-1.5 text-[11px] ${
                             tool.installed ? "text-emerald-300" : "text-[var(--text-muted)]"

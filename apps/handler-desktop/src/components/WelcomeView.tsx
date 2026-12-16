@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { PracticeGalleryView } from "./PracticeGalleryView";
 import { HandlerGuidesView } from "./HandlerGuidesView";
 import { HandoffView } from "./HandoffView";
@@ -40,8 +41,16 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
   return (
     <div className="flex-1 min-h-0 flex flex-col justify-between overflow-y-auto px-6 pt-10 pb-5">
       <div className="w-full my-auto pb-6">
+        <AnimatePresence mode="wait" initial={false}>
         {subView === "home" && (
-          <div className="w-full max-w-3xl mx-auto space-y-6">
+          <motion.div
+            key="welcome-home"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="w-full max-w-3xl mx-auto space-y-6"
+          >
             {/* Minimalist Greeting Header */}
             <div className="space-y-1.5 text-left">
               <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-[var(--text-primary)]">
@@ -59,7 +68,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("scenarios")}
-                className="group relative sm:row-span-2 min-h-[276px] sm:min-h-[304px] rounded-3xl bg-[var(--bg-card)]/90 hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-emerald-400/35 p-6 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative sm:row-span-2 min-h-[276px] sm:min-h-[304px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-6 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2.5">
                   <div className="flex items-baseline gap-2.5">
@@ -221,7 +230,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("guides")}
-                className="group relative min-h-[144px] rounded-3xl bg-[var(--bg-card)]/90 hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-amber-400/35 p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative min-h-[144px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2 max-w-[62%]">
                   <div className="flex items-baseline gap-2.5">
@@ -299,7 +308,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("handoff")}
-                className="group relative min-h-[144px] rounded-3xl bg-[var(--bg-card)]/90 hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-sky-400/35 p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative min-h-[144px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2 max-w-[58%]">
                   <div className="flex items-baseline gap-2.5">
@@ -368,29 +377,54 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
                 </div>
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {subView === "scenarios" && (
-          <PracticeGalleryView
-            onBack={() => setSubView("home")}
-            onUseScenario={handleUseScenario}
-          />
+          <motion.div
+            key="welcome-scenarios"
+            initial={{ opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <PracticeGalleryView
+              onBack={() => setSubView("home")}
+              onUseScenario={handleUseScenario}
+            />
+          </motion.div>
         )}
 
         {subView === "guides" && (
-          <HandlerGuidesView onBack={() => setSubView("home")} />
+          <motion.div
+            key="welcome-guides"
+            initial={{ opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <HandlerGuidesView onBack={() => setSubView("home")} />
+          </motion.div>
         )}
 
         {subView === "handoff" && (
-          <HandoffView
-            onBack={() => setSubView("home")}
-            onBindLocalFolderProject={onBindLocalFolderProject}
-            onSshHostSaved={onSshHostSaved}
-            onInjectGitHandoffPrompt={handleGitHandoff}
-            onStatusToast={onStatusToast}
-          />
+          <motion.div
+            key="welcome-handoff"
+            initial={{ opacity: 0, x: 14 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <HandoffView
+              onBack={() => setSubView("home")}
+              onBindLocalFolderProject={onBindLocalFolderProject}
+              onSshHostSaved={onSshHostSaved}
+              onInjectGitHandoffPrompt={handleGitHandoff}
+              onStatusToast={onStatusToast}
+            />
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Bottom-anchored Clean Composer */}

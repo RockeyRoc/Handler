@@ -1838,43 +1838,53 @@ export function App() {
             <div
               className={`w-[2px] h-[calc(100%-24px)] rounded-full transition-colors ${
                 resizingLeft
-                  ? "bg-sky-400"
-                  : "bg-transparent group-hover:bg-[var(--border-strong)]"
+                  ? "bg-white/30"
+                  : "bg-transparent group-hover:bg-white/[0.12]"
               }`}
             />
           </div>
         )}
 
-        {/* Center Workspace: in task mode TaskWorkbenchView owns the independent Center Rounded Capsule Card + external RightDrawer */}
+        {/* Center Workspace: in task mode TaskWorkbenchView owns the deep-black borderless rounded panel + external RightDrawer */}
         <main
-          className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col ${
+          className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 ${
             surface === "task"
               ? "bg-transparent"
-              : "my-1 rounded-[22px] bg-[var(--bg-canvas)] border border-[var(--border-strong)]/65 shadow-[0_0_0_1px_rgba(255,255,255,0.02)]"
+              : "my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.035)]"
           } ${resizingLeft ? "pointer-events-none select-none" : ""}`}
         >
-          {/* Center-only Open Task Tabs for non-task surfaces (task surface renders tabs strictly inside its own Center Rounded Capsule Card) */}
+          {/* Center-only Open Task Tabs for non-task surfaces (seamless deep-black header, ClawsGO fade-out titles, zero white lines) */}
           {surface !== "task" && openTabs.length > 0 && (
-            <div className="h-11 shrink-0 px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-[var(--border-subtle)]/75 bg-[var(--bg-canvas)]">
+            <div className="h-11 shrink-0 px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar fade-scroll-right bg-[var(--bg-canvas)]">
               {openTabs.map((tab) => {
                 const isLive = runningRunIds.has(tab.runId);
+                const visualLen = Array.from(tab.label).reduce(
+                  (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                  0,
+                );
                 return (
                   <div
                     key={tab.id}
                     onClick={() => {
                       void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
                     }}
-                    className="group flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs cursor-pointer transition max-w-[185px] shrink-0 text-[var(--text-muted)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)] border border-transparent"
+                    className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs cursor-pointer transition-colors duration-150 max-w-[168px] shrink-0 text-[var(--text-muted)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
                     title={tab.label}
                   >
                     <span
                       className={`w-3 h-3 rounded-full border shrink-0 ${
                         isLive
                           ? "border-amber-400/80 border-dashed animate-spin"
-                          : "border-[var(--text-muted)]/45 border-dashed"
+                          : "border-white/25 border-dashed"
                       }`}
                     />
-                    <span className="truncate">{tab.label}</span>
+                    <span
+                      className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
+                        visualLen > 8.5 ? "fade-text-right" : ""
+                      }`}
+                    >
+                      {tab.label}
+                    </span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1889,7 +1899,7 @@ export function App() {
                           setContextUsage(null);
                         }
                       }}
-                      className="p-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition shrink-0"
+                      className="p-0.5 rounded-full hover:bg-white/[0.1] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
                       title="关闭标签页"
                     >
                       <X className="w-2.5 h-2.5" />

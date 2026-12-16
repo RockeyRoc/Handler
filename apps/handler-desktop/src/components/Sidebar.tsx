@@ -298,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ref={sidebarRef}
       style={isResizing ? undefined : { width: `${width}px` }}
       className={`shrink-0 h-full flex flex-col bg-[var(--bg-rail)] select-none px-2.5 py-2.5 gap-2 overflow-hidden ${
-        isResizing ? "will-change-[width]" : ""
+        isResizing ? "will-change-[width]" : "transition-[width] duration-200 ease-out"
       }`}
     >
       {/* Top Space Switcher Header (Screenshot 5 Style) */}
@@ -444,12 +444,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </PortalPopover>
       </div>
 
-      {/* Primary Capsule Actions (+ 新任务 / 武器库 / 搜索) */}
-      <div className="space-y-1">
+      {/* Primary Nav Actions (+ 新任务 / 主机 / 武器库 / 知识库 / 搜索 — sleek borderless ClawsGO matte style) */}
+      <div className="space-y-0.5">
         <button
           type="button"
           onClick={onNewStandaloneTask}
-          className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] transition"
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/[0.045] hover:bg-white/[0.085] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150"
         >
           <Plus className="w-4 h-4 text-emerald-400" />
           <span>新任务</span>
@@ -458,10 +458,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onSelectSurface("hosts")}
-          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "hosts"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+              ? "bg-white/[0.08] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -476,10 +476,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onSelectSurface("arsenal")}
-          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "arsenal"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+              ? "bg-white/[0.08] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -494,10 +494,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onSelectSurface("kb")}
-          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "kb"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+              ? "bg-white/[0.08] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -512,13 +512,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenGlobalSearch}
-          className="w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 transition"
+          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045] transition-colors duration-150"
         >
           <span className="flex items-center gap-2.5">
             <Search className="w-3.5 h-3.5" />
             <span>搜索</span>
           </span>
-          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-rail-deep)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.045] text-[var(--text-muted)]">
             Ctrl+K
           </kbd>
         </button>
@@ -663,14 +663,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 setDraggedRunId(null);
                                 setDragOverRunId(null);
                               }}
-                              className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs transition cursor-grab active:cursor-grabbing ${
+                              className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
                                 isDropTarget
-                                  ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-card)]/80"
+                                  ? "ring-1 ring-white/15 bg-white/[0.08]"
                                   : ""
                               } ${
                                 active
-                                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                                  ? "bg-white/[0.08] text-[var(--text-primary)] font-medium"
+                                  : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               <button
@@ -684,7 +684,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 {run.pinned && (
                                   <Pin className="w-3 h-3 text-amber-400 shrink-0" />
                                 )}
-                                <span className="truncate flex-1">{displayTitle}</span>
+                                <span
+                                  className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
+                                    Array.from(displayTitle).reduce(
+                                      (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                                      0,
+                                    ) > 11
+                                      ? "fade-text-right"
+                                      : ""
+                                  }`}
+                                >
+                                  {displayTitle}
+                                </span>
                               </button>
 
                               <button
@@ -783,14 +794,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             setDraggedWsPath(null);
                             setDragOverWsPath(null);
                           }}
-                          className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-2xl text-xs transition cursor-grab active:cursor-grabbing ${
+                          className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
                             isDropTarget
-                              ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-card)]/80"
+                              ? "ring-1 ring-white/15 bg-white/[0.08]"
                               : ""
                           } ${
                             active && surface === "project"
-                              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                              ? "bg-white/[0.08] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
                           }`}
                         >
                           <button
@@ -800,7 +811,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <Folder className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-                              <span className="truncate font-medium">{label}</span>
+                              <span
+                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden font-medium ${
+                                  Array.from(label).reduce(
+                                    (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                                    0,
+                                  ) > 11
+                                    ? "fade-text-right"
+                                    : ""
+                                }`}
+                              >
+                                {label}
+                              </span>
                             </div>
                             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5 pr-1">
                               <span>{ws.run_count} 个任务</span>
@@ -875,10 +897,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         return (
                           <div
                             key={sRun.id}
-                            className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs transition ${
+                            className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 ${
                               active
-                                ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/45 hover:text-[var(--text-primary)]"
+                                ? "bg-white/[0.08] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             <button
@@ -898,7 +920,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               {sRun.pinned && (
                                 <Pin className="w-3 h-3 text-amber-400 shrink-0" />
                               )}
-                              <span className="truncate flex-1">{displayTitle}</span>
+                              <span
+                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
+                                  Array.from(displayTitle).reduce(
+                                    (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                                    0,
+                                  ) > 11
+                                    ? "fade-text-right"
+                                    : ""
+                                }`}
+                              >
+                                {displayTitle}
+                              </span>
                             </button>
                             <button
                               type="button"

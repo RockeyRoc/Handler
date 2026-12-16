@@ -486,7 +486,7 @@ export const SkillsCenterPanel: React.FC<SkillsCenterPanelProps> = ({
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/50">
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.045]">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <SkillAuthorAvatar
                           author={cand.source.split("/")[0] || "skills.sh"}
@@ -688,7 +688,7 @@ export const SkillsCenterPanel: React.FC<SkillsCenterPanelProps> = ({
                   </div>
 
                   {/* Bottom: Real Author Avatar+Name (left) + 注入 & 安装/已安装 (right) */}
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]/50">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.045]">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <SkillAuthorAvatar
                         author={item.author}

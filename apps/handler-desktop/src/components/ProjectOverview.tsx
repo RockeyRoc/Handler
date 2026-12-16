@@ -343,7 +343,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               <span className="truncate font-medium">{node.name}</span>
             </button>
             {expanded && node.children.length > 0 && (
-              <div className="space-y-0.5 ml-3 pl-1 border-l border-[var(--border-subtle)]/70">
+              <div className="space-y-0.5 ml-3 pl-1 border-l border-white/[0.055]">
                 {renderTreeNodes(node.children, depth + 1)}
               </div>
             )}

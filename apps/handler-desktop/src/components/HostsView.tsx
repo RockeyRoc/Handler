@@ -825,7 +825,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                     className={`rounded-xl border transition p-2.5 space-y-2 ${
                       active
                         ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
-                        : "bg-transparent border-[var(--border-subtle)]/60 hover:bg-[var(--bg-card)]/60"
+                        : "bg-transparent border-white/[0.05] hover:bg-[var(--bg-card)]/60"
                     }`}
                   >
                     <button
@@ -857,7 +857,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                       </div>
                     </button>
 
-                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--border-subtle)]/60 text-[10px]">
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/[0.05] text-[10px]">
                       <label className="inline-flex items-center gap-1 text-[var(--text-secondary)] cursor-pointer">
                         <input
                           type="checkbox"

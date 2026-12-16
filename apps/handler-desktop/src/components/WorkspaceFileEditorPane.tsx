@@ -201,7 +201,7 @@ export const WorkspaceFileEditorPane: React.FC<WorkspaceFileEditorPaneProps> = R
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-[var(--border-subtle)]/80">
+          <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-white/[0.06]">
             <button
               type="button"
               onClick={() => void handleCopy()}

@@ -650,7 +650,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
         </div>
 
         {/* Endpoint & Wired Agents Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]/60 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.05] text-[11px]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button
               type="button"
@@ -777,7 +777,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
               exit={{ opacity: 0, height: 0 }}
               className="overflow-hidden"
             >
-              <div className="pt-3 border-t border-[var(--border-subtle)]/60 space-y-3">
+              <div className="pt-3 border-t border-white/[0.05] space-y-3">
                 {(bus?.call_stats_7d.length ?? 0) === 0 ? (
                   <div className="py-4 text-center text-xs text-[var(--text-muted)]">
                     近 7 天暂无经由 MCP 路由的外部工具调用记录。开启路由并由外部 Agent 调用工具后将实时统计耗时与失败率。
@@ -819,7 +819,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
                       ))}
                     </div>
 
-                    <div className="max-h-40 overflow-y-auto rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]/50 text-[11px] font-mono">
+                    <div className="max-h-40 overflow-y-auto rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] divide-y divide-white/[0.05] text-[11px] font-mono">
                       {bus?.recent_logs.slice(0, 20).map((log) => (
                         <div
                           key={log.id}
@@ -1124,7 +1124,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
                       className="overflow-hidden"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div className="pt-2 border-t border-[var(--border-subtle)]/50 flex flex-wrap gap-1.5">
+                      <div className="pt-2 border-t border-white/[0.045] flex flex-wrap gap-1.5">
                         {item.tools.map((t) => (
                           <span
                             key={t}
@@ -1238,7 +1238,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]/50">
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.045]">
                   <span className="text-[10px] text-[var(--text-muted)] truncate">
                     {useDocker && item.docker_image ? item.docker_image : item.host_hint}
                   </span>

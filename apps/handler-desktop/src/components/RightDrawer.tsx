@@ -1007,7 +1007,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   animate={{ opacity: 1, height: "auto" }}
                   exit={{ opacity: 0, height: 0 }}
                   transition={{ duration: 0.14, ease: "easeOut" }}
-                  className="overflow-hidden border-l border-[var(--border-subtle)]/50 ml-3"
+                  className="overflow-hidden border-l border-white/[0.06] ml-3"
                 >
                   {renderTreeNodes(node.children, depth + 1)}
                 </motion.div>
@@ -1042,18 +1042,23 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const ptySessionKey = `conv:${graph?.run.id || workspacePath || "default"}`;
 
-  if (!open) return null;
-
   return (
-    <aside
+    <AnimatePresence initial={false}>
+      {open && (
+    <motion.aside
       ref={drawerRef}
+      initial={{ opacity: 0, x: 14 }}
+      animate={{ opacity: 1, x: 0 }}
+      exit={{ opacity: 0, x: 14 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
       style={isResizing ? undefined : { width: `${width}px` }}
       className={`shrink-0 h-full bg-[var(--bg-rail)] flex flex-col overflow-hidden min-w-0 ${
         isResizing ? "will-change-[width] pointer-events-none select-none" : ""
       }`}
     >
-          {/* Drawer Tab Header (Flush top rail capsule pills — ClawsGO layout, never covered by task tabs) */}
-          <div className="h-11 px-3 flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+          {/* Drawer Tab Header (ClawsGO unified capsule dock, zero harsh white borders) */}
+          <div className="h-11 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0">
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.04]">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -1061,7 +1066,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   key={tab.id}
                   type="button"
                   onClick={() => onSelectTab(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition ${
+                  className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
                     active
                       ? "text-[var(--text-primary)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1072,10 +1077,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       layoutId="chat-panel-tab-pill"
                       transition={{
                         type: "spring",
-                        stiffness: 420,
-                        damping: 26,
+                        stiffness: 440,
+                        damping: 32,
                       }}
-                      className="absolute inset-0 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)]/60 -z-0"
+                      className="absolute inset-0 rounded-full bg-[#2a2a2e] shadow-sm -z-0"
                     />
                   )}
                   <span className="relative z-10 inline-flex items-center gap-1.5">
@@ -1090,10 +1095,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 </button>
               );
             })}
+            </div>
           </div>
 
-          {/* Tab Content */}
-          <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
+          {/* Tab Content (smooth subtle view entrance on drawer tab switch) */}
+          <div key={activeTab} className="animate-view-enter flex-1 min-h-0 min-w-0 overflow-hidden">
             {activeTab === "overview" && (
               <div className="h-full overflow-y-auto overflow-x-hidden p-3.5 space-y-2.5 text-xs min-w-0 max-w-full break-words">
                 {/* 1. 步骤 (Antigravity Step-by-Step Plan Mode) */}
@@ -1175,7 +1181,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                                   </span>
                                 </button>
                                 {isGroupOpen && (
-                                  <div className="px-2 pb-2 pt-1 space-y-1 border-t border-[var(--border-subtle)]/60">
+                                  <div className="px-2 pb-2 pt-1 space-y-1 border-t border-white/[0.05]">
                                     {grp.rows.map((row) => {
                                       if (row.kind === "batch") {
                                         const isBatchOpen = Boolean(expandedBatchIds[row.id]);
@@ -1187,7 +1193,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                                         return (
                                           <div
                                             key={row.id}
-                                            className="rounded-lg bg-[var(--bg-card)]/45 border border-[var(--border-subtle)]/60 overflow-hidden"
+                                            className="rounded-lg bg-white/[0.03] border border-white/[0.05] overflow-hidden"
                                           >
                                             <button
                                               type="button"
@@ -1244,7 +1250,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                                               </span>
                                             </button>
                                             {isBatchOpen && (
-                                              <div className="px-2 pb-1.5 pt-1 space-y-0.5 border-t border-[var(--border-subtle)]/50 max-h-56 overflow-y-auto">
+                                              <div className="px-2 pb-1.5 pt-1 space-y-0.5 border-t border-white/[0.045] max-h-56 overflow-y-auto">
                                                 {hiddenCount > 0 && (
                                                   <div className="text-[9.5px] font-mono text-[var(--text-muted)] px-1 py-0.5">
                                                     已省略较早的 {hiddenCount} 条同类型记录，仅展示最近 {previewSlice.length} 条
@@ -1628,7 +1634,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
                       {/* 折叠收纳：原始线索草稿 (Raw，禁止进入动机图与 JEV) */}
                       {trustFilter === "all" && rawDraftItems.length > 0 && (
-                        <div className="pt-1.5 border-t border-[var(--border-subtle)]/60">
+                        <div className="pt-1.5 border-t border-white/[0.05]">
                           <button
                             type="button"
                             onClick={() => setRawDraftsExpanded((v) => !v)}
@@ -1658,7 +1664,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       )}
 
                       {/* 下半区：已确认战果 (Confirmed Findings) */}
-                      <div className="pt-2 border-t border-[var(--border-subtle)]/70 space-y-1.5">
+                      <div className="pt-2 border-t border-white/[0.05] space-y-1.5">
                         <div className="text-[10.5px] font-medium text-[var(--text-muted)]">
                           已确认战果 (Findings)
                         </div>
@@ -2069,6 +2075,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               />
             )}
           </div>
-    </aside>
+    </motion.aside>
+      )}
+    </AnimatePresence>
   );
 });

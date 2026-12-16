@@ -951,7 +951,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
                 </div>
 
                 {uninstalledExpanded && (
-                  <div className="rounded-2xl bg-[var(--bg-card)]/35 border border-[var(--border-subtle)]/80 divide-y divide-[var(--border-subtle)]/60">
+                  <div className="rounded-2xl bg-[var(--bg-card)]/35 border border-white/[0.055] divide-y divide-white/[0.045]">
                     {uninstalledAgents.map((agent) => {
                       return (
                         <div
@@ -1100,7 +1100,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
                 )}
               </button>
               {showInstallPanel && (
-                <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-2.5 border-t border-[var(--border-subtle)]/70">
+                <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-2.5 border-t border-white/[0.05]">
                   {builtinInstallCommands.map((item) => (
                     <div
                       key={item.id}

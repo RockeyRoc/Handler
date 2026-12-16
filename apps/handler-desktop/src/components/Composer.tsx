@@ -756,7 +756,7 @@ export const Composer: React.FC<ComposerProps> = ({
             void ingestBrowserFiles(dropped);
           }
         }}
-        className="relative rounded-3xl bg-[var(--bg-card)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] transition shadow-lg"
+        className="relative rounded-[22px] bg-[#1e1e21] ring-1 ring-white/[0.06] focus-within:ring-white/[0.12] transition-all duration-200 shadow-[0_10px_32px_rgba(0,0,0,0.36)]"
       >
         {/* Drag-Drop Translucent Dashed Overlay */}
         {isDragOver && (
@@ -831,8 +831,8 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         )}
 
-        {/* Top 3-Capsule Binding Bar (All-Capsule Custom Popovers) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 border-b border-[var(--border-subtle)]">
+        {/* Top 3-Capsule Binding Bar (Recessed subtle matte strip matching ClawsGO composer header) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 rounded-t-[22px] bg-[#19191c]/80 border-b border-white/[0.045]">
           <div className="flex flex-wrap items-center gap-1.5">
             {/* Capsule 1: Host Environment */}
             <div className="relative">
@@ -842,15 +842,15 @@ export const Composer: React.FC<ComposerProps> = ({
                   setHostMenuOpen((v) => !v);
                   setWsMenuOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
               >
-                <Laptop className="w-3 h-3 text-sky-400" />
+                <Laptop className="w-3 h-3 text-emerald-400/90" />
                 <span>{activeHost?.label ?? "本地环境"}</span>
                 <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
 
               {hostMenuOpen && (
-                <div className="absolute left-0 top-9 z-40 w-60 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+                <div className="animate-popover-in absolute left-0 top-9 z-40 w-60 rounded-2xl bg-[var(--bg-popover)] ring-1 ring-white/[0.08] shadow-2xl p-1.5 space-y-0.5">
                   {hostEnvironments.map((env) => {
                     const active = env.id === activeHost?.id;
                     return (
@@ -884,9 +884,9 @@ export const Composer: React.FC<ComposerProps> = ({
                   setWsMenuOpen((v) => !v);
                   setHostMenuOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
               >
-                <Folder className="w-3 h-3 text-amber-400" />
+                <Folder className="w-3 h-3 text-amber-400/85" />
                 <span className="max-w-[180px] truncate">
                   {activeWs
                     ? activeWs.display_name || activeWs.slug
@@ -896,7 +896,7 @@ export const Composer: React.FC<ComposerProps> = ({
               </button>
 
               {wsMenuOpen && (
-                <div className="absolute left-0 top-9 z-40 w-68 max-h-64 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+                <div className="animate-popover-in absolute left-0 top-9 z-40 w-68 max-h-64 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] ring-1 ring-white/[0.08] shadow-2xl p-1.5 space-y-0.5">
                   <button
                     type="button"
                     onClick={() => {
