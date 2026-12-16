@@ -182,25 +182,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? teamStatus.project_slug || "LAN Team"
       : "个人";
 
-  if (collapsed) {
-    return (
-      <motion.aside
-        key="sidebar-collapsed"
-        initial={{ width: 64, opacity: 0.7 }}
-        animate={{ width: 56, opacity: 1 }}
-        transition={{
-          delay: 0.025,
-          type: "spring",
-          stiffness: 380,
-          damping: 24,
-          mass: 0.85,
-        }}
-        className="shrink-0 h-full flex flex-col items-center py-3 gap-2 bg-[var(--bg-rail)] select-none overflow-hidden"
+  return (
+    <motion.aside
+      ref={sidebarRef}
+      initial={false}
+      animate={isResizing ? undefined : { width: collapsed ? 56 : width }}
+      transition={
+        isResizing
+          ? { duration: 0 }
+          : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }
+      }
+      className={`shrink-0 h-full relative bg-[var(--bg-rail)] select-none overflow-hidden ${
+        isResizing ? "will-change-[width]" : ""
+      }`}
+    >
+      {/* Collapsed Icon Rail Layer (smoothly crossfades in/out without unmounting sidebar) */}
+      <div
+        aria-hidden={!collapsed}
+        className={`absolute inset-y-0 left-0 w-[56px] flex flex-col items-center py-3 gap-2 transition-opacity duration-200 ${
+          collapsed
+            ? "opacity-100 pointer-events-auto"
+            : "opacity-0 pointer-events-none"
+        }`}
       >
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
           title="展开侧边栏"
         >
           <PanelLeftOpen className="w-4 h-4" />
@@ -209,7 +217,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onNewStandaloneTask}
-          className="p-2 rounded-full bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+          className="p-2 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-primary)] hover:bg-[var(--bg-pill-selected)] transition"
           title="新任务"
         >
           <Plus className="w-4 h-4" />
@@ -220,8 +228,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("hosts")}
           className={`p-2 rounded-full transition ${
             surface === "hosts"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
           title="主机 Hosts"
         >
@@ -233,8 +241,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("arsenal")}
           className={`p-2 rounded-full transition ${
             surface === "arsenal"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
           title="武器库 Arsenal"
         >
@@ -246,8 +254,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("kb")}
           className={`p-2 rounded-full transition ${
             surface === "kb"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
           title="知识库 KB"
         >
@@ -257,7 +265,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenGlobalSearch}
-          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
           title="全局搜索 (Ctrl+K)"
         >
           <Search className="w-4 h-4" />
@@ -270,7 +278,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className={`p-2 rounded-full transition ${
               teamStatus.active
                 ? "text-emerald-300 bg-emerald-500/15"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)]"
             }`}
             title="团队与个人空间"
           >
@@ -281,26 +289,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => onSelectSurface("settings")}
             className={`p-2 rounded-full transition ${
               surface === "settings"
-                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
             }`}
             title="设置"
           >
             <Settings className="w-4 h-4" />
           </button>
         </div>
-      </motion.aside>
-    );
-  }
+      </div>
 
-  return (
-    <aside
-      ref={sidebarRef}
-      style={isResizing ? undefined : { width: `${width}px` }}
-      className={`shrink-0 h-full flex flex-col bg-[var(--bg-rail)] select-none px-2.5 py-2.5 gap-2 overflow-hidden ${
-        isResizing ? "will-change-[width]" : "transition-[width] duration-200 ease-out"
-      }`}
-    >
+      {/* Expanded Sidebar Content Layer (fixed inner width prevents text wrapping jitter during smooth glide) */}
+      <div
+        aria-hidden={collapsed}
+        style={isResizing ? { width: "100%" } : { width: `${width}px` }}
+        className={`h-full flex flex-col px-2.5 py-2.5 gap-2 overflow-hidden transition-opacity duration-200 ${
+          collapsed
+            ? "opacity-0 pointer-events-none"
+            : "opacity-100 pointer-events-auto"
+        }`}
+      >
       {/* Top Space Switcher Header (Screenshot 5 Style) */}
       <div
         ref={spaceMenuRef}
@@ -444,14 +452,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </PortalPopover>
       </div>
 
-      {/* Primary Nav Actions (+ 新任务 / 主机 / 武器库 / 知识库 / 搜索 — sleek borderless ClawsGO matte style) */}
+      {/* Primary Nav Actions (+ 新任务 / 主机 / 武器库 / 知识库 / 搜索 — theme-adaptive borderless ClawsGO style) */}
       <div className="space-y-0.5">
         <button
           type="button"
           onClick={onNewStandaloneTask}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white/[0.045] hover:bg-white/[0.085] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150"
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150"
         >
-          <Plus className="w-4 h-4 text-emerald-400" />
+          <Plus className="w-4 h-4 text-emerald-500" />
           <span>新任务</span>
         </button>
 
@@ -460,8 +468,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("hosts")}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "hosts"
-              ? "bg-white/[0.08] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -478,8 +486,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("arsenal")}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "arsenal"
-              ? "bg-white/[0.08] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -496,8 +504,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => onSelectSurface("kb")}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "kb"
-              ? "bg-white/[0.08] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045]"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -512,13 +520,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenGlobalSearch}
-          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.045] transition-colors duration-150"
+          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition-colors duration-150"
         >
           <span className="flex items-center gap-2.5">
             <Search className="w-3.5 h-3.5" />
             <span>搜索</span>
           </span>
-          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.045] text-[var(--text-muted)]">
+          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-muted)]">
             Ctrl+K
           </kbd>
         </button>
@@ -665,12 +673,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               }}
                               className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
                                 isDropTarget
-                                  ? "ring-1 ring-white/15 bg-white/[0.08]"
+                                  ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
                                   : ""
                               } ${
                                 active
-                                  ? "bg-white/[0.08] text-[var(--text-primary)] font-medium"
-                                  : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
+                                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               <button
@@ -796,12 +804,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }}
                           className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
                             isDropTarget
-                              ? "ring-1 ring-white/15 bg-white/[0.08]"
+                              ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
                               : ""
                           } ${
                             active && surface === "project"
-                              ? "bg-white/[0.08] text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
                           }`}
                         >
                           <button
@@ -899,8 +907,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             key={sRun.id}
                             className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 ${
                               active
-                                ? "bg-white/[0.08] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-secondary)] hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
+                                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             <button
@@ -1289,10 +1297,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => onSelectSurface("settings")}
-          className={`w-full flex items-center justify-between px-3.5 py-2 rounded-full text-xs font-medium transition ${
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "settings"
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
           <span className="flex items-center gap-2.5">
@@ -1307,9 +1315,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center justify-between px-3 py-1 text-[11px] text-[var(--text-muted)]">
           <span className="flex items-center gap-1.5">
             {gatewayStatus.egress_locked ? (
-              <Lock className="w-3 h-3 text-emerald-400" />
+              <Lock className="w-3 h-3 text-emerald-500" />
             ) : (
-              <Wifi className="w-3 h-3 text-sky-400" />
+              <Wifi className="w-3 h-3 text-sky-500" />
             )}
             <span>
               {runtimeMode === "offline_solo" ? "离线单兵断网锁" : "联网研究集群"}
@@ -1320,6 +1328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         </div>
       </div>
-    </aside>
+      </div>
+    </motion.aside>
   );
 };

@@ -1838,23 +1838,23 @@ export function App() {
             <div
               className={`w-[2px] h-[calc(100%-24px)] rounded-full transition-colors ${
                 resizingLeft
-                  ? "bg-white/30"
-                  : "bg-transparent group-hover:bg-white/[0.12]"
+                  ? "bg-[var(--border-strong)]"
+                  : "bg-transparent group-hover:bg-[var(--border-strong)]"
               }`}
             />
           </div>
         )}
 
-        {/* Center Workspace: in task mode TaskWorkbenchView owns the deep-black borderless rounded panel + external RightDrawer */}
+        {/* Center Workspace: in task mode TaskWorkbenchView owns the deep-black/white borderless rounded panel + external RightDrawer */}
         <main
           className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 ${
             surface === "task"
               ? "bg-transparent"
-              : "my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.035)]"
+              : "my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)]"
           } ${resizingLeft ? "pointer-events-none select-none" : ""}`}
         >
-          {/* Center-only Open Task Tabs for non-task surfaces (seamless deep-black header, ClawsGO fade-out titles, zero white lines) */}
-          {surface !== "task" && openTabs.length > 0 && (
+          {/* Center-only Open Task Tabs ONLY on 新任务 (welcome) and 项目 (project) — hidden on 主机/武器库/知识库/设置 (Figure 1) */}
+          {(surface === "welcome" || surface === "project") && openTabs.length > 0 && (
             <div className="h-11 shrink-0 px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar fade-scroll-right bg-[var(--bg-canvas)]">
               {openTabs.map((tab) => {
                 const isLive = runningRunIds.has(tab.runId);
@@ -1868,14 +1868,14 @@ export function App() {
                     onClick={() => {
                       void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
                     }}
-                    className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs cursor-pointer transition-colors duration-150 max-w-[168px] shrink-0 text-[var(--text-muted)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+                    className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs cursor-pointer transition-colors duration-150 max-w-[168px] shrink-0 text-[var(--text-muted)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
                     title={tab.label}
                   >
                     <span
                       className={`w-3 h-3 rounded-full border shrink-0 ${
                         isLive
                           ? "border-amber-400/80 border-dashed animate-spin"
-                          : "border-white/25 border-dashed"
+                          : "border-[var(--tab-ring-idle)] border-dashed"
                       }`}
                     />
                     <span
@@ -1899,7 +1899,7 @@ export function App() {
                           setContextUsage(null);
                         }
                       }}
-                      className="p-0.5 rounded-full hover:bg-white/[0.1] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                      className="p-0.5 rounded-full hover:bg-[var(--bg-pill-selected)] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
                       title="关闭标签页"
                     >
                       <X className="w-2.5 h-2.5" />

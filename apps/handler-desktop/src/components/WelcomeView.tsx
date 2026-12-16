@@ -68,11 +68,11 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("scenarios")}
-                className="group relative sm:row-span-2 min-h-[276px] sm:min-h-[304px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-6 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative sm:row-span-2 min-h-[276px] sm:min-h-[304px] rounded-[22px] bg-[var(--bg-bento)] hover:bg-[var(--bg-bento-hover)] ring-1 ring-[var(--ring-card)] hover:ring-[var(--ring-card-focus)] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.08)] p-6 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2.5">
                   <div className="flex items-baseline gap-2.5">
-                    <span className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)] group-hover:text-white">
+                    <span className="text-[19px] font-semibold tracking-tight text-[var(--text-primary)]">
                       实战
                     </span>
                     <span className="text-[11px] font-mono font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
@@ -230,11 +230,11 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("guides")}
-                className="group relative min-h-[144px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative min-h-[144px] rounded-[22px] bg-[var(--bg-bento)] hover:bg-[var(--bg-bento-hover)] ring-1 ring-[var(--ring-card)] hover:ring-[var(--ring-card-focus)] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.08)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2 max-w-[62%]">
                   <div className="flex items-baseline gap-2.5">
-                    <span className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)] group-hover:text-white">
+                    <span className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
                       指南
                     </span>
                     <span className="text-[11px] font-mono font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
@@ -308,11 +308,11 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSubView("handoff")}
-                className="group relative min-h-[144px] rounded-[22px] bg-[#1a1a1d] hover:bg-[#222226] ring-1 ring-white/[0.045] hover:ring-white/[0.09] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.28)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
+                className="group relative min-h-[144px] rounded-[22px] bg-[var(--bg-bento)] hover:bg-[var(--bg-bento-hover)] ring-1 ring-[var(--ring-card)] hover:ring-[var(--ring-card-focus)] hover:-translate-y-0.5 shadow-[0_6px_24px_rgba(0,0,0,0.08)] p-5 text-left transition-all duration-200 overflow-hidden flex flex-col justify-between"
               >
                 <div className="relative z-10 space-y-2 max-w-[58%]">
                   <div className="flex items-baseline gap-2.5">
-                    <span className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)] group-hover:text-white">
+                    <span className="text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
                       接力
                     </span>
                     <span className="text-[11px] font-mono font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">

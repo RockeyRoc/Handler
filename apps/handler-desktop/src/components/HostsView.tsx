@@ -677,7 +677,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
               <div className="text-[10px] text-[var(--text-muted)] px-1">
                 默认本地终端 Shell
               </div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
                 {(shellAvail.length > 0
                   ? shellAvail
                   : ([
@@ -715,7 +715,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                       disabled={!sh.installed}
                       title={sh.installed ? sh.binary_path || sh.label : sh.install_hint}
                       onClick={() => void handleSwitchWindowsShell(sh.id)}
-                      className={`px-1.5 py-1 rounded-lg text-[10px] font-medium truncate transition ${
+                      className={`px-2 py-1 rounded-full text-[10px] font-medium truncate transition ${
                         !sh.installed
                           ? "opacity-40 cursor-not-allowed text-[var(--text-muted)]"
                           : isSel
@@ -822,10 +822,10 @@ export const HostsView: React.FC<HostsViewProps> = ({
                 return (
                   <div
                     key={host.id}
-                    className={`rounded-xl border transition p-2.5 space-y-2 ${
+                    className={`rounded-2xl border transition p-3 space-y-2.5 ${
                       active
                         ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
-                        : "bg-transparent border-white/[0.05] hover:bg-[var(--bg-card)]/60"
+                        : "bg-transparent border-[var(--border-subtle)] hover:bg-[var(--bg-card)]/60"
                     }`}
                   >
                     <button
@@ -857,35 +857,34 @@ export const HostsView: React.FC<HostsViewProps> = ({
                       </div>
                     </button>
 
-                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/[0.05] text-[10px]">
-                      <label className="inline-flex items-center gap-1 text-[var(--text-secondary)] cursor-pointer">
-                        <input
-                          type="checkbox"
+                    <div className="pt-2 border-t border-[var(--divider-hairline)] space-y-2 text-[10.5px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[var(--text-secondary)]">启动时自动连接</span>
+                        <CapsuleSwitch
                           checked={Boolean(host.connect_on_launch)}
                           onChange={() => void handleToggleWslConnectOnLaunch(host)}
-                          className="accent-emerald-400"
+                          title="启动 Handler 时自动连接该 WSL 发行版"
                         />
-                        <span>Connect on launch</span>
-                      </label>
-                      <div className="flex items-center gap-1">
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
                         <button
                           type="button"
                           onClick={() => void handleStartWslHost(host)}
-                          className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:text-emerald-300"
+                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-emerald-400/50 hover:text-emerald-300 transition text-center"
                         >
                           启动
                         </button>
                         <button
                           type="button"
                           onClick={() => setSelectedHostId(host.id)}
-                          className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:text-sky-300"
+                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-sky-400/50 hover:text-sky-300 transition text-center"
                         >
                           终端
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDeleteWslHost(host)}
-                          className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:text-rose-300"
+                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-rose-400/50 hover:text-rose-300 transition text-center"
                         >
                           移除
                         </button>
@@ -1099,13 +1098,13 @@ export const HostsView: React.FC<HostsViewProps> = ({
             </div>
 
             {/* Real Interactive PTY Terminal (xterm.js + ConPTY/WSL2/SSH) */}
-            <div className="flex-1 min-h-[300px] rounded-2xl bg-[#0e1013] border border-[var(--border-subtle)] flex flex-col overflow-hidden">
-              <div className="px-4 py-2 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 bg-[#14171c] shrink-0">
-                <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <div className="keep-dark flex-1 min-h-[300px] rounded-2xl bg-[#0e1013] border border-[var(--border-subtle)] flex flex-col overflow-hidden">
+              <div className="px-4 py-2 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#14171c] shrink-0">
+                <div className="flex items-center gap-2 text-xs text-zinc-300">
                   <Terminal className="w-3.5 h-3.5 text-emerald-400" />
                   <span>交互 PTY 终端 · {selectedHost.alias}</span>
                   <span
-                    className={`inline-flex items-center gap-1.5 text-[10px] px-2 py-0.5 rounded-full border ${
+                    className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-0.5 rounded-full border ${
                       ptyConnected
                         ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
                         : "bg-amber-500/15 text-amber-300 border-amber-500/30"
@@ -1124,7 +1123,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                           : "SSH 交互 PTY")}
                     {ptyConnected ? " · 已连接" : " · 未连接"}
                   </span>
-                  <span className="text-[10px] text-[var(--text-muted)] hidden md:inline">
+                  <span className="text-[10px] text-zinc-400 hidden md:inline">
                     支持 Tab 补全 / 上下历史 / Ctrl+Shift+C·V / 右键复制粘贴
                   </span>
                 </div>
@@ -1138,7 +1137,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                         xtermInstanceRef.current?.focus();
                       }
                     }}
-                    className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 text-[11px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                    className="px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-[11px] font-mono text-zinc-300 hover:text-white transition"
                     title="发送中断信号 (Ctrl+C)"
                   >
                     Ctrl+C
@@ -1149,7 +1148,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                       xtermInstanceRef.current?.clear();
                       xtermInstanceRef.current?.focus();
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/5 hover:bg-white/10 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-[11px] text-zinc-300 hover:text-white transition"
                     title="清空当前屏幕"
                   >
                     <Eraser className="w-3 h-3" />
@@ -1158,7 +1157,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleRestartPty()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[11px] text-emerald-300 transition"
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] text-emerald-300 transition"
                     title="重建 PTY 会话"
                   >
                     <RotateCw className="w-3 h-3" />

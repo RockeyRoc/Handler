@@ -1045,20 +1045,31 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   return (
     <AnimatePresence initial={false}>
       {open && (
-    <motion.aside
-      ref={drawerRef}
-      initial={{ opacity: 0, x: 14 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0, x: 14 }}
-      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      style={isResizing ? undefined : { width: `${width}px` }}
-      className={`shrink-0 h-full bg-[var(--bg-rail)] flex flex-col overflow-hidden min-w-0 ${
-        isResizing ? "will-change-[width] pointer-events-none select-none" : ""
-      }`}
-    >
-          {/* Drawer Tab Header (ClawsGO unified capsule dock, zero harsh white borders) */}
+        <motion.aside
+          ref={drawerRef}
+          initial={{ width: 0, opacity: 0 }}
+          animate={isResizing ? { opacity: 1 } : { width, opacity: 1 }}
+          exit={{ width: 0, opacity: 0 }}
+          transition={
+            isResizing
+              ? { duration: 0 }
+              : {
+                  width: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
+                  opacity: { duration: 0.2, ease: "easeOut" },
+                }
+          }
+          className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 ${
+            isResizing ? "will-change-[width] pointer-events-none select-none" : ""
+          }`}
+        >
+          {/* Fixed-width inner surface prevents text reflow jitter during smooth width glide (ClawsGO Video 2 physics) */}
+          <div
+            style={isResizing ? { width: "100%" } : { width: `${width}px` }}
+            className="h-full flex flex-col overflow-hidden min-w-0"
+          >
+          {/* Drawer Tab Header (ClawsGO unified capsule dock, adaptive dark & light theme) */}
           <div className="h-11 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0">
-            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/[0.04]">
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--bg-pill-dock)]">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -1080,14 +1091,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                         stiffness: 440,
                         damping: 32,
                       }}
-                      className="absolute inset-0 rounded-full bg-[#2a2a2e] shadow-sm -z-0"
+                      className="absolute inset-0 rounded-full bg-[var(--bg-pill-active)] shadow-sm -z-0"
                     />
                   )}
                   <span className="relative z-10 inline-flex items-center gap-1.5">
                     {tab.icon}
                     <span>{tab.label}</span>
                     {tab.badge != null && tab.badge > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-sky-500/25 text-sky-300 text-[9.5px] font-mono">
+                      <span className="px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-300 text-[9.5px] font-mono">
                         {tab.badge}
                       </span>
                     )}
@@ -1986,7 +1997,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
             {/* Real Interactive PTY Terminal + Agent Stream Toggle */}
             {activeTab === "terminal" && (
-              <div className="h-full flex flex-col bg-[#111113] min-h-0">
+              <div className="keep-dark h-full flex flex-col bg-[#111113] min-h-0">
                 <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
                   <div className="inline-flex items-center gap-1 p-0.5 rounded-full bg-white/5 border border-white/10">
                     <button
@@ -2075,7 +2086,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               />
             )}
           </div>
-    </motion.aside>
+          </div>
+        </motion.aside>
       )}
     </AnimatePresence>
   );

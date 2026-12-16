@@ -579,13 +579,13 @@ export async function layoutResearchGraph(
         strokeDasharray: e.toStale ? "5 4" : isRequire ? "3 3" : undefined,
       },
       labelStyle: {
-        fill: "#a1a1a1",
+        fill: "var(--graph-edge-text)",
         fontSize: 10,
         fontFamily: "monospace",
       },
       labelBgStyle: {
-        fill: "#171717",
-        fillOpacity: 0.9,
+        fill: "var(--graph-edge-bg)",
+        fillOpacity: 0.94,
       },
       markerEnd: {
         type: MarkerType.ArrowClosed,

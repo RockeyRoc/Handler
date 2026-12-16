@@ -187,7 +187,7 @@ function renderInlineFormatted(text: string): React.ReactNode {
       return (
         <code
           key={i}
-          className="px-1.5 py-0.5 rounded bg-[var(--bg-rail-deep)] border border-[var(--border-subtle)] font-mono text-[11px] text-sky-300 break-all"
+          className="px-1.5 py-0.5 rounded-md bg-[var(--bg-code-inline)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-code-inline)] break-all"
         >
           {part.slice(1, -1)}
         </code>
@@ -207,7 +207,7 @@ function renderInlineFormatted(text: string): React.ReactNode {
 function renderMarkdownBlocks(markdown: string): React.ReactNode {
   const segments = markdown.split(/(```[\s\S]*?```)/g);
   return (
-    <div className="space-y-2.5 text-[14px] leading-[1.72] tracking-[0.004em] text-[#e5e5e5] min-w-0 max-w-full overflow-x-hidden break-words">
+    <div className="space-y-2.5 text-[14px] leading-[1.72] tracking-[0.004em] text-[var(--text-markdown)] min-w-0 max-w-full overflow-x-hidden break-words">
       {segments.map((seg, sIdx) => {
         if (seg.startsWith("```") && seg.endsWith("```")) {
           const inner = seg.slice(3, -3);
@@ -217,14 +217,14 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode {
           return (
             <div
               key={sIdx}
-              className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[#111113]"
+              className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-code-block)]"
             >
               {lang && (
-                <div className="px-3 py-1 border-b border-white/10 text-[10px] font-mono text-zinc-400 uppercase">
+                <div className="px-3 py-1 border-b border-[var(--divider-hairline)] text-[10px] font-mono text-[var(--text-muted)] uppercase">
                   {lang}
                 </div>
               )}
-              <pre className="p-3 overflow-x-auto text-xs font-mono text-zinc-200 leading-relaxed">
+              <pre className="p-3 overflow-x-auto text-xs font-mono text-[var(--text-primary)] leading-relaxed">
                 <code>{code}</code>
               </pre>
             </div>
@@ -780,7 +780,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     if (kl) {
       return {
         label: `工具 · ${k}`,
-        tone: "bg-white/[0.06] text-zinc-300 border-white/10",
+        tone: "bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
       };
     }
     return null;
@@ -868,7 +868,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         </button>
 
         {isExpanded && (
-          <div className="ml-2.5 px-3 py-2.5 rounded-xl bg-[#141416] border border-[var(--border-subtle)] space-y-2 text-[11px]">
+          <div className="ml-2.5 px-3 py-2.5 rounded-xl bg-[var(--bg-code-block)] border border-[var(--border-subtle)] space-y-2 text-[11px]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
               <span>{item.detail}</span>
               <span className="flex items-center gap-2">
@@ -961,7 +961,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         </button>
 
         {timelineOpen && (
-          <div className="pl-3.5 border-l border-white/[0.08] space-y-2.5">
+          <div className="pl-3.5 border-l border-[var(--divider-hairline)] space-y-2.5">
             {categorySummary && (
               <div className="text-xs text-[var(--text-muted)]">
                 <span>{categorySummary}</span>
@@ -1076,13 +1076,13 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
 
   return (
     <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden bg-[var(--bg-rail)]">
-      {/* Independent Deep-Black Center Panel (ClawsGO tonal contrast: #111112 inset into #1c1c1e, ZERO harsh white lines) */}
+      {/* Independent Center Panel (Theme-adaptive tonal contrast, ZERO harsh lines) */}
       <div
-        className={`flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.035)] overflow-hidden transition-[margin,border-radius] duration-200 ${
+        className={`flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)] overflow-hidden transition-[margin,border-radius] duration-200 ${
           resizingDrawer ? "pointer-events-none select-none" : ""
         }`}
       >
-        {/* Seamless Center-Only Header + Task Tabs (Zero border-b line, ClawsGO fade-out titles & spring active pill) */}
+        {/* Seamless Center-Only Header + Task Tabs (Theme-adaptive fade-out titles & spring active pill) */}
         <div
           className={`${
             activeEditorFile ? "px-3.5" : "px-4"
@@ -1100,7 +1100,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setTaskMetaOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full hover:bg-white/[0.05] transition-colors max-w-[196px]"
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full hover:bg-[var(--bg-pill-hover)] transition-colors max-w-[196px]"
                   title={titleText}
                 >
                   <span
@@ -1120,7 +1120,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             })()}
 
             {taskMetaOpen && (
-              <div className="animate-popover-in absolute left-0 top-full mt-1.5 z-40 w-80 rounded-2xl bg-[var(--bg-popover)] ring-1 ring-white/[0.08] shadow-2xl p-3 space-y-2.5">
+              <div className="animate-popover-in absolute left-0 top-full mt-1.5 z-40 w-80 rounded-2xl bg-[var(--bg-popover)] ring-1 ring-[var(--ring-card)] shadow-2xl p-3 space-y-2.5">
                 <div className="space-y-1">
                   <div className="text-[11px] font-medium text-[var(--text-muted)]">
                     当前任务
@@ -1136,10 +1136,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                       setTaskMetaOpen(false);
                       onOpenFolder?.(workspacePath);
                     }}
-                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.07] text-[11px] font-mono text-[var(--text-secondary)] hover:text-sky-400 transition-colors text-left"
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] font-mono text-[var(--text-secondary)] hover:text-sky-500 transition-colors text-left"
                     title="点击在系统资源管理器中打开本对话目录"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     <span className="truncate">{workspacePath}</span>
                   </button>
                 )}
@@ -1158,7 +1158,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           {/* Center-Only Open Task Tabs (ClawsGO Figure 4 fade-out text + right scroll fade + spring active pill) */}
           {openTabs.length > 0 && (
             <>
-              <span className="h-3.5 w-px bg-white/[0.07] shrink-0" />
+              <span className="h-3.5 w-px bg-[var(--divider-hairline)] shrink-0" />
               <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar fade-scroll-right pr-4">
                 {openTabs.map((tab) => {
                   const active = tab.id === activeTabId;
@@ -1174,7 +1174,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                       className={`group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs cursor-pointer transition-colors duration-150 max-w-[168px] shrink-0 ${
                         active
                           ? "text-[var(--text-primary)] font-medium"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.04]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
                       }`}
                       title={tab.label}
                     >
@@ -1186,7 +1186,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                             stiffness: 440,
                             damping: 34,
                           }}
-                          className="absolute inset-0 rounded-full bg-[#222226] -z-0"
+                          className="absolute inset-0 rounded-full bg-[var(--bg-pill-active)] ring-1 ring-[var(--border-subtle)] shadow-sm -z-0"
                         />
                       )}
                       <span
@@ -1194,8 +1194,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                           isLive
                             ? "border-amber-400/80 border-dashed animate-spin"
                             : active
-                              ? "border-white/45 border-dashed"
-                              : "border-white/25 border-dashed"
+                              ? "border-[var(--tab-ring-active)] border-dashed"
+                              : "border-[var(--tab-ring-idle)] border-dashed"
                         }`}
                       />
                       <span
@@ -1211,7 +1211,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                           e.stopPropagation();
                           onCloseTab?.(tab.id);
                         }}
-                        className="relative z-10 p-0.5 rounded-full hover:bg-white/[0.1] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                        className="relative z-10 p-0.5 rounded-full hover:bg-[var(--bg-pill-selected)] text-[var(--text-muted)] hover:text-[var(--text-primary)] opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
                         title="关闭标签页"
                       >
                         <X className="w-2.5 h-2.5" />
@@ -1227,9 +1227,9 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenDrawerTab("graph")}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.045] hover:bg-white/[0.085] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
           >
-            <GitBranch className="w-3 h-3 text-emerald-400" />
+            <GitBranch className="w-3 h-3 text-emerald-500" />
             <span>动机流程图 ({nodes.length})</span>
           </button>
         </div>
@@ -1298,8 +1298,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                     <div
                       className={`w-fit max-w-full rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
                         isMidRunInjection
-                          ? "bg-sky-500/12 ring-1 ring-sky-400/25 text-sky-100"
-                          : "bg-[#202023] ring-1 ring-white/[0.04] text-[var(--text-primary)]"
+                          ? "bg-sky-500/12 ring-1 ring-sky-400/30 text-[var(--text-primary)]"
+                          : "bg-[var(--bg-bubble)] ring-1 ring-[var(--border-subtle)] text-[var(--text-primary)]"
                       }`}
                     >
                       {isMidRunInjection && (
@@ -1580,8 +1580,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           <div
             className={`w-[2px] h-[calc(100%-24px)] rounded-full transition-colors ${
               resizingDrawer
-                ? "bg-white/30"
-                : "bg-transparent group-hover:bg-white/[0.12]"
+                ? "bg-[var(--border-strong)]"
+                : "bg-transparent group-hover:bg-[var(--border-strong)]"
             }`}
           />
         </div>
