@@ -13,6 +13,8 @@ handler-gateway = { path = "../handler-gateway" }
 handler-swarm = { path = "../handler-swarm" }
 handler-mcp = { path = "../handler-mcp" }
 handler-judge = { path = "../handler-judge" }
+handler-llm = { path = "../handler-llm" }
+base64.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

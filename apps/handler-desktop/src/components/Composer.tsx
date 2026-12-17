@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cpu,
   FileArchive,
   FileCode2,
   FileImage,
@@ -20,15 +21,20 @@ import {
   Globe,
   Laptop,
   Layers,
+  ListChecks,
   Lock,
   Minimize2,
   Network,
   Paperclip,
+  Plug,
   Plus,
   Search,
+  Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
+  Target,
   X,
   Zap,
 } from "lucide-react";
@@ -44,6 +50,11 @@ import {
   SubagentGlyphIcon,
 } from "./BrandIcons";
 import { PortalPopover } from "./PortalPopover";
+import {
+  SlashCommandPalette,
+  filterSlashPaletteItems,
+  type SlashPaletteItem,
+} from "./SlashCommandPalette";
 import type {
   ChatAttachmentItem,
   ContextWindowSize,
@@ -51,12 +62,16 @@ import type {
   ExternalAgentStatusDto,
   GraphNode,
   GroupTelemetry,
+  HoneypotActionKind,
   HostEnvironmentDto,
   InjectedUserMessageDto,
   JevGuardMode,
+  ProjectMode,
+  PromptProfile,
   ProviderSummaryDto,
   ReasoningEffort,
   RunContextUsage,
+  SecurityAlertEvent,
   SkillIndexEntry,
   WorkspaceFileDto,
   WorkspaceSummaryDto,
@@ -112,6 +127,21 @@ interface ComposerProps {
   defaultJevGuardMode?: JevGuardMode;
   onChangeJevGuardMode?: (mode: JevGuardMode) => void;
   onSetDefaultJevGuardMode?: (mode: JevGuardMode) => void;
+  projectMode?: ProjectMode;
+  promptProfile?: PromptProfile;
+  onTogglePromptProfile?: () => void;
+  onExecuteSlashCommand?: (rawCommand: string) => Promise<void> | void;
+  planFirstActive?: boolean;
+  onClearPlanFirst?: () => void;
+  mountedMcpServers?: string[];
+  securityAlerts?: SecurityAlertEvent[];
+  onDismissSecurityAlert?: (alertId: string) => void;
+  onHoneypotAlertAction?: (
+    alert: SecurityAlertEvent,
+    action: HoneypotActionKind,
+  ) => Promise<void> | void;
+  btwBanner?: { question: string; answer: string } | null;
+  onDismissBtwBanner?: () => void;
 }
 
 const JEV_GUARD_OPTIONS: {
@@ -245,6 +275,18 @@ export const Composer: React.FC<ComposerProps> = ({
   defaultJevGuardMode = "request_review",
   onChangeJevGuardMode,
   onSetDefaultJevGuardMode,
+  projectMode,
+  promptProfile = "minimal",
+  onTogglePromptProfile,
+  onExecuteSlashCommand,
+  planFirstActive = false,
+  onClearPlanFirst,
+  mountedMcpServers = [],
+  securityAlerts = [],
+  onDismissSecurityAlert,
+  onHoneypotAlertAction,
+  btwBanner = null,
+  onDismissBtwBanner,
 }) => {
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
@@ -262,6 +304,9 @@ export const Composer: React.FC<ComposerProps> = ({
   const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
   const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [honeypotBusyId, setHoneypotBusyId] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -270,6 +315,22 @@ export const Composer: React.FC<ComposerProps> = ({
   const contextRingRef = useRef<HTMLButtonElement>(null);
   const jevBtnRef = useRef<HTMLButtonElement>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const [composerWidth, setComposerWidth] = useState<number>(640);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setComposerWidth(el.clientWidth || 640);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width;
+      if (w && w > 0) setComposerWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const isCompactBar = composerWidth < (running ? 560 : 480);
+  const isUltraNarrowBar = composerWidth < (running ? 440 : 370);
 
   const scheduleCategory = (
     cat: "mode" | "model" | "subagent" | "effort" | "context" | null,
@@ -317,23 +378,35 @@ export const Composer: React.FC<ComposerProps> = ({
   const showSubagentMenu =
     executionMode === "master_worker" || executionMode === "swarm";
 
-  // `/` Skill autocomplete or `@` target/node autocomplete
-  const autocomplete = useMemo(() => {
+  const activeWs = selectedWorkspace
+    ? workspaces.find((w) => w.path === selectedWorkspace)
+    : undefined;
+  const effectiveProjectMode: ProjectMode | undefined =
+    projectMode ?? activeWs?.project_mode;
+  const goalAutoActive = Boolean(target.trim() || goal.trim());
+
+  // Unified `/` Slash Command Palette (Core Commands + Mode-filtered Skills)
+  const slashQuery = useMemo(() => {
     const trimmed = prompt.trimStart();
-    if (trimmed.startsWith("/")) {
-      const q = trimmed.slice(1).split(/\s+/)[0].toLowerCase();
-      return {
-        kind: "skill" as const,
-        items: skills
-          .filter((s) => !q || s.meta.name.toLowerCase().includes(q))
-          .slice(0, 6)
-          .map((s) => ({
-            id: s.meta.name,
-            label: `/${s.meta.name}`,
-            sub: s.meta.summary,
-          })),
-      };
-    }
+    if (!trimmed.startsWith("/")) return null;
+    // Only show palette while typing the slash command token (before first space)
+    if (/\s/.test(trimmed)) return null;
+    return trimmed.slice(1);
+  }, [prompt]);
+
+  const slashResults = useMemo(() => {
+    if (slashQuery === null || slashDismissed) return null;
+    return filterSlashPaletteItems(slashQuery, skills, effectiveProjectMode);
+  }, [slashQuery, slashDismissed, skills, effectiveProjectMode]);
+
+  useEffect(() => {
+    setSlashActiveIndex(0);
+    setSlashDismissed(false);
+  }, [slashQuery]);
+
+  // `@` graph node autocomplete
+  const nodeAutocomplete = useMemo(() => {
+    if (slashResults && slashResults.flat.length > 0) return null;
     const atMatch = prompt.match(/@([^\s@]*)$/);
     if (atMatch) {
       const q = atMatch[1].toLowerCase();
@@ -350,7 +423,7 @@ export const Composer: React.FC<ComposerProps> = ({
       };
     }
     return null;
-  }, [prompt, skills, graphNodes]);
+  }, [prompt, graphNodes, slashResults]);
 
   const mentionedSkills = useMemo(() => {
     const out: { raw: string; slug: string; label: string }[] = [];
@@ -362,15 +435,68 @@ export const Composer: React.FC<ComposerProps> = ({
     return out;
   }, [prompt]);
 
-  const applyAutocomplete = (kind: "skill" | "node", label: string) => {
-    if (kind === "skill") {
-      const slug = label.replace(/^\//, "").trim();
+  const handleSelectSlashItem = (item: SlashPaletteItem, fillOnly = false) => {
+    if (item.group === "skill") {
+      const slug = item.command.replace(/^\//, "").trim();
       const rest = prompt.trimStart().replace(/^\/\S*\s*/, "");
       const chip = `@[skill:${slug}|${slug}]`;
       onPromptChange(`${chip} ${rest}`);
-    } else {
-      onPromptChange(prompt.replace(/@[^\s@]*$/, `${label} `));
+      textareaRef.current?.focus();
+      return;
     }
+
+    if (item.id === "goal") {
+      setShowTargetMeta(true);
+    }
+
+    if (fillOnly || item.needsArg) {
+      onPromptChange(`${item.command} `);
+      setSlashDismissed(true);
+      textareaRef.current?.focus();
+      return;
+    }
+
+    onPromptChange("");
+    setSlashDismissed(true);
+    void onExecuteSlashCommand?.(item.command);
+    textareaRef.current?.focus();
+  };
+
+  const tryHandleDirectSlashSubmission = (rawPrompt: string): boolean => {
+    const trimmed = rawPrompt.trim();
+    const match = trimmed.match(
+      /^\/(goal|compact|small-model|prompt|plan|btw|teamwork|mcp|report)(?:\s+([\s\S]*))?$/i,
+    );
+    if (!match) return false;
+    const cmd = match[1].toLowerCase();
+    const arg = (match[2] || "").trim();
+
+    if (cmd === "goal") {
+      setShowTargetMeta(true);
+      if (arg) {
+        const urlWithGoal = arg.match(/^(https?:\/\/\S+)\s+([\s\S]+)$/i);
+        if (urlWithGoal && !target.trim()) {
+          onTargetChange(urlWithGoal[1]);
+          onGoalChange(urlWithGoal[2].trim());
+        } else {
+          onGoalChange(arg);
+        }
+        onPromptChange("");
+        void onExecuteSlashCommand?.(trimmed);
+      } else {
+        onPromptChange("");
+        onStatusToast?.("已展开靶标栏：填入目标后发送即可自动开启 Goal 自主推进模式");
+      }
+      return true;
+    }
+
+    onPromptChange("");
+    void onExecuteSlashCommand?.(trimmed);
+    return true;
+  };
+
+  const applyNodeAutocomplete = (label: string) => {
+    onPromptChange(prompt.replace(/@[^\s@]*$/, `${label} `));
     textareaRef.current?.focus();
   };
 
@@ -542,6 +668,9 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
     const ready = attachedFiles.filter((f) => f.status !== "uploading");
+    if (ready.length === 0 && tryHandleDirectSlashSubmission(prompt)) {
+      return;
+    }
     if (!prompt.trim() && ready.length === 0) return;
     setAttachedFiles([]);
     onSend(ready.length > 0 ? ready : undefined);
@@ -549,9 +678,6 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const activeHost =
     hostEnvironments.find((h) => h.id === selectedHostEnv) ?? hostEnvironments[0];
-  const activeWs = selectedWorkspace
-    ? workspaces.find((w) => w.path === selectedWorkspace)
-    : undefined;
 
   const modeOption =
     MODE_OPTIONS.find((m) => m.id === executionMode) ?? MODE_OPTIONS[1];
@@ -716,14 +842,28 @@ export const Composer: React.FC<ComposerProps> = ({
         className="hidden"
       />
 
-      {/* Slash / Mention Autocomplete */}
-      {autocomplete && autocomplete.items.length > 0 && (
+      {/* Unified Minimalist-Icon `/` Slash Command Palette */}
+      {slashResults && slashResults.flat.length > 0 && (
+        <SlashCommandPalette
+          query={slashQuery ?? ""}
+          coreItems={slashResults.core}
+          skillItems={slashResults.skills}
+          activeIndex={Math.min(slashActiveIndex, slashResults.flat.length - 1)}
+          projectMode={effectiveProjectMode}
+          promptProfile={promptProfile}
+          onHoverIndex={setSlashActiveIndex}
+          onSelect={(item) => handleSelectSlashItem(item, false)}
+        />
+      )}
+
+      {/* `@` Graph Node Autocomplete */}
+      {nodeAutocomplete && nodeAutocomplete.items.length > 0 && (
         <div className="mb-2 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 z-30">
-          {autocomplete.items.map((item) => (
+          {nodeAutocomplete.items.map((item) => (
             <button
               key={item.id}
               type="button"
-              onClick={() => applyAutocomplete(autocomplete.kind, item.label)}
+              onClick={() => applyNodeAutocomplete(item.label)}
               className="w-full px-3 py-1.5 rounded-full text-left hover:bg-[var(--bg-card)] flex items-center justify-between gap-3 transition"
             >
               <span className="text-xs font-mono text-emerald-300 shrink-0">
@@ -734,6 +874,123 @@ export const Composer: React.FC<ComposerProps> = ({
               </span>
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Compact L1 Sanitization / L3 Suspected Honeypot Security Alert Banners */}
+      {securityAlerts.length > 0 && (
+        <div className="mb-2 space-y-1.5">
+          {securityAlerts.slice(-2).map((alert) => {
+            const needsAction = Boolean(alert.action_required);
+            const isHoneypot = alert.layer === "L3_HONEYPOT" && needsAction;
+            const busy = honeypotBusyId === alert.id;
+            return (
+              <div
+                key={alert.id}
+                className={`px-3 py-2 rounded-2xl border text-[11.5px] flex flex-wrap items-center justify-between gap-2 transition ${
+                  isHoneypot
+                    ? "bg-amber-500/10 border-amber-500/35 text-amber-200"
+                    : "bg-[var(--bg-popover)] border-[var(--border-strong)] text-[var(--text-secondary)]"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  {isHoneypot ? (
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  ) : (
+                    <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  )}
+                  <span className="font-medium text-[var(--text-primary)] truncate">
+                    {alert.title}
+                  </span>
+                  {alert.target_host && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10px] text-[var(--text-secondary)] shrink-0">
+                      {alert.target_host}
+                    </span>
+                  )}
+                  <span className="truncate text-[11px] text-[var(--text-secondary)]">
+                    {alert.detail}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {needsAction && onHoneypotAlertAction ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setHoneypotBusyId(alert.id);
+                          try {
+                            await onHoneypotAlertAction(alert, "confirm_skip");
+                          } finally {
+                            setHoneypotBusyId(null);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 text-[11px] font-medium disabled:opacity-50 transition"
+                      >
+                        {busy ? "处理中..." : "确认跳过"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setHoneypotBusyId(alert.id);
+                          try {
+                            await onHoneypotAlertAction(alert, "force_continue");
+                          } finally {
+                            setHoneypotBusyId(null);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-card)] text-[11px] font-medium disabled:opacity-50 transition"
+                      >
+                        {busy ? "处理中..." : "强制继续"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onDismissSecurityAlert?.(alert.id)}
+                      className="px-2.5 py-0.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                    >
+                      知道了
+                    </button>
+                  )}
+                  {onDismissSecurityAlert && needsAction && (
+                    <button
+                      type="button"
+                      onClick={() => onDismissSecurityAlert(alert.id)}
+                      className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+                      title="暂时隐藏此提示"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Compact /btw Side-Channel Answer Card */}
+      {btwBanner && (
+        <div className="mb-2 px-3.5 py-2.5 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] text-xs space-y-1 shadow-lg">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+              /btw · {btwBanner.question}
+            </span>
+            <button
+              type="button"
+              onClick={onDismissBtwBanner}
+              className="p-0.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title="关闭旁路回答"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-[12px] text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap max-h-36 overflow-y-auto">
+            {btwBanner.answer}
+          </div>
         </div>
       )}
 
@@ -961,36 +1218,99 @@ export const Composer: React.FC<ComposerProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowTargetMeta((v) => !v)}
-            className="px-2.5 py-0.5 rounded-full hover:bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-          >
-            {showTargetMeta ? "收起靶标栏" : `靶标: ${target || "未设置"}`}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {goalAutoActive && (
+              <button
+                type="button"
+                onClick={() => setShowTargetMeta(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono font-semibold tracking-wide transition hover:bg-emerald-500/20"
+                title="已填入靶标/目标：发送时将自动进入 Goal 自主推进模式（点击编辑）"
+              >
+                <Target className="w-2.5 h-2.5" />
+                <span>GOAL</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowTargetMeta((v) => !v)}
+              className="px-2.5 py-0.5 rounded-full hover:bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition max-w-[220px] truncate"
+            >
+              {showTargetMeta
+                ? "收起靶标栏"
+                : `靶标: ${target || goal || "未设置"}`}
+            </button>
+          </div>
         </div>
 
-        {/* Optional Target & Goal row */}
+        {/* Optional Target & Goal row (filling either auto-activates Goal Autonomous Mode) */}
         {showTargetMeta && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 px-3.5 pt-2.5">
-            <input
-              value={target}
-              onChange={(e) => onTargetChange(e.target.value)}
-              placeholder="Target (e.g. http://127.0.0.1:8080)"
-              className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
-            />
-            <input
-              value={goal}
-              onChange={(e) => onGoalChange(e.target.value)}
-              placeholder="Assessment / Research Goal"
-              className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
-            />
+          <div className="px-3.5 pt-2.5 space-y-1.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                value={target}
+                onChange={(e) => onTargetChange(e.target.value)}
+                placeholder="授权靶标 / 域名 (e.g. https://target.example.com)"
+                className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
+              />
+              <input
+                value={goal}
+                onChange={(e) => onGoalChange(e.target.value)}
+                placeholder="终极研究目标（填入后发送自动激活 Goal 自主模式）"
+                className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
+              />
+            </div>
+            {goalAutoActive && (
+              <div className="flex items-center justify-between px-1 text-[10.5px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <Target className="w-3 h-3" />
+                  <span>
+                    Goal 自主推进已就绪：发送任务将持续探索直至 JEV 确认达成、命中红线或手动停止
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTargetChange("");
+                    onGoalChange("");
+                  }}
+                  className="text-[10px] hover:text-[var(--text-primary)] underline shrink-0 ml-2"
+                >
+                  清空
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Mentioned @[skill:SLUG|LABEL] Chips */}
-        {mentionedSkills.length > 0 && (
+        {/* Active Status Chips: Mentioned Skills / Plan-First / Mounted MCPs */}
+        {(mentionedSkills.length > 0 || planFirstActive || mountedMcpServers.length > 0) && (
           <div className="flex flex-wrap gap-1.5 px-3.5 pt-2">
+            {planFirstActive && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/35 text-[11px] font-mono text-sky-300">
+                <ListChecks className="w-3 h-3" />
+                <span>/plan 分步计划优先</span>
+                {onClearPlanFirst && (
+                  <button
+                    type="button"
+                    onClick={onClearPlanFirst}
+                    className="hover:text-white"
+                    title="取消 Plan-First 模式"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            )}
+            {mountedMcpServers.map((srv) => (
+              <span
+                key={`mcp_${srv}`}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]"
+                title={`已通过 /mcp 按需挂载 ${srv}`}
+              >
+                <Plug className="w-3 h-3" />
+                <span>MCP: {srv}</span>
+              </span>
+            ))}
             {mentionedSkills.map((sk) => (
               <span
                 key={sk.raw}
@@ -1050,10 +1370,52 @@ export const Composer: React.FC<ComposerProps> = ({
             onChange={(e) => onPromptChange(e.target.value)}
             onPaste={(e) => void handlePasteClipboard(e)}
             onKeyDown={(e) => {
+              if (slashResults && slashResults.flat.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSlashActiveIndex((prev) => (prev + 1) % slashResults.flat.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlashActiveIndex(
+                    (prev) =>
+                      (prev - 1 + slashResults.flat.length) % slashResults.flat.length,
+                  );
+                  return;
+                }
+                if (e.key === "Tab") {
+                  e.preventDefault();
+                  const item =
+                    slashResults.flat[
+                      Math.min(slashActiveIndex, slashResults.flat.length - 1)
+                    ];
+                  if (item) handleSelectSlashItem(item, true);
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  const item =
+                    slashResults.flat[
+                      Math.min(slashActiveIndex, slashResults.flat.length - 1)
+                    ];
+                  if (item) handleSelectSlashItem(item, false);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashDismissed(true);
+                  return;
+                }
+              }
+
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 if (running) {
-                  if (prompt.trim() && onInjectMessage) {
+                  const trimmed = prompt.trim();
+                  if (/^\/(btw|compact|small-model|prompt|mcp|report)\b/i.test(trimmed)) {
+                    tryHandleDirectSlashSubmission(prompt);
+                  } else if (trimmed && onInjectMessage) {
                     onInjectMessage();
                   }
                 } else if (prompt.trim() || attachedFiles.length > 0) {
@@ -1063,17 +1425,17 @@ export const Composer: React.FC<ComposerProps> = ({
             }}
             placeholder={
               running
-                ? "任务进行中，随时输入补充信息或纠偏指令，按 Enter 即可实时插入当前对话..."
-                : "输入研究目标、/ 选择 Skill、@ 引用图谱节点或 bash: 执行命令..."
+                ? "任务进行中，输入补充纠偏指令，或 /btw 旁路提问、/compact 压缩上下文..."
+                : "输入研究目标、/ 打开统一命令与技能面板、@ 引用图谱节点或 bash: 执行命令..."
             }
             className="w-full resize-none bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none leading-relaxed"
           />
         </div>
 
-        {/* Bottom Controls: `+` (Upload File Only) + Unified Model Capsule (Screenshot 2/3/4) + Send */}
-        <div className="relative flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3 pt-1">
-          <div className="flex items-center gap-2 relative min-w-0 flex-1">
-            {/* + Button -> Screenshot 3 Upload File Menu */}
+        {/* Bottom Controls: `+` (Upload File Only) + Unified Model Capsule + Prompt Profile + Right Actions (zero-overlap responsive) */}
+        <div className="relative flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3.5 pb-3 pt-1">
+          <div className="flex items-center gap-1.5 relative min-w-0 flex-1 overflow-hidden">
+            {/* + Button -> Upload File Menu */}
             <div className="relative shrink-0">
               <button
                 type="button"
@@ -1106,7 +1468,7 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
 
             {/* Unified Summary Capsule -> Portal Side-by-Side Flyout */}
-            <div className="relative min-w-0 flex-1 max-w-full">
+            <div className="relative min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
               <button
                 ref={configCapsuleRef}
                 type="button"
@@ -1114,22 +1476,52 @@ export const Composer: React.FC<ComposerProps> = ({
                   setConfigMenuOpen((v) => !v);
                   setUploadMenuOpen(false);
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs transition max-w-full overflow-hidden whitespace-nowrap ${
+                title={`${displayedModel} · ${modeOption.shortLabel} · ${effortOption.label} · ${contextBudget}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs transition min-w-0 max-w-full overflow-hidden whitespace-nowrap ${
                   configMenuOpen
                     ? "bg-[var(--bg-popover)] border-[var(--border-strong)] text-[var(--text-primary)]"
                     : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 }`}
               >
                 <Atom className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
-                <span className="font-mono text-[var(--text-primary)] min-w-0 flex-1 max-w-[180px] truncate">
-                  {displayedModel}
-                </span>
-                <span className="text-[var(--text-muted)] shrink-0">·</span>
-                <span className="shrink-0 whitespace-nowrap">{modeOption.shortLabel}</span>
-                <span className="text-[var(--text-muted)] shrink-0">·</span>
-                <span className="shrink-0 whitespace-nowrap">{effortOption.label}</span>
-                <span className="text-[var(--text-muted)] shrink-0">·</span>
-                <span className="font-mono shrink-0 whitespace-nowrap">{contextBudget}</span>
+                {!isUltraNarrowBar && (
+                  <span className="font-mono text-[var(--text-primary)] min-w-0 flex-1 max-w-[160px] truncate">
+                    {displayedModel}
+                  </span>
+                )}
+                {!isCompactBar && (
+                  <>
+                    <span className="text-[var(--text-muted)] shrink-0">·</span>
+                    <span className="shrink-0 whitespace-nowrap">{modeOption.shortLabel}</span>
+                    <span className="text-[var(--text-muted)] shrink-0">·</span>
+                    <span className="shrink-0 whitespace-nowrap">{effortOption.label}</span>
+                    <span className="text-[var(--text-muted)] shrink-0">·</span>
+                    <span className="font-mono shrink-0 whitespace-nowrap">{contextBudget}</span>
+                  </>
+                )}
+              </button>
+
+              {/* Prompt Profile Pill (精简 / 引导) synced with /small-model */}
+              <button
+                type="button"
+                onClick={() => onTogglePromptProfile?.()}
+                className={`inline-flex items-center gap-1 ${
+                  isUltraNarrowBar ? "px-2" : "px-2.5"
+                } py-1.5 rounded-full border text-[11px] font-medium shrink-0 transition whitespace-nowrap ${
+                  promptProfile === "guided"
+                    ? "bg-amber-500/12 border-amber-500/35 text-amber-300 hover:bg-amber-500/18"
+                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                }`}
+                title={
+                  promptProfile === "guided"
+                    ? "当前提示词档位：引导（小模型结构化步骤引导，点击或输入 /small-model 切回精简）"
+                    : "当前提示词档位：精简（Minimal Goldilocks 默认，点击或输入 /small-model 切小模型引导）"
+                }
+              >
+                <Cpu className="w-3 h-3 shrink-0 stroke-[1.75]" />
+                {!isUltraNarrowBar && (
+                  <span>{promptProfile === "guided" ? "引导" : "精简"}</span>
+                )}
               </button>
 
               <PortalPopover

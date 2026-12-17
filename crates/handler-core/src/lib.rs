@@ -1,21 +1,31 @@
+pub mod anti_honeypot;
 pub mod assets;
 pub mod config;
 pub mod error;
 pub mod graph;
 pub mod orchestration;
 pub mod process;
+pub mod scoring_policy;
 pub mod secret;
 pub mod skills;
 pub mod trust;
 pub mod verdict;
 pub mod workspace;
 
+pub use anti_honeypot::{
+    normalize_confusable_homoglyphs, scan_and_sanitize_l1, strip_zero_width_and_bidi,
+    BaselineDiffResult, BaselineDiffVerifier, DecodedPayloadHit, EgressDecision, EgressPolicy,
+    HoneypotAssessment, HoneypotUserAction, HostExecIsolation, HttpProbeSnapshot, L1SanitizeReport,
+    ProbeObservation, PromptInjectionHit, ShieldAuditEvent, ShieldLayer, ShieldSeverity,
+    TarpitHoneypotDetector, BLOCKED_HOST_PATH_FRAGMENTS, SENSITIVE_ENV_PREFIXES,
+    SENSITIVE_ENV_SUBSTRINGS,
+};
 pub use assets::{
     format_attached_files_xml, parse_burp_xml, parse_har_json, parse_httpx_jsonl, parse_scope_txt,
     AssetAnchorRecord, AssetAnchorRelation, AssetGraphSummary, AssetNodeRecord, AssetNormalizer,
-    AssetTestStatus, AssetType, ChatAttachmentItem, ImportedAssetBatch, ImportedAssetItem,
-    ImportedTrafficItem, ProjectMode, ScopeConfig, ScopeDecision, ScopeGuard,
-    TrafficEvidenceRecord, VulnSeverity,
+    AssetTestStatus, AssetType, ChatAttachmentItem, HttpSnapshot, ImportedAssetBatch,
+    ImportedAssetItem, ImportedTrafficItem, ProjectMode, ReproStep, ScopeConfig, ScopeDecision,
+    ScopeGuard, TrafficEvidenceRecord, VulnSeverity,
 };
 pub use config::{
     default_builtin_route_group, expand_tilde, expand_tilde_with_handler_home, handler_home_dir,
@@ -40,6 +50,11 @@ pub use orchestration::{
     OrchestrationMessage, OrchestrationRun, OrchestrationTask, SubagentHandback, MAX_BOUNCE_COUNT,
 };
 pub use process::hidden_std_command;
+pub use scoring_policy::{
+    normalize_policy_text, validate_src_report_summary, BusinessTier, BusinessTiers,
+    PolicyExtractor, PolicyGradeMatch, PolicySeverity, ProhibitedActionHit, ScoringPolicy,
+    SeverityRubric, SrcSummaryValidation, SrcSummaryViolation,
+};
 pub use secret::SecretRef;
 pub use skills::{
     normalize_skill_slug, parse_skill_markdown_lenient, LoadedSkill, MatchedSkillCard,
@@ -57,5 +72,5 @@ pub use trust::{
     TelemetryMetric, ToolActionCategory, UnifiedTrustCounts, VerificationState,
     SUBPROCESS_ENV_ALLOWLIST,
 };
-pub use verdict::{JudgeSource, Verdict, VerdictStatus};
-pub use workspace::{Workspace, WorkspaceConfig};
+pub use verdict::{JudgeSource, PolicyGradedVerdict, Verdict, VerdictStatus};
+pub use workspace::{Workspace, WorkspaceConfig, WorkspaceLayout, WorkspaceMigrationReport};

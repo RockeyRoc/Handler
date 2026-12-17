@@ -5,23 +5,26 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use handler_brain::{
-    assemble_three_layer_prompt, DynamicPromptContext, MemoryKind, MemoryReadStatus, MemoryScope,
-    MemoryVerdict, PromptRole, SharedMemoryWriteRequest, TurnReminderContext,
+    assemble_three_layer_prompt_with_profile, load_role_prompt_template, DynamicPromptContext,
+    MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, PromptProfile, PromptRole,
+    SessionReportInput, SharedMemoryWriteRequest, TurnReminderContext,
 };
 use handler_core::{
-    is_loopback_url, resolve_host_path_for_os, AssetAnchorRecord, AssetAnchorRelation,
-    AssetNodeRecord, AssetNormalizer, AssetTestStatus, AssetType, CapabilityKind,
-    ChatMessageRecord, ContextBudget, CoreStateBlock, ExecutionMode, ExecutionStepRecord,
-    FindingTrustState, GlobalConfig, GraphEdge, GraphNode, NodeType, ProjectMode, ReasoningEffort,
-    RunStatus, ScopeGuard, SessionCapabilityRecord, SessionMessageRecord, StateAnchor, StepKind,
-    Verdict, VulnSeverity, Workspace,
+    is_loopback_url, resolve_host_path_for_os, scan_and_sanitize_l1, AssetAnchorRecord,
+    AssetAnchorRelation, AssetNodeRecord, AssetNormalizer, AssetTestStatus, AssetType,
+    CapabilityKind, ChatMessageRecord, ContextBudget, CoreStateBlock, EgressPolicy, ExecutionMode,
+    ExecutionStepRecord, FindingTrustState, GlobalConfig, GraphEdge, GraphNode, NodeType,
+    ProbeObservation, ProjectMode, ReasoningEffort, RunStatus, ScopeGuard, ScoringPolicy,
+    SessionCapabilityRecord, SessionMessageRecord, StateAnchor, StepKind, Verdict, VulnSeverity,
+    Workspace,
 };
 use handler_gateway::resolve_secret_ref;
 use handler_judge::{CommandEvidence, HardGateOutcome, HardGateValidator, JudgeRequest};
 use handler_llm::split_think_and_content;
 use handler_runner::{
-    check_command_safety, is_wsl_distro_usable, win_to_wsl_path, ExecutionRequest, ShellBackend,
-    WindowsShellExecutor,
+    evaluate_command_guard, is_wsl_distro_usable, win_to_wsl_path, CommandGuardContext,
+    ExecutionRequest, ShellBackend, ToolOutputCompactor, WindowsShellExecutor,
+    DEFAULT_COMPACT_THRESHOLD_BYTES,
 };
 use handler_store::GraphStore;
 use handler_swarm::{StepStreamItem, SwarmEvent, TaskStreamEvent};
@@ -470,101 +473,127 @@ pub fn resolve_llm_target(
     })
 }
 
+fn is_mcp_server_mounted(mounted: &[String], aliases: &[&str]) -> bool {
+    mounted.iter().any(|m| {
+        let norm = m.trim().to_ascii_lowercase().replace('_', "-");
+        aliases.iter().any(|a| norm == *a)
+    })
+}
+
 pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
+    // v0.6.8 progressive disclosure default: keep core tool schemas lean; expand heavy MCP tool
+    // schemas strictly on demand via `/mcp <name>` or `mcp_discover_tools` -> `mcp_call_server`.
+    build_runtime_tools_schema_for_session(state, &[])
+}
+
+pub(crate) fn build_runtime_tools_schema_for_session(
+    state: &DesktopState,
+    mounted_mcps: &[String],
+) -> Vec<Value> {
     use handler_mcp::BuiltinMcpServer;
     let mut tools = Vec::new();
 
-    // Prioritize structured MCP tools FIRST so both main agent and subagents prefer MCP over raw shell.
-    // v0.6.6 §4.1: Normalize `kali-mcp` display label and promote 9 high-frequency cross-server tools to first-class schemas.
-    for info in state.kali_server.list_tools() {
+    // v0.6.8 progressive MCP loading: only inject full first-class MCP server tool schemas when
+    // explicitly mounted via `/mcp <name>` so default turns never pay schema bloat tokens.
+    if is_mcp_server_mounted(mounted_mcps, &["kali-mcp", "kali"]) {
+        for info in state.kali_server.list_tools() {
+            tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": format!("mcp__kali_mcp__{}", info.name),
+                    "description": format!("[MCP·已挂载] [kali-mcp] {}", info.description),
+                    "parameters": info.input_schema,
+                }
+            }));
+        }
+    }
+
+    if is_mcp_server_mounted(mounted_mcps, &["cyberchef-mcp", "cyberchef"]) {
+        for info in state.cyberchef_server.list_tools() {
+            tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": info.name,
+                    "description": format!("[MCP·已挂载] [cyberchef-mcp] {}", info.description),
+                    "parameters": info.input_schema,
+                }
+            }));
+        }
+    }
+
+    if is_mcp_server_mounted(mounted_mcps, &["cve", "cve-mcp"]) {
         tools.push(json!({
             "type": "function",
             "function": {
-                "name": format!("mcp__kali_mcp__{}", info.name),
-                "description": format!("[MCP·优先] [kali-mcp] {}", info.description),
-                "parameters": info.input_schema,
+                "name": "cve_search_latest",
+                "description": "[MCP·已挂载] [cve-mcp] 五源实时联邦检索组件最新 CVE/PoC（cvelistV5 + OSV + GHSA + KEV/EPSS + NVD 2.0）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "product": { "type": "string", "description": "产品或框架名（如 Spring Boot, Nginx, Ollama, Fastjson）" },
+                        "version": { "type": "string", "description": "可选精确版本号（如 2.7.18）" },
+                        "days": { "type": "integer", "default": 90 },
+                        "force_refresh": { "type": "boolean", "default": false }
+                    },
+                    "required": ["product"]
+                }
             }
         }));
     }
 
-    // Promoted First-Class Cross-Server Tools (`design-v0-6-6.md` §4.1, ~420 tokens total):
-    // 1-2. cyberchef_magic / cyberchef_bake (plus full cyberchef direct aliases)
-    for info in state.cyberchef_server.list_tools() {
+    if is_mcp_server_mounted(mounted_mcps, &["osint-mcp-server", "osint"]) {
         tools.push(json!({
             "type": "function",
             "function": {
-                "name": info.name,
-                "description": format!("[MCP·优先] [cyberchef-mcp] {}", info.description),
-                "parameters": info.input_schema,
+                "name": "osint_recon",
+                "description": "[MCP·已挂载] [osint-mcp-server] 被动子域名枚举(crt.sh)、RDAP/WHOIS、DNS 解析与 HTTP 安全头指纹侦察。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target": { "type": "string", "description": "目标 URL 或域名" },
+                        "mode": { "type": "string", "enum": ["http_fingerprint", "subdomains", "rdap", "dns", "robots"], "default": "http_fingerprint" }
+                    },
+                    "required": ["target"]
+                }
             }
         }));
     }
-    // 3. cve_search_latest (5-source real-time federation: cvelistV5 + OSV + GHSA + KEV/EPSS + NVD)
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "cve_search_latest",
-            "description": "[MCP·优先] [cve-mcp] 五源实时联邦检索组件最新 CVE/PoC（cvelistV5 + OSV + GHSA + KEV/EPSS + NVD 2.0，15m短缓存，识别到组件版本号时优先直调）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "product": { "type": "string", "description": "产品或框架名（如 Spring Boot, Nginx, Ollama, Fastjson）" },
-                    "version": { "type": "string", "description": "可选精确版本号（如 2.7.18）" },
-                    "days": { "type": "integer", "default": 90 },
-                    "force_refresh": { "type": "boolean", "default": false }
-                },
-                "required": ["product"]
-            }
-        }
-    }));
-    // 7. osint_recon (passive subdomain / RDAP / security headers / HTTP fingerprint)
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "osint_recon",
-            "description": "[MCP·优先] [osint-mcp-server] 被动子域名枚举(crt.sh)、RDAP/WHOIS、DNS 解析与 HTTP 安全头指纹侦察。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target": { "type": "string", "description": "目标 URL 或域名（如 https://example.com 或 example.com）" },
-                    "mode": { "type": "string", "enum": ["http_fingerprint", "subdomains", "rdap", "dns", "robots"], "default": "http_fingerprint" }
-                },
-                "required": ["target"]
-            }
-        }
-    }));
-    // 8. aig_audit (AI infra / Skill / MCP poisoning & prompt-injection audit)
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "aig_audit",
-            "description": "[MCP·优先] [aig-mcp-scan] AI 基础设施端口指纹、SKILL.md 意图一致性审计、MCP 配置投毒检测与提示词注入扫描。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "mode": { "type": "string", "enum": ["ai_infra", "skill_md", "mcp_config", "prompt_injection", "secrets"], "default": "ai_infra" },
-                    "target": { "type": "string", "description": "目标主机/文件路径/待检文本" }
-                },
-                "required": ["target"]
-            }
-        }
-    }));
-    // 9. semgrep_scan (local fast SAST for path or code snippet)
-    tools.push(json!({
-        "type": "function",
-        "function": {
-            "name": "semgrep_scan",
-            "description": "[MCP·优先] [semgrep-mcp] 本地极速白盒 SAST 安全规则扫描（支持目录路径或代码片段，零外部依赖内置 OWASP Top 10 规则）。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "待扫描本地文件或目录路径" },
-                    "code": { "type": "string", "description": "可选：直接扫描源码片段" },
-                    "language": { "type": "string", "description": "代码语言（如 python, java, javascript, go, php）" }
+
+    if is_mcp_server_mounted(mounted_mcps, &["aig-mcp-scan", "aig"]) {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "aig_audit",
+                "description": "[MCP·已挂载] [aig-mcp-scan] AI 基础设施端口指纹、SKILL.md 意图一致性审计、MCP 配置投毒检测与提示词注入扫描。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["ai_infra", "skill_md", "mcp_config", "prompt_injection", "secrets"], "default": "ai_infra" },
+                        "target": { "type": "string", "description": "目标主机/文件路径/待检文本" }
+                    },
+                    "required": ["target"]
                 }
             }
-        }
-    }));
+        }));
+    }
+
+    if is_mcp_server_mounted(mounted_mcps, &["semgrep-mcp", "semgrep"]) {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "semgrep_scan",
+                "description": "[MCP·已挂载] [semgrep-mcp] 本地极速白盒 SAST 安全规则扫描（支持目录路径或代码片段，内置 OWASP Top 10 规则）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "待扫描本地文件或目录路径" },
+                        "code": { "type": "string", "description": "可选：直接扫描源码片段" },
+                        "language": { "type": "string", "description": "代码语言（如 python, java, javascript, go, php）" }
+                    }
+                }
+            }
+        }));
+    }
 
     // Include ALL enabled MCP servers from `mcp_servers_v2` (both builtin Rust & external stdio/Docker/SSE)
     // plus any legacy `handler.toml` entries so every configured MCP is reachable via `mcp_call_server`.
@@ -635,7 +664,7 @@ pub(crate) fn build_runtime_tools_schema(state: &DesktopState) -> Vec<Value> {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "server_name": { "type": "string", "description": "Enabled MCP server id or name (e.g. kali-mcp, yakit-mcp, playwright-mcp, re-mcp, rea-mcp, jadx-mcp, trivy-mcp, semgrep-mcp, aig-mcp-scan, osint-mcp-server, cloud-audit-mcp, memory-mcp)." },
+                        "server_name": { "type": "string", "description": "Enabled MCP server id or name (e.g. kali-mcp, tscanplus-mcp, yakit-mcp, burp-mcp, re-mcp, rea-mcp, jadx-mcp, trivy-mcp, semgrep-mcp, aig-mcp-scan, osint-mcp-server, cloud-audit-mcp, memory-mcp)." },
                         "action": { "type": "string", "enum": ["list_tools", "call_tool"] },
                         "tool_name": { "type": "string", "description": "Tool name when action='call_tool'." },
                         "arguments": { "type": "object", "description": "JSON arguments object for the MCP tool." }
@@ -1314,9 +1343,50 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "hacker_browser_get_cookies",
+                "description": "Retrieve live cookies (including HttpOnly & Secure session cookies) and a ready-to-use `Cookie` header from Handler's built-in Hacker Browser for an authorized target URL/domain where the user has logged in.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Optional target URL (e.g. https://target.example.com). Defaults to the current URL open in the built-in Hacker Browser." }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "hacker_browser_navigate",
+                "description": "Navigate Handler's built-in Hacker Browser (routed through its persistent proxy) to an authorized in-scope URL so the user can inspect or authenticate.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Authorized target URL (http:// or https://)" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "hacker_browser_traffic",
+                "description": "List recent HTTP/HTTPS requests captured by Handler's built-in Hacker Browser persistent proxy (hosts, methods, Cookie/Authorization header presence).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "description": "Maximum number of recent proxy entries to return (default 40, max 200)." }
+                    }
+                }
+            }
+        }),
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_agent_system_prompt(
     state: &DesktopState,
     ws: &Workspace,
@@ -1324,6 +1394,10 @@ fn build_agent_system_prompt(
     wsl_distro: &str,
     exec_mode: ExecutionMode,
     core_state: &CoreStateBlock,
+    prompt_profile: PromptProfile,
+    goal_auto_active: bool,
+    goal_text: &str,
+    plan_first: bool,
 ) -> String {
     let role = match exec_mode {
         ExecutionMode::Fast => PromptRole::Quick,
@@ -1332,9 +1406,21 @@ fn build_agent_system_prompt(
         ExecutionMode::Swarm => PromptRole::ClusterOrchestrator,
     };
 
-    let role_template = fs::read_to_string(state.prompts_dir.join(role.template_filename()))
+    let role_template = load_role_prompt_template(&state.prompts_dir, role, prompt_profile)
         .or_else(|_| fs::read_to_string(state.prompts_dir.join("master_system.md")))
         .unwrap_or_else(|_| crate::state::EMBEDDED_MASTER_SYSTEM_PROMPT.to_string());
+
+    let policy_redlines = {
+        let p = ws.policy_json_path();
+        if p.is_file() {
+            ScoringPolicy::load_from_path(&p)
+                .ok()
+                .map(|pol| pol.build_redline_summary(150))
+                .filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        }
+    };
 
     let ws_display = ws.root().display().to_string();
     let wsl_path_hint = if cfg!(windows) {
@@ -1370,7 +1456,9 @@ fn build_agent_system_prompt(
 
     let mut project_instructions_parts: Vec<String> = Vec::new();
     let dot_agent_goal = fs::read_to_string(ws.root().join(".agent").join("goal.md")).unwrap_or_default();
-    let agents_md = fs::read_to_string(ws.root().join("AGENTS.md")).unwrap_or_default();
+    let agents_md = fs::read_to_string(ws.agents_md_path())
+        .or_else(|_| fs::read_to_string(ws.root().join("AGENTS.md")))
+        .unwrap_or_default();
     if !dot_agent_goal.trim().is_empty() {
         project_instructions_parts.push(dot_agent_goal.trim().to_string());
     }
@@ -1402,8 +1490,9 @@ fn build_agent_system_prompt(
         .take(36)
         .collect();
 
-    let assembled = assemble_three_layer_prompt(
+    let assembled = assemble_three_layer_prompt_with_profile(
         role,
+        prompt_profile,
         &role_template,
         &DynamicPromptContext {
             host_label: format!("{host_env} (WSL Distro: {wsl_distro}; SSH: {ssh_summary})"),
@@ -1413,12 +1502,13 @@ fn build_agent_system_prompt(
             memory_digest,
             docker_workbench_summary: state.build_docker_prompt_summary(&ws.config().project_slug),
         },
+        policy_redlines.as_deref(),
         &TurnReminderContext::default(),
     );
 
     let mut prompt = format!(
         "{}\n\n## Live Desktop Agent Runtime\n\
-         - **Active Mode**: `{}` (Execution Mode: {:?})\n\
+         - **Active Mode**: `{}` (Execution Mode: {:?} | Prompt Profile: `{}`)\n\
          - **Default Execution Host**: `{host_env}` (WSL Distro: `{wsl_distro}`)\n\
          - **Configured SSH Hosts**: {ssh_summary}\n\
          - **Conversation Workdir**: `{ws_display}` (Linux/Kali path: `{wsl_path_hint}`)\n\
@@ -1428,8 +1518,27 @@ fn build_agent_system_prompt(
            3. Never fabricate command outputs, file contents, vulnerabilities, or flags. Only cite facts observed from real tool outputs.\n",
         assembled.full_system_prompt(),
         exec_mode.as_str(),
-        exec_mode
+        exec_mode,
+        prompt_profile.as_str()
     );
+    if goal_auto_active {
+        prompt.push_str(&format!(
+            "\n## Goal 自主推进模式（已自动激活）\n\
+             - **终极研究目标**：{}\n\
+             - **退出判据**：仅在 JEV 确认达成目标、命中 ScopeGuard/policy.json 红线、触发 L3 疑似蜜罐熔断或用户手动停止时退出，严禁中途草率结束。\n",
+            if goal_text.trim().is_empty() {
+                "围绕当前靶标完成授权范围内的深度攻防排查与证据验证"
+            } else {
+                goal_text.trim()
+            }
+        ));
+    }
+    if plan_first {
+        prompt.push_str(
+            "\n## /plan 先行规划模式\n\
+             - 本轮请先输出结构化分步攻防/排查计划（目标范围、关键假设、优先 MCP/探针顺序、红线边界），待用户确认后再执行侵入式探测。\n",
+        );
+    }
 
     if exec_mode != ExecutionMode::Fast {
         let enabled_v2 = state.load_mcp_v2_servers();
@@ -1455,7 +1564,7 @@ fn build_agent_system_prompt(
         let (docker_ok, docker_ver, _) = state.docker_engine.check_daemon();
         let docker_summary = if docker_ok {
             format!(
-                "Docker ONLINE ({}) — use `container_*` tools (slots: pwn/forensics/sage/python) or Docker MCPs (`playwright-mcp`, `cyberchef-mcp`)",
+                "Docker ONLINE ({}) — use `container_*` tools (slots: pwn/forensics/sage/python) or Docker MCPs (`cyberchef-mcp`, `semgrep-mcp`)",
                 docker_ver.unwrap_or_else(|| "ready".to_string())
             )
         } else {
@@ -1494,7 +1603,7 @@ fn build_agent_system_prompt(
                   - **Enabled MCPs**: {}\n\
                   - **Docker**: {} | **Kali CLI**: [{}]\n\
                   - **Subagent Roster**: {}\n\
-                  - **Tool Leverage**: Always call specialized MCPs BEFORE raw shell: `cyberchef_*` (decode/JWT), `cve_search_latest`/`cve_enrich` (immediately on any version banner), `osint_*`/`pd-recon-mcp`/`cyberspace-map-mcp`/`kali_web_fingerprint`/`kali_dir_fuzz` (recon), `kali_http_raw_replay`/`kali_sqli_three_gate`/`kali_jwt_cookie_audit`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`playwright-mcp` (web/SPA/proxy), `semgrep_scan`/`trivy-mcp`/`cloud-audit-mcp`/`aig_audit`/`kali_binary_triage`/`ghidra-mcp` (code/cloud/AI/RE), `memory_search`/`kb_search` (recall). For any enabled MCP not directly top-level, call `mcp_discover_tools` -> `mcp_call_server` with exact schema JSON args. Batch >3 HTTP/payload probes into ONE `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
+                  - **Tool Leverage**: Always call specialized MCPs BEFORE raw shell: `cyberchef_*` (decode/JWT), `cve_search_latest`/`cve_enrich` (immediately on any version banner), `osint_*`/`tscanplus-mcp`/`pd-recon-mcp`/`cyberspace-map-mcp`/`kali_web_fingerprint`/`kali_dir_fuzz` (recon/SRC), `kali_http_raw_replay`/`kali_sqli_three_gate`/`kali_jwt_cookie_audit`/`burp-mcp`/`caido-mcp`/`yakit-mcp` + built-in `hacker_browser_get_cookies`/`hacker_browser_navigate`/`hacker_browser_traffic` (web/auth cookies/proxy), `semgrep_scan`/`trivy-mcp`/`cloud-audit-mcp`/`aig_audit`/`kali_binary_triage`/`ghidra-mcp` (code/cloud/AI/RE), `memory_search`/`kb_search` (recall). For any enabled MCP not directly top-level, call `mcp_discover_tools` -> `mcp_call_server` with exact schema JSON args. Batch >3 HTTP/payload probes into ONE `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
                7. **Intel Sync & Grounded Hygiene**: Immediately log every discovered domain/URL/API/tech/service with `report_asset` to sync the Master Asset Graph; actively connect findings into attack chains; check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence (bare HTTP 200 is not proof).\n{}",
             if mcp_inventory_summary.is_empty() {
                 "builtin MCPs".to_string()
@@ -1549,6 +1658,52 @@ pub(crate) fn extract_xml_tool_calls(text: &str) -> (Vec<ParsedToolCall>, String
     }
     cleaned.push_str(rest);
     (calls, cleaned.trim().to_string())
+}
+
+/// Returns the canonical filename if `target_path` points to a user-owned project-global
+/// governance file (`scope.md`, `policy.json`, `project_meta.json`, `workspace.toml`, `AGENTS.md`)
+/// that single-task Agents must NEVER overwrite or append per-task targets into.
+fn is_protected_project_governance_file(ws: &Workspace, target_path: &Path) -> Option<&'static str> {
+    let rel = target_path.strip_prefix(ws.root()).ok()?;
+    let norm = rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_ascii_lowercase();
+    match norm.as_str() {
+        "scope.md" => Some("scope.md"),
+        "policy.json" | ".handler/policy.json" => Some("policy.json"),
+        "project_meta.json" | ".handler/project_meta.json" => Some("project_meta.json"),
+        "workspace.toml" | ".handler/workspace.toml" => Some("workspace.toml"),
+        "agents.md" | ".handler/agents.md" => Some("AGENTS.md"),
+        _ => None,
+    }
+}
+
+/// Best-effort shell command guard preventing Agents from redirecting/editing project-global
+/// `scope.md` or `policy.json` via `>`, `>>`, `tee`, `sed -i`, `cp`, `mv`, etc.
+fn shell_command_modifies_governance_file(cmd: &str) -> Option<&'static str> {
+    let low = cmd.to_ascii_lowercase();
+    for (needle, label) in [
+        ("scope.md", "scope.md"),
+        ("policy.json", "policy.json"),
+        ("project_meta.json", "project_meta.json"),
+        ("agents.md", "AGENTS.md"),
+    ] {
+        if !low.contains(needle) {
+            continue;
+        }
+        // Only flag mutating shell patterns targeting the file (allow read-only cat/grep/head/python read)
+        let write_re = regex::Regex::new(&format!(
+            r"(?:>>?\s*[^\n;|&]*{n}\b|\btee\s+(?:-a\s+)?[^\n;|&]*{n}\b|\bsed\s+-i[^\n;|&]*{n}\b|\b(?:mv|cp)\s+[^\n;|&]+\s+[^\n;|&]*{n}\b|open\([^\n)]*{n}[^\n)]*['\x22][wa])",
+            n = regex::escape(needle)
+        ))
+        .ok();
+        if write_re.map(|re| re.is_match(&low)).unwrap_or(false) {
+            return Some(label);
+        }
+    }
+    None
 }
 
 fn resolve_workspace_file_path(
@@ -1830,7 +1985,7 @@ fn mcp_server_capability_tag(id: &str, notes: &str) -> String {
         "kali-mcp" | "kali_mcp" => "native HTTP/fingerprint/fuzz/SQLi/Pwn/Kali",
         "yakit-mcp" | "yakit_mcp" => "HTTP proxy/MITM/fuzz/audit",
         "osint-mcp-server" | "osint_mcp_server" | "osint" => "DNS/headers/crt.sh/OSINT",
-        "playwright-mcp" | "playwright_mcp" | "playwright" => "browser/DOM/JS/XSS",
+        "tscanplus-mcp" | "tscanplus_mcp" | "tscanplus" => "SRC recon/fingerprint/POC/multi-proxy/AK",
         "cyberchef-mcp" | "cyberchef_mcp" | "cyberchef" => "decode/crypto/encoding",
         "cve" | "cve-mcp" => "CVE/EPSS/KEV intel",
         "kb" | "kb-mcp" => "writeups/playbooks",
@@ -2275,12 +2430,75 @@ pub(crate) async fn execute_agent_tool(
                 };
                 return ("Error: `command` must be a non-empty string.".to_string(), item);
             }
-            if let Err(reason) = check_command_safety(&cmd_str) {
-                let msg = format!("Blocked by safety guard: {reason}");
+            if let Some(gov_file) = shell_command_modifies_governance_file(&cmd_str) {
+                let msg = format!(
+                    "拒绝修改项目全局配置文件 `{gov_file}`：`scope.md` / `policy.json` / `AGENTS.md` / `project_meta.json` 为用户维护的全局授权与计划基线，单次任务严禁覆写或追加本轮目标。请将当前任务笔记/计划写入 `scratch/` 或 `reports/`。"
+                );
                 let item = StepStreamItem {
                     id: call.id.clone(),
                     kind: "guard".to_string(),
-                    title: format!("拦截高危命令: {}", cmd_str.chars().take(60).collect::<String>()),
+                    title: format!("已保护项目全局文件: {gov_file}"),
+                    detail: msg.clone(),
+                    status: Some("blocked".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                };
+                return (msg, item);
+            }
+            let guard_ctx = {
+                let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
+                let scope_guard = ScopeGuard::from_markdown(&scope_raw);
+                let policy = {
+                    let pp = ws.policy_json_path();
+                    if pp.is_file() {
+                        ScoringPolicy::load_from_path(&pp).ok()
+                    } else {
+                        None
+                    }
+                };
+                CommandGuardContext {
+                    egress_policy: Some(EgressPolicy::new(ws.config().project_mode, scope_guard)),
+                    scoring_policy: policy,
+                    isolate_host_sensitive_paths: true,
+                    handler_home: Some(state.handler_home()),
+                }
+            };
+            let guard_dec = evaluate_command_guard(&cmd_str, &guard_ctx);
+            if !guard_dec.allowed {
+                let layer = guard_dec
+                    .blocked_layer
+                    .clone()
+                    .unwrap_or_else(|| "L2_CFI_EGRESS".to_string());
+                let msg = format!(
+                    "Blocked by v0.6.8 security guard [{}]: {}",
+                    layer, guard_dec.reason
+                );
+                state.emit_security_alert(crate::state::SecurityAlertEvent {
+                    id: format!("guard_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                    run_id: run_id.to_string(),
+                    workspace_path: ws.root().display().to_string(),
+                    layer: if layer.contains("L5") {
+                        "L5_HOST_ISOLATION".to_string()
+                    } else {
+                        "L2_CFI_EGRESS".to_string()
+                    },
+                    severity: "critical".to_string(),
+                    title: format!("已阻断越界/红线命令（{}）", layer),
+                    detail: format!("{} — cmd: {}", guard_dec.reason, truncate_preview(&cmd_str, 160)),
+                    target_host: None,
+                    asset_id: None,
+                    sha256: None,
+                    action_required: false,
+                    paused: false,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                });
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "guard".to_string(),
+                    title: format!("安全硬拦截: {}", cmd_str.chars().take(56).collect::<String>()),
                     detail: msg.clone(),
                     status: Some("blocked".to_string()),
                     output_preview: Some(msg.clone()),
@@ -2666,6 +2884,24 @@ pub(crate) async fn execute_agent_tool(
                 .unwrap_or("");
             let content = args.get("content").and_then(Value::as_str).unwrap_or("");
             let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            if let Some(gov_file) = is_protected_project_governance_file(ws, &target_path) {
+                let msg = format!(
+                    "拒绝修改项目全局配置文件 `{gov_file}`：`scope.md` / `policy.json` / `AGENTS.md` / `project_meta.json` 为用户维护的全局授权与计划基线，严禁在单次任务中覆写或追加「本轮任务目标」。请将本轮任务笔记或计划写入 `scratch/` 或 `reports/`。"
+                );
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "guard".to_string(),
+                    title: format!("已保护项目全局文件: {gov_file}"),
+                    detail: msg.clone(),
+                    status: Some("blocked".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                };
+                return (msg, item);
+            }
             if !target_path.starts_with(ws.root()) {
                 if let Err(denied) = state
                     .request_tool_permission(
@@ -2742,6 +2978,24 @@ pub(crate) async fn execute_agent_tool(
             let new_s = args.get("new_string").and_then(Value::as_str).unwrap_or("");
             let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
             let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            if let Some(gov_file) = is_protected_project_governance_file(ws, &target_path) {
+                let msg = format!(
+                    "拒绝编辑项目全局配置文件 `{gov_file}`：`scope.md` / `policy.json` / `AGENTS.md` / `project_meta.json` 为用户维护的全局授权与计划基线，严禁在单次任务中覆写或追加「本轮任务目标」。请将本轮任务笔记或计划写入 `scratch/` 或 `reports/`。"
+                );
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "guard".to_string(),
+                    title: format!("已保护项目全局文件: {gov_file}"),
+                    detail: msg.clone(),
+                    status: Some("blocked".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                };
+                return (msg, item);
+            }
             match fs::read_to_string(&target_path) {
                 Ok(text) => {
                     if old_s.is_empty() || !text.contains(old_s) {
@@ -3064,30 +3318,43 @@ pub(crate) async fn execute_agent_tool(
                         .trim()
                         .to_ascii_lowercase();
                     if matches!(req_net.as_str(), "bridge" | "host") {
-                        let preview = format!("{} --network {req_net}", call.name);
-                        if let Err(denied) = state
-                            .request_tool_permission(
-                                run_id,
-                                &call.name,
-                                &format!("docker_net:{req_net}"),
-                                &preview,
-                                &format!("容器请求非隔离网络模式 `--network {req_net}`（默认隔离为 none）"),
-                            )
-                            .await
-                        {
-                            let item = StepStreamItem {
-                                id: call.id.clone(),
-                                kind: "guard".to_string(),
-                                title: format!("Docker 联网权限已拒绝 ({req_net})"),
-                                detail: denied.clone(),
-                                status: Some("blocked".to_string()),
-                                output_preview: Some(denied.clone()),
-                                exit_code: Some(1),
-                                verdict_status: Some("rejected".to_string()),
-                                evidence_path: None,
-                                elapsed_ms: Some(started.elapsed().as_millis() as u64),
-                            };
-                            return (denied, item);
+                        // Auto-approve isolated Docker NAT `bridge` networking when egress is allowed
+                        // and session ceiling is JevAuto or Turbo (never block 2m10s on routine bridge runs).
+                        // `--network host`, egress-locked sessions, and RequestReview/ReadOnly still require strict gate.
+                        let mode = state.get_effective_jev_guard_mode(run_id);
+                        let auto_allow_bridge = req_net == "bridge"
+                            && !state.gateway.is_egress_blocked()
+                            && matches!(
+                                mode,
+                                handler_core::JevGuardMode::JevAutoJudge
+                                    | handler_core::JevGuardMode::Turbo
+                            );
+                        if !auto_allow_bridge {
+                            let preview = format!("{} --network {req_net}", call.name);
+                            if let Err(denied) = state
+                                .request_tool_permission(
+                                    run_id,
+                                    &call.name,
+                                    &format!("docker_net:{req_net}"),
+                                    &preview,
+                                    &format!("容器请求非隔离网络模式 `--network {req_net}`（默认隔离为 none）"),
+                                )
+                                .await
+                            {
+                                let item = StepStreamItem {
+                                    id: call.id.clone(),
+                                    kind: "guard".to_string(),
+                                    title: format!("Docker 联网权限已拒绝 ({req_net})"),
+                                    detail: denied.clone(),
+                                    status: Some("blocked".to_string()),
+                                    output_preview: Some(denied.clone()),
+                                    exit_code: Some(1),
+                                    verdict_status: Some("rejected".to_string()),
+                                    evidence_path: None,
+                                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                                };
+                                return (denied, item);
+                            }
                         }
                         obj.insert("network_approved".to_string(), Value::Bool(true));
                     }
@@ -3312,6 +3579,182 @@ pub(crate) async fn execute_agent_tool(
                     },
                 ),
             }
+        }
+        "hacker_browser_get_cookies" => {
+            let url_arg = args.get("url").and_then(Value::as_str).map(|s| s.to_string());
+            let app_opt = crate::state::lock_or_recover(&state.app_handle).clone();
+            match app_opt {
+                Some(app) => match state.hacker_browser_get_cookies(&app, url_arg.clone()) {
+                    Ok(res) => {
+                        let summary = serde_json::to_string_pretty(&res).unwrap_or_default();
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "tool".to_string(),
+                            title: format!("获取内置黑客浏览器 Cookie ({} 条)", res.count),
+                            detail: format!("{} (含 {} 条 HttpOnly)", res.url, res.http_only_count),
+                            status: Some("done".to_string()),
+                            output_preview: Some(truncate_preview(&summary, 1800)),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                        };
+                        (summary, item)
+                    }
+                    Err(e) => {
+                        let msg = format!("读取内置浏览器 Cookie 失败: {e}");
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "tool".to_string(),
+                            title: "获取内置浏览器 Cookie 失败".to_string(),
+                            detail: msg.clone(),
+                            status: Some("error".to_string()),
+                            output_preview: Some(msg.clone()),
+                            exit_code: Some(1),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                        };
+                        (msg, item)
+                    }
+                },
+                None => {
+                    let msg = "内置黑客浏览器尚未初始化（仅桌面端可用）。".to_string();
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "tool".to_string(),
+                        title: "内置浏览器未就绪".to_string(),
+                        detail: msg.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(msg.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(1),
+                    };
+                    (msg, item)
+                }
+            }
+        }
+        "hacker_browser_navigate" => {
+            let url_arg = args.get("url").and_then(Value::as_str).unwrap_or("").trim();
+            if url_arg.is_empty() {
+                let msg = "Error: `url` 参数不能为空。".to_string();
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "tool".to_string(),
+                    title: "内置浏览器导航失败".to_string(),
+                    detail: msg.clone(),
+                    status: Some("error".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(1),
+                };
+                return (msg, item);
+            }
+            let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
+            let scope_guard = ScopeGuard::from_markdown(&scope_raw);
+            let decision = scope_guard.check_target(ws.config().project_mode, url_arg);
+            if !decision.is_allowed() {
+                let reason = match decision {
+                    handler_core::ScopeDecision::BlockedOutOfScope { reason, .. } => reason,
+                    handler_core::ScopeDecision::BlockedBlacklist { rule, .. } => {
+                        format!("命中黑名单规则: {rule}")
+                    }
+                    handler_core::ScopeDecision::Allowed => String::new(),
+                };
+                let msg = format!("已拦截内置浏览器越界导航 ({url_arg}): {reason}");
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "guard".to_string(),
+                    title: format!("越界导航拦截: {url_arg}"),
+                    detail: msg.clone(),
+                    status: Some("blocked".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(1),
+                };
+                return (msg, item);
+            }
+            let app_opt = crate::state::lock_or_recover(&state.app_handle).clone();
+            match app_opt {
+                Some(app) => match state.hacker_browser_navigate(&app, url_arg) {
+                    Ok(st) => {
+                        let msg = format!(
+                            "内置黑客浏览器已导航至 {}（当前代理: {}）",
+                            st.current_url,
+                            st.active_proxy_url.as_deref().unwrap_or("direct")
+                        );
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "tool".to_string(),
+                            title: format!("内置浏览器导航: {url_arg}"),
+                            detail: msg.clone(),
+                            status: Some("done".to_string()),
+                            output_preview: Some(msg.clone()),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                        };
+                        (msg, item)
+                    }
+                    Err(e) => {
+                        let msg = format!("内置浏览器导航失败: {e}");
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "tool".to_string(),
+                            title: "内置浏览器导航失败".to_string(),
+                            detail: msg.clone(),
+                            status: Some("error".to_string()),
+                            output_preview: Some(msg.clone()),
+                            exit_code: Some(1),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                        };
+                        (msg, item)
+                    }
+                },
+                None => {
+                    let msg = "内置黑客浏览器尚未初始化。".to_string();
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "tool".to_string(),
+                        title: "内置浏览器未就绪".to_string(),
+                        detail: msg.clone(),
+                        status: Some("error".to_string()),
+                        output_preview: Some(msg.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(1),
+                    };
+                    (msg, item)
+                }
+            }
+        }
+        "hacker_browser_traffic" => {
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(40) as usize;
+            let entries = state.hacker_browser_proxy_log(limit);
+            let txt = serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string());
+            let item = StepStreamItem {
+                id: call.id.clone(),
+                kind: "tool".to_string(),
+                title: format!("读取内置浏览器代理流量 ({} 条)", entries.len()),
+                detail: format!("最近 {} 条经由持久化代理的请求记录", entries.len()),
+                status: Some("done".to_string()),
+                output_preview: Some(truncate_preview(&txt, 1800)),
+                exit_code: Some(0),
+                verdict_status: None,
+                evidence_path: None,
+                elapsed_ms: Some(started.elapsed().as_millis() as u64),
+            };
+            (txt, item)
         }
         "memory_search" => {
             use handler_mcp::BuiltinMcpServer;
@@ -5429,6 +5872,57 @@ where
             is_local: target.is_local,
         }));
 
+    // v0.6.8 Target-Bar -> Goal Auto-Activation & `/goal` bidirectional sync + PromptProfile + Progressive MCPs
+    let slash_goal_text: Option<String> = trimmed_prompt
+        .strip_prefix("/goal")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if let Some(ref gtxt) = slash_goal_text {
+        if let Ok(mut meta) = state.get_project_meta(ws.root()) {
+            meta.goal_prompt = gtxt.clone();
+            let _ = state.save_project_meta(ws.root(), meta);
+        }
+        state.emit_app_event(
+            "handler://goal-synced",
+            &json!({
+                "workspace_path": ws.root().display().to_string(),
+                "run_id": run_id,
+                "goal_prompt": gtxt,
+                "goal_auto_active": true,
+            }),
+        );
+    }
+    let effective_goal_text = slash_goal_text
+        .as_deref()
+        .or_else(|| {
+            let g = req.goal.trim();
+            if g.is_empty() { None } else { Some(g) }
+        })
+        .unwrap_or("");
+    let goal_auto_active = req.goal_auto_active
+        || !req.target.trim().is_empty()
+        || !effective_goal_text.is_empty()
+        || slash_goal_text.is_some();
+    let plan_first = req.plan_first
+        || trimmed_prompt.eq_ignore_ascii_case("/plan")
+        || trimmed_prompt.starts_with("/plan ");
+    let effective_prompt_profile = req
+        .prompt_profile
+        .as_deref()
+        .and_then(PromptProfile::parse)
+        .unwrap_or_else(|| {
+            let saved = state.get_prompt_profile(ws.root(), Some(run_id));
+            PromptProfile::parse(&saved).unwrap_or(PromptProfile::Minimal)
+        });
+
+    let mut mounted_mcps = state.list_mounted_session_mcps(run_id);
+    for m in &req.mounted_mcp_servers {
+        if !mounted_mcps.iter().any(|x| x.eq_ignore_ascii_case(m)) {
+            mounted_mcps.push(m.clone());
+        }
+    }
+
     let system_prompt = build_agent_system_prompt(
         state,
         ws,
@@ -5436,6 +5930,10 @@ where
         &cfg.shell.wsl_distro,
         exec_mode,
         &core_state,
+        effective_prompt_profile,
+        goal_auto_active,
+        effective_goal_text,
+        plan_first,
     );
 
     let mut messages: Vec<Value> = vec![json!({
@@ -5531,7 +6029,7 @@ where
         .timeout(Duration::from_secs(cfg.runtime.default_timeout_secs.max(300)))
         .build()?;
 
-    let all_runtime_tools = build_runtime_tools_schema(state);
+    let all_runtime_tools = build_runtime_tools_schema_for_session(state, &mounted_mcps);
     let tools_schema = match exec_mode {
         ExecutionMode::Fast => Vec::new(),
         ExecutionMode::MasterWorker => {
@@ -5560,6 +6058,8 @@ where
                             | "deliver_files"
                             | "record_wp_step"
                             | "report_asset"
+                            | "hacker_browser_get_cookies"
+                            | "hacker_browser_traffic"
                             | "report_capability"
                             | "report_finding"
                             | "mcp_discover_tools"
@@ -5637,6 +6137,12 @@ where
     let mut efficiency_guard = EfficiencyGuardState::new();
     let backpressure = Arc::new(handler_swarm::TargetBackpressureController::new());
     let mut backpressure_warned = false;
+    let mut honeypot_circuit_broken = false;
+    let mut redline_halted = false;
+    let mut session_egress_policy = {
+        let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
+        EgressPolicy::new(ws.config().project_mode, ScopeGuard::from_markdown(&scope_raw))
+    };
     let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen_graph_stages.insert(core_state.phase.clone());
     let mut wp_step_index = {
@@ -6306,12 +6812,22 @@ where
                 .filter(|s| !turn_initial_created_scripts.contains(s))
                 .collect();
             let should_script_nudge = !unexecuted.is_empty() && !script_nudge_used;
+            let goal_needs_continuation = goal_auto_active
+                && !plan_first
+                && !honeypot_circuit_broken
+                && !redline_halted
+                && core_state.confirmed_anchors.is_empty()
+                && looks_like_premature_stop(&candidate_content);
+            let max_nudges = if goal_auto_active { 5 } else { 3 };
             if use_tools
                 && !single_shot_only
                 && !cancel.is_cancelled()
+                && !honeypot_circuit_broken
+                && !redline_halted
                 && (should_script_nudge
+                    || goal_needs_continuation
                     || (operational && looks_like_premature_stop(&candidate_content)))
-                && nudge_count < 3
+                && nudge_count < max_nudges
             {
                 nudge_count += 1;
                 let nudge_msg = if should_script_nudge {
@@ -6322,6 +6838,12 @@ where
                     format!(
                         "你已创建脚本 `{}` 但尚未执行。请调用 `run_shell` / `start_background_task` / `kali_host_exec` 运行该脚本（若策略已切换可忽略此提醒并继续推进 `{}` 阶段）。",
                         unexecuted.join(", "),
+                        phase_display(&core_state.phase)
+                    )
+                } else if goal_auto_active {
+                    format!(
+                        "当前处于 Goal 自主推进模式（目标：{}），尚未达成 JEV 确认且未触发红线/蜜罐熔断。请继续调用工具深度推进 `{}` 阶段，直到取得 JEV 核验结果或穷尽授权攻击面。",
+                        if effective_goal_text.is_empty() { "完成授权靶标研究" } else { effective_goal_text },
                         phase_display(&core_state.phase)
                     )
                 } else {
@@ -7904,6 +8426,15 @@ where
                                     evidence_path: Some(resolved_f_ev_str.clone()),
                                 });
                             }
+                            let jev_diag_hint = jev_bound.as_ref().and_then(|(v, _)| match v {
+                                handler_core::Verdict::NeedsVerify { next_probe_hint, .. } => {
+                                    Some(next_probe_hint.clone())
+                                }
+                                handler_core::Verdict::Rejected { reason, .. } => {
+                                    Some(reason.clone())
+                                }
+                                _ => None,
+                            });
                             let item = StepStreamItem {
                                 id: call.id.clone(),
                                 kind: "verdict".to_string(),
@@ -7912,10 +8443,16 @@ where
                                     final_ver_state.as_str(),
                                     truncate_preview(f_title, 48)
                                 ),
-                                detail: format!(
-                                    "severity={f_sev} · state={} · evidence={f_ev}",
-                                    final_ver_state.as_str()
-                                ),
+                                detail: match &jev_diag_hint {
+                                    Some(hint) => format!(
+                                        "severity={f_sev} · state={} · JEV说明: {hint} · evidence={f_ev}",
+                                        final_ver_state.as_str()
+                                    ),
+                                    None => format!(
+                                        "severity={f_sev} · state={} · evidence={f_ev}",
+                                        final_ver_state.as_str()
+                                    ),
+                                },
                                 status: Some("done".to_string()),
                                 output_preview: Some(f_summary.to_string()),
                                 exit_code: Some(0),
@@ -8389,6 +8926,156 @@ where
                     tool_output.push_str(&hint);
                 }
 
+                // Track if ScopeGuard / policy redline blocked this tool call
+                if step_item.kind == "guard" && step_item.status.as_deref() == Some("blocked") {
+                    redline_halted = true;
+                }
+
+                // v0.6.8 Anti-Honeypot L1 Sanitization + L3 Tarpit/Honeypot Detection + ToolOutputCompactor (>4KB spill)
+                let is_external_tool = matches!(
+                    call.name.as_str(),
+                    "run_shell"
+                        | "mcp_call_server"
+                        | "osint_recon"
+                        | "aig_audit"
+                        | "start_background_task"
+                        | "check_background_task"
+                ) || call.name.starts_with("mcp__kali_mcp__");
+
+                if is_external_tool && !tool_output.trim().is_empty() {
+                    // L1: Strip zero-width/BiDi/homoglyphs, detect indirect prompt injection & nested Base64,
+                    // record untrusted text in L2 EgressPolicy, and wrap untrusted artifacts.
+                    session_egress_policy.record_untrusted_text(&tool_output);
+                    let l1 = scan_and_sanitize_l1(&tool_output, Some(&call.name));
+                    if l1.has_threats() {
+                        let summary_hits = format!(
+                            "L1 护盾已静默剥离可疑注入/隐藏字符（注入命中 {} 项，嵌套 Base64 {} 项，零宽/BiDi {} 字符，耗时 {}us）",
+                            l1.injection_hits.len(),
+                            l1.nested_b64_hits.len(),
+                            l1.stripped_invisible_count,
+                            l1.elapsed_us
+                        );
+                        state.emit_security_alert(crate::state::SecurityAlertEvent {
+                            id: format!("l1_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                            run_id: run_id.to_string(),
+                            workspace_path: ws.root().display().to_string(),
+                            layer: "L1_INJECTION".to_string(),
+                            severity: "warn".to_string(),
+                            title: "检测到疑似间接提示词注入，已静默净化".to_string(),
+                            detail: summary_hits.clone(),
+                            target_host: target_origin_hint.map(crate::state::extract_host_from_asset),
+                            asset_id: None,
+                            sha256: Some(l1.raw_sha256.clone()),
+                            action_required: false,
+                            paused: false,
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                        });
+                        on_stream_event(TaskStreamEvent::narration(run_id, format!("🛡️ {summary_hits}")));
+                        tool_output = l1.wrapped_artifact;
+                    } else if l1.stripped_invisible_count > 0 || l1.normalized_homoglyph_count > 0 {
+                        tool_output = l1.sanitized_text;
+                    }
+
+                    // L3: Per-host Tarpit & Dynamic Honeypot sliding-window detector
+                    if let Some(orig) = target_origin_hint {
+                        let host_key = crate::state::extract_host_from_asset(orig);
+                        if !host_key.is_empty() {
+                            let path_hint = args_val
+                                .get("path")
+                                .or_else(|| args_val.get("url"))
+                                .or_else(|| args_val.get("command"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("/")
+                                .to_string();
+                            let obs = ProbeObservation {
+                                host: host_key.clone(),
+                                path: path_hint,
+                                status_code: obs_status.unwrap_or(200),
+                                body: truncate_preview(&tool_output, 4096),
+                                latency_ms: step_item.elapsed_ms.unwrap_or(0),
+                                tokens_spent: (tool_output.len() / 4) as u32,
+                                new_entities_found: usize::from(!run_touched_assets.is_empty()),
+                            };
+                            let assessment = {
+                                let mut detectors = crate::state::lock_or_recover(&state.honeypot_detectors);
+                                let det = detectors
+                                    .entry(ws.root().display().to_string())
+                                    .or_default();
+                                det.observe(obs)
+                            };
+                            if assessment.suspected_honeypot && assessment.should_pause_scan {
+                                honeypot_circuit_broken = true;
+                                let hp_reason = assessment.reasons.join("；");
+                                let matched_asset_id = {
+                                    let g = store.lock().await;
+                                    let pid = &ws.config().project_slug;
+                                    let aid = g
+                                        .list_asset_nodes(pid)
+                                        .ok()
+                                        .and_then(|ns| {
+                                            ns.into_iter()
+                                                .find(|n| {
+                                                    crate::state::extract_host_from_asset(&n.display_name)
+                                                        .eq_ignore_ascii_case(&host_key)
+                                                })
+                                                .map(|n| n.id)
+                                        });
+                                    if let Some(ref asset_id) = aid {
+                                        let _ = g.set_asset_suspected_honeypot(
+                                            asset_id,
+                                            true,
+                                            Some(&hp_reason),
+                                        );
+                                        state.refresh_asset_mirrors(ws, &g);
+                                    }
+                                    aid
+                                };
+                                state.emit_security_alert(crate::state::SecurityAlertEvent {
+                                    id: format!("l3_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                                    run_id: run_id.to_string(),
+                                    workspace_path: ws.root().display().to_string(),
+                                    layer: "L3_HONEYPOT".to_string(),
+                                    severity: "high".to_string(),
+                                    title: format!("疑似 AI 蜜罐 / 焦油坑熔断：{host_key}"),
+                                    detail: hp_reason.clone(),
+                                    target_host: Some(host_key.clone()),
+                                    asset_id: matched_asset_id,
+                                    sha256: None,
+                                    action_required: true,
+                                    paused: true,
+                                    created_at: chrono::Utc::now().to_rfc3339(),
+                                });
+                                let notice = format!(
+                                    "\n\n[L3 反蜜罐护盾熔断] 主机 `{host_key}` 触发疑似蜜罐/焦油坑告警（{hp_reason}），已自动暂停该路径扫描并等待人工选择「确认跳过」或「强制继续」。"
+                                );
+                                on_stream_event(TaskStreamEvent::narration(run_id, notice.trim().to_string()));
+                                tool_output.push_str(&notice);
+                            }
+                        }
+                    }
+                }
+
+                // v0.6.8 ToolOutputCompactor: outputs > 4KB spill full content to runs/<run_id>/blobs/<sha256>.txt
+                if tool_output.len() > DEFAULT_COMPACT_THRESHOLD_BYTES {
+                    let status_label = step_item.status.as_deref().unwrap_or("ok");
+                    if let Ok(compacted) = ToolOutputCompactor::default().compact(
+                        &call.name,
+                        status_label,
+                        &tool_output,
+                        &ws.runs_dir(),
+                        run_id,
+                    ) {
+                        if compacted.spilled {
+                            if step_item.evidence_path.is_none() {
+                                if let Some(ref bp) = compacted.blob_path {
+                                    step_item.evidence_path = Some(bp.display().to_string());
+                                }
+                            }
+                            tool_output = compacted.summary;
+                        }
+                    }
+                }
+
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id,
@@ -8735,6 +9422,7 @@ where
         &final_lane_snapshots,
         &run_touched_assets,
         &final_content,
+        was_cancelled,
     );
 
     if let Ok(rec) = g.get_run(run_id) {
@@ -9282,6 +9970,17 @@ fn extract_origin_from_url_or_host(raw: &str) -> Option<String> {
 fn extract_asset_candidates_from_text(text: &str) -> Vec<(AssetType, String)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+
+    // Non-domain file extensions that must never be mistaken for RootDomain/Subdomain (e.g. `node.js`, `report.pdf`)
+    const NON_DOMAIN_FILE_EXTS: &[&str] = &[
+        "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "php", "jsp",
+        "aspx", "asp", "sh", "bash", "ps1", "bat", "cmd", "json", "jsonl", "yaml", "yml", "toml",
+        "xml", "html", "htm", "css", "scss", "md", "txt", "log", "csv", "tsv", "pdf", "doc",
+        "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico",
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z", "exe", "dll", "so", "dylib", "apk",
+        "ipa", "jar", "war", "class", "db", "sqlite", "sql", "bak", "tmp", "lock", "map", "wasm",
+    ];
+
     for raw_tok in text.split(|c: char| {
         c.is_whitespace()
             || matches!(
@@ -9306,6 +10005,16 @@ fn extract_asset_candidates_from_text(text: &str) -> Vec<(AssetType, String)> {
                     if seen.insert(val.to_ascii_lowercase()) {
                         out.push((kind, val));
                     }
+                    // Extract URL query parameters as `AssetType::Parameter`
+                    for (param_k, _) in parsed.query_pairs() {
+                        let pk = param_k.trim();
+                        if !pk.is_empty() && pk.len() <= 48 {
+                            let param_label = format!("{}?{}", parsed.path(), pk);
+                            if seen.insert(format!("param:{}", param_label.to_ascii_lowercase())) {
+                                out.push((AssetType::Parameter, param_label));
+                            }
+                        }
+                    }
                     let origin = if let Some(port) = parsed.port() {
                         format!("{}://{host}:{port}", parsed.scheme())
                     } else {
@@ -9324,9 +10033,12 @@ fn extract_asset_candidates_from_text(text: &str) -> Vec<(AssetType, String)> {
             && cleaned_domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         {
             let parts: Vec<&str> = cleaned_domain.split('.').collect();
+            let tld_low = parts.last().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
             if parts.len() >= 2
                 && parts.iter().all(|p| !p.is_empty())
-                && parts.last().is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+                && tld_low.len() >= 2
+                && tld_low.bytes().all(|b| b.is_ascii_alphabetic())
+                && !NON_DOMAIN_FILE_EXTS.contains(&tld_low.as_str())
             {
                 let kind = if parts.len() == 2 {
                     AssetType::RootDomain
@@ -9339,6 +10051,39 @@ fn extract_asset_candidates_from_text(text: &str) -> Vec<(AssetType, String)> {
             }
         }
     }
+
+    // Extract well-known server / framework / AI-infra fingerprints mentioned in findings & tool hints
+    let low = text.to_ascii_lowercase();
+    const KNOWN_FINGERPRINTS: &[(&str, &str)] = &[
+        ("vllm", "vLLM"),
+        ("prometheus", "Prometheus"),
+        ("grafana", "Grafana"),
+        ("nginx", "Nginx"),
+        ("openresty", "OpenResty"),
+        ("tengine", "Tengine"),
+        ("envoy", "Envoy"),
+        ("cloudflare", "Cloudflare"),
+        ("spring boot", "Spring Boot"),
+        ("springboot", "Spring Boot"),
+        ("fastapi", "FastAPI"),
+        ("graphql", "GraphQL"),
+        ("swagger", "Swagger/OpenAPI"),
+        ("openapi", "Swagger/OpenAPI"),
+        ("jenkins", "Jenkins"),
+        ("kubernetes", "Kubernetes"),
+        ("tomcat", "Apache Tomcat"),
+        ("redis", "Redis"),
+        ("elasticsearch", "Elasticsearch"),
+        ("webpack", "Webpack"),
+        ("next.js", "Next.js"),
+        ("electron", "Electron"),
+    ];
+    for &(needle, label) in KNOWN_FINGERPRINTS {
+        if low.contains(needle) && seen.insert(format!("fp:{}", label.to_ascii_lowercase())) {
+            out.push((AssetType::Fingerprint, label.to_string()));
+        }
+    }
+
     out
 }
 
@@ -9393,6 +10138,7 @@ fn persist_conversation_memory_and_assets(
     lane_snaps: &[crate::async_lanes::AsyncLaneSnapshot],
     touched_assets: &[String],
     final_content: &str,
+    user_interrupted: bool,
 ) {
     let pid = &ws.config().project_slug;
     let scope = if ws.config().is_standalone {
@@ -9452,28 +10198,37 @@ fn persist_conversation_memory_and_assets(
             }
         }
     }
+    let jev_findings_count = jev_lines.len();
     let jev_summary = if jev_lines.is_empty() {
-        truncate_preview(final_content.trim(), 360)
+        if user_interrupted {
+            String::new()
+        } else {
+            truncate_preview(final_content.trim(), 360)
+        }
     } else {
         jev_lines.into_iter().take(12).collect::<Vec<_>>().join("\n")
     };
 
     let mut lead_lines: Vec<String> = Vec::new();
+    let mut actionable_lessons: Vec<String> = Vec::new();
     for h in core_state.active_hypotheses.iter().take(6) {
         lead_lines.push(format!("- 假设: {h}"));
     }
     for s in lane_snaps.iter().take(8) {
         if !s.summary.trim().is_empty() {
-            lead_lines.push(format!(
+            let line = format!(
                 "- 子智能体 `{}` ({}): {}",
                 s.agent,
                 s.status,
                 truncate_preview(&s.summary, 160).replace('\n', " ")
-            ));
+            );
+            lead_lines.push(line.clone());
+            actionable_lessons.push(line);
         }
     }
     for d in core_state.dead_ends.iter().take(4) {
         lead_lines.push(format!("- 已排除: {d}"));
+        actionable_lessons.push(format!("已排除路径: {d}"));
     }
     let open_leads = lead_lines.join("\n");
 
@@ -9493,21 +10248,29 @@ fn persist_conversation_memory_and_assets(
         })
         .unwrap_or_else(|| truncate_preview(user_prompt, 48));
 
-    if let Ok((rec, _)) = state.shared_memory.write_session_report_scoped(
-        scope,
-        pid,
-        ws.root(),
-        run_id,
-        &format!("会话战报 · {run_title}"),
-        if target.trim().is_empty() {
-            pid
+    let business_name = ws.config().effective_display_name().to_string();
+    let report_input = SessionReportInput {
+        scope: Some(scope),
+        project_id: pid.to_string(),
+        workspace_root: ws.root().to_path_buf(),
+        run_id: run_id.to_string(),
+        business_name,
+        target: if target.trim().is_empty() {
+            pid.to_string()
         } else {
-            target.trim()
+            target.trim().to_string()
         },
-        &all_assets,
-        &jev_summary,
-        &open_leads,
-    ) {
+        raw_title: run_title,
+        touched_assets: all_assets,
+        jev_findings_count,
+        jev_summary,
+        actionable_lessons,
+        open_leads,
+        how_to_apply: "后续围绕同项目或同目标继续排查时，优先复用本轮已确认资产与规避已排除死胡同。".to_string(),
+        user_interrupted,
+    };
+
+    if let Ok(Some((rec, _))) = state.shared_memory.write_session_report_gated(&report_input) {
         state.emit_app_event(
             "handler://memory-updated",
             &json!({

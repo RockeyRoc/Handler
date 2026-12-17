@@ -425,6 +425,9 @@ CREATE TABLE IF NOT EXISTS asset_nodes (
     metadata_json TEXT NOT NULL DEFAULT '{}',
     test_status TEXT NOT NULL DEFAULT 'untested',
     manual_override INTEGER NOT NULL DEFAULT 0,
+    business_tier TEXT,
+    suspected_honeypot INTEGER NOT NULL DEFAULT 0,
+    honeypot_reason TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE(project_id, canonical_key)
@@ -440,6 +443,9 @@ CREATE TABLE IF NOT EXISTS asset_anchors (
     vuln_title TEXT,
     evidence_sha256 TEXT,
     manual_override INTEGER NOT NULL DEFAULT 0,
+    policy_clause_matched TEXT,
+    repro_steps_json TEXT NOT NULL DEFAULT '[]',
+    http_snapshots_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
 

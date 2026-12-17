@@ -120,6 +120,8 @@ export interface RunRecord {
   context_tier?: string | null;
   execution_mode?: string | null;
   jev_guard_mode?: JevGuardMode | null;
+  goal_auto_active?: boolean;
+  prompt_profile?: PromptProfile | null;
 }
 
 export interface GraphNode {
@@ -722,6 +724,9 @@ export interface ProjectMetaDto {
   default_mode?: string | null;
   default_jev_mode?: JevGuardMode | null;
   project_mode?: ProjectMode;
+  prompt_profile?: PromptProfile | null;
+  policy_file?: string | null;
+  layout_version?: string | null;
 }
 
 export interface CapabilityCheckpoint {
@@ -1070,6 +1075,10 @@ export interface LaunchTaskRequest {
   host_env?: string | null;
   jev_guard_mode?: JevGuardMode | null;
   attachments?: ChatAttachmentItem[];
+  goal_auto_active?: boolean;
+  prompt_profile?: PromptProfile | null;
+  mounted_mcp_servers?: string[];
+  plan_first?: boolean;
 }
 
 export interface LaunchTaskResultDto {
@@ -1190,8 +1199,52 @@ export type DrawerTab =
   | "files"
   | "graph"
   | "terminal"
+  | "browser"
   | "subagents"
   | "background_tasks";
+
+export interface HackerBrowserCookieDto {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  http_only: boolean;
+  secure: boolean;
+}
+
+export interface HackerBrowserCookiesResultDto {
+  url: string;
+  cookie_header: string;
+  count: number;
+  http_only_count: number;
+  cookies: HackerBrowserCookieDto[];
+}
+
+export interface HackerProxyEntryDto {
+  id: string;
+  timestamp: string;
+  method: string;
+  target: string;
+  host: string;
+  has_cookie: boolean;
+  has_auth: boolean;
+  cookie_preview?: string | null;
+  auth_preview?: string | null;
+  forwarded_via: string;
+}
+
+export interface HackerBrowserStateDto {
+  active: boolean;
+  visible: boolean;
+  current_url: string;
+  proxy_mode: "builtin" | "burp" | "yakit" | "custom" | "direct" | string;
+  active_proxy_url?: string | null;
+  builtin_proxy_listen?: string | null;
+  custom_proxy_url: string;
+  upstream_proxy_url: string;
+  profile_dir: string;
+  proxy_log_count: number;
+}
 export type ArsenalTab = "skill" | "tools" | "mcp" | "docker" | "agent";
 export type SettingsTab = "general" | "theme" | "models" | "about";
 
@@ -1508,9 +1561,48 @@ export type AssetType =
   | "fingerprint"
   | "credential_ref";
 
-export type AssetTestStatus = "untested" | "in_progress" | "tested" | "out_of_scope";
+export type AssetTestStatus =
+  | "untested"
+  | "in_progress"
+  | "tested"
+  | "out_of_scope"
+  | "suspected_honeypot";
 export type AssetAnchorRelation = "discovered" | "tested" | "vuln_confirmed" | "vuln_verify";
-export type VulnSeverity = "critical" | "high" | "medium" | "low" | "info";
+export type VulnSeverity = "critical" | "high" | "medium" | "low" | "info" | "ignore";
+export type BusinessTier = "L0" | "L1" | "L2" | "L3";
+export type HoneypotActionKind = "confirm_skip" | "force_continue";
+
+export interface AssetReproStep {
+  step_number: number;
+  title: string;
+  navigation_path?: string | null;
+  action: string;
+  detail?: string | null;
+  http_request?: string | null;
+  http_response?: string | null;
+  evidence_sha256?: string | null;
+}
+
+export interface HttpSnapshotRecord {
+  id: string;
+  method: string;
+  url: string;
+  status_code?: number | null;
+  request_raw: string;
+  response_raw: string;
+  sha256: string;
+  created_at: string;
+  captured_at?: string | null;
+}
+
+export interface CrossAssetEdge {
+  id: string;
+  from_asset_id: string;
+  to_asset_id: string;
+  relation: "js_ref" | "redirect" | "leak" | "dependency" | string;
+  label?: string | null;
+  evidence_path?: string | null;
+}
 
 export interface AssetNodeRecord {
   id: string;
@@ -1522,6 +1614,12 @@ export interface AssetNodeRecord {
   metadata_json: string;
   test_status: AssetTestStatus;
   manual_override: boolean;
+  business_tier?: BusinessTier | null;
+  suspected_honeypot?: boolean;
+  honeypot_reason?: string | null;
+  policy_clause_matched?: string | null;
+  repro_steps?: AssetReproStep[];
+  http_snapshots?: HttpSnapshotRecord[];
   created_at: string;
   updated_at: string;
 }
@@ -1536,6 +1634,10 @@ export interface AssetAnchorRecord {
   vuln_title?: string | null;
   evidence_sha256?: string | null;
   manual_override: boolean;
+  policy_clause_matched?: string | null;
+  repro_steps?: AssetReproStep[];
+  http_snapshots?: HttpSnapshotRecord[];
+  verdict_summary?: string | null;
   created_at: string;
 }
 
@@ -1568,6 +1670,7 @@ export interface AssetGraphSummary {
   total_in_scope: number;
   tested_in_scope: number;
   coverage_pct: number;
+  suspected_honeypot_count?: number;
 }
 
 export interface AssetGraphViewDto {
@@ -1577,6 +1680,7 @@ export interface AssetGraphViewDto {
   nodes: AssetNodeRecord[];
   anchors: AssetAnchorRecord[];
   traffic: TrafficEvidenceRecord[];
+  cross_asset_edges?: CrossAssetEdge[];
 }
 
 export interface UpsertAssetNodeRequest {
@@ -1587,6 +1691,7 @@ export interface UpsertAssetNodeRequest {
   metadata_json?: string | null;
   test_status?: AssetTestStatus | null;
   manual_override?: boolean;
+  business_tier?: BusinessTier | null;
 }
 
 export interface ManualUpdateAssetNodeRequest {
@@ -1595,6 +1700,8 @@ export interface ManualUpdateAssetNodeRequest {
   metadata_json?: string | null;
   test_status?: AssetTestStatus | null;
   manual_override?: boolean;
+  business_tier?: BusinessTier | null;
+  suspected_honeypot?: boolean | null;
 }
 
 export interface AssetImportResultDto {
@@ -1668,6 +1775,8 @@ export interface SharedMemoryRecord {
   agent_id?: string | null;
   kind: MemoryKind;
   title: string;
+  description?: string;
+  content?: string | null;
   file_path: string;
   tags: string[];
   verdict?: MemoryVerdict | null;
@@ -1700,6 +1809,7 @@ export interface SharedMemoryWriteRequest {
   agent_id?: string | null;
   kind: MemoryKind;
   title: string;
+  description?: string | null;
   body: string;
   tags?: string[];
   verdict?: MemoryVerdict | null;
@@ -1707,6 +1817,17 @@ export interface SharedMemoryWriteRequest {
   pinned?: boolean;
   human_confirmed?: boolean;
   strict_gate?: boolean;
+}
+
+export interface UpdateMemoryItemRequest {
+  slug: string;
+  title: string;
+  kind: MemoryKind;
+  description: string;
+  content: string;
+  pinned: boolean;
+  project_id?: string | null;
+  scope?: MemoryScope;
 }
 
 export interface ProjectInstructionsDto {
@@ -2177,4 +2298,136 @@ export interface McpLibraryProbeResultDto {
   tools: string[];
   latency_ms: number;
   message: string;
+}
+
+// ---- v0.6.8 Scoring Policy, Unified Slash Commands, Anti-Honeypot & Layout Migration ----
+
+export type PromptProfile = "minimal" | "guided";
+
+export interface BusinessTiersMap {
+  L0: string[];
+  L1: string[];
+  L2: string[];
+  L3: string[];
+}
+
+export interface SeverityRubricMap {
+  critical: string[];
+  high: string[];
+  medium: string[];
+  low: string[];
+  ignore: string[];
+}
+
+export interface ScoringPolicy {
+  program_name: string;
+  version: string;
+  authorized_scope: string[];
+  business_tiers: BusinessTiersMap;
+  severity_rubric: SeverityRubricMap;
+  dedup_rules: string[];
+  prohibited_actions: string[];
+  source_file?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ImportPolicyResultDto {
+  policy: ScoringPolicy;
+  source_path: string;
+  extracted_chars: number;
+  redline_summary: string;
+  warnings: string[];
+}
+
+export interface SrcReportFormFields {
+  program_name: string;
+  vuln_title: string;
+  vuln_domain: string;
+  vuln_category_l1: string;
+  vuln_category_l2: string;
+  severity: VulnSeverity | string;
+  policy_clause_basis: string;
+  summary: string;
+  repro_steps_markdown: string;
+  remediation: string;
+}
+
+export interface GeneratedSrcReportDto {
+  report_path: string;
+  fields: SrcReportFormFields;
+  markdown: string;
+  summary_validation_passed: boolean;
+  summary_validation_warnings: string[];
+}
+
+export type SlashCommandActionKind =
+  | "goal"
+  | "compact"
+  | "small_model"
+  | "plan"
+  | "btw"
+  | "teamwork"
+  | "mcp"
+  | "report"
+  | "skill";
+
+export interface SlashCommandResultDto {
+  command: string;
+  action_kind: SlashCommandActionKind | string;
+  handled: boolean;
+  message: string;
+  prompt_profile?: PromptProfile | null;
+  goal_auto_active?: boolean | null;
+  synced_goal_text?: string | null;
+  mounted_mcp_server?: string | null;
+  mounted_mcp_tools?: string[];
+  btw_answer?: string | null;
+  report?: GeneratedSrcReportDto | null;
+  writeup?: ExportWriteupDto | null;
+}
+
+export interface SessionMcpMountResultDto {
+  server_name: string;
+  tools: string[];
+  mounted_servers: string[];
+}
+
+export type SecurityAlertLayer =
+  | "L1_INJECTION"
+  | "L2_CFI_EGRESS"
+  | "L3_HONEYPOT"
+  | "L4_BASELINE_DIFF"
+  | "L5_HOST_ISOLATION";
+
+export interface SecurityAlertEvent {
+  id: string;
+  run_id: string;
+  workspace_path: string;
+  layer: SecurityAlertLayer | string;
+  severity: "info" | "warn" | "high" | "critical";
+  title: string;
+  detail: string;
+  target_host?: string | null;
+  asset_id?: string | null;
+  sha256?: string | null;
+  action_required?: boolean;
+  paused?: boolean;
+  created_at: string;
+}
+
+export interface ProjectLayoutMigrationResultDto {
+  workspace_path: string;
+  migrated: boolean;
+  already_v068: boolean;
+  moved_entries: string[];
+  warnings: string[];
+  layout_version: "v0.6.7" | "v0.6.8" | string;
+}
+
+export interface ProjectLayoutStatusDto {
+  workspace_path: string;
+  layout_version: "v0.6.7" | "v0.6.8" | string;
+  is_legacy: boolean;
+  has_hidden_handler_dir: boolean;
+  has_policy_json: boolean;
 }

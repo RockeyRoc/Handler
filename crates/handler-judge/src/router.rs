@@ -1,16 +1,21 @@
 use async_trait::async_trait;
-use handler_core::Verdict;
+use handler_core::{PolicyGradedVerdict, ScoringPolicy, Verdict};
 
 use crate::error::JudgeResult;
 use crate::hard_gate::HardGateValidator;
 use crate::offline_judge::map_jev_decision_to_verdict;
+use crate::policy_grader::{
+    enforce_l4_and_grade_verdict, sanitize_judge_request_l1, CompositePolicyJudgeOutcome,
+    PolicyEvaluationContext,
+};
 use crate::types::{
     ChainJudgeBackend, CompositeJudgeOutcome, FallbackAttempt, HardGateOutcome, JudgeEngine,
     JudgeRequest,
 };
 
 /// 3-mode pluggable JEV arbiter router (`HardGate` -> `OnlineTypeSafeJev` | `OnlineGeneralLlm` | `LocalModel`)
-/// with automatic chain fallback, offline/privacy egress guard, and high-severity double-sign confirmation.
+/// with automatic chain fallback, offline/privacy egress guard, high-severity double-sign confirmation,
+/// and v0.6.8 `ScoringPolicy` + L4 anti-honeypot baseline differential enforcement.
 pub struct CompositeJudgeRouter {
     hard_gate: HardGateValidator,
     hard_gate_first: bool,
@@ -20,6 +25,7 @@ pub struct CompositeJudgeRouter {
     high_severity_score_threshold: f32,
     offline_mode: bool,
     privacy_locked: bool,
+    scoring_policy: Option<ScoringPolicy>,
     backends: Vec<Box<dyn ChainJudgeBackend>>,
 }
 
@@ -34,8 +40,14 @@ impl CompositeJudgeRouter {
             high_severity_score_threshold: 7.0,
             offline_mode: false,
             privacy_locked: false,
+            scoring_policy: None,
             backends: Vec::new(),
         }
+    }
+
+    pub fn with_scoring_policy(mut self, policy: ScoringPolicy) -> Self {
+        self.scoring_policy = Some(policy);
+        self
     }
 
     pub fn with_offline_mode(mut self, offline: bool) -> Self {
@@ -266,6 +278,63 @@ impl CompositeJudgeRouter {
             cosigner_backend: None,
             fallbacks,
         })
+    }
+
+    /// v0.6.8 policy-aware evaluation: runs L1 threat audit, routes through HardGate + JEV chain,
+    /// enforces L4 baseline differential BEFORE `Confirmed` promotion, and grades against `ScoringPolicy`.
+    pub async fn evaluate_detailed_with_policy(
+        &self,
+        req: JudgeRequest,
+        ctx: &PolicyEvaluationContext,
+    ) -> JudgeResult<CompositePolicyJudgeOutcome> {
+        let mut effective_ctx = ctx.clone();
+        if effective_ctx.policy.is_none() {
+            effective_ctx.policy = self.scoring_policy.clone();
+        }
+        let (l1_blocks, _) = sanitize_judge_request_l1(&req);
+        let l1_threats_detected: usize = l1_blocks
+            .iter()
+            .map(|(_, rep)| rep.injection_hits.len() + rep.nested_b64_hits.len())
+            .sum();
+
+        let hypothesis = req.hypothesis.clone();
+        let evidence_preview = req
+            .command_evidence
+            .as_ref()
+            .map(|c| c.output_preview.clone())
+            .or_else(|| req.http_diff.as_ref().map(|d| d.attack.body_snippet.clone()))
+            .unwrap_or_default();
+
+        let base = self.evaluate_detailed(req).await?;
+        let verdict_text = match &base.verdict {
+            Verdict::Confirmed { summary, .. } => summary.as_str(),
+            Verdict::NeedsVerify { next_probe_hint, .. } => next_probe_hint.as_str(),
+            Verdict::Rejected { reason } => reason.as_str(),
+        };
+        let combined_summary = format!("{verdict_text}\n{evidence_preview}");
+        let graded = enforce_l4_and_grade_verdict(
+            base.verdict,
+            &hypothesis,
+            &combined_summary,
+            &effective_ctx,
+        );
+
+        Ok(CompositePolicyJudgeOutcome {
+            graded,
+            primary_backend: base.primary_backend,
+            double_signed: base.double_signed,
+            cosigner_backend: base.cosigner_backend,
+            fallbacks: base.fallbacks,
+            l1_threats_detected,
+        })
+    }
+
+    pub async fn evaluate_with_policy(
+        &self,
+        req: JudgeRequest,
+        ctx: &PolicyEvaluationContext,
+    ) -> JudgeResult<PolicyGradedVerdict> {
+        Ok(self.evaluate_detailed_with_policy(req, ctx).await?.graded)
     }
 }
 

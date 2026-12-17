@@ -1,26 +1,32 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
+  answerPermission,
   cancelActiveTask,
   cancelBackgroundTask,
   compactRunContext,
   createWorkspace,
   deleteWorkspace,
+  executeSlashCommand,
   getBootstrapState,
   getCapabilityCheckpoint,
   getGraph,
   getProjectMeta,
+  getPromptProfile,
   getRunContextUsage,
   getRunObservability,
   getTeamStatus,
+  honeypotAction,
   injectRunUserMessage,
   launchTask,
   listChatMessages,
+  listMountedSessionMcps,
   listPendingUserInjections,
   listRunBackgroundTasks,
   listRuns,
   listSubagents,
   listWorkspaceFiles,
+  mountSessionMcp,
   openLocalPath,
   renameRun,
   renameWorkspace,
@@ -28,6 +34,7 @@ import {
   reorderWorkspaces,
   saveProjectMeta,
   setDefaultJevGuardMode,
+  setPromptProfile,
   setRunPinned,
   deleteRun,
   signalFrontendReady,
@@ -35,7 +42,9 @@ import {
   subscribeBackgroundTasksUpdated,
   subscribeContextUpdated,
   subscribeGraphEvents,
+  subscribePermissionRequested,
   subscribeRunWorkspaceBound,
+  subscribeSecurityAlerts,
   subscribeSubagentsUpdated,
   subscribeSwarmEvents,
   subscribeTaskStreamEvents,
@@ -86,13 +95,18 @@ import type {
   DrawerTab,
   ExecutionMode,
   ExecutionStepRecord,
+  HoneypotActionKind,
   InjectedUserMessageDto,
   JevGuardMode,
+  PermissionDecisionKind,
+  PermissionRequestEvent,
   ProjectMetaDto,
+  PromptProfile,
   ReasoningEffort,
   ResearchGraph,
   RunContextUsage,
   RunRecord,
+  SecurityAlertEvent,
   SessionCapabilityRecord,
   SpaceMode,
   SubagentSummaryDto,
@@ -222,6 +236,16 @@ export function App() {
   const [jevGuardMode, setJevGuardMode] = useState<JevGuardMode>(
     savedGlobalSixDim.jev_guard_mode ?? "request_review",
   );
+  const [promptProfile, setPromptProfileState] = useState<PromptProfile>("minimal");
+  const [planFirstActive, setPlanFirstActive] = useState(false);
+  const [mountedMcpServers, setMountedMcpServers] = useState<string[]>([]);
+  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertEvent[]>([]);
+  const [globalPendingPermissions, setGlobalPendingPermissions] = useState<PermissionRequestEvent[]>([]);
+  const [btwBanner, setBtwBanner] = useState<{ question: string; answer: string } | null>(
+    null,
+  );
+  const [showHiddenHandlerDir, setShowHiddenHandlerDir] = useState(false);
+  const showHiddenHandlerDirRef = useRef(false);
   const projectMetaCacheRef = useRef<Map<string, ProjectMetaDto>>(new Map());
   const [liveStreamsByRunId, setLiveStreamsByRunId] = useState<
     Record<string, LiveRunStreamState>
@@ -247,6 +271,10 @@ export function App() {
   useEffect(() => {
     selectedWorkspaceRef.current = selectedWorkspace;
   }, [selectedWorkspace]);
+
+  useEffect(() => {
+    showHiddenHandlerDirRef.current = showHiddenHandlerDir;
+  }, [showHiddenHandlerDir]);
 
   // Reclaim finished non-active run stream caches when switching tasks to keep RAM flat
   useEffect(() => {
@@ -278,9 +306,15 @@ export function App() {
       setSubagents([]);
       setRunBackgroundTasks([]);
       setPendingInjections([]);
+      setMountedMcpServers([]);
       return;
     }
     const targetRid = selectedRunId;
+    void listMountedSessionMcps(targetRid)
+      .then((rows) => {
+        if (selectedRunIdRef.current === targetRid) setMountedMcpServers(rows);
+      })
+      .catch(() => {});
     void listSubagents(targetRid)
       .then((rows) => {
         if (selectedRunIdRef.current === targetRid) setSubagents(rows);
@@ -582,12 +616,24 @@ export function App() {
     }
     const [runList, files, projMeta] = await Promise.all([
       listRuns(wsPath).catch(() => [] as RunRecord[]),
-      listWorkspaceFiles(wsPath).catch(() => [] as WorkspaceFileDto[]),
+      listWorkspaceFiles(wsPath, showHiddenHandlerDirRef.current).catch(
+        () => [] as WorkspaceFileDto[],
+      ),
       getProjectMeta(wsPath).catch(() => null),
     ]);
     if (projMeta) {
       projectMetaCacheRef.current.set(wsPath, projMeta);
+      if (projMeta.prompt_profile === "minimal" || projMeta.prompt_profile === "guided") {
+        setPromptProfileState(projMeta.prompt_profile);
+      }
     }
+    void getPromptProfile(wsPath, preferRunId ?? null)
+      .then((prof) => {
+        if (prof === "minimal" || prof === "guided") {
+          setPromptProfileState(prof);
+        }
+      })
+      .catch(() => {});
     if (wsRefreshSeqRef.current !== seq) {
       return;
     }
@@ -686,7 +732,9 @@ export function App() {
     const [g, cp, files, usage, obs] = await Promise.all([
       getGraph(selectedWorkspace, selectedRunId).catch(() => null),
       getCapabilityCheckpoint(selectedWorkspace, selectedRunId).catch(() => null),
-      listWorkspaceFiles(selectedWorkspace).catch(() => [] as WorkspaceFileDto[]),
+      listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current).catch(
+        () => [] as WorkspaceFileDto[],
+      ),
       getRunContextUsage(selectedWorkspace, selectedRunId, maxCtx).catch(() => null),
       getRunObservability(selectedWorkspace, selectedRunId).catch(() => null),
     ]);
@@ -730,9 +778,14 @@ export function App() {
   const startLeftSidebarResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
       const asideEl = sidebarAsideRef.current;
       const startX = e.clientX;
-      const startWidth = asideEl?.offsetWidth || sidebarWidth;
+      const startWidth = Math.round(asideEl?.getBoundingClientRect().width || sidebarWidth);
       let latestWidth = startWidth;
       let rafId = 0;
       if (asideEl) {
@@ -746,12 +799,13 @@ export function App() {
         latestWidth = Math.round(
           Math.max(200, Math.min(maxLeft, startWidth + (ev.clientX - startX))),
         );
+        if (sidebarAsideRef.current) {
+          sidebarAsideRef.current.style.width = `${latestWidth}px`;
+        }
         if (!rafId) {
           rafId = window.requestAnimationFrame(() => {
             rafId = 0;
-            if (sidebarAsideRef.current) {
-              sidebarAsideRef.current.style.width = `${latestWidth}px`;
-            }
+            setSidebarWidth(latestWidth);
           });
         }
       };
@@ -958,7 +1012,7 @@ export function App() {
           selectedWorkspaceRef.current = wsPath;
           lastLoadedWsRef.current = wsPath;
           setSelectedWorkspace(wsPath);
-          void listWorkspaceFiles(wsPath)
+          void listWorkspaceFiles(wsPath, showHiddenHandlerDirRef.current)
             .then((files) => {
               if (selectedWorkspaceRef.current === wsPath) {
                 setWorkspaceFiles(files);
@@ -1001,6 +1055,46 @@ export function App() {
       }),
     );
 
+    register(
+      subscribeSecurityAlerts((ev) => {
+        setSecurityAlerts((prev) => {
+          // Deduplicate by (run_id, target_host, layer); resolution receipts clear pending L3 prompts
+          const hostKey = (ev.target_host || "").toLowerCase();
+          const withoutDup = prev.filter((x) => {
+            if (x.id === ev.id) return false;
+            if (
+              hostKey &&
+              (x.target_host || "").toLowerCase() === hostKey &&
+              x.run_id === ev.run_id &&
+              (x.layer === ev.layer ||
+                (ev.layer === "L3_RESOLVED" && x.layer === "L3_HONEYPOT"))
+            ) {
+              return false;
+            }
+            return true;
+          });
+          if (ev.layer === "L3_RESOLVED") {
+            return withoutDup;
+          }
+          return [...withoutDup, ev].slice(-8);
+        });
+        appendLogRef.current("info", `[${ev.layer}] ${ev.title}`, ev.detail);
+      }),
+    );
+
+    register(
+      subscribePermissionRequested((ev) => {
+        setGlobalPendingPermissions((prev) =>
+          prev.some((p) => p.request_id === ev.request_id) ? prev : [...prev, ev],
+        );
+        window.setTimeout(() => {
+          setGlobalPendingPermissions((prev) =>
+            prev.filter((p) => p.request_id !== ev.request_id),
+          );
+        }, 121_000);
+      }),
+    );
+
     return () => {
       disposed = true;
       for (const un of unlisteners) {
@@ -1024,6 +1118,32 @@ export function App() {
         goal: nextGoal,
         prompt: nextPrompt,
       });
+
+      // Sync Sidebar project drilldown vs standalone view when switching across project/standalone tabs
+      const isStandaloneTarget =
+        !wsPath ||
+        Boolean(
+          bootstrapRef.current?.standalone_runs?.some(
+            (s) => s.run.id === runId || (wsPath && s.workspace_path === wsPath),
+          ),
+        ) ||
+        Boolean(
+          bootstrapRef.current?.workspaces?.find((w) => w.path === wsPath)?.is_standalone,
+        );
+      if (isStandaloneTarget) {
+        setDrilledProjectPath(null);
+      } else {
+        setDrilledProjectPath(wsPath);
+        if (lastLoadedWsRef.current !== wsPath) {
+          void listRuns(wsPath)
+            .then((nextRuns) => {
+              if (selectedWorkspaceRef.current === wsPath) {
+                setRuns(nextRuns);
+              }
+            })
+            .catch(() => {});
+        }
+      }
 
       // Synchronously update refs & bump sequence so concurrent effects never wipe standalone files
       selectedWorkspaceRef.current = wsPath;
@@ -1090,7 +1210,9 @@ export function App() {
         getRunContextUsage(wsPath, runId, maxCtx).catch(() => null),
         listChatMessages(wsPath, runId).catch(() => [] as ChatMessageRecord[]),
         wsPath
-          ? listWorkspaceFiles(wsPath).catch(() => [] as WorkspaceFileDto[])
+          ? listWorkspaceFiles(wsPath, showHiddenHandlerDirRef.current).catch(
+              () => [] as WorkspaceFileDto[],
+            )
           : Promise.resolve([] as WorkspaceFileDto[]),
         getRunObservability(wsPath, runId).catch(() => null),
         getProjectMeta(wsPath).catch(() => null),
@@ -1149,6 +1271,252 @@ export function App() {
     }
   }, [selectedWorkspace, selectedRunId, contextBudget, pushToast]);
 
+  const handleTogglePromptProfile = useCallback(async () => {
+    const next: PromptProfile = promptProfile === "minimal" ? "guided" : "minimal";
+    setPromptProfileState(next);
+    try {
+      await setPromptProfile(selectedWorkspace || "", next, selectedRunId);
+    } catch {
+      // keep optimistic UI toggle even before workspace is bound
+    }
+    pushToast(
+      next === "guided"
+        ? "已切换为「引导」提示词档位（适配 14B–32B / Flash 小模型）"
+        : "已切换为「精简」提示词档位（Minimal Goldilocks 默认）",
+    );
+  }, [promptProfile, selectedWorkspace, selectedRunId, pushToast]);
+
+  const handleToggleShowHiddenHandlerDir = useCallback(() => {
+    setShowHiddenHandlerDir((prev) => {
+      const next = !prev;
+      showHiddenHandlerDirRef.current = next;
+      const ws = selectedWorkspaceRef.current;
+      if (ws) {
+        void listWorkspaceFiles(ws, next)
+          .then(setWorkspaceFiles)
+          .catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const handleHoneypotAlertAction = useCallback(
+    async (alert: SecurityAlertEvent, action: HoneypotActionKind) => {
+      const ws = alert.workspace_path || selectedWorkspace;
+      const assetId = alert.asset_id || alert.target_host || alert.id;
+      try {
+        await honeypotAction(ws, assetId, action, alert.run_id || selectedRunId);
+      } catch (e) {
+        pushToast(`蜜罐处置同步失败: ${String(e)}`);
+        return;
+      }
+      const hostKey = (alert.target_host || "").toLowerCase();
+      setSecurityAlerts((prev) =>
+        prev.filter((x) => {
+          if (x.id === alert.id) return false;
+          if (
+            hostKey &&
+            (x.target_host || "").toLowerCase() === hostKey &&
+            x.run_id === alert.run_id
+          ) {
+            return false;
+          }
+          return true;
+        }),
+      );
+      pushToast(
+        action === "confirm_skip"
+          ? "已确认跳过疑似蜜罐路径，并在全局态势图标注「疑似蜜罐」"
+          : "已解除暂停，强制继续探测该目标",
+      );
+    },
+    [selectedWorkspace, selectedRunId, pushToast],
+  );
+
+  const handleExecuteSlashCommand = useCallback(
+    async (rawCommand: string) => {
+      const trimmed = rawCommand.trim();
+      const match = trimmed.match(
+        /^\/(goal|compact|small-model|prompt|plan|btw|teamwork|mcp|report)(?:\s+([\s\S]*))?$/i,
+      );
+      if (!match) return;
+      const cmd = match[1].toLowerCase();
+      const arg = (match[2] || "").trim();
+
+      if (cmd === "compact") {
+        await handleCompactContext();
+        return;
+      }
+
+      if (cmd === "small-model" || cmd === "prompt") {
+        const explicit: PromptProfile | null =
+          arg.toLowerCase() === "guided"
+            ? "guided"
+            : arg.toLowerCase() === "minimal"
+              ? "minimal"
+              : null;
+        const next: PromptProfile =
+          explicit ?? (promptProfile === "minimal" ? "guided" : "minimal");
+        setPromptProfileState(next);
+        try {
+          await setPromptProfile(selectedWorkspace || "", next, selectedRunId);
+        } catch {
+          // ignore if no workspace yet
+        }
+        pushToast(
+          next === "guided"
+            ? "已通过 /small-model 切换为「引导」提示词档位"
+            : "已通过 /small-model 切换回「精简」提示词档位",
+        );
+        return;
+      }
+
+      if (cmd === "plan") {
+        setPlanFirstActive(true);
+        pushToast("已开启 /plan 模式：发送任务时将先输出分步攻防计划，确认后再执行");
+        if (arg) {
+          setPrompt(arg);
+        }
+        return;
+      }
+
+      if (cmd === "teamwork") {
+        setExecutionMode("swarm");
+        persistSixDimChange({ mode: "swarm" });
+        pushToast("已通过 /teamwork 切换为多智能体协同军团（Cluster / Swarm）模式");
+        if (arg) {
+          setPrompt(arg);
+        }
+        return;
+      }
+
+      if (cmd === "btw") {
+        if (!arg) {
+          pushToast("用法：/btw <问题>（快速旁路提问，不中断当前主任务）");
+          return;
+        }
+        try {
+          const res = await executeSlashCommand({
+            workspacePath: selectedWorkspace,
+            runId: selectedRunId,
+            rawCommand: trimmed,
+            target,
+            goal,
+            modelLabel: selectedModelLabel,
+            groupName: selectedGroup,
+          });
+          setBtwBanner({
+            question: arg,
+            answer: res.btw_answer || res.message || "已收到旁路回复",
+          });
+        } catch (e) {
+          pushToast(`/btw 执行失败: ${String(e)}`);
+        }
+        return;
+      }
+
+      if (cmd === "mcp") {
+        if (!arg) {
+          pushToast("用法：/mcp <名称>（如 /mcp kali_tools，按需渐进挂载 MCP 工具）");
+          return;
+        }
+        try {
+          if (selectedRunId) {
+            const mounted = await mountSessionMcp(
+              selectedRunId,
+              arg,
+              selectedWorkspace || null,
+            );
+            setMountedMcpServers(mounted.mounted_servers);
+            pushToast(
+              `已按需挂载 MCP「${mounted.server_name}」(${mounted.tools.length} 个工具)`,
+            );
+          } else {
+            const res = await executeSlashCommand({
+              workspacePath: selectedWorkspace,
+              runId: null,
+              rawCommand: trimmed,
+              target,
+              goal,
+              modelLabel: selectedModelLabel,
+              groupName: selectedGroup,
+            });
+            const srv = res.mounted_mcp_server || arg;
+            setMountedMcpServers((prev) =>
+              prev.includes(srv) ? prev : [...prev, srv],
+            );
+            pushToast(res.message || `已预约挂载 MCP 服务「${srv}」`);
+          }
+        } catch (e) {
+          pushToast(`挂载 MCP 失败: ${String(e)}`);
+        }
+        return;
+      }
+
+      if (cmd === "goal") {
+        try {
+          const res = await executeSlashCommand({
+            workspacePath: selectedWorkspace,
+            runId: selectedRunId,
+            rawCommand: trimmed,
+            target,
+            goal: arg || goal,
+            modelLabel: selectedModelLabel,
+            groupName: selectedGroup,
+          });
+          if (res.synced_goal_text) {
+            setGoal(res.synced_goal_text);
+          }
+          pushToast(
+            res.message || "已同步靶标栏并激活 Goal 自主推进模式，发送后将持续探索",
+          );
+        } catch {
+          pushToast("已同步靶标栏并激活 Goal 自主推进模式");
+        }
+        return;
+      }
+
+      if (cmd === "report") {
+        try {
+          const res = await executeSlashCommand({
+            workspacePath: selectedWorkspace,
+            runId: selectedRunId,
+            rawCommand: trimmed,
+            target,
+            goal,
+            modelLabel: selectedModelLabel,
+            groupName: selectedGroup,
+          });
+          if (selectedWorkspace) {
+            void listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current)
+              .then(setWorkspaceFiles)
+              .catch(() => {});
+          }
+          const outPath = res.report?.report_path || res.writeup?.writeup_path;
+          pushToast(
+            outPath
+              ? `已生成报告: ${outPath}`
+              : res.message || "已触发报告生成器",
+          );
+        } catch (e) {
+          pushToast(`生成报告失败: ${String(e)}`);
+        }
+      }
+    },
+    [
+      handleCompactContext,
+      promptProfile,
+      selectedWorkspace,
+      selectedRunId,
+      target,
+      goal,
+      selectedModelLabel,
+      selectedGroup,
+      persistSixDimChange,
+      pushToast,
+    ],
+  );
+
   const handleLaunch = async (attachments?: import("./types/handler").ChatAttachmentItem[]) => {
     const hasAttachments = Boolean(attachments && attachments.length > 0);
     if (!bootstrap || (!prompt.trim() && !hasAttachments)) return;
@@ -1173,7 +1541,11 @@ export function App() {
     launchingRunIdsRef.current.add(effectiveRunId);
     const effectiveWsPath = continueExistingRun ? selectedWorkspace : selectedWorkspace;
     const draftTarget = target.trim();
-    const effectiveGoal = goal.trim() || trimmedPrompt.slice(0, 80);
+    const draftGoal = goal.trim();
+    const goalAutoActive = Boolean(draftTarget || draftGoal);
+    const effectiveGoal = draftGoal || trimmedPrompt.slice(0, 80);
+    const usePlanFirst = planFirstActive;
+    if (usePlanFirst) setPlanFirstActive(false);
 
     runDraftsRef.current.set(effectiveRunId, {
       target: draftTarget,
@@ -1288,6 +1660,10 @@ export function App() {
         host_env: selectedHostEnv,
         jev_guard_mode: jevGuardMode,
         attachments: attachments ?? [],
+        goal_auto_active: goalAutoActive,
+        prompt_profile: promptProfile,
+        mounted_mcp_servers: mountedMcpServers,
+        plan_first: usePlanFirst,
       });
       await refreshBootstrap();
       const resolvedLabel = (res.title || effectiveGoal).slice(0, 18);
@@ -1406,10 +1782,19 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.6.7 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.6.8 工作台与 6520 本地路由网关...
       </div>
     );
   }
+
+  const visibleSecurityAlerts = selectedRunId
+    ? securityAlerts.filter(
+        (a) =>
+          Boolean(a.run_id) &&
+          a.run_id === selectedRunId &&
+          (!a.workspace_path || !selectedWorkspace || a.workspace_path === selectedWorkspace),
+      )
+    : [];
 
   const composerElement = (
     <Composer
@@ -1512,6 +1897,20 @@ export function App() {
       showContextRing={surface === "task"}
       compactingContext={compactingContext}
       onCompactContext={selectedRunId ? handleCompactContext : undefined}
+      projectMode={activeWsObj?.project_mode}
+      promptProfile={promptProfile}
+      onTogglePromptProfile={() => void handleTogglePromptProfile()}
+      onExecuteSlashCommand={handleExecuteSlashCommand}
+      planFirstActive={planFirstActive}
+      onClearPlanFirst={() => setPlanFirstActive(false)}
+      mountedMcpServers={mountedMcpServers}
+      securityAlerts={visibleSecurityAlerts}
+      onDismissSecurityAlert={(alertId) =>
+        setSecurityAlerts((prev) => prev.filter((x) => x.id !== alertId))
+      }
+      onHoneypotAlertAction={handleHoneypotAlertAction}
+      btwBanner={btwBanner}
+      onDismissBtwBanner={() => setBtwBanner(null)}
     />
   );
 
@@ -1983,6 +2382,8 @@ export function App() {
               workspace={activeWsObj}
               runs={runs}
               workspaceFiles={workspaceFiles}
+              showHiddenFiles={showHiddenHandlerDir}
+              onToggleShowHiddenFiles={handleToggleShowHiddenHandlerDir}
               checkpoint={checkpoint}
               skillsCount={bootstrap.total_skills_count}
               mcpCount={bootstrap.mcp_servers.length}
@@ -2019,7 +2420,10 @@ export function App() {
               }}
               onRefreshWorkspaceFiles={() =>
                 selectedWorkspace
-                  ? listWorkspaceFiles(selectedWorkspace).then(setWorkspaceFiles)
+                  ? listWorkspaceFiles(
+                      selectedWorkspace,
+                      showHiddenHandlerDirRef.current,
+                    ).then(setWorkspaceFiles)
                   : Promise.resolve()
               }
               onStatusToast={pushToast}
@@ -2145,7 +2549,10 @@ export function App() {
               onRefreshGraph={refreshActiveGraph}
               onRefreshFiles={() =>
                 selectedWorkspace
-                  ? listWorkspaceFiles(selectedWorkspace).then(setWorkspaceFiles)
+                  ? listWorkspaceFiles(
+                      selectedWorkspace,
+                      showHiddenHandlerDirRef.current,
+                    ).then(setWorkspaceFiles)
                   : Promise.resolve()
               }
               onOpenFolder={(p) =>
@@ -2226,6 +2633,66 @@ export function App() {
             </Suspense>
           )}
 
+          {/* Global Fallback Permission Card when requesting run is NOT currently displayed in TaskWorkbenchView */}
+          {(() => {
+            const bgPerms = globalPendingPermissions.filter(
+              (p) => surface !== "task" || !selectedRunId || p.run_id !== selectedRunId,
+            );
+            if (bgPerms.length === 0) return null;
+            return (
+              <div className="fixed bottom-16 right-6 z-50 w-[380px] max-w-[92vw] space-y-2">
+                {bgPerms.slice(0, 2).map((perm) => (
+                  <div
+                    key={perm.request_id}
+                    className="p-3.5 rounded-2xl bg-[var(--bg-popover)] border border-amber-500/45 shadow-2xl text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-amber-300 truncate">
+                        待审批操作：{perm.tool_name}
+                      </span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                        {perm.run_id.slice(0, 12)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-[var(--text-primary)] bg-[var(--bg-canvas)] px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] break-all max-h-20 overflow-y-auto">
+                      {perm.preview}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
+                      {perm.reason}
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 pt-1">
+                      {(
+                        [
+                          ["deny", "拒绝", "border-rose-500/40 text-rose-300 bg-rose-500/12 hover:bg-rose-500/20"],
+                          ["allow_once", "允许一次", "border-[var(--border-strong)] text-[var(--text-primary)] bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)]"],
+                          ["allow_session", "本会话放行", "border-emerald-500/45 text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25"],
+                        ] as Array<[PermissionDecisionKind, string, string]>
+                      ).map(([dec, lbl, cls]) => (
+                        <button
+                          key={dec}
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await answerPermission(perm.request_id, dec);
+                              setGlobalPendingPermissions((prev) =>
+                                prev.filter((x) => x.request_id !== perm.request_id),
+                              );
+                            } catch (e) {
+                              pushToast(`响应审批失败: ${String(e)}`);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-full border text-[11px] font-medium transition ${cls}`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
           {/* Subtle Bottom Toast */}
           {toast && (
             <div className="fixed bottom-5 right-6 z-50 px-4 py-2 rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl text-xs text-[var(--text-primary)]">
@@ -2299,7 +2766,10 @@ export function App() {
         onProjectUpdated={async () => {
           setProjectMetaNonce((n) => n + 1);
           if (selectedWorkspace) {
-            await listWorkspaceFiles(selectedWorkspace)
+            await listWorkspaceFiles(
+              selectedWorkspace,
+              showHiddenHandlerDirRef.current,
+            )
               .then(setWorkspaceFiles)
               .catch(() => {});
           }

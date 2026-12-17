@@ -8,10 +8,15 @@ use crate::assets::ProjectMode;
 use crate::config::{expand_tilde, is_wsl_unc_path};
 use crate::error::{CoreError, CoreResult};
 
+const HANDLER_INTERNAL_DIR: &str = ".handler";
 const WORKSPACE_TOML: &str = "workspace.toml";
+const PROJECT_META_JSON: &str = "project_meta.json";
+const AGENTS_MD_FILE: &str = "AGENTS.md";
+const POLICY_JSON_FILE: &str = "policy.json";
 const GRAPH_DIR: &str = "graph";
 const GRAPH_DB_FILE: &str = "handler.db";
 const ARTIFACTS_DIR: &str = "artifacts";
+const BLOBS_DIR: &str = "blobs";
 const SCRATCH_DIR: &str = "scratch";
 const REPORTS_DIR: &str = "reports";
 const ASSETS_DIR: &str = "assets";
@@ -22,7 +27,25 @@ const MEMORY_SESSIONS_DIR: &str = "sessions";
 const UPLOADS_DIR: &str = "uploads";
 const SCOPE_MD_FILE: &str = "scope.md";
 
-/// Per-project configuration stored at `<workspace>/workspace.toml`.
+/// Project directory layout version (`v0.6.7` legacy vs `v0.6.8` minimal 4-dir + `.handler/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceLayout {
+    LegacyV067,
+    MinimalV068,
+}
+
+/// Summary of migrating a legacy `v0.6.7` project workspace to the `v0.6.8` minimal layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMigrationReport {
+    pub migrated: bool,
+    pub moved_entries: Vec<String>,
+    pub skipped_entries: Vec<String>,
+    pub layout: WorkspaceLayout,
+}
+
+/// Per-project configuration stored at `<workspace>/.handler/workspace.toml` (v0.6.8)
+/// or `<workspace>/workspace.toml` (legacy v0.6.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
     pub project_slug: String,
@@ -83,17 +106,43 @@ impl WorkspaceConfig {
     }
 }
 
-/// Isolated Antigravity-style project workspace (`graph/`, `artifacts/`, `scratch/`, `reports/`).
+/// Isolated project workspace.
+///
+/// New projects (`v0.6.8`) create ONLY 4 visible business directories (`assets/`, `reports/`,
+/// `uploads/`, `runs/`) + `scope.md` (+ optional `policy.json`) and keep all internal metadata
+/// (`handler.db`, `project_meta.json`, `workspace.toml`, `AGENTS.md`, `memory/`, `scratch/`)
+/// inside `.handler/`. Existing `v0.6.7` workspaces open transparently without breaking paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     root: PathBuf,
     config: WorkspaceConfig,
+    layout: WorkspaceLayout,
 }
 
 impl Workspace {
     /// Returns the default workspace root (`~/.handler/workspaces`).
     pub fn default_workspaces_root() -> PathBuf {
         expand_tilde("~/.handler/workspaces")
+    }
+
+    /// Returns `true` if `dir` contains either a `v0.6.8` (`.handler/workspace.toml`)
+    /// or legacy `v0.6.7` (`workspace.toml`) workspace config file.
+    pub fn is_workspace_dir(dir: &Path) -> bool {
+        Self::find_config_path(dir).is_some()
+    }
+
+    /// Locates the `workspace.toml` file for `dir`, preferring `.handler/workspace.toml` (`v0.6.8`)
+    /// and falling back to root `workspace.toml` (`v0.6.7`).
+    pub fn find_config_path(dir: &Path) -> Option<PathBuf> {
+        let v068 = dir.join(HANDLER_INTERNAL_DIR).join(WORKSPACE_TOML);
+        if v068.is_file() {
+            return Some(v068);
+        }
+        let legacy = dir.join(WORKSPACE_TOML);
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+        None
     }
 
     /// Validates that a project slug is non-empty and safe as a single directory component.
@@ -220,8 +269,7 @@ impl Workspace {
         }
     }
 
-    /// Creates an isolated Antigravity-style per-conversation folder under `base_dir`
-    /// named after the conversation's main purpose (`purpose_title`).
+    /// Creates an isolated per-conversation folder under `base_dir` using the `v0.6.8` minimal layout.
     pub fn init_conversation_folder(
         base_dir: &Path,
         purpose_title: &str,
@@ -240,20 +288,6 @@ impl Workspace {
         }
 
         let root = base_dir.join(&candidate);
-        let cfg_path = root.join(WORKSPACE_TOML);
-        let mut dirs = vec![
-            root.join(ARTIFACTS_DIR),
-            root.join(UPLOADS_DIR),
-            root.join(SCRATCH_DIR),
-            root.join(REPORTS_DIR),
-        ];
-        if !is_wsl_unc_path(&root) {
-            dirs.push(root.join(GRAPH_DIR));
-        }
-        for dir in dirs {
-            fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
-        }
-
         let mut config = WorkspaceConfig::new(Self::slugify_project_name(&candidate));
         let clean_title = purpose_title.trim();
         config.display_name = Some(if clean_title.is_empty() {
@@ -263,52 +297,73 @@ impl Workspace {
         });
         config.default_host = default_host;
 
-        let serialized = toml::to_string_pretty(&config)?;
-        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
-
-        let ws = Self { root, config };
-        if let Some(parent) = ws.graph_db_path().parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        Ok(ws)
+        Self::create_minimal_v068_at(root, config)
     }
 
-    /// Initializes a new isolated workspace directory under `workspaces_root/<project_slug>`.
+    /// Initializes a new isolated workspace directory under `workspaces_root/<project_slug>`
+    /// using the `v0.6.8` minimal layout (4 business dirs + `.handler/`).
     pub fn init(workspaces_root: &Path, project_slug: &str) -> CoreResult<Self> {
         Self::validate_slug(project_slug)?;
 
         let root = workspaces_root.join(project_slug);
-        let cfg_path = root.join(WORKSPACE_TOML);
-        if cfg_path.exists() {
+        if Self::is_workspace_dir(&root) {
             return Err(CoreError::WorkspaceAlreadyExists(root));
         }
 
-        for dir in [
-            root.join(GRAPH_DIR),
-            root.join(ARTIFACTS_DIR),
-            root.join(SCRATCH_DIR),
-            root.join(REPORTS_DIR),
+        let config = WorkspaceConfig::new(project_slug);
+        Self::create_minimal_v068_at(root, config)
+    }
+
+    fn create_minimal_v068_at(root: PathBuf, config: WorkspaceConfig) -> CoreResult<Self> {
+        let handler_dir = root.join(HANDLER_INTERNAL_DIR);
+        let dirs = [
+            // 4 visible business directories ONLY
             root.join(ASSETS_DIR),
             root.join(ASSETS_DIR).join(TRAFFIC_DIR),
-            root.join(RUNS_DIR),
-            root.join(MEMORY_DIR),
-            root.join(MEMORY_DIR).join(MEMORY_SESSIONS_DIR),
+            root.join(REPORTS_DIR),
             root.join(UPLOADS_DIR),
-        ] {
+            root.join(RUNS_DIR),
+            // Internal hidden metadata directories under `.handler/`
+            handler_dir.clone(),
+            handler_dir.join(MEMORY_DIR),
+            handler_dir.join(MEMORY_DIR).join(MEMORY_SESSIONS_DIR),
+            handler_dir.join(SCRATCH_DIR),
+        ];
+        for dir in dirs {
             fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
         }
 
-        let config = WorkspaceConfig::new(project_slug);
+        let cfg_path = handler_dir.join(WORKSPACE_TOML);
         let serialized = toml::to_string_pretty(&config)?;
         fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
             path: cfg_path,
             source,
         })?;
 
-        Ok(Self { root, config })
+        let meta_path = handler_dir.join(PROJECT_META_JSON);
+        if !meta_path.exists() {
+            let meta = serde_json::json!({
+                "layout_version": "0.6.8",
+                "project_slug": config.project_slug,
+                "display_name": config.effective_display_name(),
+                "project_mode": config.project_mode.as_str(),
+                "created_at": config.created_at,
+            });
+            let _ = fs::write(
+                &meta_path,
+                serde_json::to_string_pretty(&meta).unwrap_or_else(|_| "{}".to_string()),
+            );
+        }
+
+        let ws = Self {
+            root,
+            config,
+            layout: WorkspaceLayout::MinimalV068,
+        };
+        if let Some(parent) = ws.graph_db_path().parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        Ok(ws)
     }
 
     /// Initializes a new project workspace supporting human display names (including Chinese),
@@ -348,7 +403,7 @@ impl Workspace {
 
         let mut candidate_slug = base_slug.clone();
         let mut suffix = 2usize;
-        while workspaces_root.join(&candidate_slug).join(WORKSPACE_TOML).exists() {
+        while Self::is_workspace_dir(&workspaces_root.join(&candidate_slug)) {
             candidate_slug = format!("{base_slug}-{suffix}");
             suffix += 1;
         }
@@ -369,12 +424,7 @@ impl Workspace {
     /// without overwriting existing user files.
     pub fn set_project_mode(&mut self, mode: ProjectMode) -> CoreResult<()> {
         self.config.project_mode = mode;
-        let cfg_path = self.config_path();
-        let serialized = toml::to_string_pretty(&self.config)?;
-        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
+        self.persist_config()?;
         if !self.config.is_standalone {
             for dir in [
                 self.assets_dir(),
@@ -435,70 +485,24 @@ impl Workspace {
         if let Some(h) = hidden {
             self.config.hidden = h;
         }
-        let cfg_path = self.config_path();
-        let serialized = toml::to_string_pretty(&self.config)?;
-        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
-        Ok(())
+        self.persist_config()
     }
 
     /// Updates persisted sidebar ordering (`sort_order`) in `workspace.toml`.
     pub fn set_sort_order(&mut self, sort_order: i64) -> CoreResult<()> {
         self.config.sort_order = sort_order;
-        let cfg_path = self.config_path();
-        let serialized = toml::to_string_pretty(&self.config)?;
-        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
-        Ok(())
+        self.persist_config()
     }
 
     /// Marks whether this workspace belongs to a standalone sidebar session (not an explicit project).
     pub fn set_standalone(&mut self, standalone: bool) -> CoreResult<()> {
         self.config.is_standalone = standalone;
-        let cfg_path = self.config_path();
-        let serialized = toml::to_string_pretty(&self.config)?;
-        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
-        Ok(())
+        self.persist_config()
     }
 
-    /// Opens an existing workspace directory and ensures standard subdirectories exist.
-    pub fn open(workspace_dir: &Path) -> CoreResult<Self> {
-        let cfg_path = workspace_dir.join(WORKSPACE_TOML);
-        if !cfg_path.is_file() {
-            return Err(CoreError::WorkspaceNotFound(workspace_dir.to_path_buf()));
-        }
-
-        let raw = fs::read_to_string(&cfg_path).map_err(|source| CoreError::Io {
-            path: cfg_path,
-            source,
-        })?;
-        let config: WorkspaceConfig = toml::from_str(&raw)?;
-
-        let mut dirs = vec![
-            workspace_dir.join(ARTIFACTS_DIR),
-            workspace_dir.join(SCRATCH_DIR),
-            workspace_dir.join(REPORTS_DIR),
-        ];
-        if !is_wsl_unc_path(workspace_dir) {
-            dirs.push(workspace_dir.join(GRAPH_DIR));
-        }
-        for dir in dirs {
-            if !dir.exists() {
-                fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
-            }
-        }
-        let ws = Self {
-            root: workspace_dir.to_path_buf(),
-            config,
-        };
-        if let Some(parent) = ws.graph_db_path().parent() {
+    fn persist_config(&self) -> CoreResult<()> {
+        let cfg_path = self.config_path();
+        if let Some(parent) = cfg_path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 fs::create_dir_all(parent).map_err(|source| CoreError::Io {
                     path: parent.to_path_buf(),
@@ -506,8 +510,269 @@ impl Workspace {
                 })?;
             }
         }
+        let serialized = toml::to_string_pretty(&self.config)?;
+        fs::write(&cfg_path, serialized).map_err(|source| CoreError::Io {
+            path: cfg_path,
+            source,
+        })?;
+        Ok(())
+    }
+
+    /// Opens an existing workspace directory (both `v0.6.8` minimal and `v0.6.7` legacy layouts)
+    /// and ensures required subdirectories exist without polluting the root of `v0.6.8` workspaces.
+    pub fn open(workspace_dir: &Path) -> CoreResult<Self> {
+        let v068_cfg = workspace_dir.join(HANDLER_INTERNAL_DIR).join(WORKSPACE_TOML);
+        let legacy_cfg = workspace_dir.join(WORKSPACE_TOML);
+
+        let (cfg_path, layout) = if v068_cfg.is_file() {
+            (v068_cfg, WorkspaceLayout::MinimalV068)
+        } else if legacy_cfg.is_file() {
+            (legacy_cfg, WorkspaceLayout::LegacyV067)
+        } else {
+            return Err(CoreError::WorkspaceNotFound(workspace_dir.to_path_buf()));
+        };
+
+        let raw = fs::read_to_string(&cfg_path).map_err(|source| CoreError::Io {
+            path: cfg_path,
+            source,
+        })?;
+        let config: WorkspaceConfig = toml::from_str(&raw)?;
+
+        let ws = Self {
+            root: workspace_dir.to_path_buf(),
+            config,
+            layout,
+        };
+
+        let mut dirs = match layout {
+            WorkspaceLayout::MinimalV068 => vec![
+                ws.assets_dir(),
+                ws.reports_dir(),
+                ws.uploads_dir(),
+                ws.runs_dir(),
+                ws.handler_dir(),
+                ws.memory_sessions_dir(),
+                ws.scratch_dir(),
+            ],
+            WorkspaceLayout::LegacyV067 => {
+                let mut legacy_dirs = vec![
+                    workspace_dir.join(ARTIFACTS_DIR),
+                    workspace_dir.join(SCRATCH_DIR),
+                    workspace_dir.join(REPORTS_DIR),
+                ];
+                if !is_wsl_unc_path(workspace_dir) {
+                    legacy_dirs.push(workspace_dir.join(GRAPH_DIR));
+                }
+                legacy_dirs
+            }
+        };
+
+        if let Some(parent) = ws.graph_db_path().parent() {
+            if !parent.as_os_str().is_empty() {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        for dir in dirs {
+            if !dir.exists() {
+                fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
+            }
+        }
 
         Ok(ws)
+    }
+
+    /// Returns `true` if any legacy `v0.6.7` root entries (`workspace.toml`, `project_meta.json`,
+    /// `AGENTS.md`, `graph/`, `memory/`, `scratch/`, `artifacts/`) still exist at the workspace root.
+    pub fn has_legacy_root_entries(&self) -> bool {
+        for filename in [WORKSPACE_TOML, PROJECT_META_JSON, AGENTS_MD_FILE] {
+            if self.root.join(filename).is_file() {
+                return true;
+            }
+        }
+        for dirname in [GRAPH_DIR, MEMORY_DIR, SCRATCH_DIR, ARTIFACTS_DIR] {
+            let p = self.root.join(dirname);
+            if p.is_dir() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Migrates a legacy `v0.6.7` workspace into the `v0.6.8` minimal directory layout:
+    /// - Moves `workspace.toml`, `project_meta.json`, `AGENTS.md`, `graph/handler.db*`,
+    ///   `memory/`, and `scratch/` into `.handler/`
+    /// - Moves `artifacts/<run_id>/...` into `runs/<run_id>/artifacts/...` using O(1) whole-directory
+    ///   renames wherever possible (avoids slow per-file traversal over `\\wsl.localhost` 9P mounts)
+    /// - Ensures the 4 clean business directories (`assets/`, `reports/`, `uploads/`, `runs/`) exist
+    /// - Safe, resumable & idempotent: finishes leftover root entries even after an interrupted run,
+    ///   and returns `migrated = false` only when already `MinimalV068` with no legacy root leftovers.
+    pub fn migrate_to_v068_layout(&mut self) -> CoreResult<WorkspaceMigrationReport> {
+        let has_leftovers = self.has_legacy_root_entries();
+        if self.layout == WorkspaceLayout::MinimalV068 && !has_leftovers {
+            return Ok(WorkspaceMigrationReport {
+                migrated: false,
+                moved_entries: Vec::new(),
+                skipped_entries: Vec::new(),
+                layout: WorkspaceLayout::MinimalV068,
+            });
+        }
+
+        let handler_dir = self.root.join(HANDLER_INTERNAL_DIR);
+        // Note: Do NOT pre-create `.handler/memory` or `.handler/scratch` before attempting O(1)
+        // directory renames, otherwise `dst.exists()` forces a slow per-file recursive copy/move.
+        for dir in [
+            self.root.join(ASSETS_DIR),
+            self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+            self.root.join(REPORTS_DIR),
+            self.root.join(UPLOADS_DIR),
+            self.root.join(RUNS_DIR),
+            handler_dir.clone(),
+        ] {
+            fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
+        }
+
+        let mut moved = Vec::new();
+        let mut skipped = Vec::new();
+
+        // 1. Move root `project_meta.json` and `AGENTS.md` into `.handler/` (move `workspace.toml` last)
+        for filename in [PROJECT_META_JSON, AGENTS_MD_FILE] {
+            let src = self.root.join(filename);
+            let dst = handler_dir.join(filename);
+            if src.is_file() {
+                move_entry_merge(&src, &dst, filename, &mut moved, &mut skipped)?;
+            }
+        }
+
+        // 2. Move `graph/handler.db` (+ WAL/SHM sidecars) into `.handler/`
+        let legacy_graph = self.root.join(GRAPH_DIR);
+        if legacy_graph.is_dir() {
+            for db_name in [GRAPH_DB_FILE, "handler.db-wal", "handler.db-shm"] {
+                let src = legacy_graph.join(db_name);
+                let dst = handler_dir.join(db_name);
+                if src.is_file() {
+                    move_entry_merge(
+                        &src,
+                        &dst,
+                        &format!("{GRAPH_DIR}/{db_name}"),
+                        &mut moved,
+                        &mut skipped,
+                    )?;
+                }
+            }
+            let _ = remove_dir_if_empty(&legacy_graph);
+        }
+
+        // 3. Move `memory/` into `.handler/memory/` (O(1) rename when target absent/empty)
+        let legacy_memory = self.root.join(MEMORY_DIR);
+        if legacy_memory.is_dir() {
+            move_dir_fast(
+                &legacy_memory,
+                &handler_dir.join(MEMORY_DIR),
+                MEMORY_DIR,
+                &mut moved,
+                &mut skipped,
+            )?;
+            let _ = remove_dir_if_empty(&legacy_memory);
+        }
+
+        // 4. Move `scratch/` into `.handler/scratch/` (O(1) rename when target absent/empty)
+        let legacy_scratch = self.root.join(SCRATCH_DIR);
+        if legacy_scratch.is_dir() {
+            move_dir_fast(
+                &legacy_scratch,
+                &handler_dir.join(SCRATCH_DIR),
+                SCRATCH_DIR,
+                &mut moved,
+                &mut skipped,
+            )?;
+            let _ = remove_dir_if_empty(&legacy_scratch);
+        }
+
+        // 5. Move `artifacts/<run_id>/...` into `runs/<run_id>/artifacts/...` using O(1) directory rename
+        let legacy_artifacts = self.root.join(ARTIFACTS_DIR);
+        if legacy_artifacts.is_dir() {
+            if let Ok(entries) = fs::read_dir(&legacy_artifacts) {
+                for entry in entries.flatten() {
+                    let src = entry.path();
+                    let name = entry.file_name();
+                    let name_str = name.to_string_lossy().to_string();
+                    if src.is_dir() {
+                        let run_parent = self.root.join(RUNS_DIR).join(&name);
+                        fs::create_dir_all(&run_parent).map_err(|source| CoreError::Io {
+                            path: run_parent.clone(),
+                            source,
+                        })?;
+                        let dst = run_parent.join(ARTIFACTS_DIR);
+                        move_dir_fast(
+                            &src,
+                            &dst,
+                            &format!("{ARTIFACTS_DIR}/{name_str}"),
+                            &mut moved,
+                            &mut skipped,
+                        )?;
+                        let _ = remove_dir_if_empty(&src);
+                    } else if src.is_file() {
+                        let dst = self.root.join(RUNS_DIR).join(&name);
+                        move_entry_merge(
+                            &src,
+                            &dst,
+                            &format!("{ARTIFACTS_DIR}/{name_str}"),
+                            &mut moved,
+                            &mut skipped,
+                        )?;
+                    }
+                }
+            }
+            let _ = remove_dir_if_empty(&legacy_artifacts);
+        }
+
+        // 6. Ensure `.handler/memory/sessions` and `.handler/scratch` exist after moves
+        for dir in [
+            handler_dir.join(MEMORY_DIR),
+            handler_dir.join(MEMORY_DIR).join(MEMORY_SESSIONS_DIR),
+            handler_dir.join(SCRATCH_DIR),
+        ] {
+            fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
+        }
+
+        // 7. Move root `workspace.toml` last so interrupted migrations stay detectable & resumable
+        let root_ws_toml = self.root.join(WORKSPACE_TOML);
+        let dst_ws_toml = handler_dir.join(WORKSPACE_TOML);
+        if root_ws_toml.is_file() {
+            move_entry_merge(
+                &root_ws_toml,
+                &dst_ws_toml,
+                WORKSPACE_TOML,
+                &mut moved,
+                &mut skipped,
+            )?;
+        }
+
+        // Ensure `.handler/project_meta.json` exists
+        let meta_path = handler_dir.join(PROJECT_META_JSON);
+        if !meta_path.exists() {
+            let meta = serde_json::json!({
+                "layout_version": "0.6.8",
+                "project_slug": self.config.project_slug,
+                "display_name": self.config.effective_display_name(),
+                "project_mode": self.config.project_mode.as_str(),
+                "migrated_at": Utc::now().to_rfc3339(),
+            });
+            let _ = fs::write(
+                &meta_path,
+                serde_json::to_string_pretty(&meta).unwrap_or_else(|_| "{}".to_string()),
+            );
+        }
+
+        self.layout = WorkspaceLayout::MinimalV068;
+        self.persist_config()?;
+
+        Ok(WorkspaceMigrationReport {
+            migrated: true,
+            moved_entries: moved,
+            skipped_entries: skipped,
+            layout: WorkspaceLayout::MinimalV068,
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -518,12 +783,48 @@ impl Workspace {
         &self.config
     }
 
+    pub fn layout(&self) -> WorkspaceLayout {
+        self.layout
+    }
+
+    pub fn is_minimal_v068(&self) -> bool {
+        self.layout == WorkspaceLayout::MinimalV068
+    }
+
+    pub fn handler_dir(&self) -> PathBuf {
+        self.root.join(HANDLER_INTERNAL_DIR)
+    }
+
     pub fn config_path(&self) -> PathBuf {
-        self.root.join(WORKSPACE_TOML)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir().join(WORKSPACE_TOML),
+            WorkspaceLayout::LegacyV067 => self.root.join(WORKSPACE_TOML),
+        }
+    }
+
+    pub fn project_meta_path(&self) -> PathBuf {
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir().join(PROJECT_META_JSON),
+            WorkspaceLayout::LegacyV067 => self.root.join(PROJECT_META_JSON),
+        }
+    }
+
+    pub fn agents_md_path(&self) -> PathBuf {
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir().join(AGENTS_MD_FILE),
+            WorkspaceLayout::LegacyV067 => self.root.join(AGENTS_MD_FILE),
+        }
+    }
+
+    pub fn policy_json_path(&self) -> PathBuf {
+        self.root.join(POLICY_JSON_FILE)
     }
 
     pub fn graph_dir(&self) -> PathBuf {
-        self.root.join(GRAPH_DIR)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir(),
+            WorkspaceLayout::LegacyV067 => self.root.join(GRAPH_DIR),
+        }
     }
 
     pub fn graph_db_path(&self) -> PathBuf {
@@ -542,15 +843,32 @@ impl Workspace {
     }
 
     pub fn artifacts_dir(&self) -> PathBuf {
-        self.root.join(ARTIFACTS_DIR)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.runs_dir(),
+            WorkspaceLayout::LegacyV067 => self.root.join(ARTIFACTS_DIR),
+        }
     }
 
     pub fn run_artifacts_dir(&self, run_id: &str) -> PathBuf {
-        self.artifacts_dir().join(run_id)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.run_dir(run_id).join(ARTIFACTS_DIR),
+            WorkspaceLayout::LegacyV067 => self.artifacts_dir().join(run_id),
+        }
+    }
+
+    pub fn run_blobs_dir(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join(BLOBS_DIR)
+    }
+
+    pub fn run_scratch_dir(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join(SCRATCH_DIR)
     }
 
     pub fn scratch_dir(&self) -> PathBuf {
-        self.root.join(SCRATCH_DIR)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir().join(SCRATCH_DIR),
+            WorkspaceLayout::LegacyV067 => self.root.join(SCRATCH_DIR),
+        }
     }
 
     pub fn reports_dir(&self) -> PathBuf {
@@ -574,7 +892,10 @@ impl Workspace {
     }
 
     pub fn memory_dir(&self) -> PathBuf {
-        self.root.join(MEMORY_DIR)
+        match self.layout {
+            WorkspaceLayout::MinimalV068 => self.handler_dir().join(MEMORY_DIR),
+            WorkspaceLayout::LegacyV067 => self.root.join(MEMORY_DIR),
+        }
     }
 
     pub fn memory_sessions_dir(&self) -> PathBuf {
@@ -591,5 +912,218 @@ impl Workspace {
 
     pub fn inventory_json_path(&self) -> PathBuf {
         self.assets_dir().join("inventory.json")
+    }
+}
+
+fn move_entry_merge(
+    src: &Path,
+    dst: &Path,
+    label: &str,
+    moved: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> CoreResult<()> {
+    if dst.exists() {
+        // If this is a leftover identical copy from a previously interrupted migration,
+        // safely remove the duplicate source file so the legacy folder can finish emptying.
+        if let (Ok(sm), Ok(dm)) = (fs::metadata(src), fs::metadata(dst)) {
+            if sm.is_file() && dm.is_file() && sm.len() == dm.len() {
+                let _ = fs::remove_file(src);
+                moved.push(format!("{label} (deduped)"));
+                return Ok(());
+            }
+        }
+        skipped.push(format!("{label} (destination exists)"));
+        return Ok(());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|source| CoreError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    }
+    if fs::rename(src, dst).is_err() {
+        fs::copy(src, dst).map_err(|source| CoreError::Io {
+            path: dst.to_path_buf(),
+            source,
+        })?;
+        let _ = fs::remove_file(src);
+    }
+    moved.push(label.to_string());
+    Ok(())
+}
+
+/// O(1) directory move helper: attempts a single atomic `fs::rename(src_dir, dst_dir)` when
+/// `dst_dir` does not exist or is empty, avoiding slow recursive per-file copies over UNC/WSL 9P.
+/// Falls back to `move_dir_contents` only when merging into a non-empty destination directory or
+/// across filesystems.
+fn move_dir_fast(
+    src_dir: &Path,
+    dst_dir: &Path,
+    prefix: &str,
+    moved: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> CoreResult<()> {
+    if dst_dir.is_dir() {
+        let is_empty = fs::read_dir(dst_dir)
+            .map(|mut rd| rd.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            let _ = fs::remove_dir(dst_dir);
+        }
+    }
+    if !dst_dir.exists() {
+        if let Some(parent) = dst_dir.parent() {
+            fs::create_dir_all(parent).map_err(|source| CoreError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        if fs::rename(src_dir, dst_dir).is_ok() {
+            moved.push(format!("{prefix}/"));
+            return Ok(());
+        }
+    }
+    move_dir_contents(src_dir, dst_dir, prefix, moved, skipped)
+}
+
+fn move_dir_contents(
+    src_dir: &Path,
+    dst_dir: &Path,
+    prefix: &str,
+    moved: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> CoreResult<()> {
+    fs::create_dir_all(dst_dir).map_err(|source| CoreError::Io {
+        path: dst_dir.to_path_buf(),
+        source,
+    })?;
+    let entries = fs::read_dir(src_dir).map_err(|source| CoreError::Io {
+        path: src_dir.to_path_buf(),
+        source,
+    })?;
+    for entry in entries.flatten() {
+        let src = entry.path();
+        let name = entry.file_name();
+        let label = format!("{prefix}/{}", name.to_string_lossy());
+        let dst = dst_dir.join(&name);
+        if src.is_dir() {
+            move_dir_fast(&src, &dst, &label, moved, skipped)?;
+            let _ = remove_dir_if_empty(&src);
+        } else if src.is_file() {
+            move_entry_merge(&src, &dst, &label, moved, skipped)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_dir_if_empty(dir: &Path) -> std::io::Result<()> {
+    if fs::read_dir(dir)?.next().is_none() {
+        fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn new_v068_src_workspace_has_only_4_business_dirs_scope_and_hidden_handler() {
+        let tmp = TempDir::new().unwrap();
+        let ws = Workspace::init_with_mode(
+            tmp.path(),
+            "BiliSRC Minimal",
+            None,
+            None,
+            ProjectMode::Src,
+        )
+        .unwrap();
+
+        assert_eq!(ws.layout(), WorkspaceLayout::MinimalV068);
+        let mut visible: Vec<String> = Vec::new();
+        let mut hidden: Vec<String> = Vec::new();
+        for entry in fs::read_dir(ws.root()).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                hidden.push(name);
+            } else {
+                visible.push(name);
+            }
+        }
+        visible.sort();
+        assert_eq!(visible, vec!["assets", "reports", "runs", "scope.md", "uploads"]);
+        assert_eq!(hidden, vec![".handler"]);
+        assert!(ws.config_path().ends_with(".handler/workspace.toml"));
+        assert!(ws.graph_db_path().ends_with(".handler/handler.db"));
+        assert!(ws.memory_sessions_dir().is_dir());
+
+        let reopened = Workspace::open(ws.root()).unwrap();
+        assert_eq!(reopened.layout(), WorkspaceLayout::MinimalV068);
+    }
+
+    #[test]
+    fn opens_legacy_v067_workspace_and_migrates_cleanly_to_v068() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("legacy-proj");
+        for d in ["graph", "artifacts/run-1", "scratch", "memory/sessions", "reports", "uploads", "assets"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let cfg = WorkspaceConfig::new("legacy-proj");
+        fs::write(root.join("workspace.toml"), toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        fs::write(root.join("graph/handler.db"), b"fake-db").unwrap();
+        fs::write(root.join("artifacts/run-1/out.txt"), b"evidence").unwrap();
+        fs::write(root.join("memory/sessions/run-1.md"), b"mem").unwrap();
+        fs::write(root.join("AGENTS.md"), b"# agents").unwrap();
+
+        let mut ws = Workspace::open(&root).unwrap();
+        assert_eq!(ws.layout(), WorkspaceLayout::LegacyV067);
+        assert!(ws.graph_db_path().ends_with("graph/handler.db"));
+
+        let report = ws.migrate_to_v068_layout().unwrap();
+        assert!(report.migrated);
+        assert_eq!(ws.layout(), WorkspaceLayout::MinimalV068);
+        assert!(root.join(".handler/workspace.toml").is_file());
+        assert!(root.join(".handler/handler.db").is_file());
+        assert!(root.join(".handler/AGENTS.md").is_file());
+        assert!(root.join(".handler/memory/sessions/run-1.md").is_file());
+        assert!(root.join("runs/run-1/artifacts/out.txt").is_file());
+        assert!(!root.join("workspace.toml").exists());
+        assert!(!root.join("graph").exists());
+        assert!(!root.join("artifacts").exists());
+        assert!(!root.join("memory").exists());
+
+        // Idempotent second call
+        let report2 = ws.migrate_to_v068_layout().unwrap();
+        assert!(!report2.migrated);
+        assert!(!ws.has_legacy_root_entries());
+    }
+
+    #[test]
+    fn resumes_partially_migrated_workspace_with_leftover_artifacts() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("half-migrated");
+        fs::create_dir_all(root.join(".handler")).unwrap();
+        fs::create_dir_all(root.join("artifacts/lane_big/nested")).unwrap();
+        fs::create_dir_all(root.join("runs/lane_big/artifacts")).unwrap();
+        let cfg = WorkspaceConfig::new("half-migrated");
+        fs::write(
+            root.join(".handler/workspace.toml"),
+            toml::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("artifacts/lane_big/dup.txt"), b"same-data").unwrap();
+        fs::write(root.join("runs/lane_big/artifacts/dup.txt"), b"same-data").unwrap();
+        fs::write(root.join("artifacts/lane_big/nested/new.txt"), b"fresh").unwrap();
+
+        let mut ws = Workspace::open(&root).unwrap();
+        assert_eq!(ws.layout(), WorkspaceLayout::MinimalV068);
+        assert!(ws.has_legacy_root_entries());
+
+        let report = ws.migrate_to_v068_layout().unwrap();
+        assert!(report.migrated);
+        assert!(!ws.has_legacy_root_entries());
+        assert!(!root.join("artifacts").exists());
+        assert!(root.join("runs/lane_big/artifacts/nested/new.txt").is_file());
     }
 }

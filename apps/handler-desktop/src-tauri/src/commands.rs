@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -701,12 +701,33 @@ pub fn list_missing_skills(
 pub async fn list_workspace_files(
     state: State<'_, DesktopState>,
     workspace_path: String,
+    show_hidden_handler_dir: Option<bool>,
 ) -> Result<Vec<WorkspaceFileDto>, String> {
     let st = state.clone_lightweight_for_swarm();
-    tokio::task::spawn_blocking(move || st.list_workspace_files(&PathBuf::from(workspace_path)))
-        .await
-        .map_err(err_str)?
-        .map_err(err_str)
+    let show_hidden = show_hidden_handler_dir.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        st.list_workspace_files(&PathBuf::from(workspace_path), show_hidden)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_workspace_dir(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    rel_dir: String,
+    show_hidden_handler_dir: Option<bool>,
+) -> Result<Vec<WorkspaceFileDto>, String> {
+    let st = state.clone_lightweight_for_swarm();
+    let show_hidden = show_hidden_handler_dir.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        st.list_workspace_dir(&PathBuf::from(workspace_path), &rel_dir, show_hidden)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
 }
 
 #[tauri::command]
@@ -2676,4 +2697,339 @@ pub fn evolution_get_skillopt_telemetry(
     state
         .evolution_get_skillopt_telemetry(limit.unwrap_or(100))
         .map_err(err_str)
+}
+
+// ---- v0.6.8 Asset Graph Extensions, Scoring Policy, Unified Slash Commands, Memory CRUD & Layout ----
+
+#[tauri::command]
+pub async fn asset_anchor_human_verify(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    anchor_id: String,
+    decision: String,
+) -> Result<bool, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.asset_anchor_human_verify(Path::new(&workspace_path), &anchor_id, &decision)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_asset_manual_override(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    asset_id: String,
+    manual_override: bool,
+) -> Result<handler_core::AssetNodeRecord, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.set_asset_manual_override(Path::new(&workspace_path), &asset_id, manual_override)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn update_asset_business_tier(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    asset_id: String,
+    business_tier: String,
+) -> Result<handler_core::AssetNodeRecord, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.update_asset_business_tier(Path::new(&workspace_path), &asset_id, &business_tier)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn generate_src_report(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    asset_id: String,
+    anchor_id: Option<String>,
+) -> Result<crate::state::GeneratedSrcReportDto, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.generate_src_report(Path::new(&workspace_path), &asset_id, anchor_id.as_deref())
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn honeypot_action(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    asset_id: String,
+    action: String,
+    run_id: Option<String>,
+) -> Result<handler_core::AssetNodeRecord, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.honeypot_action(Path::new(&workspace_path), &asset_id, &action, run_id.as_deref())
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn import_project_policy_pdf(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    file_path: Option<String>,
+    file_name: Option<String>,
+    content_base64: Option<String>,
+) -> Result<crate::state::ImportPolicyResultDto, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || {
+        st.import_project_policy_pdf(
+            Path::new(&workspace_path),
+            file_path.as_deref(),
+            file_name.as_deref(),
+            content_base64.as_deref(),
+        )
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_project_policy(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<Option<handler_core::ScoringPolicy>, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.get_project_policy(Path::new(&workspace_path)))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn save_project_policy(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    policy: handler_core::ScoringPolicy,
+) -> Result<handler_core::ScoringPolicy, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.save_project_policy(Path::new(&workspace_path), policy))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn set_prompt_profile(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    profile: String,
+    run_id: Option<String>,
+) -> Result<String, String> {
+    state
+        .set_prompt_profile(Path::new(&workspace_path), &profile, run_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn get_prompt_profile(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: Option<String>,
+) -> String {
+    state.get_prompt_profile(Path::new(&workspace_path), run_id.as_deref())
+}
+
+#[tauri::command]
+pub async fn execute_slash_command(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: Option<String>,
+    raw_command: String,
+    target: Option<String>,
+    goal: Option<String>,
+    model_label: Option<String>,
+    group_name: Option<String>,
+) -> Result<crate::state::SlashCommandResultDto, String> {
+    state
+        .execute_slash_command(
+            Path::new(&workspace_path),
+            run_id.as_deref(),
+            &raw_command,
+            target.as_deref(),
+            goal.as_deref(),
+            model_label.as_deref(),
+            group_name.as_deref(),
+        )
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn mount_session_mcp(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    server_name: String,
+    workspace_path: Option<String>,
+) -> Result<crate::state::SessionMcpMountResultDto, String> {
+    state
+        .mount_session_mcp(
+            &run_id,
+            &server_name,
+            workspace_path.as_deref().map(Path::new),
+        )
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn list_mounted_session_mcps(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Vec<String> {
+    state.list_mounted_session_mcps(&run_id)
+}
+
+#[tauri::command]
+pub async fn update_memory_item(
+    state: State<'_, DesktopState>,
+    request: crate::state::UpdateMemoryItemRequest,
+) -> Result<handler_brain::SharedMemoryRecord, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.update_memory_item(request))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn migrate_project_to_v068(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<crate::state::ProjectLayoutMigrationResultDto, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.migrate_project_to_v068(Path::new(&workspace_path)))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_project_layout_status(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<crate::state::ProjectLayoutStatusDto, String> {
+    let st = state.clone_lightweight_for_swarm();
+    tokio::task::spawn_blocking(move || st.get_project_layout_status(Path::new(&workspace_path)))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+// ---- Embedded Hacker Browser (Persistent Proxy + WebView2 Cookie Manager) ----
+
+#[tauri::command]
+pub fn hacker_browser_get_state(
+    state: State<'_, DesktopState>,
+) -> crate::state::HackerBrowserStateDto {
+    state.hacker_browser_state()
+}
+
+#[tauri::command]
+pub fn hacker_browser_open_or_sync(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    url: Option<String>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    state
+        .hacker_browser_open_or_sync(&app, url, x, y, width, height, visible)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_hide(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    state.hacker_browser_hide(&app).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_navigate(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    url: String,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    state.hacker_browser_navigate(&app, &url).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_action(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    action: String,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    state.hacker_browser_action(&app, &action).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_set_proxy(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    proxy_mode: String,
+    custom_proxy_url: Option<String>,
+    upstream_proxy_url: Option<String>,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    state
+        .hacker_browser_set_proxy(&app, &proxy_mode, custom_proxy_url, upstream_proxy_url)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_get_cookies(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    url: Option<String>,
+) -> Result<crate::state::HackerBrowserCookiesResultDto, String> {
+    state.hacker_browser_get_cookies(&app, url).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_sync_cookies_to_workspace(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    url: Option<String>,
+) -> Result<String, String> {
+    state
+        .hacker_browser_sync_cookies_to_workspace(&app, Path::new(&workspace_path), url)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn hacker_browser_get_proxy_log(
+    state: State<'_, DesktopState>,
+    limit: Option<usize>,
+) -> Vec<crate::state::HackerProxyEntryDto> {
+    state.hacker_browser_proxy_log(limit.unwrap_or(100))
+}
+
+#[tauri::command]
+pub fn hacker_browser_clear_proxy_log(state: State<'_, DesktopState>) -> bool {
+    state.hacker_browser_clear_proxy_log();
+    true
 }

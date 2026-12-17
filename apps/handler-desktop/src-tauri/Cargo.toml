@@ -2,7 +2,7 @@
 
 [package]
 name = "handler-desktop"
-version = "0.6.7"
+version = "0.6.8"
 description = "Handler"
 edition = "2021"
 license = "Apache-2.0"
@@ -24,7 +24,7 @@ handler-gateway = { path = "../../../crates/handler-gateway" }
 handler-collab = { path = "../../../crates/handler-collab" }
 handler-swarm = { path = "../../../crates/handler-swarm" }
 handler-brain = { path = "../../../crates/handler-brain" }
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "unstable", "devtools"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde = { version = "1", features = ["derive"] }

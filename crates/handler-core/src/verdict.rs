@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
+use crate::scoring_policy::{BusinessTier, PolicyGradeMatch, PolicySeverity};
 
 /// Source that produced a verification verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,5 +166,47 @@ impl Verdict {
             }
         }
         Ok(())
+    }
+
+    /// Attaches deterministic `ScoringPolicy` grading and optional L4 baseline diff status
+    /// without altering the core `Verdict` enum representation.
+    pub fn with_policy_grade(
+        self,
+        grade: &PolicyGradeMatch,
+        baseline_diff_passed: Option<bool>,
+    ) -> PolicyGradedVerdict {
+        PolicyGradedVerdict {
+            verdict: self,
+            policy_severity: Some(grade.severity),
+            matched_policy_clause: Some(grade.matched_clause.clone()),
+            business_tier: grade.business_tier,
+            baseline_diff_passed,
+        }
+    }
+}
+
+/// JEV verdict enriched with `policy.json` SRC grading metadata and L4 baseline differential status (`v0.6.8`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyGradedVerdict {
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_severity: Option<PolicySeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_policy_clause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_tier: Option<BusinessTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_diff_passed: Option<bool>,
+}
+
+impl PolicyGradedVerdict {
+    pub fn is_ignored_by_policy(&self) -> bool {
+        self.policy_severity == Some(PolicySeverity::Ignore)
+    }
+
+    pub fn is_confirmed_actionable(&self) -> bool {
+        self.verdict.is_confirmed()
+            && !self.is_ignored_by_policy()
+            && self.baseline_diff_passed != Some(false)
     }
 }

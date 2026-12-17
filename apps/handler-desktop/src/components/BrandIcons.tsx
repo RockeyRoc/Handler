@@ -179,6 +179,7 @@ export const AgentBrandIcon: React.FC<BrandIconProps> = ({
 
 const TOOL_ICON_MAP: Record<string, string> = {
   nmap: "https://nmap.org/images/sitelogo-nmap.svg",
+  tscanplus: "/icons/mcp/tscanplus.png",
   masscan: "https://github.com/robertdavidgraham.png?size=64",
   subfinder: "https://avatars.githubusercontent.com/u/50994705?s=64",
   httpx: "https://avatars.githubusercontent.com/u/50994705?s=64",
@@ -523,6 +524,7 @@ export const SubagentGlyphIcon: React.FC<{
 };
 
 const MCP_ICON_RULES: Array<[string[], string]> = [
+  [["tscanplus", "tscan", "wuying", "无影"], "/icons/mcp/tscanplus.png"],
   [["burp", "portswigger"], "/icons/mcp/burp.png"],
   [["caido"], "/icons/mcp/caido.png"],
   [["pd-recon", "projectdiscovery", "subfinder", "httpx", "katana", "nuclei"], "/icons/mcp/projectdiscovery.png"],
@@ -536,7 +538,6 @@ const MCP_ICON_RULES: Array<[string[], string]> = [
   [["ida", "re-mcp", "hexrays"], "/icons/mcp/ida.png"],
   [["rea"], "/icons/mcp/rea.png"],
   [["yakit", "yaklang"], "/icons/mcp/yakit.png"],
-  [["playwright"], "/icons/mcp/playwright.svg"],
   [["semgrep"], "/icons/mcp/semgrep.png"],
   [["trivy", "aqua"], "/icons/mcp/trivy.png"],
   [["aig", "zhuque", "tencent"], "/icons/mcp/aig.png"],
@@ -546,7 +547,8 @@ const MCP_ICON_RULES: Array<[string[], string]> = [
   [["fetch", "web-recon"], "/icons/mcp/fetch.svg"],
   [["codex", "redteam"], "/icons/codex-color.svg"],
   [["github"], "/icons/github.svg"],
-  [["memory", "sequential", "thinking", "filesystem"], "/icons/mcp/memory.svg"],
+  [["memory-mcp", "memory_mcp", "memory"], "/icons/mcp/handler-memory.png"],
+  [["sequential", "thinking", "filesystem"], "/icons/mcp/memory.svg"],
 ];
 
 /**

@@ -1,7 +1,7 @@
 {
-  "version": "0.6.7",
+  "version": "0.6.8",
   "license": "Apache-2.0",
-  "count": 54,
+  "count": 55,
   "skills": [
     {
       "slug": "sqli-boolean-time-gate",
@@ -1797,11 +1797,44 @@
         "linux"
       ],
       "author": "Handler Official",
-      "version": "0.6.7",
+      "version": "0.6.8",
       "examples": [
         "使用 /src-report-composer 基于当前项目已通过 JEV 核验的发现生成合规 SRC 提交报告至 reports/"
       ],
       "bundle_tier": "src_industrial_6"
+    },
+    {
+      "slug": "ctf-writeup-composer",
+      "name": "CTF 规范 Writeup 编排与知识库沉淀",
+      "category": "ctf",
+      "requires_bins": [
+        "python3"
+      ],
+      "triggers": [
+        "ctf",
+        "writeup",
+        "wp",
+        "flag",
+        "report"
+      ],
+      "description": "面向 ctf 模式，自动从单对话动机图提取有效攻击链、过滤无效弯路、汇总最终 Exploit 脚本与 Flag SHA-256 证据，一键导出规范 Writeup 并支持联动 kb-mcp 沉淀至 CTF 往年题复现库/。",
+      "path": "builtin/ctf-writeup-composer/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "reporting",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler Official",
+      "version": "0.6.8",
+      "examples": [
+        "使用 /ctf-writeup-composer 提炼当前对话有效攻击链与 Exploit 并生成规范 CTF Writeup"
+      ],
+      "bundle_tier": "v068_builtin"
     }
   ]
 }

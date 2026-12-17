@@ -1,48 +1,58 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Activity,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Crosshair,
-  ExternalLink,
-  Filter,
-  Globe,
   Import,
-  Layers,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   RefreshCw,
-  Save,
-  ShieldAlert,
-  Trash2,
   Upload,
   X,
 } from "lucide-react";
 import {
+  assetAnchorHumanVerify,
   assetAnchorOverrideSeverity,
   assetGraphGet,
   assetImportBatch,
   assetNodeDelete,
   assetNodeUpdateManual,
   assetNodeUpsert,
+  generateSrcReport,
+  honeypotAction,
+  setAssetManualOverride,
   trafficReadPair,
+  updateAssetBusinessTier,
 } from "../api/bridge";
 import { CapsuleSelect } from "./CapsuleSelect";
 import type {
-  AssetAnchorRecord,
   AssetGraphViewDto,
-  AssetNodeRecord,
   AssetTestStatus,
   AssetType,
+  BusinessTier,
+  GeneratedSrcReportDto,
+  HoneypotActionKind,
   TrafficEvidenceRecord,
   TrafficPairDto,
   VulnSeverity,
   WorkspaceSummaryDto,
 } from "../types/handler";
+import {
+  ASSET_TYPE_LABELS,
+  SEVERITY_META,
+  buildEnrichedGraph,
+  buildFallbackSrcReport,
+  type ExtendedStatusFilter,
+  type SeverityFilterKey,
+} from "./asset-graph/graphHelpers";
+import { AssetTreeSidebar } from "./asset-graph/AssetTreeSidebar";
+import { ForceGraphCanvas } from "./asset-graph/ForceGraphCanvas";
+import { AssetInspectorPane } from "./asset-graph/AssetInspectorPane";
+import { SrcReportDrawer } from "./asset-graph/SrcReportDrawer";
 
-interface AssetGraphModalProps {
+export interface AssetGraphModalProps {
   open: boolean;
   workspace: WorkspaceSummaryDto;
   onClose: () => void;
@@ -52,58 +62,10 @@ interface AssetGraphModalProps {
   onAssetGraphChanged?: () => void;
 }
 
-const ASSET_TYPE_LABELS: Record<AssetType, string> = {
-  root_domain: "根域名",
-  subdomain: "子域名",
-  site: "站点",
-  service: "服务",
-  endpoint: "接口",
-  parameter: "参数",
-  fingerprint: "指纹",
-  credential_ref: "凭证引用",
-};
-
-const TEST_STATUS_LABELS: Record<AssetTestStatus, { label: string; cls: string }> = {
-  untested: {
-    label: "未测",
-    cls: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
-  },
-  in_progress: {
-    label: "进行中",
-    cls: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  },
-  tested: {
-    label: "已测",
-    cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  },
-  out_of_scope: {
-    label: "越界屏蔽",
-    cls: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  },
-};
-
-const SEVERITY_BADGE: Record<string, { label: string; cls: string }> = {
-  critical: {
-    label: "严重",
-    cls: "bg-[var(--sev-critical-bg)] text-[var(--sev-critical-text)] border-[var(--sev-critical-border)]",
-  },
-  high: {
-    label: "高危",
-    cls: "bg-[var(--sev-high-bg)] text-[var(--sev-high-text)] border-[var(--sev-high-border)]",
-  },
-  medium: {
-    label: "中危",
-    cls: "bg-[var(--sev-medium-bg)] text-[var(--sev-medium-text)] border-[var(--sev-medium-border)]",
-  },
-  low: {
-    label: "低危",
-    cls: "bg-[var(--sev-low-bg)] text-[var(--sev-low-text)] border-[var(--sev-low-border)]",
-  },
-  info: {
-    label: "信息",
-    cls: "bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
-  },
-};
+const LEFT_MIN_W = 220;
+const LEFT_MAX_W = 420;
+const RIGHT_MIN_W = 320;
+const RIGHT_MAX_W = 520;
 
 export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   open,
@@ -117,28 +79,46 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   const [data, setData] = useState<AssetGraphViewDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
-  // Manual add / import states
+  // Smooth canvas focus request triggered when clicking left tree nodes
+  const [focusRequestSeq, setFocusRequestSeq] = useState(0);
+  const [focusTargetNodeId, setFocusTargetNodeId] = useState<string | null>(null);
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ExtendedStatusFilter>("all");
+  const [activeSeverities, setActiveSeverities] = useState<Set<SeverityFilterKey>>(new Set());
+  const [filterPendingVerify, setFilterPendingVerify] = useState(false);
+
+  // 3-Pane Collapsible & Resizable State
+  const [leftWidth, setLeftWidth] = useState(280);
+  const [rightWidth, setRightWidth] = useState(392);
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+  const resizeOriginRef = useRef<{ startX: number; startW: number }>({ startX: 0, startW: 0 });
+
+  // Add / Import Drawer States
   const [showAddForm, setShowAddForm] = useState(false);
   const [newAssetType, setNewAssetType] = useState<AssetType>("site");
   const [newAssetName, setNewAssetName] = useState("");
   const [newAssetSecondary, setNewAssetSecondary] = useState("");
+  const [newAssetTier, setNewAssetTier] = useState<BusinessTier>("L2");
 
   const [showImportPanel, setShowImportPanel] = useState(false);
-  const [importFormat, setImportFormat] = useState<"scope_txt" | "httpx" | "burp_xml" | "har">("scope_txt");
+  const [importFormat, setImportFormat] = useState<"scope_txt" | "httpx" | "burp_xml" | "har">(
+    "scope_txt",
+  );
   const [importContent, setImportContent] = useState("");
   const [importing, setImporting] = useState(false);
 
-  // Right pane manual edit states
-  const [editName, setEditName] = useState("");
-  const [editStatus, setEditStatus] = useState<AssetTestStatus>("untested");
-  const [editMeta, setEditMeta] = useState("{}");
+  // Inspector operation states
   const [savingNode, setSavingNode] = useState(false);
+  const [togglingLock, setTogglingLock] = useState(false);
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [generatedReport, setGeneratedReport] = useState<GeneratedSrcReportDto | null>(null);
 
-  // Traffic pair viewer
+  // Traffic reader states
   const [activeTrafficPair, setActiveTrafficPair] = useState<TrafficPairDto | null>(null);
   const [loadingTraffic, setLoadingTraffic] = useState(false);
 
@@ -147,28 +127,32 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     try {
       const view = await assetGraphGet(workspace.path);
       setData(view);
-      if (view.nodes.length > 0 && !selectedNodeId) {
-        setSelectedNodeId(view.nodes[0].id);
-      }
+      setSelectedNodeId((prev) => {
+        if (prev && view.nodes.some((n) => n.id === prev)) return prev;
+        return view.nodes[0]?.id ?? null;
+      });
     } catch (e) {
       onStatusToast(`加载资产母图失败: ${String(e)}`);
     } finally {
       setLoading(false);
     }
-  }, [workspace.path, selectedNodeId, onStatusToast]);
+  }, [workspace.path, onStatusToast]);
 
   useEffect(() => {
     if (!open) return;
     void loadGraph();
   }, [open, loadGraph]);
 
+  // Listen for live Tauri asset-graph & L3 honeypot security alerts
   useEffect(() => {
     if (!open) return;
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenGraph: (() => void) | undefined;
+    let unlistenAlert: (() => void) | undefined;
+
     void (async () => {
       try {
-        unlisten = await listen<{ project_id?: string }>(
+        unlistenGraph = await listen<{ project_id?: string }>(
           "handler://asset-graph-updated",
           (ev) => {
             if (disposed) return;
@@ -177,76 +161,188 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             }
           },
         );
+        unlistenAlert = await listen<{ layer?: string; workspace_path?: string }>(
+          "handler://security-alert",
+          (ev) => {
+            if (disposed) return;
+            if (
+              ev.payload?.layer === "L3_HONEYPOT" &&
+              (!ev.payload.workspace_path || ev.payload.workspace_path === workspace.path)
+            ) {
+              void loadGraph();
+            }
+          },
+        );
       } catch {
-        // non-Tauri preview
+        // non-Tauri browser preview
       }
     })();
+
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenGraph?.();
+      unlistenAlert?.();
     };
-  }, [open, workspace.slug, loadGraph]);
+  }, [open, workspace.slug, workspace.path, loadGraph]);
 
-  const selectedNode = useMemo<AssetNodeRecord | null>(() => {
-    if (!data || !selectedNodeId) return null;
-    return data.nodes.find((n) => n.id === selectedNodeId) ?? null;
-  }, [data, selectedNodeId]);
-
+  // Escape key closes report drawer first, otherwise closes modal
   useEffect(() => {
-    if (!selectedNode) return;
-    setEditName(selectedNode.display_name);
-    setEditStatus(selectedNode.test_status);
-    setEditMeta(selectedNode.metadata_json || "{}");
-    setActiveTrafficPair(null);
-  }, [selectedNode]);
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (generatedReport) {
+          setGeneratedReport(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, generatedReport, onClose]);
 
-  const anchorsByAsset = useMemo(() => {
-    const map = new Map<string, AssetAnchorRecord[]>();
-    for (const a of data?.anchors ?? []) {
-      const list = map.get(a.asset_id) ?? [];
-      list.push(a);
-      map.set(a.asset_id, list);
-    }
-    return map;
+  // Drag-resize handlers for left & right sidebars
+  useEffect(() => {
+    if (!resizingSide) return;
+    document.body.classList.add("is-resizing-panel");
+
+    const onMouseMove = (e: MouseEvent) => {
+      const dx = e.clientX - resizeOriginRef.current.startX;
+      if (resizingSide === "left") {
+        const next = Math.min(LEFT_MAX_W, Math.max(LEFT_MIN_W, resizeOriginRef.current.startW + dx));
+        setLeftWidth(next);
+      } else {
+        const next = Math.min(
+          RIGHT_MAX_W,
+          Math.max(RIGHT_MIN_W, resizeOriginRef.current.startW - dx),
+        );
+        setRightWidth(next);
+      }
+    };
+
+    const onMouseUp = () => {
+      setResizingSide(null);
+      document.body.classList.remove("is-resizing-panel");
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      document.body.classList.remove("is-resizing-panel");
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [resizingSide]);
+
+  const startResize = (side: "left" | "right", e: React.MouseEvent) => {
+    e.preventDefault();
+    resizeOriginRef.current = {
+      startX: e.clientX,
+      startW: side === "left" ? leftWidth : rightWidth,
+    };
+    setResizingSide(side);
+  };
+
+  // Enrich full graph
+  const fullGraph = useMemo(() => {
+    return buildEnrichedGraph(
+      data?.nodes ?? [],
+      data?.anchors ?? [],
+      data?.traffic ?? [],
+      data?.cross_asset_edges,
+    );
   }, [data]);
 
-  const trafficByAsset = useMemo(() => {
-    const map = new Map<string, TrafficEvidenceRecord[]>();
-    for (const t of data?.traffic ?? []) {
-      if (!t.asset_id) continue;
-      const list = map.get(t.asset_id) ?? [];
-      list.push(t);
-      map.set(t.asset_id, list);
-    }
-    return map;
-  }, [data]);
+  const honeypotCount = useMemo(
+    () => fullGraph.enrichedNodes.filter((n) => n.suspectedHoneypot).length,
+    [fullGraph.enrichedNodes],
+  );
 
-  const filteredNodes = useMemo(() => {
+  // Real-time search (domain / path / fingerprint / vuln / notes) + status + severity filters
+  const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return (data?.nodes ?? []).filter((n) => {
-      if (statusFilter !== "all" && n.test_status !== statusFilter) return false;
+    const matchedIds = new Set<string>();
+
+    const filteredEnriched = fullGraph.enrichedNodes.filter((item) => {
+      if (statusFilter === "suspected_honeypot") {
+        if (!item.suspectedHoneypot) return false;
+      } else if (statusFilter !== "all") {
+        if (item.node.test_status !== statusFilter) return false;
+      }
+
+      if (activeSeverities.size > 0 || filterPendingVerify) {
+        const hasMatchVuln = item.vulns.some((v) => {
+          if (v.severity === "ignore") return false;
+          if (filterPendingVerify && v.anchor.relation === "vuln_confirmed") {
+            return false;
+          }
+          if (
+            activeSeverities.size > 0 &&
+            !activeSeverities.has(v.severity as SeverityFilterKey)
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (!hasMatchVuln) return false;
+      }
+
       if (!q) return true;
-      return (
-        n.display_name.toLowerCase().includes(q) ||
-        n.canonical_key.toLowerCase().includes(q) ||
-        n.metadata_json.toLowerCase().includes(q)
-      );
+      const haystack = [
+        item.node.display_name,
+        item.node.canonical_key,
+        item.node.metadata_json,
+        item.businessTier,
+        ...item.meta.fingerprints,
+        item.meta.notes,
+        ...item.vulns.map((v) => v.title),
+        ...item.vulns.map((v) => v.policyClauseMatched ?? ""),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
     });
-  }, [data, searchQuery, statusFilter]);
 
-  const childrenMap = useMemo(() => {
-    const map = new Map<string, AssetNodeRecord[]>();
-    const ids = new Set(filteredNodes.map((n) => n.id));
-    for (const n of filteredNodes) {
-      const parentKey = n.parent_id && ids.has(n.parent_id) ? n.parent_id : "__root__";
-      const arr = map.get(parentKey) ?? [];
-      arr.push(n);
-      map.set(parentKey, arr);
+    for (const item of filteredEnriched) matchedIds.add(item.node.id);
+
+    const filteredForceNodes = fullGraph.forceNodes.filter((n) => matchedIds.has(n.id));
+    const filteredForceEdges = fullGraph.forceEdges.filter(
+      (e) => matchedIds.has(e.source) && matchedIds.has(e.target),
+    );
+
+    return {
+      enrichedNodes: filteredEnriched,
+      forceNodes: filteredForceNodes,
+      forceEdges: filteredForceEdges,
+    };
+  }, [fullGraph, searchQuery, statusFilter, activeSeverities, filterPendingVerify]);
+
+  const selectedEnriched = useMemo(() => {
+    if (!selectedNodeId) return null;
+    return fullGraph.enrichedById.get(selectedNodeId) ?? null;
+  }, [fullGraph.enrichedById, selectedNodeId]);
+
+  // Clear traffic pair preview when switching nodes
+  useEffect(() => {
+    setActiveTrafficPair(null);
+  }, [selectedNodeId]);
+
+  const handleSelectNode = useCallback((nodeId: string | null, centerOnCanvas = false) => {
+    setSelectedNodeId(nodeId);
+    if (nodeId && centerOnCanvas) {
+      setFocusTargetNodeId(nodeId);
+      setFocusRequestSeq((s) => s + 1);
     }
-    return map;
-  }, [filteredNodes]);
+  }, []);
 
-  if (!open) return null;
+  const handleToggleSeverity = useCallback((sev: SeverityFilterKey) => {
+    setActiveSeverities((prev) => {
+      const next = new Set(prev);
+      if (next.has(sev)) next.delete(sev);
+      else next.add(sev);
+      return next;
+    });
+  }, []);
 
   const handleAddNode = async () => {
     const name = newAssetName.trim();
@@ -256,8 +352,9 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
         asset_type: newAssetType,
         display_name: name,
         secondary: newAssetSecondary.trim() || null,
-        parent_id: selectedNode?.id ?? null,
+        parent_id: selectedEnriched?.node.id ?? null,
         manual_override: true,
+        business_tier: newAssetTier,
       });
       setNewAssetName("");
       setNewAssetSecondary("");
@@ -268,40 +365,6 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
       onStatusToast(`已新增资产节点: ${created.display_name}`);
     } catch (e) {
       onStatusToast(`新增资产失败: ${String(e)}`);
-    }
-  };
-
-  const handleSaveManualEdit = async () => {
-    if (!selectedNode) return;
-    setSavingNode(true);
-    try {
-      await assetNodeUpdateManual(workspace.path, {
-        asset_id: selectedNode.id,
-        display_name: editName.trim() || selectedNode.display_name,
-        test_status: editStatus,
-        metadata_json: editMeta,
-        manual_override: true,
-      });
-      await loadGraph();
-      onAssetGraphChanged?.();
-      onStatusToast("已保存人工修正（manual_override 已锁定，自动扫描不覆写）");
-    } catch (e) {
-      onStatusToast(`保存节点失败: ${String(e)}`);
-    } finally {
-      setSavingNode(false);
-    }
-  };
-
-  const handleDeleteSelected = async () => {
-    if (!selectedNode) return;
-    try {
-      await assetNodeDelete(workspace.path, selectedNode.id);
-      setSelectedNodeId(null);
-      await loadGraph();
-      onAssetGraphChanged?.();
-      onStatusToast("已删除资产节点");
-    } catch (e) {
-      onStatusToast(`删除节点失败: ${String(e)}`);
     }
   };
 
@@ -337,6 +400,158 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     e.target.value = "";
   };
 
+  const handleToggleManualOverride = async (assetId: string, nextLocked: boolean) => {
+    setTogglingLock(true);
+    try {
+      try {
+        await setAssetManualOverride(workspace.path, assetId, nextLocked);
+      } catch {
+        await assetNodeUpdateManual(workspace.path, {
+          asset_id: assetId,
+          manual_override: nextLocked,
+        });
+      }
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast(
+        nextLocked
+          ? "已锁定节点（manual_override = 1，自动扫描与 Agent 不可覆写）"
+          : "已解锁节点（manual_override = 0，恢复自动同步）",
+      );
+    } catch (e) {
+      onStatusToast(`切换锁定状态失败: ${String(e)}`);
+    } finally {
+      setTogglingLock(false);
+    }
+  };
+
+  const handleUpdateBusinessTier = async (assetId: string, tier: BusinessTier) => {
+    try {
+      try {
+        await updateAssetBusinessTier(workspace.path, assetId, tier);
+      } catch {
+        await assetNodeUpdateManual(workspace.path, {
+          asset_id: assetId,
+          business_tier: tier,
+        });
+      }
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast(`已更新业务重要等级为 ${tier}`);
+    } catch (e) {
+      onStatusToast(`更新业务等级失败: ${String(e)}`);
+    }
+  };
+
+  const handleSaveNodeDetails = async (payload: {
+    assetId: string;
+    displayName: string;
+    testStatus: AssetTestStatus;
+    businessTier: BusinessTier;
+    metadataJson: string;
+    manualOverride: boolean;
+  }) => {
+    setSavingNode(true);
+    try {
+      await assetNodeUpdateManual(workspace.path, {
+        asset_id: payload.assetId,
+        display_name: payload.displayName,
+        test_status: payload.testStatus,
+        business_tier: payload.businessTier,
+        metadata_json: payload.metadataJson,
+        manual_override: payload.manualOverride,
+      });
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast("已保存资产属性修改");
+    } catch (e) {
+      onStatusToast(`保存节点失败: ${String(e)}`);
+    } finally {
+      setSavingNode(false);
+    }
+  };
+
+  const handleDeleteNode = async (assetId: string) => {
+    try {
+      await assetNodeDelete(workspace.path, assetId);
+      setSelectedNodeId(null);
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast("已删除资产节点");
+    } catch (e) {
+      onStatusToast(`删除节点失败: ${String(e)}`);
+    }
+  };
+
+  const handleOverrideSeverity = async (anchorId: string, sev: VulnSeverity) => {
+    try {
+      await assetAnchorOverrideSeverity(workspace.path, anchorId, sev);
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast(`已手动调整漏洞等级为 ${SEVERITY_META[sev]?.label ?? sev}`);
+    } catch (e) {
+      onStatusToast(`修改等级失败: ${String(e)}`);
+    }
+  };
+
+  const handleHumanVerifyAnchor = async (
+    anchorId: string,
+    decision: "confirm" | "reject",
+  ) => {
+    try {
+      await assetAnchorHumanVerify(workspace.path, anchorId, decision);
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast(
+        decision === "confirm"
+          ? "已标记为 Human Confirmed（人工确认）"
+          : "已驳回并忽略该待复核发现",
+      );
+    } catch (e) {
+      onStatusToast(`人工复核标记失败: ${String(e)}`);
+    }
+  };
+
+  const handleHoneypotAction = async (assetId: string, action: HoneypotActionKind) => {
+    try {
+      await honeypotAction(workspace.path, assetId, action);
+      await loadGraph();
+      onAssetGraphChanged?.();
+      onStatusToast(
+        action === "confirm_skip"
+          ? "已确认跳过该疑似蜜罐节点"
+          : "已解除蜜罐熔断并允许强制继续探测",
+      );
+    } catch (e) {
+      onStatusToast(`执行蜜罐处置失败: ${String(e)}`);
+    }
+  };
+
+  const handleGenerateSrcReport = async (assetId: string, anchorId?: string | null) => {
+    setGeneratingReport(true);
+    try {
+      const rep = await generateSrcReport(workspace.path, assetId, anchorId ?? null);
+      setGeneratedReport(rep);
+      onStatusToast(`已生成 SRC 标准报告: ${rep.report_path}`);
+    } catch {
+      const item = fullGraph.enrichedById.get(assetId);
+      if (item) {
+        const finding = item.vulns.find((v) => v.anchor.id === anchorId) ?? item.vulns[0] ?? null;
+        const fallback = buildFallbackSrcReport(
+          workspace.display_name || workspace.slug,
+          item,
+          finding,
+        );
+        setGeneratedReport(fallback);
+        onStatusToast("已生成本地 SRC 标准报告草稿（支持逐字段一键复制）");
+      } else {
+        onStatusToast("生成 SRC 报告失败：未找到资产节点");
+      }
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
+
   const handleSelectTraffic = async (item: TrafficEvidenceRecord) => {
     setLoadingTraffic(true);
     try {
@@ -349,162 +564,186 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     }
   };
 
-  const handleOverrideSeverity = async (anchorId: string, sev: VulnSeverity) => {
-    try {
-      await assetAnchorOverrideSeverity(workspace.path, anchorId, sev);
-      await loadGraph();
-      onAssetGraphChanged?.();
-      onStatusToast(`已手动调整漏洞等级为 ${SEVERITY_BADGE[sev]?.label ?? sev}`);
-    } catch (e) {
-      onStatusToast(`修改等级失败: ${String(e)}`);
+  // Consistent real vulnerability counts across ALL active (non-ignored) findings: confirmed + pending verify
+  const liveSevStats = useMemo(() => {
+    const totals = { critical: 0, high: 0, medium: 0, low: 0, confirmed: 0, verify: 0 };
+    const bySevBreakdown: Record<
+      "critical" | "high" | "medium" | "low",
+      { confirmed: number; verify: number }
+    > = {
+      critical: { confirmed: 0, verify: 0 },
+      high: { confirmed: 0, verify: 0 },
+      medium: { confirmed: 0, verify: 0 },
+      low: { confirmed: 0, verify: 0 },
+    };
+    for (const item of fullGraph.enrichedNodes) {
+      for (const v of item.vulns) {
+        if (v.severity === "ignore") continue;
+        const isConfirmed = v.anchor.relation === "vuln_confirmed";
+        if (isConfirmed) totals.confirmed += 1;
+        else totals.verify += 1;
+        if (v.severity === "critical" || v.severity === "high" || v.severity === "medium" || v.severity === "low") {
+          totals[v.severity] += 1;
+          if (isConfirmed) bySevBreakdown[v.severity].confirmed += 1;
+          else bySevBreakdown[v.severity].verify += 1;
+        }
+      }
     }
-  };
+    return { totals, bySevBreakdown };
+  }, [fullGraph.enrichedNodes]);
 
-  const renderTree = (parentKey: string, depth: number): React.ReactNode => {
-    const items = childrenMap.get(parentKey) ?? [];
-    return items.map((node) => {
-      const kids = childrenMap.get(node.id) ?? [];
-      const expanded = expandedIds[node.id] ?? depth < 2;
-      const selected = node.id === selectedNodeId;
-      const nodeAnchors = anchorsByAsset.get(node.id) ?? [];
-      const vulnCount = nodeAnchors.filter(
-        (a) => a.relation === "vuln_confirmed" || a.relation === "vuln_verify",
-      ).length;
-      const st = TEST_STATUS_LABELS[node.test_status] ?? TEST_STATUS_LABELS.untested;
-
-      return (
-        <div key={node.id}>
-          <div
-            onClick={() => setSelectedNodeId(node.id)}
-            style={{ paddingLeft: `${depth * 14 + 8}px` }}
-            className={`flex items-center gap-1.5 py-1.5 pr-2 rounded-xl cursor-pointer text-[11px] transition ${
-              selected
-                ? "bg-[var(--accent-primary)]/18 text-[var(--text-primary)] font-medium"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)]"
-            }`}
-          >
-            {kids.length > 0 ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setExpandedIds((prev) => ({ ...prev, [node.id]: !expanded }));
-                }}
-                className="p-0.5 text-[var(--text-muted)]"
-              >
-                {expanded ? (
-                  <ChevronDown className="w-3 h-3" />
-                ) : (
-                  <ChevronRight className="w-3 h-3" />
-                )}
-              </button>
-            ) : (
-              <span className="w-4 shrink-0" />
-            )}
-            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[9px] text-[var(--text-muted)] shrink-0">
-              {ASSET_TYPE_LABELS[node.asset_type] ?? node.asset_type}
-            </span>
-            <span className="truncate flex-1 font-mono">{node.display_name}</span>
-            {vulnCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-mono shrink-0">
-                {vulnCount} 洞
-              </span>
-            )}
-            <span className={`px-1.5 py-0.5 rounded-full border text-[9px] shrink-0 ${st.cls}`}>
-              {st.label}
-            </span>
-          </div>
-          {kids.length > 0 && expanded && renderTree(node.id, depth + 1)}
-        </div>
-      );
-    });
-  };
+  if (!open) return null;
 
   const summary = data?.summary;
-  const selectedAnchors = selectedNode ? anchorsByAsset.get(selectedNode.id) ?? [] : [];
-  const selectedTraffic = selectedNode
-    ? trafficByAsset.get(selectedNode.id) ?? (data?.traffic ?? []).slice(0, 20)
-    : data?.traffic ?? [];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
-      <div className="w-full max-w-[1440px] h-[90vh] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden">
-        {/* Top Header */}
-        <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4">
+      <div className="w-full max-w-[1600px] h-[92vh] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden animate-modal-in">
+        {/* Top Toolbar */}
+        <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 flex items-center justify-between gap-3 shrink-0">
+          {/* Left: Collapse Toggle + Project Name + Mode Badge */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setLeftCollapsed((v) => !v)}
+              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition shrink-0"
+              title={leftCollapsed ? "展开左侧资产树" : "收起左侧资产树"}
+            >
+              {leftCollapsed ? (
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              )}
+            </button>
+
             <Network className="w-4 h-4 text-emerald-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                  全局态势图工作台 · {workspace.display_name || workspace.slug}
-                </h2>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono uppercase">
-                  {data?.project_mode || workspace.project_mode || "pentest"}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                跨对话共享项目资产母图 · JEV 核验漏洞自动晋升 · 人工修正锁定保护 (`manual_override`)
-              </p>
+            <div className="min-w-0 flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                {workspace.display_name || workspace.slug}
+              </h2>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono uppercase shrink-0">
+                {data?.project_mode || workspace.project_mode || "pentest"}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {summary && (
-              <div className="hidden lg:flex items-center gap-1.5 text-[10px] font-mono">
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-critical-bg)] text-[var(--sev-critical-text)] border border-[var(--sev-critical-border)]">
-                  严重 {summary.critical_count}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-high-bg)] text-[var(--sev-high-text)] border border-[var(--sev-high-border)]">
-                  高危 {summary.high_count}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-medium-bg)] text-[var(--sev-medium-text)] border border-[var(--sev-medium-border)]">
-                  中危 {summary.medium_count}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--sev-low-bg)] text-[var(--sev-low-text)] border border-[var(--sev-low-border)]">
-                  低危 {summary.low_count}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                  覆盖率 {summary.coverage_pct.toFixed(0)}%
-                </span>
-              </div>
-            )}
+          {/* Center: 4-Level Vuln Counts (Confirmed + Verify consistent with tree/nodes) + Pending Verify + Coverage */}
+          {summary && (
+            <div className="hidden lg:flex items-center gap-1.5 text-[10px] font-mono shrink-0">
+              {(
+                [
+                  ["critical", "严重", liveSevStats.totals.critical],
+                  ["high", "高危", liveSevStats.totals.high],
+                  ["medium", "中危", liveSevStats.totals.medium],
+                  ["low", "低危", liveSevStats.totals.low],
+                ] as const
+              ).map(([sevKey, lbl, cnt]) => {
+                const isFiltered = activeSeverities.has(sevKey);
+                const bd = liveSevStats.bySevBreakdown[sevKey];
+                return (
+                  <button
+                    key={sevKey}
+                    type="button"
+                    onClick={() => handleToggleSeverity(sevKey)}
+                    className={`px-2.5 py-0.5 rounded-full border transition ${
+                      SEVERITY_META[sevKey].cls
+                    } ${isFiltered ? "ring-2 ring-current/40 font-semibold" : "opacity-90 hover:opacity-100"}`}
+                    title={`点击按「${lbl}」筛选（已确认 ${bd.confirmed} · 待复核 ${bd.verify}）`}
+                  >
+                    {lbl} {cnt}
+                  </button>
+                );
+              })}
+              {liveSevStats.totals.verify > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilterPendingVerify((v) => !v)}
+                  className={`px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 transition cursor-pointer ${
+                    filterPendingVerify
+                      ? "ring-2 ring-amber-400/50 font-semibold opacity-100"
+                      : "opacity-90 hover:opacity-100"
+                  }`}
+                  title={`点击按「待复核」筛选资产与漏洞（当前共 ${liveSevStats.totals.verify} 条待人工复核，已确认 ${liveSevStats.totals.confirmed} 条）`}
+                >
+                  待复核 {liveSevStats.totals.verify}
+                </button>
+              )}
+              <span className="px-2.5 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+                覆盖率 {summary.coverage_pct.toFixed(0)}%
+              </span>
+            </div>
+          )}
+
+          {/* Right: Add / Import / Refresh / Right Collapse / Close */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setShowAddForm((v) => !v)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+              onClick={() => {
+                setShowAddForm((v) => !v);
+                setShowImportPanel(false);
+              }}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs transition ${
+                showAddForm
+                  ? "bg-[var(--bg-pill-selected)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium"
+                  : "bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)]"
+              }`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>新增资产</span>
             </button>
+
             <button
               type="button"
-              onClick={() => setShowImportPanel((v) => !v)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+              onClick={() => {
+                setShowImportPanel((v) => !v);
+                setShowAddForm(false);
+              }}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs transition ${
+                showImportPanel
+                  ? "bg-[var(--bg-pill-selected)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium"
+                  : "bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)]"
+              }`}
             >
               <Import className="w-3.5 h-3.5" />
               <span>批量导入</span>
             </button>
+
             <button
               type="button"
               onClick={() => void loadGraph()}
-              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
               title="刷新母图"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
+
+            <button
+              type="button"
+              onClick={() => setRightCollapsed((v) => !v)}
+              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+              title={rightCollapsed ? "展开右侧详情面板" : "收起右侧详情面板"}
+            >
+              {rightCollapsed ? (
+                <PanelRightOpen className="w-3.5 h-3.5" />
+              ) : (
+                <PanelRightClose className="w-3.5 h-3.5" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="p-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+              title="关闭工作台 (Esc)"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Optional Add / Import Drawer Bars */}
+        {/* Inline Add Asset Drawer */}
         {showAddForm && (
-          <div className="px-5 py-2.5 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs">
+          <div className="px-4 py-2.5 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-2 text-xs shrink-0">
             <CapsuleSelect
               size="sm"
               value={newAssetType}
@@ -514,17 +753,31 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                 label: `${lbl} (${k})`,
               }))}
             />
+            <CapsuleSelect
+              size="sm"
+              value={newAssetTier}
+              onChange={(v) => setNewAssetTier(v as BusinessTier)}
+              options={[
+                { value: "L0", label: "L0 核心" },
+                { value: "L1", label: "L1 重要" },
+                { value: "L2", label: "L2 一般" },
+                { value: "L3", label: "L3 其他" },
+              ]}
+            />
             <input
               value={newAssetName}
               onChange={(e) => setNewAssetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleAddNode();
+              }}
               placeholder="资产标识（如 https://api.example.com 或 /api/v1/users）"
-              className="flex-1 min-w-[220px] px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
+              className="flex-1 min-w-[220px] px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[var(--text-primary)] font-mono outline-none"
             />
             <input
               value={newAssetSecondary}
               onChange={(e) => setNewAssetSecondary(e.target.value)}
-              placeholder="附加字段（可选，如 Method / 指纹 / 参数名）"
-              className="w-56 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-mono outline-none"
+              placeholder="附加字段（可选：Method / 指纹 / 参数）"
+              className="w-52 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[var(--text-primary)] font-mono outline-none"
             />
             <button
               type="button"
@@ -536,10 +789,11 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
           </div>
         )}
 
+        {/* Inline Batch Import Drawer */}
         {showImportPanel && (
-          <div className="px-5 py-3 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] space-y-2 text-xs">
+          <div className="px-4 py-3 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] space-y-2 text-xs shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="font-medium text-[var(--text-primary)]">导入格式：</span>
                 {(
                   [
@@ -555,15 +809,15 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                     onClick={() => setImportFormat(fmt)}
                     className={`px-2.5 py-1 rounded-full border text-[11px] transition ${
                       importFormat === fmt
-                        ? "bg-[var(--accent-primary)]/20 border-[var(--accent-primary)] text-[var(--text-primary)]"
-                        : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)]"
+                        ? "bg-[var(--bg-pill-selected)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium"
+                        : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {lbl}
                   </button>
                 ))}
               </div>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)]">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] text-[var(--text-primary)]">
                 <Upload className="w-3 h-3" />
                 <span>选择本地文件</span>
                 <input
@@ -579,13 +833,13 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
               value={importContent}
               onChange={(e) => setImportContent(e.target.value)}
               placeholder="粘贴 scope.txt / httpx JSONL / Burp XML / HAR 内容，或点击右上角选择本地文件..."
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
             />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowImportPanel(false)}
-                className="px-3 py-1 rounded-full border border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                className="px-3 py-1 rounded-full border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 取消
               </button>
@@ -601,350 +855,124 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
           </div>
         )}
 
-        {/* 3-Column Workbench Body */}
-        <div className="flex-1 min-h-0 grid grid-cols-12 divide-x divide-[var(--border-subtle)]">
-          {/* Left Pane: Asset Hierarchy Tree & Filter */}
-          <div className="col-span-3 flex flex-col min-h-0 bg-[var(--bg-card)]/40">
-            <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
-              <input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="筛选域名 / 接口 / 指纹..."
-                className="w-full px-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
+        {/* Collapsible & Resizable 3-Pane Body */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* Left Resizable & Collapsible Sidebar (220px-420px / 0px) */}
+          <div
+            style={{ width: leftCollapsed ? 0 : leftWidth }}
+            className={`shrink-0 h-full overflow-hidden border-r border-[var(--border-subtle)] ${
+              resizingSide ? "" : "transition-[width] duration-200 ease-out"
+            } ${leftCollapsed ? "border-r-0" : ""}`}
+          >
+            {!leftCollapsed && (
+              <AssetTreeSidebar
+                nodes={filtered.enrichedNodes}
+                totalCount={fullGraph.enrichedNodes.length}
+                selectedNodeId={selectedNodeId}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                onSelectNode={(id, center) => handleSelectNode(id, center)}
+                honeypotCount={honeypotCount}
               />
-              <div className="flex items-center gap-1 flex-wrap text-[10px]">
-                <Filter className="w-3 h-3 text-[var(--text-muted)]" />
-                {(
-                  [
-                    ["all", "全部"],
-                    ["untested", "未测"],
-                    ["in_progress", "进行中"],
-                    ["tested", "已测"],
-                    ["out_of_scope", "越界"],
-                  ] as const
-                ).map(([val, lbl]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setStatusFilter(val)}
-                    className={`px-2 py-0.5 rounded-full border transition ${
-                      statusFilter === val
-                        ? "bg-[var(--accent-primary)]/20 border-[var(--accent-primary)] text-[var(--text-primary)]"
-                        : "border-[var(--border-subtle)] text-[var(--text-muted)]"
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-              {filteredNodes.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[var(--text-muted)] space-y-1">
-                  <Globe className="w-6 h-6 mx-auto opacity-40" />
-                  <p>暂无资产节点</p>
-                  <p className="text-[11px]">点击上方「新增资产」或「批量导入」快速构建项目母图</p>
-                </div>
-              ) : (
-                renderTree("__root__", 0)
-              )}
-            </div>
-          </div>
-
-          {/* Center Pane: Interactive Asset & Vulnerability Topology Canvas */}
-          <div className="col-span-5 flex flex-col min-h-0 bg-[var(--bg-canvas)]/50">
-            <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-xs">
-              <span className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-sky-400" />
-                <span>资产与漏洞拓扑画布 ({filteredNodes.length} 节点)</span>
-              </span>
-              {selectedNode && onLaunchWithTarget && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onLaunchWithTarget(selectedNode.display_name);
-                    onClose();
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/45 text-emerald-300 hover:bg-emerald-500/30 text-[11px] font-medium transition"
-                >
-                  <Crosshair className="w-3 h-3" />
-                  <span>以此资产为靶标发起新对话</span>
-                </button>
-              )}
-            </div>
-            <div className="flex-1 overflow-y-auto p-4">
-              {filteredNodes.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-xs text-[var(--text-muted)] gap-2">
-                  <Network className="w-10 h-10 opacity-30" />
-                  <span>等待资产导入或 Agent 测绘上报...</span>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {filteredNodes.map((node) => {
-                    const isSel = node.id === selectedNodeId;
-                    const anchors = anchorsByAsset.get(node.id) ?? [];
-                    const vulns = anchors.filter(
-                      (a) => a.relation === "vuln_confirmed" || a.relation === "vuln_verify",
-                    );
-                    const st = TEST_STATUS_LABELS[node.test_status] ?? TEST_STATUS_LABELS.untested;
-                    return (
-                      <div
-                        key={node.id}
-                        onClick={() => setSelectedNodeId(node.id)}
-                        className={`p-3 rounded-2xl border cursor-pointer transition space-y-2 ${
-                          isSel
-                            ? "bg-[var(--accent-primary)]/12 border-[var(--accent-primary)] shadow-md"
-                            : "bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)]">
-                            {ASSET_TYPE_LABELS[node.asset_type] ?? node.asset_type}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            {node.manual_override && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[9px]"
-                                title="人工覆写已锁定"
-                              >
-                                人工锁定
-                              </span>
-                            )}
-                            <span className={`px-1.5 py-0.5 rounded-full border text-[9px] ${st.cls}`}>
-                              {st.label}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="font-mono text-xs text-[var(--text-primary)] break-all font-medium">
-                          {node.display_name}
-                        </div>
-                        {vulns.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {vulns.map((v) => {
-                              const sb = SEVERITY_BADGE[v.severity || "info"] ?? SEVERITY_BADGE.info;
-                              return (
-                                <span
-                                  key={v.id}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] ${sb.cls}`}
-                                >
-                                  <ShieldAlert className="w-2.5 h-2.5" />
-                                  <span>
-                                    {sb.label} · {v.vuln_title || v.relation}
-                                  </span>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Pane: Manual Edit + HTTP Traffic Timeline + Sub-Run Anchors */}
-          <div className="col-span-4 flex flex-col min-h-0 overflow-y-auto p-4 space-y-4 bg-[var(--bg-card)]/30 text-xs">
-            {selectedNode ? (
-              <>
-                <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      节点详情与人工覆写
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteSelected()}
-                      className="p-1 rounded-full text-[var(--text-muted)] hover:text-rose-400"
-                      title="删除节点"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--text-muted)]">显示名称</label>
-                    <input
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="w-full px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--text-muted)]">测试状态</label>
-                    <CapsuleSelect
-                      size="xs"
-                      className="w-full"
-                      value={editStatus}
-                      onChange={(v) => setEditStatus(v as AssetTestStatus)}
-                      options={[
-                        { value: "untested", label: "未测 (untested)" },
-                        { value: "in_progress", label: "进行中 (in_progress)" },
-                        { value: "tested", label: "已测 (tested)" },
-                        { value: "out_of_scope", label: "越界屏蔽 (out_of_scope)" },
-                      ]}
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-[var(--text-muted)]">
-                      元数据 / 指纹 / 备注 (JSON)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={editMeta}
-                      onChange={(e) => setEditMeta(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[10px] font-mono text-[var(--text-muted)] truncate max-w-[180px]">
-                      key: {selectedNode.canonical_key}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={savingNode}
-                      onClick={() => void handleSaveManualEdit()}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold text-[11px]"
-                    >
-                      <Save className="w-3 h-3" />
-                      <span>{savingNode ? "保存中..." : "保存并锁定"}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Linked Sub-Conversation Runs & Anchors */}
-                <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2">
-                  <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>子对话动机图锚点与漏洞 ({selectedAnchors.length})</span>
-                  </div>
-                  {selectedAnchors.length === 0 ? (
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      尚无子对话触达或 JEV 确认锚点。
-                    </p>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {selectedAnchors.map((a) => (
-                        <div
-                          key={a.id}
-                          className="p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-medium text-[var(--text-primary)] truncate">
-                              {a.vuln_title || a.relation}
-                            </div>
-                            <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                              run: {a.run_id} · node: {a.graph_node_id}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {(a.relation === "vuln_confirmed" || a.relation === "vuln_verify") && (
-                              <CapsuleSelect
-                                size="xs"
-                                value={a.severity || "medium"}
-                                onChange={(v) =>
-                                  void handleOverrideSeverity(a.id, v as VulnSeverity)
-                                }
-                                options={[
-                                  { value: "critical", label: "严重" },
-                                  { value: "high", label: "高危" },
-                                  { value: "medium", label: "中危" },
-                                  { value: "low", label: "低危" },
-                                  { value: "info", label: "信息" },
-                                ]}
-                              />
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onJumpToRun(a.run_id);
-                                onClose();
-                              }}
-                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/35 text-[10px]"
-                            >
-                              <span>跳转动机图</span>
-                              <ExternalLink className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-muted)] text-center">
-                点击左侧或中间资产节点查看详情与编辑
-              </div>
             )}
+          </div>
 
-            {/* HTTP Traffic & Evidence Timeline (ARTEX traffic.png style) */}
-            <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2">
-              <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-amber-400" />
-                <span>HTTP 流量与证据时间线 ({selectedTraffic.length})</span>
-              </div>
-              {selectedTraffic.length === 0 ? (
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  暂无关联流量；可通过 Burp XML / HAR 批量导入或 Agent 实测自动沉淀。
-                </p>
-              ) : (
-                <div className="space-y-1 max-h-44 overflow-y-auto">
-                  {selectedTraffic.map((trf) => (
-                    <button
-                      key={trf.id}
-                      type="button"
-                      onClick={() => void handleSelectTraffic(trf)}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-xl border font-mono text-[10px] flex items-center gap-2 transition ${
-                        activeTrafficPair?.id === trf.id
-                          ? "bg-[var(--accent-primary)]/15 border-[var(--accent-primary)]"
-                          : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 shrink-0">
-                        {trf.method}
-                      </span>
-                      <span className="truncate flex-1 text-[var(--text-primary)]">{trf.url}</span>
-                      <span className="text-emerald-300 shrink-0">{trf.status_code ?? "-"}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {loadingTraffic && (
-                <div className="text-[11px] text-[var(--text-muted)]">正在读取原始流量快照...</div>
-              )}
-
-              {activeTrafficPair && (
-                <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-                  <div className="text-[10px] font-mono text-[var(--text-muted)] flex items-center justify-between">
-                    <span>SHA-256: {activeTrafficPair.sha256.slice(0, 16)}...</span>
-                    <span>来源: {activeTrafficPair.source}</span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2">
-                    <div>
-                      <div className="text-[10px] font-semibold text-sky-300 mb-1">Request</div>
-                      <pre className="p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] font-mono max-h-36 overflow-auto whitespace-pre-wrap break-all">
-                        {activeTrafficPair.request_raw || "(empty)"}
-                      </pre>
-                    </div>
-                    <div>
-                      <div className="text-[10px] font-semibold text-emerald-300 mb-1">Response</div>
-                      <pre className="p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] font-mono max-h-36 overflow-auto whitespace-pre-wrap break-all">
-                        {activeTrafficPair.response_raw || "(empty)"}
-                      </pre>
-                    </div>
-                  </div>
-                </div>
-              )}
+          {/* Left Drag Resize Handle */}
+          {!leftCollapsed && (
+            <div
+              onMouseDown={(e) => startResize("left", e)}
+              className={`w-1.5 -ml-[3px] z-20 cursor-col-resize shrink-0 group flex items-center justify-center ${
+                resizingSide === "left" ? "bg-[var(--accent-primary)]/30" : "hover:bg-[var(--accent-primary)]/20"
+              }`}
+              title="拖拽调节左侧栏宽度 (220px–420px)"
+            >
+              <div className="w-[1px] h-8 rounded-full bg-[var(--border-strong)] opacity-0 group-hover:opacity-100 transition-opacity" />
             </div>
+          )}
+
+          {/* Center Force-Directed / Layered Topology Canvas (fills remaining space) */}
+          <ForceGraphCanvas
+            nodes={filtered.enrichedNodes}
+            forceNodes={filtered.forceNodes}
+            forceEdges={filtered.forceEdges}
+            selectedNodeId={selectedNodeId}
+            focusRequestSeq={focusRequestSeq}
+            focusTargetNodeId={focusTargetNodeId}
+            activeSeverities={activeSeverities}
+            filterPendingVerify={filterPendingVerify}
+            onToggleSeverity={handleToggleSeverity}
+            onClearSeverities={() => {
+              setActiveSeverities(new Set());
+              setFilterPendingVerify(false);
+            }}
+            onSelectNode={(id) => handleSelectNode(id, false)}
+            onLaunchWithTarget={
+              onLaunchWithTarget
+                ? (target) => {
+                    onLaunchWithTarget(target);
+                    onClose();
+                  }
+                : undefined
+            }
+          />
+
+          {/* Right Drag Resize Handle */}
+          {!rightCollapsed && (
+            <div
+              onMouseDown={(e) => startResize("right", e)}
+              className={`w-1.5 -mr-[3px] z-20 cursor-col-resize shrink-0 group flex items-center justify-center ${
+                resizingSide === "right" ? "bg-[var(--accent-primary)]/30" : "hover:bg-[var(--accent-primary)]/20"
+              }`}
+              title="拖拽调节右侧栏宽度 (320px–520px)"
+            >
+              <div className="w-[1px] h-8 rounded-full bg-[var(--border-strong)] opacity-0 group-hover:opacity-100 transition-opacity" />
+            </div>
+          )}
+
+          {/* Right Resizable & Collapsible Inspector Sidebar (320px-520px / 0px) */}
+          <div
+            style={{ width: rightCollapsed ? 0 : rightWidth }}
+            className={`shrink-0 h-full overflow-hidden border-l border-[var(--border-subtle)] ${
+              resizingSide ? "" : "transition-[width] duration-200 ease-out"
+            } ${rightCollapsed ? "border-l-0" : ""}`}
+          >
+            {!rightCollapsed && (
+              <AssetInspectorPane
+                selected={selectedEnriched}
+                fallbackTraffic={data?.traffic ?? []}
+                activeTrafficPair={activeTrafficPair}
+                loadingTraffic={loadingTraffic}
+                savingNode={savingNode}
+                togglingLock={togglingLock}
+                generatingReport={generatingReport}
+                onToggleManualOverride={handleToggleManualOverride}
+                onUpdateBusinessTier={handleUpdateBusinessTier}
+                onSaveNodeDetails={handleSaveNodeDetails}
+                onDeleteNode={handleDeleteNode}
+                onOverrideSeverity={handleOverrideSeverity}
+                onHumanVerifyAnchor={handleHumanVerifyAnchor}
+                onHoneypotAction={handleHoneypotAction}
+                onGenerateSrcReport={handleGenerateSrcReport}
+                onSelectTraffic={handleSelectTraffic}
+                onJumpToRun={(runId) => {
+                  onJumpToRun(runId);
+                  onClose();
+                }}
+                onStatusToast={onStatusToast}
+              />
+            )}
           </div>
         </div>
       </div>
+
+      {/* SRC Standard Report Preview & Per-Field One-Click Copy Drawer */}
+      <SrcReportDrawer
+        report={generatedReport}
+        onClose={() => setGeneratedReport(null)}
+        onCopied={(label) => onStatusToast(`已复制「${label}」到剪贴板`)}
+      />
     </div>
   );
 };

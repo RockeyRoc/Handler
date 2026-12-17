@@ -499,7 +499,7 @@ impl DesktopState {
                     .meta
                     .version
                     .clone()
-                    .unwrap_or_else(|| "0.6.7".to_string()),
+                    .unwrap_or_else(|| "0.6.8".to_string()),
                 os_support,
                 requires_bins,
                 missing_bins,
@@ -549,7 +549,7 @@ impl DesktopState {
                 author: "Handler Official".to_string(),
                 author_avatar: None,
                 license: "Apache-2.0".to_string(),
-                version: "0.6.7".to_string(),
+                version: "0.6.8".to_string(),
                 os_support: vec!["windows".to_string(), "wsl".to_string(), "linux".to_string()],
                 requires_bins: rr.requires_bins.clone(),
                 missing_bins,
@@ -877,7 +877,7 @@ impl DesktopState {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
-            .user_agent("Handler-Desktop/0.6.7")
+            .user_agent("Handler-Desktop/0.6.8")
             .build()?;
 
         let cancel = CancellationToken::new();
@@ -1042,7 +1042,7 @@ impl DesktopState {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
-            .user_agent("Handler-Desktop/0.6.7")
+            .user_agent("Handler-Desktop/0.6.8")
             .build()?;
 
         let mirror_prefix = lock_or_recover(&self.config)

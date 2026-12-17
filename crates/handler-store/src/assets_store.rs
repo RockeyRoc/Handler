@@ -5,7 +5,8 @@ use std::path::Path;
 use chrono::Utc;
 use handler_core::{
     AssetAnchorRecord, AssetAnchorRelation, AssetGraphSummary, AssetNodeRecord, AssetTestStatus,
-    AssetType, FindingTrustState, ImportedAssetBatch, TrafficEvidenceRecord, VulnSeverity,
+    AssetType, BusinessTier, FindingTrustState, HttpSnapshot, ImportedAssetBatch, ReproStep,
+    TrafficEvidenceRecord, VulnSeverity,
 };
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,12 @@ impl GraphStore {
                 node.test_status
             };
             let next_parent = node.parent_id.clone().or_else(|| existing.parent_id.clone());
+            let next_tier = node.business_tier.or(existing.business_tier);
+            let next_honeypot = existing.suspected_honeypot || node.suspected_honeypot;
+            let next_hp_reason = node
+                .honeypot_reason
+                .clone()
+                .or_else(|| existing.honeypot_reason.clone());
             self.conn().execute(
                 "UPDATE asset_nodes
                  SET parent_id = ?1,
@@ -82,14 +89,20 @@ impl GraphStore {
                      metadata_json = ?3,
                      test_status = ?4,
                      manual_override = ?5,
-                     updated_at = ?6
-                 WHERE id = ?7",
+                     business_tier = ?6,
+                     suspected_honeypot = ?7,
+                     honeypot_reason = ?8,
+                     updated_at = ?9
+                 WHERE id = ?10",
                 params![
                     next_parent,
                     node.display_name,
                     merged_meta,
                     next_status.as_str(),
                     if existing.manual_override || node.manual_override { 1i64 } else { 0i64 },
+                    next_tier.map(|t| t.as_str()),
+                    if next_honeypot { 1i64 } else { 0i64 },
+                    next_hp_reason,
                     now,
                     existing.id,
                 ],
@@ -101,8 +114,8 @@ impl GraphStore {
 
         self.conn().execute(
             "INSERT INTO asset_nodes
-             (id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             (id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, business_tier, suspected_honeypot, honeypot_reason, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 node.id,
                 node.project_id,
@@ -113,11 +126,86 @@ impl GraphStore {
                 node.metadata_json,
                 node.test_status.as_str(),
                 if node.manual_override { 1i64 } else { 0i64 },
+                node.business_tier.map(|t| t.as_str()),
+                if node.suspected_honeypot { 1i64 } else { 0i64 },
+                node.honeypot_reason,
                 node.created_at,
                 node.updated_at,
             ],
         )?;
         Ok(node.clone())
+    }
+
+    /// Toggles `manual_override` (human lock/unlock) on an asset node (`v0.6.8`).
+    pub fn set_asset_manual_override(
+        &self,
+        id: &str,
+        manual_override: bool,
+    ) -> StoreResult<AssetNodeRecord> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn().execute(
+            "UPDATE asset_nodes SET manual_override = ?1, updated_at = ?2 WHERE id = ?3",
+            params![if manual_override { 1i64 } else { 0i64 }, now, id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NodeNotFound(id.to_string()));
+        }
+        self.get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))
+    }
+
+    /// Updates SRC business tier (`L0`..`L3`) on an asset node, optionally locking `manual_override`.
+    pub fn update_asset_business_tier(
+        &self,
+        id: &str,
+        tier: Option<BusinessTier>,
+        manual_override: bool,
+    ) -> StoreResult<AssetNodeRecord> {
+        let existing = self
+            .get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))?;
+        if existing.manual_override && !manual_override {
+            return Ok(existing);
+        }
+        let now = Utc::now().to_rfc3339();
+        self.conn().execute(
+            "UPDATE asset_nodes
+             SET business_tier = ?1,
+                 manual_override = ?2,
+                 updated_at = ?3
+             WHERE id = ?4",
+            params![
+                tier.map(|t| t.as_str()),
+                if manual_override || existing.manual_override { 1i64 } else { 0i64 },
+                now,
+                id,
+            ],
+        )?;
+        self.get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))
+    }
+
+    /// Marks or clears `suspected_honeypot` + reason on an asset node (`v0.6.8` L3 integration).
+    pub fn set_asset_suspected_honeypot(
+        &self,
+        id: &str,
+        suspected: bool,
+        reason: Option<&str>,
+    ) -> StoreResult<AssetNodeRecord> {
+        let now = Utc::now().to_rfc3339();
+        let changed = self.conn().execute(
+            "UPDATE asset_nodes
+             SET suspected_honeypot = ?1,
+                 honeypot_reason = ?2,
+                 updated_at = ?3
+             WHERE id = ?4",
+            params![if suspected { 1i64 } else { 0i64 }, reason, now, id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NodeNotFound(id.to_string()));
+        }
+        self.get_asset_node(id)?
+            .ok_or_else(|| StoreError::NodeNotFound(id.to_string()))
     }
 
     /// Applies an explicit manual edit to an asset node and marks `manual_override = 1`
@@ -167,7 +255,7 @@ impl GraphStore {
     pub fn get_asset_node(&self, id: &str) -> StoreResult<Option<AssetNodeRecord>> {
         self.conn()
             .query_row(
-                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, business_tier, suspected_honeypot, honeypot_reason, created_at, updated_at
                  FROM asset_nodes WHERE id = ?1",
                 params![id],
                 row_to_asset_node,
@@ -183,7 +271,7 @@ impl GraphStore {
     ) -> StoreResult<Option<AssetNodeRecord>> {
         self.conn()
             .query_row(
-                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+                "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, business_tier, suspected_honeypot, honeypot_reason, created_at, updated_at
                  FROM asset_nodes WHERE project_id = ?1 AND canonical_key = ?2",
                 params![project_id, canonical_key],
                 row_to_asset_node,
@@ -194,7 +282,7 @@ impl GraphStore {
 
     pub fn list_asset_nodes(&self, project_id: &str) -> StoreResult<Vec<AssetNodeRecord>> {
         let mut stmt = self.conn().prepare(
-            "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, created_at, updated_at
+            "SELECT id, project_id, asset_type, parent_id, canonical_key, display_name, metadata_json, test_status, manual_override, business_tier, suspected_honeypot, honeypot_reason, created_at, updated_at
              FROM asset_nodes
              WHERE project_id = ?1
              ORDER BY created_at ASC, canonical_key ASC",
@@ -209,10 +297,12 @@ impl GraphStore {
 
     /// Inserts an anchor linking a Master Asset Graph node to a per-run exploration graph node.
     pub fn insert_asset_anchor(&self, anchor: &AssetAnchorRecord) -> StoreResult<()> {
+        let repro_json = serde_json::to_string(&anchor.repro_steps)?;
+        let snaps_json = serde_json::to_string(&anchor.http_snapshots)?;
         self.conn().execute(
             "INSERT INTO asset_anchors
-             (id, asset_id, run_id, graph_node_id, relation, severity, vuln_title, evidence_sha256, manual_override, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (id, asset_id, run_id, graph_node_id, relation, severity, vuln_title, evidence_sha256, manual_override, policy_clause_matched, repro_steps_json, http_snapshots_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 anchor.id,
                 anchor.asset_id,
@@ -223,6 +313,9 @@ impl GraphStore {
                 anchor.vuln_title,
                 anchor.evidence_sha256,
                 if anchor.manual_override { 1i64 } else { 0i64 },
+                anchor.policy_clause_matched,
+                repro_json,
+                snaps_json,
                 anchor.created_at,
             ],
         )?;
@@ -242,6 +335,36 @@ impl GraphStore {
         vuln_title: &str,
         evidence_sha256: Option<&str>,
     ) -> StoreResult<Option<AssetAnchorRecord>> {
+        self.promote_jev_finding_to_asset_v2(
+            asset_id,
+            run_id,
+            graph_node_id,
+            trust_state,
+            severity,
+            vuln_title,
+            evidence_sha256,
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Extended v0.6.8 JEV-gated promotion storing verbatim `policy_clause_matched`,
+    /// structured `repro_steps`, and `http_snapshots`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn promote_jev_finding_to_asset_v2(
+        &self,
+        asset_id: &str,
+        run_id: &str,
+        graph_node_id: &str,
+        trust_state: FindingTrustState,
+        severity: VulnSeverity,
+        vuln_title: &str,
+        evidence_sha256: Option<&str>,
+        policy_clause_matched: Option<&str>,
+        repro_steps: Vec<ReproStep>,
+        http_snapshots: Vec<HttpSnapshot>,
+    ) -> StoreResult<Option<AssetAnchorRecord>> {
         let relation = match trust_state {
             FindingTrustState::Confirmed => AssetAnchorRelation::VulnConfirmed,
             FindingTrustState::Verify => AssetAnchorRelation::VulnVerify,
@@ -251,6 +374,9 @@ impl GraphStore {
         anchor.severity = Some(severity);
         anchor.vuln_title = Some(vuln_title.to_string());
         anchor.evidence_sha256 = evidence_sha256.map(|s| s.to_string());
+        anchor.policy_clause_matched = policy_clause_matched.map(|s| s.to_string());
+        anchor.repro_steps = repro_steps;
+        anchor.http_snapshots = http_snapshots;
         self.insert_asset_anchor(&anchor)?;
 
         // Mark non-manually-overridden asset node as Tested upon verified finding promotion
@@ -262,6 +388,31 @@ impl GraphStore {
             params![now, asset_id],
         );
         Ok(Some(anchor))
+    }
+
+    /// Updates `policy_clause_matched`, `repro_steps`, and `http_snapshots` on an existing anchor (`v0.6.8`).
+    pub fn update_asset_anchor_details(
+        &self,
+        anchor_id: &str,
+        policy_clause_matched: Option<&str>,
+        repro_steps: Option<&[ReproStep]>,
+        http_snapshots: Option<&[HttpSnapshot]>,
+    ) -> StoreResult<()> {
+        let repro_json = repro_steps
+            .map(serde_json::to_string)
+            .transpose()?;
+        let snaps_json = http_snapshots
+            .map(serde_json::to_string)
+            .transpose()?;
+        self.conn().execute(
+            "UPDATE asset_anchors
+             SET policy_clause_matched = COALESCE(?1, policy_clause_matched),
+                 repro_steps_json = COALESCE(?2, repro_steps_json),
+                 http_snapshots_json = COALESCE(?3, http_snapshots_json)
+             WHERE id = ?4",
+            params![policy_clause_matched, repro_json, snaps_json, anchor_id],
+        )?;
+        Ok(())
     }
 
     pub fn override_anchor_severity(
@@ -276,6 +427,40 @@ impl GraphStore {
         Ok(())
     }
 
+    /// Human verification decision on a `vuln_verify` (or `vuln_confirmed`) anchor:
+    /// - `confirmed = true`: promotes to `vuln_confirmed` with `manual_override = 1` (`Human Confirmed`)
+    /// - `confirmed = false`: marks as rejected/ignored (`relation = 'tested'`, `severity = 'ignore'`, `manual_override = 1`)
+    pub fn verify_asset_anchor_human(
+        &self,
+        anchor_id: &str,
+        confirmed: bool,
+    ) -> StoreResult<()> {
+        if confirmed {
+            self.conn().execute(
+                "UPDATE asset_anchors
+                 SET relation = 'vuln_confirmed',
+                     manual_override = 1,
+                     policy_clause_matched = CASE
+                         WHEN policy_clause_matched IS NULL OR TRIM(policy_clause_matched) = '' THEN '[Human Confirmed] 人工复核确认漏洞成立'
+                         WHEN INSTR(policy_clause_matched, 'Human Confirmed') = 0 THEN '[Human Confirmed] ' || policy_clause_matched
+                         ELSE policy_clause_matched
+                     END
+                 WHERE id = ?1",
+                params![anchor_id],
+            )?;
+        } else {
+            self.conn().execute(
+                "UPDATE asset_anchors
+                 SET relation = 'tested',
+                     severity = 'ignore',
+                     manual_override = 1
+                 WHERE id = ?1",
+                params![anchor_id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn list_asset_anchors(
         &self,
         project_id: &str,
@@ -284,7 +469,7 @@ impl GraphStore {
         let mut out = Vec::new();
         if let Some(aid) = asset_id {
             let mut stmt = self.conn().prepare(
-                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.created_at
+                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.policy_clause_matched, a.repro_steps_json, a.http_snapshots_json, a.created_at
                  FROM asset_anchors a
                  INNER JOIN asset_nodes n ON n.id = a.asset_id
                  WHERE n.project_id = ?1 AND a.asset_id = ?2
@@ -296,7 +481,7 @@ impl GraphStore {
             }
         } else {
             let mut stmt = self.conn().prepare(
-                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.created_at
+                "SELECT a.id, a.asset_id, a.run_id, a.graph_node_id, a.relation, a.severity, a.vuln_title, a.evidence_sha256, a.manual_override, a.policy_clause_matched, a.repro_steps_json, a.http_snapshots_json, a.created_at
                  FROM asset_anchors a
                  INNER JOIN asset_nodes n ON n.id = a.asset_id
                  WHERE n.project_id = ?1
@@ -372,15 +557,67 @@ impl GraphStore {
         let anchors = self.list_asset_anchors(project_id, None)?;
         let mut summary = AssetGraphSummary::default();
 
+        let mut seen_params: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_fps: std::collections::HashSet<String> = std::collections::HashSet::new();
+
         for n in &nodes {
             match n.asset_type {
                 AssetType::RootDomain | AssetType::Subdomain => summary.domain_count += 1,
                 AssetType::Site => summary.site_count += 1,
                 AssetType::Service => summary.service_count += 1,
-                AssetType::Endpoint => summary.endpoint_count += 1,
-                AssetType::Parameter => summary.parameter_count += 1,
-                AssetType::Fingerprint => summary.fingerprint_count += 1,
+                AssetType::Endpoint => {
+                    summary.endpoint_count += 1;
+                    // Also harvest query parameter names from endpoint URLs (e.g. `?id=1&token=x`)
+                    if let Some((_, query)) = n.display_name.split_once('?') {
+                        let q = query.split('#').next().unwrap_or(query);
+                        for pair in q.split('&') {
+                            let key = pair.split('=').next().unwrap_or("").trim();
+                            if !key.is_empty() && key.len() <= 48 {
+                                seen_params.insert(format!("{}:{}", n.id, key.to_ascii_lowercase()));
+                            }
+                        }
+                    }
+                }
+                AssetType::Parameter => {
+                    summary.parameter_count += 1;
+                    seen_params.insert(n.canonical_key.to_ascii_lowercase());
+                }
+                AssetType::Fingerprint => {
+                    summary.fingerprint_count += 1;
+                    seen_fps.insert(n.canonical_key.to_ascii_lowercase());
+                }
                 AssetType::CredentialRef => {}
+            }
+            // Harvest fingerprints & params stored in `metadata_json` so counts stay accurate
+            if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&n.metadata_json) {
+                for key in ["fingerprints", "tech", "technologies", "stack"] {
+                    if let Some(arr) = meta.get(key).and_then(|v| v.as_array()) {
+                        for item in arr.iter().filter_map(|v| v.as_str()) {
+                            let clean = item.trim().to_ascii_lowercase();
+                            if !clean.is_empty() {
+                                seen_fps.insert(clean);
+                            }
+                        }
+                    }
+                }
+                for key in ["server", "framework", "powered_by"] {
+                    if let Some(s) = meta.get(key).and_then(|v| v.as_str()) {
+                        let clean = s.trim().to_ascii_lowercase();
+                        if !clean.is_empty() {
+                            seen_fps.insert(clean);
+                        }
+                    }
+                }
+                for key in ["params", "parameters", "query_params"] {
+                    if let Some(arr) = meta.get(key).and_then(|v| v.as_array()) {
+                        for item in arr.iter().filter_map(|v| v.as_str()) {
+                            let clean = item.trim().to_ascii_lowercase();
+                            if !clean.is_empty() {
+                                seen_params.insert(format!("{}:{}", n.id, clean));
+                            }
+                        }
+                    }
+                }
             }
             if n.test_status != AssetTestStatus::OutOfScope {
                 summary.total_in_scope += 1;
@@ -388,7 +625,12 @@ impl GraphStore {
                     summary.tested_in_scope += 1;
                 }
             }
+            if n.suspected_honeypot || n.test_status == AssetTestStatus::SuspectedHoneypot {
+                summary.suspected_honeypot_count += 1;
+            }
         }
+        summary.parameter_count = summary.parameter_count.max(seen_params.len());
+        summary.fingerprint_count = summary.fingerprint_count.max(seen_fps.len());
 
         for a in &anchors {
             match a.relation {
@@ -663,6 +905,7 @@ fn row_to_asset_node(r: &Row<'_>) -> rusqlite::Result<AssetNodeRecord> {
     let at_raw: String = r.get(2)?;
     let asset_type = AssetType::parse(&at_raw).unwrap_or(AssetType::Site);
     let ts_raw: String = r.get(7)?;
+    let tier_raw: Option<String> = r.get(9)?;
     Ok(AssetNodeRecord {
         id: r.get(0)?,
         project_id: r.get(1)?,
@@ -673,14 +916,19 @@ fn row_to_asset_node(r: &Row<'_>) -> rusqlite::Result<AssetNodeRecord> {
         metadata_json: r.get(6)?,
         test_status: AssetTestStatus::parse(&ts_raw),
         manual_override: r.get::<_, i64>(8)? != 0,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        business_tier: tier_raw.as_deref().and_then(BusinessTier::parse),
+        suspected_honeypot: r.get::<_, i64>(10)? != 0,
+        honeypot_reason: r.get(11)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
     })
 }
 
 fn row_to_asset_anchor(r: &Row<'_>) -> rusqlite::Result<AssetAnchorRecord> {
     let rel_raw: String = r.get(4)?;
     let sev_raw: Option<String> = r.get(5)?;
+    let repro_raw: String = r.get(10)?;
+    let snaps_raw: String = r.get(11)?;
     Ok(AssetAnchorRecord {
         id: r.get(0)?,
         asset_id: r.get(1)?,
@@ -691,7 +939,10 @@ fn row_to_asset_anchor(r: &Row<'_>) -> rusqlite::Result<AssetAnchorRecord> {
         vuln_title: r.get(6)?,
         evidence_sha256: r.get(7)?,
         manual_override: r.get::<_, i64>(8)? != 0,
-        created_at: r.get(9)?,
+        policy_clause_matched: r.get(9)?,
+        repro_steps: serde_json::from_str(&repro_raw).unwrap_or_default(),
+        http_snapshots: serde_json::from_str(&snaps_raw).unwrap_or_default(),
+        created_at: r.get(12)?,
     })
 }
 
@@ -732,4 +983,86 @@ fn row_to_kb_proposal(r: &Row<'_>) -> rusqlite::Result<KbEvolutionProposalRecord
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v068_asset_store_persists_business_tier_honeypot_clause_repro_and_snapshots() {
+        let store = GraphStore::open_in_memory().unwrap();
+        let mut node = AssetNodeRecord::new(
+            "proj-bili",
+            AssetType::Endpoint,
+            "endpoint|api.bilibili.com|GET|/x/user/info",
+            "GET /x/user/info",
+        );
+        node.business_tier = Some(BusinessTier::L0);
+        let saved = store.upsert_asset_node(&node).unwrap();
+        assert_eq!(saved.business_tier, Some(BusinessTier::L0));
+        assert!(!saved.suspected_honeypot);
+
+        // Toggle honeypot flag and verify summary count
+        let hp = store
+            .set_asset_suspected_honeypot(&saved.id, true, Some("5 consecutive similar 200 OKs"))
+            .unwrap();
+        assert!(hp.suspected_honeypot);
+        assert_eq!(hp.honeypot_reason.as_deref(), Some("5 consecutive similar 200 OKs"));
+
+        // Lock manual_override and verify tier update protection
+        let locked = store.set_asset_manual_override(&saved.id, true).unwrap();
+        assert!(locked.manual_override);
+        let ignored_auto = store
+            .update_asset_business_tier(&saved.id, Some(BusinessTier::L3), false)
+            .unwrap();
+        assert_eq!(ignored_auto.business_tier, Some(BusinessTier::L0));
+
+        // Promote JEV finding with policy clause + repro_steps + http_snapshots
+        let anchor = store
+            .promote_jev_finding_to_asset_v2(
+                &saved.id,
+                "run-1",
+                "node-1",
+                FindingTrustState::Confirmed,
+                VulnSeverity::High,
+                "哔哩哔哩-用户信息接口-水平越权",
+                Some("deadbeef"),
+                Some("核心业务敏感越权/管理后台绕过"),
+                vec![ReproStep {
+                    step_number: 1,
+                    title: "修改 uid 参数重放请求".to_string(),
+                    navigation_path: Some("设置 --> 个人信息".to_string()),
+                    detail: "将 uid 替换为测试账号 B 的 ID".to_string(),
+                    http_request: Some("GET /x/user/info?uid=2 HTTP/1.1".to_string()),
+                    http_response: Some("HTTP/1.1 200 OK\n{\"uid\":2}".to_string()),
+                    evidence_sha256: Some("deadbeef".to_string()),
+                }],
+                vec![HttpSnapshot {
+                    method: "GET".to_string(),
+                    url: "https://api.bilibili.com/x/user/info?uid=2".to_string(),
+                    status_code: Some(200),
+                    request_raw: "GET /x/user/info?uid=2 HTTP/1.1".to_string(),
+                    response_raw: "HTTP/1.1 200 OK\n{\"uid\":2}".to_string(),
+                    sha256: "deadbeef".to_string(),
+                    captured_at: Some("2026-12-16T08:00:00Z".to_string()),
+                }],
+            )
+            .unwrap()
+            .expect("promoted anchor");
+
+        let anchors = store.list_asset_anchors("proj-bili", Some(&saved.id)).unwrap();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].id, anchor.id);
+        assert_eq!(
+            anchors[0].policy_clause_matched.as_deref(),
+            Some("核心业务敏感越权/管理后台绕过")
+        );
+        assert_eq!(anchors[0].repro_steps.len(), 1);
+        assert_eq!(anchors[0].http_snapshots.len(), 1);
+
+        let summary = store.summarize_asset_graph("proj-bili").unwrap();
+        assert_eq!(summary.high_count, 1);
+        assert_eq!(summary.suspected_honeypot_count, 1);
+    }
 }

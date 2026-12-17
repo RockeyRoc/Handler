@@ -171,7 +171,21 @@ fn spawn_with_windows_python_fallback(
         if !env.is_empty() {
             cmd.envs(env);
         }
-        if let Some(dir) = working_dir {
+        // Self-contained host binaries (e.g. TscanPlus_Win_Amd64.exe) read `config.yaml`,
+        // `config.db`, `Finger.json`, and `Pocs/` relative to their own executable folder.
+        let cand_path = Path::new(&candidate);
+        let cand_low = candidate.to_ascii_lowercase();
+        let exe_dir_override = if cand_path.is_absolute() && cand_path.is_file() {
+            cand_path.parent().filter(|p| {
+                cand_low.contains("tscanplus")
+                    || p.join("config.yaml").is_file()
+                    || p.join("config.db").is_file()
+                    || p.join("config.bak").is_dir()
+            })
+        } else {
+            None
+        };
+        if let Some(dir) = exe_dir_override.or(working_dir) {
             cmd.current_dir(dir);
         }
         match cmd.spawn() {

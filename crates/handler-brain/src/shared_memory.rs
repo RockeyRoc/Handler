@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
 use handler_store::GraphStore;
@@ -166,6 +166,8 @@ pub struct SharedMemoryRecord {
     pub agent_id: Option<String>,
     pub kind: MemoryKind,
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     pub file_path: String,
     pub tags: Vec<String>,
     pub verdict: Option<MemoryVerdict>,
@@ -178,6 +180,285 @@ pub struct SharedMemoryRecord {
     pub links: Vec<String>,
     pub gate_downgraded: bool,
     pub gate_note: Option<String>,
+}
+
+/// Request for editing an existing memory item from the v0.6.8 Minimalist Memory Editor Modal
+/// (4 fields: `title`, `kind`, `description`, `content`, plus `pinned` switch).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedMemoryUpdateRequest {
+    pub slug: String,
+    pub title: String,
+    pub kind: MemoryKind,
+    #[serde(default)]
+    pub description: String,
+    pub content: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub scope: Option<MemoryScope>,
+}
+
+/// Maximum Unicode character length for a single-line memory card `description` (`design-v0-6-8.md` §6.2).
+pub const MEMORY_DESCRIPTION_MAX_CHARS: usize = 40;
+
+/// Inputs evaluated by the v0.6.8 empty-progress hard gate before emitting a `SessionReport`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionReportInput {
+    pub scope: Option<MemoryScope>,
+    pub project_id: String,
+    pub workspace_root: PathBuf,
+    pub run_id: String,
+    #[serde(default)]
+    pub business_name: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub raw_title: String,
+    #[serde(default)]
+    pub touched_assets: Vec<String>,
+    #[serde(default)]
+    pub jev_findings_count: usize,
+    #[serde(default)]
+    pub jev_summary: String,
+    #[serde(default)]
+    pub actionable_lessons: Vec<String>,
+    #[serde(default)]
+    pub open_leads: String,
+    #[serde(default)]
+    pub how_to_apply: String,
+    #[serde(default)]
+    pub user_interrupted: bool,
+}
+
+fn forbidden_title_id_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\bsession[-_][a-z0-9_-]{2,}|\brun[-_][a-z0-9_-]{2,}|\btask[-_][0-9a-f]{4,}|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{8,}\b)"
+        ).unwrap()
+    })
+}
+
+/// Returns true if a memory title contains internal `run_id`, `session-xxx`, UUID, or random hash noise.
+pub fn has_forbidden_memory_title_noise(title: &str) -> bool {
+    forbidden_title_id_regex().is_match(title)
+}
+
+/// Strips `run_id` / `session-xxx` / UUID / random hash fragments and produces a clean human-readable
+/// title grounded in target business and core finding (`design-v0-6-8.md` §6.2).
+pub fn generate_human_readable_memory_title(
+    business_or_target: &str,
+    core_finding: &str,
+    fallback_raw_title: Option<&str>,
+) -> String {
+    let strip_noise = |raw: &str| -> String {
+        let no_url = raw
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let cleaned = forbidden_title_id_regex().replace_all(no_url, "");
+        let collapsed = cleaned
+            .replace("[[", "")
+            .replace("]]", "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        collapsed
+            .trim_matches(|c: char| {
+                matches!(c, '-' | '_' | ':' | '·' | '|' | '/' | '：' | '—' | ' ' | '（' | '）' | '(' | ')')
+            })
+            .to_string()
+    };
+
+    let biz = strip_noise(business_or_target);
+    let biz_short: String = biz
+        .split('/')
+        .next()
+        .unwrap_or(&biz)
+        .chars()
+        .take(24)
+        .collect();
+    let finding = strip_noise(core_finding);
+    let finding_short: String = finding.chars().take(32).collect();
+
+    if let Some(raw) = fallback_raw_title {
+        let trimmed = raw.trim();
+        let cleaned = strip_noise(trimmed);
+        // Preserve caller-supplied human title if it had no forbidden ID noise and is meaningful.
+        if !trimmed.is_empty()
+            && !has_forbidden_memory_title_noise(trimmed)
+            && cleaned.chars().count() >= 4
+            && !is_user_interrupted_empty_boilerplate(&cleaned)
+        {
+            return cleaned.chars().take(60).collect();
+        }
+        // If fallback still has meaningful text after stripping noise, prefer combining with business.
+        if cleaned.chars().count() >= 4 && !is_user_interrupted_empty_boilerplate(&cleaned) {
+            if !biz_short.is_empty() && !cleaned.contains(&biz_short) {
+                return format!("{biz_short} · {cleaned}").chars().take(60).collect();
+            }
+            return cleaned.chars().take(60).collect();
+        }
+    }
+
+    match (biz_short.is_empty(), finding_short.is_empty()) {
+        (false, false) => {
+            if finding_short.contains(&biz_short) {
+                finding_short.chars().take(60).collect()
+            } else {
+                format!("{biz_short} · {finding_short}").chars().take(60).collect()
+            }
+        }
+        (false, true) => format!("{biz_short} · 攻防排查记录").chars().take(60).collect(),
+        (true, false) => finding_short.chars().take(60).collect(),
+        (true, true) => "安全测试实战纪要".to_string(),
+    }
+}
+
+/// Strictly truncates any string to a clean single line `<= 40` Unicode characters.
+pub fn truncate_single_line_description(raw: &str) -> String {
+    let without_links = Regex::new(r"\[\[([^\]]+)\]\]")
+        .map(|re| re.replace_all(raw, "$1").to_string())
+        .unwrap_or_else(|_| raw.to_string());
+    let cleaned = forbidden_title_id_regex().replace_all(&without_links, "");
+    let single_line = cleaned
+        .replace("**核心结论:**", "")
+        .replace("**核心结论：**", "")
+        .replace("**Why:**", "")
+        .replace("**How to apply:**", "")
+        .replace("**关键发现与证据:**", "")
+        .replace(['*', '#', '`'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = single_line.trim_matches(|c: char| matches!(c, '-' | ':' | '：' | '·' | ' '));
+    let count = trimmed.chars().count();
+    if count <= MEMORY_DESCRIPTION_MAX_CHARS {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed
+            .chars()
+            .take(MEMORY_DESCRIPTION_MAX_CHARS.saturating_sub(1))
+            .collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Auto-generates a `<= 40`-char single-line memory description from `body` (preferring `**核心结论:**`)
+/// with fallback to `title`.
+pub fn generate_memory_description(title: &str, body: &str) -> String {
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(rest) = t
+            .strip_prefix("**核心结论:**")
+            .or_else(|| t.strip_prefix("**核心结论：**"))
+        {
+            let desc = truncate_single_line_description(rest);
+            if !desc.is_empty() {
+                return desc;
+            }
+        }
+    }
+    for line in body.lines() {
+        let t = line.trim();
+        if t.is_empty()
+            || t.starts_with('#')
+            || t.starts_with("---")
+            || t.starts_with("**关键发现")
+            || t.starts_with("**How to apply")
+        {
+            continue;
+        }
+        let desc = truncate_single_line_description(t);
+        if desc.chars().count() >= 4 {
+            return desc;
+        }
+    }
+    let fallback = truncate_single_line_description(title);
+    if fallback.is_empty() {
+        "项目实战记忆条目".to_string()
+    } else {
+        fallback
+    }
+}
+
+/// Enforces the v0.6.8 3-section concise memory body format (`design-v0-6-8.md` §6.2):
+/// `**核心结论:**` / `**关键发现与证据:**` / `**How to apply:**`.
+pub fn format_three_section_memory_body(
+    core_conclusion: &str,
+    key_findings: &str,
+    how_to_apply: &str,
+) -> String {
+    let c = if core_conclusion.trim().is_empty() {
+        "已完成阶段性安全排查与证据整理。"
+    } else {
+        core_conclusion.trim()
+    };
+    let k = if key_findings.trim().is_empty() {
+        "- 暂无新增实证条目。"
+    } else {
+        key_findings.trim()
+    };
+    let h = if how_to_apply.trim().is_empty() {
+        "后续同项目任务开局优先复用本结论，避免重复探测并聚焦未覆盖攻击面。"
+    } else {
+        how_to_apply.trim()
+    };
+    format!(
+        "**核心结论:** {c}\n\n**关键发现与证据:**\n{k}\n\n**How to apply:** {h}\n"
+    )
+}
+
+/// Checks whether a memory body satisfies the 3-section structure (`**核心结论:**`, `**关键发现与证据:**`, `**How to apply:**`).
+pub fn validate_three_section_memory_body(body: &str) -> bool {
+    body.contains("**核心结论:**")
+        && body.contains("**关键发现与证据:**")
+        && body.contains("**How to apply:**")
+}
+
+/// Detects empty user-interrupted boilerplate strings that must never pollute Shared Memory.
+pub fn is_user_interrupted_empty_boilerplate(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    text.contains("任务已由用户手动中断")
+        || text.contains("已由用户手动中断")
+        || text.contains("用户手动中断")
+        || text.contains("已完整保留")
+        || low.contains("interrupted by user")
+        || low.contains("cancelled by user")
+        || low.contains("canceled by user")
+}
+
+fn is_empty_or_placeholder(text: &str) -> bool {
+    let t = text.trim();
+    t.is_empty()
+        || t == "无"
+        || t == "-"
+        || t.eq_ignore_ascii_case("none")
+        || t.eq_ignore_ascii_case("n/a")
+        || t.contains("无新增 JEV")
+        || t.contains("无新增资产")
+        || is_user_interrupted_empty_boilerplate(t)
+}
+
+/// v0.6.8 Empty-Progress Hard Gate (`design-v0-6-8.md` §6.2):
+/// Returns `true` (silently skip generating `会话战报`) when a run was user-interrupted AND
+/// produced zero new assets, zero JEV findings, and zero actionable lessons.
+pub fn should_skip_empty_session_report(input: &SessionReportInput) -> bool {
+    let interrupted = input.user_interrupted
+        || is_user_interrupted_empty_boilerplate(&input.raw_title)
+        || is_user_interrupted_empty_boilerplate(&input.jev_summary)
+        || is_user_interrupted_empty_boilerplate(&input.open_leads);
+    if !interrupted {
+        return false;
+    }
+    let has_assets = input.touched_assets.iter().any(|a| !a.trim().is_empty());
+    let has_jev = input.jev_findings_count > 0 || !is_empty_or_placeholder(&input.jev_summary);
+    let has_lessons = input.actionable_lessons.iter().any(|l| !is_empty_or_placeholder(l))
+        || !is_empty_or_placeholder(&input.open_leads);
+    !has_assets && !has_jev && !has_lessons
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,7 +592,8 @@ impl SharedMemoryEngine {
         fs::create_dir_all(memory_root.join("everywhere"))?;
         fs::create_dir_all(memory_root.join("projects"))?;
         fs::create_dir_all(memory_root.join("agents"))?;
-        let _ = GraphStore::open(&db_path)?;
+        let store = GraphStore::open(&db_path)?;
+        ensure_shared_memory_v068_columns(store.conn());
         Ok(Self {
             memory_root,
             db_path,
@@ -324,7 +606,9 @@ impl SharedMemoryEngine {
     }
 
     fn open_store(&self) -> BrainResult<GraphStore> {
-        Ok(GraphStore::open(&self.db_path)?)
+        let store = GraphStore::open(&self.db_path)?;
+        ensure_shared_memory_v068_columns(store.conn());
+        Ok(store)
     }
 
     pub fn embedding_config_path(&self) -> PathBuf {
@@ -349,10 +633,23 @@ impl SharedMemoryEngine {
 
     /// Writes an atomic Markdown memory note with anti-hallucination gate, file lock, and journal.
     pub fn write(&self, req: SharedMemoryWriteRequest) -> BrainResult<SharedMemoryRecord> {
-        let title = req.title.trim();
-        if title.is_empty() {
+        let raw_title = req.title.trim();
+        if raw_title.is_empty() {
             return Err(BrainError::InvalidInput("memory title cannot be empty".to_string()));
         }
+        let clean_title = if req.kind == MemoryKind::SessionReport
+            || has_forbidden_memory_title_noise(raw_title)
+        {
+            generate_human_readable_memory_title(
+                req.project_id.as_deref().unwrap_or(""),
+                raw_title,
+                Some(raw_title),
+            )
+        } else {
+            raw_title.to_string()
+        };
+        let title = clean_title.as_str();
+        let description = generate_memory_description(title, &req.body);
         let mut effective_scope = req.scope;
         let mut gate_downgraded = false;
         let mut gate_note: Option<String> = None;
@@ -420,6 +717,7 @@ impl SharedMemoryEngine {
             req.agent_id.as_deref(),
             req.kind,
             title,
+            &description,
             &req.tags,
             req.verdict,
             req.evidence_path.as_deref(),
@@ -451,14 +749,15 @@ impl SharedMemoryEngine {
         let conn = store.conn();
         conn.execute(
             "INSERT INTO shared_memories
-             (slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?13)
+             (slug, scope, project_id, agent_id, kind, title, description, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?14)
              ON CONFLICT(slug) DO UPDATE SET
                 scope = excluded.scope,
                 project_id = excluded.project_id,
                 agent_id = excluded.agent_id,
                 kind = excluded.kind,
                 title = excluded.title,
+                description = excluded.description,
                 file_path = excluded.file_path,
                 tags_json = excluded.tags_json,
                 verdict = excluded.verdict,
@@ -473,6 +772,7 @@ impl SharedMemoryEngine {
                 req.agent_id,
                 req.kind.as_str(),
                 title,
+                description,
                 file_str,
                 tags_json,
                 req.verdict.map(|v| v.as_str()),
@@ -509,6 +809,7 @@ impl SharedMemoryEngine {
             agent_id: req.agent_id,
             kind: req.kind,
             title: title.to_string(),
+            description,
             file_path: file_str,
             tags: req.tags,
             verdict: req.verdict,
@@ -524,13 +825,137 @@ impl SharedMemoryEngine {
         })
     }
 
+    /// Updates an existing memory record cleanly from the v0.6.8 Minimalist Memory Editor Modal
+    /// (`title`, `kind`, `description` <=40 chars, `content`, `pinned`).
+    pub fn update_item(&self, req: SharedMemoryUpdateRequest) -> BrainResult<SharedMemoryRecord> {
+        let slug = req.slug.trim();
+        if slug.is_empty() {
+            return Err(BrainError::InvalidInput("memory slug cannot be empty".to_string()));
+        }
+        let existing = match self.read(slug)? {
+            MemoryReadStatus::Ok { record, .. } => record,
+            MemoryReadStatus::Unknown { reason, .. } => {
+                return Err(BrainError::NotFound(format!("{slug}: {reason}")));
+            }
+        };
+        let title = if req.title.trim().is_empty() {
+            existing.title.clone()
+        } else {
+            generate_human_readable_memory_title(
+                req.project_id
+                    .as_deref()
+                    .or(existing.project_id.as_deref())
+                    .unwrap_or(""),
+                req.title.trim(),
+                Some(req.title.trim()),
+            )
+        };
+        let description = if req.description.trim().is_empty() {
+            generate_memory_description(&title, &req.content)
+        } else {
+            truncate_single_line_description(&req.description)
+        };
+        let effective_scope = req.scope.unwrap_or(existing.scope);
+        let project_id = req.project_id.or(existing.project_id.clone());
+        let now = Utc::now().timestamp();
+        let links = extract_wikilinks(&req.content);
+        let file_path = PathBuf::from(&existing.file_path);
+
+        let _mu = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let _flock = DirWriteLock::acquire(&self.memory_root)?;
+        if let Some(parent) = file_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let md = render_memory_markdown(
+            slug,
+            effective_scope,
+            project_id.as_deref(),
+            existing.agent_id.as_deref(),
+            req.kind,
+            &title,
+            &description,
+            &existing.tags,
+            existing.verdict,
+            existing.evidence_path.as_deref(),
+            req.pinned,
+            now,
+            &req.content,
+        );
+        atomic_write(&file_path, &md)?;
+
+        let is_confirmed_finding =
+            req.kind == MemoryKind::Finding && existing.verdict == Some(MemoryVerdict::Confirmed);
+        let strength = compute_memory_strength(0.0, existing.access_count.max(1), req.pinned, is_confirmed_finding);
+        let tags_space = existing.tags.join(" ");
+
+        let store = self.open_store()?;
+        let conn = store.conn();
+        conn.execute(
+            "UPDATE shared_memories
+             SET scope = ?1, project_id = ?2, kind = ?3, title = ?4, description = ?5,
+                 pinned = ?6, strength = ?7, updated_at = ?8
+             WHERE slug = ?9",
+            params![
+                effective_scope.as_str(),
+                project_id,
+                req.kind.as_str(),
+                title,
+                description,
+                if req.pinned { 1i64 } else { 0i64 },
+                strength,
+                now,
+                slug,
+            ],
+        )?;
+        let _ = conn.execute("DELETE FROM shared_memories_fts WHERE slug = ?1", params![slug]);
+        conn.execute(
+            "INSERT INTO shared_memories_fts (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
+            params![slug, title, tags_space, req.content],
+        )?;
+        let _ = conn.execute("DELETE FROM shared_memory_links WHERE from_slug = ?1", params![slug]);
+        for target in &links {
+            if target != slug {
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO shared_memory_links (from_slug, to_slug) VALUES (?1, ?2)",
+                    params![slug, target],
+                );
+            }
+        }
+        append_journal(
+            &self.memory_root,
+            serde_json::json!({ "ts": now, "op": "update", "slug": slug, "pinned": req.pinned }),
+        );
+
+        Ok(SharedMemoryRecord {
+            slug: slug.to_string(),
+            scope: effective_scope,
+            project_id,
+            agent_id: existing.agent_id,
+            kind: req.kind,
+            title,
+            description,
+            file_path: existing.file_path,
+            tags: existing.tags,
+            verdict: existing.verdict,
+            evidence_path: existing.evidence_path,
+            pinned: req.pinned,
+            strength,
+            access_count: existing.access_count,
+            updated_at: now,
+            last_accessed_at: existing.last_accessed_at,
+            links,
+            gate_downgraded: false,
+            gate_note: None,
+        })
+    }
+
     /// Reads a memory note by slug; corrupted/unreadable files return `Unknown` rather than empty text.
     pub fn read(&self, slug: &str) -> BrainResult<MemoryReadStatus> {
         let store = self.open_store()?;
         let conn = store.conn();
         let rec_opt = conn
             .query_row(
-                "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at
+                "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at, COALESCE(description, '')
                  FROM shared_memories WHERE slug = ?1",
                 params![slug],
                 row_to_record,
@@ -561,6 +986,9 @@ impl SharedMemoryEngine {
             });
         }
         let body = strip_frontmatter(&raw).to_string();
+        if rec.description.trim().is_empty() {
+            rec.description = generate_memory_description(&rec.title, &body);
+        }
         rec.links = self.get_bidirectional_links(slug)?;
 
         // Update access telemetry & strength
@@ -667,9 +1095,9 @@ impl SharedMemoryEngine {
         let store = self.open_store()?;
         let conn = store.conn();
         let mut stmt = conn.prepare(
-            "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at
+            "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at, COALESCE(description, '')
              FROM shared_memories
-             ORDER BY updated_at DESC LIMIT ?1",
+             ORDER BY pinned DESC, updated_at DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![(limit.max(1).min(200) * 3) as i64], row_to_record)?;
         let mut out = Vec::new();
@@ -683,6 +1111,10 @@ impl SharedMemoryEngine {
                 if rec.scope == MemoryScope::Project && rec.project_id.as_deref() != Some(pid) {
                     continue;
                 }
+            }
+            if rec.description.trim().is_empty() {
+                let raw = fs::read_to_string(&rec.file_path).unwrap_or_default();
+                rec.description = generate_memory_description(&rec.title, strip_frontmatter(&raw));
             }
             rec.links = self.get_bidirectional_links(&rec.slug).unwrap_or_default();
             out.push(rec);
@@ -779,18 +1211,25 @@ impl SharedMemoryEngine {
                 }
             }
         }
-        let body = format!(
-            "## 技术栈\n{}\n\n## 攻击路径\n{}\n\n## 有效载荷摘要\n{}\n\n## 避坑教训\n{}\n\n## 关联节点\n{}\n",
-            if tech_stack.is_empty() {
-                "未知".to_string()
-            } else {
-                tech_stack.join(", ")
-            },
+        let tech_display = if tech_stack.is_empty() {
+            "未知".to_string()
+        } else {
+            tech_stack.join(", ")
+        };
+        let core_conclusion = format!("已通过 JEV 实证确认：{}（技术栈：{}）。", title.trim(), tech_display);
+        let key_findings = format!(
+            "- 攻击路径：{}\n- 有效载荷摘要：{}\n- 证据路径：`{}`\n- 关联节点：{}",
             attack_path.trim(),
             payload_summary.trim(),
-            lessons.trim(),
+            evidence_path.trim(),
             link_tokens.join(" "),
         );
+        let how_to_apply = if lessons.trim().is_empty() {
+            "同类技术栈目标开局优先复现该路径并校验响应体差分。".to_string()
+        } else {
+            lessons.trim().to_string()
+        };
+        let body = format_three_section_memory_body(&core_conclusion, &key_findings, &how_to_apply);
         self.write(SharedMemoryWriteRequest {
             slug: None,
             scope: if project_id.is_some_and(|p| !p.trim().is_empty()) {
@@ -910,7 +1349,7 @@ impl SharedMemoryEngine {
         // hyphenated headers like `Content-Disposition`, and mixed long sentences without failing on `all()`).
         let mut all_records = HashMap::new();
         let mut stmt = conn.prepare(
-            "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at
+            "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at, COALESCE(description, '')
              FROM shared_memories",
         )?;
         let rows = stmt.query_map([], row_to_record)?;
@@ -1061,6 +1500,10 @@ impl SharedMemoryEngine {
                 rec.kind == MemoryKind::Finding && rec.verdict == Some(MemoryVerdict::Confirmed);
             let live_strength = compute_memory_strength(days, rec.access_count, rec.pinned, is_confirmed_finding);
             rec.strength = live_strength;
+            if rec.description.trim().is_empty() {
+                let raw = fs::read_to_string(&rec.file_path).unwrap_or_default();
+                rec.description = generate_memory_description(&rec.title, strip_frontmatter(&raw));
+            }
             rec.links = self.get_bidirectional_links(&rec.slug).unwrap_or_default();
             let final_score = rel * live_strength * rec.scope.priority_weight();
             let raw_body = fs::read_to_string(&rec.file_path).unwrap_or_default();
@@ -1189,9 +1632,147 @@ impl SharedMemoryEngine {
         )
     }
 
+    /// v0.6.8 Quality-Gated `session_report` writer (`design-v0-6-8.md` §6.2):
+    /// 1. Empty-progress filter: returns `Ok(None)` silently if user-interrupted with zero new assets,
+    ///    zero JEV findings, and zero actionable lessons.
+    /// 2. Human-readable title generator (strictly forbids `run_id` / `session-xxx` / random hashes).
+    /// 3. Enforces concise 3-section body (`**核心结论:**` / `**关键发现与证据:**` / `**How to apply:**`)
+    ///    and auto-generates `<=40`-char single-line `description`.
+    pub fn write_session_report_gated(
+        &self,
+        input: &SessionReportInput,
+    ) -> BrainResult<Option<(SharedMemoryRecord, PathBuf)>> {
+        if should_skip_empty_session_report(input) {
+            return Ok(None);
+        }
+        let scope = input.scope.unwrap_or(MemoryScope::Project);
+        let business_label = if !input.business_name.trim().is_empty() {
+            input.business_name.as_str()
+        } else if !input.target.trim().is_empty() {
+            input.target.as_str()
+        } else {
+            input.project_id.as_str()
+        };
+        let core_finding = if !is_empty_or_placeholder(&input.jev_summary) {
+            input.jev_summary.as_str()
+        } else if let Some(first_lesson) = input
+            .actionable_lessons
+            .iter()
+            .find(|l| !is_empty_or_placeholder(l))
+        {
+            first_lesson.as_str()
+        } else if !is_empty_or_placeholder(&input.open_leads) {
+            input.open_leads.as_str()
+        } else {
+            "资产与攻击面排查"
+        };
+        let clean_title = generate_human_readable_memory_title(
+            business_label,
+            core_finding,
+            if input.raw_title.trim().is_empty() {
+                None
+            } else {
+                Some(input.raw_title.as_str())
+            },
+        );
+
+        let safe_run = slugify_simple(&input.run_id);
+        let safe_proj = slugify_simple(&input.project_id);
+        let slug = format!("session-{safe_proj}-{safe_run}");
+
+        let core_conclusion = if !is_empty_or_placeholder(&input.jev_summary) {
+            format!(
+                "针对 {} 完成实战排查：{}。",
+                business_label.trim(),
+                input.jev_summary.trim()
+            )
+        } else if !input.touched_assets.is_empty() {
+            format!(
+                "针对 {} 梳理并登记 {} 项新资产节点，未发现高危直出漏洞。",
+                business_label.trim(),
+                input.touched_assets.len()
+            )
+        } else {
+            format!("针对 {} 沉淀有效攻防避坑经验。", business_label.trim())
+        };
+
+        let mut findings_lines = Vec::new();
+        if !input.touched_assets.is_empty() {
+            findings_lines.push(format!(
+                "- 触达资产：{}",
+                input.touched_assets.join("、")
+            ));
+        }
+        if !is_empty_or_placeholder(&input.jev_summary) {
+            findings_lines.push(format!("- JEV 核验：{}", input.jev_summary.trim()));
+        }
+        for lesson in &input.actionable_lessons {
+            if !is_empty_or_placeholder(lesson) {
+                findings_lines.push(format!("- 攻防教训：{}", lesson.trim()));
+            }
+        }
+        if !is_empty_or_placeholder(&input.open_leads) {
+            findings_lines.push(format!("- 后续线索：{}", input.open_leads.trim()));
+        }
+        let key_findings = if findings_lines.is_empty() {
+            "- 本轮完成基线探测并记录资产状态。".to_string()
+        } else {
+            findings_lines.join("\n")
+        };
+
+        let how_to_apply = if !input.how_to_apply.trim().is_empty() {
+            input.how_to_apply.trim().to_string()
+        } else if !is_empty_or_placeholder(&input.open_leads) {
+            format!(
+                "后续同项目任务开局先核对本结论，避免重复测绘，优先跟进：{}。",
+                input.open_leads.trim()
+            )
+        } else {
+            "后续同项目任务开局优先复用本战报已确认资产与结论，聚焦未覆盖业务面。".to_string()
+        };
+
+        let body = format_three_section_memory_body(&core_conclusion, &key_findings, &how_to_apply);
+        let record = self.write(SharedMemoryWriteRequest {
+            slug: Some(slug.clone()),
+            scope,
+            project_id: Some(input.project_id.clone()),
+            agent_id: Some("main".to_string()),
+            kind: MemoryKind::SessionReport,
+            title: clean_title.clone(),
+            body: body.clone(),
+            tags: vec![
+                "session_report".to_string(),
+                scope.as_str().to_string(),
+                input.project_id.clone(),
+            ],
+            verdict: Some(MemoryVerdict::Confirmed),
+            evidence_path: None,
+            pinned: false,
+            human_confirmed: true,
+            strict_gate: false,
+        })?;
+
+        let mem_base = resolve_workspace_memory_dir(&input.workspace_root);
+        let sessions_dir = mem_base.join("sessions");
+        let _ = fs::create_dir_all(&sessions_dir);
+        let mirror_path = sessions_dir.join(format!("{}.md", input.run_id));
+        let mirror_md = format!(
+            "---\nslug: {slug}\nkind: session_report\nscope: {}\nproject_id: {}\nrun_id: {}\ntarget: {}\ntitle: \"{}\"\ndescription: \"{}\"\nupdated_at: {}\n---\n\n# {clean_title}\n\n{body}",
+            scope.as_str(),
+            input.project_id,
+            input.run_id,
+            input.target,
+            clean_title.replace('"', "\\\""),
+            record.description.replace('"', "\\\""),
+            Utc::now().to_rfc3339()
+        );
+        let _ = fs::write(&mirror_path, mirror_md);
+        Ok(Some((record, mirror_path)))
+    }
+
     /// v0.6.7+: Writes a `session_report` memory with explicit `scope` (`Project` for project
     /// conversations, `Agent` for standalone conversations) and mirrors it to
-    /// `<workspace_root>/memory/sessions/<run_id>.md`.
+    /// `<workspace_root>/{.handler/}memory/sessions/<run_id>.md`.
     #[allow(clippy::too_many_arguments)]
     pub fn write_session_report_scoped(
         &self,
@@ -1205,62 +1786,28 @@ impl SharedMemoryEngine {
         jev_summary: &str,
         open_leads: &str,
     ) -> BrainResult<(SharedMemoryRecord, PathBuf)> {
-        let safe_run = slugify_simple(run_id);
-        let safe_proj = slugify_simple(project_id);
-        let slug = format!("session-{safe_proj}-{safe_run}");
-        let asset_links = if touched_assets.is_empty() {
-            "- 无新增资产记录".to_string()
-        } else {
-            touched_assets
-                .iter()
-                .map(|a| format!("- `[[{}]]` ({a})", slugify_simple(a)))
-                .collect::<Vec<_>>()
-                .join("\n")
+        let input = SessionReportInput {
+            scope: Some(scope),
+            project_id: project_id.to_string(),
+            workspace_root: workspace_root.to_path_buf(),
+            run_id: run_id.to_string(),
+            business_name: target.to_string(),
+            target: target.to_string(),
+            raw_title: title.to_string(),
+            touched_assets: touched_assets.to_vec(),
+            jev_findings_count: usize::from(!is_empty_or_placeholder(jev_summary)),
+            jev_summary: jev_summary.to_string(),
+            actionable_lessons: Vec::new(),
+            open_leads: open_leads.to_string(),
+            how_to_apply: String::new(),
+            user_interrupted: false,
         };
-        let scope_hint = match scope {
-            MemoryScope::Project => format!("项目内跨对话共享（`scope: project`, `project_id: {project_id}`），关联 `[[global-assets-{safe_proj}]]`"),
-            MemoryScope::Agent => "独立对话专属（`scope: agent`）".to_string(),
-            MemoryScope::Everywhere => "全局共享（`scope: everywhere`）".to_string(),
-        };
-        let body = format!(
-            "**Why:** 对话 `{run_id}` 针对目标 `{target}` 的实战战报与资产触达沉淀（范围：{scope_hint}）。\n\n\
-             **How to apply:** 后续同项目对话应先检索本战报与 `[[global-assets-{safe_proj}]]`，避免重复测绘与遗失上下文。\n\n\
-             ## 触达资产\n{asset_links}\n\n\
-             ## JEV 核验结论\n{}\n\n\
-             ## 未尽线索\n{}\n",
-            if jev_summary.trim().is_empty() { "本轮无新增 JEV 确认漏洞。" } else { jev_summary.trim() },
-            if open_leads.trim().is_empty() { "无" } else { open_leads.trim() },
-        );
-        let record = self.write(SharedMemoryWriteRequest {
-            slug: Some(slug.clone()),
-            scope,
-            project_id: Some(project_id.to_string()),
-            agent_id: Some("main".to_string()),
-            kind: MemoryKind::SessionReport,
-            title: title.to_string(),
-            body: body.clone(),
-            tags: vec![
-                "session_report".to_string(),
-                scope.as_str().to_string(),
-                project_id.to_string(),
-            ],
-            verdict: Some(MemoryVerdict::Confirmed),
-            evidence_path: None,
-            pinned: false,
-            human_confirmed: true,
-            strict_gate: false,
-        })?;
-
-        let sessions_dir = workspace_root.join("memory").join("sessions");
-        let _ = fs::create_dir_all(&sessions_dir);
-        let mirror_path = sessions_dir.join(format!("{run_id}.md"));
-        let mirror_md = format!(
-            "---\nslug: {slug}\nkind: session_report\nscope: {}\nproject_id: {project_id}\nrun_id: {run_id}\ntarget: {target}\nupdated_at: {}\n---\n\n# {title}\n\n{body}",
-            scope.as_str(),
-            Utc::now().to_rfc3339()
-        );
-        let _ = fs::write(&mirror_path, mirror_md);
-        Ok((record, mirror_path))
+        if let Some(res) = self.write_session_report_gated(&input)? {
+            return Ok(res);
+        }
+        Err(BrainError::InvalidInput(
+            "session report filtered by empty-progress hard gate".to_string(),
+        ))
     }
 
     /// v0.6.7: Incrementally syncs the unique project-level `global_asset` memory from the
@@ -1305,40 +1852,44 @@ impl SharedMemoryEngine {
                 ));
             }
         }
-        let body = format!(
-            "**Why:** 项目 `{project_id}` 跨对话共享的全局资产态势摘要与 JEV 核验漏洞索引。\n\n\
-             **How to apply:** 新对话开局优先读取本全局资产记忆，避免重复测绘已覆盖节点。\n\n\
-             ## 态势统计\n\
-             - 漏洞核验：严重 {} / 高危 {} / 中危 {} / 低危 {}（待复核 {}）\n\
-             - 资产总量：域名 {} / 站点 {} / 接口 {} / 参数 {} / 指纹 {} / 服务 {}\n\
-             - 测试覆盖率：{}/{} ({:.1}%)\n\n\
-             ## 关键资产节点\n{}\n\n\
-             ## 已核验/待复核漏洞\n{}\n",
+        let core_conclusion = format!(
+            "已累计映射 {} 项域内资产（覆盖率 {:.1}%），JEV 确认漏洞 严重 {}/高危 {}/中危 {}/低危 {}。",
+            summary.total_in_scope,
+            summary.coverage_pct,
             summary.critical_count,
             summary.high_count,
             summary.medium_count,
             summary.low_count,
-            summary.verify_count,
+        );
+        let key_findings = format!(
+            "- 资产统计：域名 {} / 站点 {} / 接口 {} / 参数 {} / 指纹 {} / 服务 {}\n- 关键节点：\n{}\n- 已核验/待复核漏洞：\n{}",
             summary.domain_count,
             summary.site_count,
             summary.endpoint_count,
             summary.parameter_count,
             summary.fingerprint_count,
             summary.service_count,
-            summary.tested_in_scope,
-            summary.total_in_scope,
-            summary.coverage_pct,
             if asset_lines.is_empty() { "- 暂无资产节点".to_string() } else { asset_lines.join("\n") },
             if vuln_lines.is_empty() { "- 暂无已核验漏洞".to_string() } else { vuln_lines.join("\n") },
         );
+        let body = format_three_section_memory_body(
+            &core_conclusion,
+            &key_findings,
+            "新对话开局优先读取本全局资产记忆，避免重复测绘已覆盖节点，聚焦未测与高价值资产。",
+        );
 
+        let clean_title = generate_human_readable_memory_title(
+            project_id,
+            "全局资产态势",
+            Some(&format!("{project_id} · 全局资产态势")),
+        );
         let record = self.write(SharedMemoryWriteRequest {
             slug: Some(slug.clone()),
             scope: MemoryScope::Project,
             project_id: Some(project_id.to_string()),
             agent_id: Some("main".to_string()),
             kind: MemoryKind::GlobalAsset,
-            title: format!("{project_id} 全局资产态势记忆"),
+            title: clean_title.clone(),
             body: body.clone(),
             tags: vec!["global_asset".to_string(), project_id.to_string()],
             verdict: Some(MemoryVerdict::Confirmed),
@@ -1348,11 +1899,13 @@ impl SharedMemoryEngine {
             strict_gate: false,
         })?;
 
-        let memory_dir = workspace_root.join("memory");
+        let memory_dir = resolve_workspace_memory_dir(workspace_root);
         let _ = fs::create_dir_all(&memory_dir);
         let mirror_path = memory_dir.join("global_assets.md");
         let mirror_md = format!(
-            "---\nslug: {slug}\nkind: global_asset\nproject_id: {project_id}\npinned: true\nupdated_at: {}\n---\n\n# {project_id} 全局资产与态势汇总\n\n{body}",
+            "---\nslug: {slug}\nkind: global_asset\nproject_id: {project_id}\ntitle: \"{}\"\ndescription: \"{}\"\npinned: true\nupdated_at: {}\n---\n\n# {clean_title}\n\n{body}",
+            clean_title.replace('"', "\\\""),
+            record.description.replace('"', "\\\""),
             Utc::now().to_rfc3339()
         );
         let _ = fs::write(&mirror_path, mirror_md);
@@ -1717,6 +2270,22 @@ fn slugify_slug(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+fn resolve_workspace_memory_dir(workspace_root: &Path) -> PathBuf {
+    let hidden = workspace_root.join(".handler");
+    if hidden.is_dir() {
+        hidden.join("memory")
+    } else {
+        workspace_root.join("memory")
+    }
+}
+
+fn ensure_shared_memory_v068_columns(conn: &rusqlite::Connection) {
+    let _ = conn.execute(
+        "ALTER TABLE shared_memories ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_memory_markdown(
     slug: &str,
@@ -1725,6 +2294,7 @@ fn render_memory_markdown(
     agent_id: Option<&str>,
     kind: MemoryKind,
     title: &str,
+    description: &str,
     tags: &[String],
     verdict: Option<MemoryVerdict>,
     evidence_path: Option<&str>,
@@ -1733,10 +2303,11 @@ fn render_memory_markdown(
     body: &str,
 ) -> String {
     let mut fm = format!(
-        "---\nslug: {slug}\nscope: {}\nkind: {}\ntitle: \"{}\"\n",
+        "---\nslug: {slug}\nscope: {}\nkind: {}\ntitle: \"{}\"\ndescription: \"{}\"\n",
         scope.as_str(),
         kind.as_str(),
-        title.replace('"', "\\\"")
+        title.replace('"', "\\\""),
+        description.replace('"', "\\\"")
     );
     if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
         fm.push_str(&format!("project_id: {pid}\n"));
@@ -1791,6 +2362,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SharedMemoryRecord
     let kind_raw: String = row.get(4)?;
     let tags_json: String = row.get(7)?;
     let verdict_raw: Option<String> = row.get(8)?;
+    let description: String = row.get::<_, Option<String>>(15).unwrap_or(None).unwrap_or_default();
     Ok(SharedMemoryRecord {
         slug: row.get(0)?,
         scope: MemoryScope::parse(&scope_raw).unwrap_or(MemoryScope::Agent),
@@ -1798,6 +2370,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SharedMemoryRecord
         agent_id: row.get(3)?,
         kind: MemoryKind::parse(&kind_raw).unwrap_or(MemoryKind::Project),
         title: row.get(5)?,
+        description,
         file_path: row.get(6)?,
         tags: serde_json::from_str(&tags_json).unwrap_or_default(),
         verdict: verdict_raw.as_deref().and_then(MemoryVerdict::parse),
@@ -1812,3 +2385,103 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SharedMemoryRecord
         gate_note: None,
     })
 }
+
+#[cfg(test)]
+mod quality_gate_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn memory_title_generator_forbids_run_ids_and_hashes() {
+        let dirty = "session-bili-run_8a9f12bc34d0 翻译站点接口越权排查";
+        assert!(has_forbidden_memory_title_noise(dirty));
+        let clean = generate_human_readable_memory_title("B站SRC", "翻译站点接口越权排查", Some(dirty));
+        assert!(!has_forbidden_memory_title_noise(&clean), "still noisy: {clean}");
+        assert!(clean.contains("B站SRC") && clean.contains("翻译站点接口越权排查"));
+    }
+
+    #[test]
+    fn empty_progress_filter_silently_skips_user_interrupted_empty_runs() {
+        let dir = tempdir().unwrap();
+        let engine = SharedMemoryEngine::open(
+            dir.path().join("mem"),
+            dir.path().join("handler.db"),
+        )
+        .unwrap();
+
+        let empty_interrupted = SessionReportInput {
+            scope: Some(MemoryScope::Project),
+            project_id: "bilisrc".to_string(),
+            workspace_root: dir.path().to_path_buf(),
+            run_id: "run_ab12cd34ef56".to_string(),
+            business_name: "B站SRC".to_string(),
+            target: "https://api.bilibili.com".to_string(),
+            raw_title: "任务已由用户手动中断（已完整保留 30 项步骤）".to_string(),
+            touched_assets: vec![],
+            jev_findings_count: 0,
+            jev_summary: "任务已由用户手动中断".to_string(),
+            actionable_lessons: vec![],
+            open_leads: "无".to_string(),
+            how_to_apply: String::new(),
+            user_interrupted: true,
+        };
+        assert!(should_skip_empty_session_report(&empty_interrupted));
+        let skipped = engine.write_session_report_gated(&empty_interrupted).unwrap();
+        assert!(skipped.is_none());
+        assert_eq!(engine.total_records(), 0);
+
+        // Non-empty valid session -> creates clean 3-section memory with <=40-char single-line description
+        fs::create_dir_all(dir.path().join(".handler")).unwrap();
+        let valid_run = SessionReportInput {
+            scope: Some(MemoryScope::Project),
+            project_id: "bilisrc".to_string(),
+            workspace_root: dir.path().to_path_buf(),
+            run_id: "run_99887766aabb".to_string(),
+            business_name: "B站SRC".to_string(),
+            target: "https://translate.bilibili.com".to_string(),
+            raw_title: "session-bili-run_99887766aabb 翻译站点接口越权排查".to_string(),
+            touched_assets: vec!["translate.bilibili.com".to_string()],
+            jev_findings_count: 1,
+            jev_summary: "确认高危水平越权 1 项".to_string(),
+            actionable_lessons: vec!["跳过静态 CDN 域名聚焦鉴权 API".to_string()],
+            open_leads: "继续排查批量导出接口".to_string(),
+            how_to_apply: String::new(),
+            user_interrupted: false,
+        };
+        let (rec, mirror) = engine
+            .write_session_report_gated(&valid_run)
+            .unwrap()
+            .expect("valid session should produce report");
+        assert!(!has_forbidden_memory_title_noise(&rec.title));
+        assert!(!rec.description.is_empty());
+        assert!(!rec.description.contains('\n'));
+        assert!(rec.description.chars().count() <= MEMORY_DESCRIPTION_MAX_CHARS);
+        assert!(mirror.starts_with(dir.path().join(".handler").join("memory")));
+
+        match engine.read(&rec.slug).unwrap() {
+            MemoryReadStatus::Ok { body, record } => {
+                assert!(validate_three_section_memory_body(&body), "body missing 3 sections:\n{body}");
+                assert_eq!(record.description, rec.description);
+            }
+            other => panic!("unexpected read status: {other:?}"),
+        }
+
+        // Update via MemoryEditorModal CRUD API
+        let updated = engine
+            .update_item(SharedMemoryUpdateRequest {
+                slug: rec.slug.clone(),
+                title: "B站SRC · 翻译接口越权复盘".to_string(),
+                kind: MemoryKind::LessonLearned,
+                description: "已确认水平越权，聚焦鉴权接口".to_string(),
+                content: format_three_section_memory_body("确认越权", "- 证据 A", "复核导出接口"),
+                pinned: true,
+                project_id: Some("bilisrc".to_string()),
+                scope: Some(MemoryScope::Project),
+            })
+            .unwrap();
+        assert!(updated.pinned);
+        assert_eq!(updated.kind, MemoryKind::LessonLearned);
+        assert_eq!(updated.description, "已确认水平越权，聚焦鉴权接口");
+    }
+}
+

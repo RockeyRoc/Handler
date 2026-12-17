@@ -7,6 +7,8 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileCode2,
   FilePlus,
   FileText,
@@ -18,6 +20,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   Settings,
   Sparkles,
@@ -27,9 +30,14 @@ import {
 import {
   assetGraphSummary,
   createWorkspaceEntry,
+  deleteMemoryItem,
   getProjectMeta,
+  listWorkspaceDir,
   memoryList,
+  memoryRead,
+  memoryWrite,
   openLocalPath,
+  updateMemoryItem,
   uploadWorkspaceFile,
 } from "../api/bridge";
 import type {
@@ -45,12 +53,16 @@ const AssetGraphModal = lazy(() =>
   import("./AssetGraphModal").then((m) => ({ default: m.AssetGraphModal })),
 );
 import type { ProjectSettingsTab } from "./ProjectSettingsModal";
+import { MemoryEditorModal, type MemoryEditorDraft } from "./MemoryEditorModal";
+import { MemoryListView } from "./MemoryListView";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
 interface ProjectOverviewProps {
   workspace: WorkspaceSummaryDto;
   runs: RunRecord[];
   workspaceFiles: WorkspaceFileDto[];
+  showHiddenFiles?: boolean;
+  onToggleShowHiddenFiles?: () => void;
   checkpoint: CapabilityCheckpoint | null;
   skillsCount?: number;
   mcpCount?: number;
@@ -80,22 +92,23 @@ const FOLDER_COLORS = [
   "text-teal-400",
 ];
 
-const MEMORY_KIND_LABELS: Record<string, string> = {
-  project: "项目事实",
-  reference: "参考资料",
-  feedback: "反馈约定",
-  user: "用户偏好",
-  finding: "验证发现",
-  session_report: "会话战报",
-  global_asset: "全局资产",
-  lesson_learned: "攻防教训",
-};
+function isHiddenHandlerPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return norm === ".handler" || norm.startsWith(".handler/");
+}
 
-function buildFileTree(files: WorkspaceFileDto[]): FileTreeNode[] {
+function buildFileTree(
+  files: WorkspaceFileDto[],
+  showHiddenFiles = false,
+): FileTreeNode[] {
   const root: FileTreeNode[] = [];
   const map = new Map<string, FileTreeNode>();
 
-  const sorted = [...files].sort((a, b) => {
+  const visible = showHiddenFiles
+    ? files
+    : files.filter((f) => !isHiddenHandlerPath(f.relative_path));
+
+  const sorted = [...visible].sort((a, b) => {
     if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
     return a.relative_path.localeCompare(b.relative_path);
   });
@@ -142,6 +155,8 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   workspace,
   runs,
   workspaceFiles,
+  showHiddenFiles,
+  onToggleShowHiddenFiles,
   skillsCount = 0,
   mcpCount = 0,
   metaRefreshNonce = 0,
@@ -162,14 +177,29 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   const [taskFilter, setTaskFilter] = useState("");
   const [taskStatusTab, setTaskStatusTab] = useState<"all" | "running" | "done">("all");
   const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
+  const [editingMemory, setEditingMemory] = useState<MemoryEditorDraft | null>(null);
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [localShowHidden, setLocalShowHidden] = useState(false);
   const [assetSummary, setAssetSummary] = useState<AssetGraphSummary | null>(null);
   const [assetGraphModalOpen, setAssetGraphModalOpen] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [lazyDirFiles, setLazyDirFiles] = useState<Record<string, WorkspaceFileDto[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
   const [creatingEntry, setCreatingEntry] = useState<"file" | "dir" | null>(null);
   const [newEntryPath, setNewEntryPath] = useState("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+
+  const effectiveShowHidden =
+    showHiddenFiles !== undefined ? showHiddenFiles : localShowHidden;
+  const handleToggleHiddenFiles = () => {
+    if (onToggleShowHiddenFiles) {
+      onToggleShowHiddenFiles();
+    } else {
+      setLocalShowHidden((v) => !v);
+    }
+  };
 
   const readFileAsBase64 = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -242,6 +272,8 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   useEffect(() => {
     setActiveEditorFile(null);
     setCreatingEntry(null);
+    setLazyDirFiles({});
+    setLoadingDirs({});
     void loadOverviewMeta();
   }, [loadOverviewMeta, metaRefreshNonce]);
 
@@ -281,8 +313,109 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   }, [workspace.slug, loadOverviewMeta]);
 
   const safeRuns = Array.isArray(runs) ? runs : [];
-  const safeFiles = Array.isArray(workspaceFiles) ? workspaceFiles : [];
-  const fileTree = useMemo(() => buildFileTree(safeFiles), [safeFiles]);
+  const safeFiles = useMemo(() => {
+    const base = Array.isArray(workspaceFiles) ? workspaceFiles : [];
+    const lazyLists = Object.values(lazyDirFiles);
+    if (lazyLists.length === 0) return base;
+    const byRel = new Map<string, WorkspaceFileDto>();
+    for (const f of base) byRel.set(f.relative_path.replace(/\\/g, "/"), f);
+    for (const arr of lazyLists) {
+      for (const f of arr) byRel.set(f.relative_path.replace(/\\/g, "/"), f);
+    }
+    return Array.from(byRel.values());
+  }, [workspaceFiles, lazyDirFiles]);
+  const fileTree = useMemo(
+    () => buildFileTree(safeFiles, effectiveShowHidden),
+    [safeFiles, effectiveShowHidden],
+  );
+
+  const toggleProjectDir = useCallback(
+    (dirPath: string) => {
+      const willExpand = !expandedDirs[dirPath];
+      setExpandedDirs((prev) => ({
+        ...prev,
+        [dirPath]: willExpand,
+      }));
+      if (willExpand) {
+        setLoadingDirs((prev) => ({ ...prev, [dirPath]: true }));
+        void listWorkspaceDir(workspace.path, dirPath, effectiveShowHidden)
+          .then((children) => {
+            setLazyDirFiles((prev) => ({ ...prev, [dirPath]: children }));
+          })
+          .catch(() => {})
+          .finally(() => {
+            setLoadingDirs((prev) => ({ ...prev, [dirPath]: false }));
+          });
+      }
+    },
+    [expandedDirs, workspace.path, effectiveShowHidden],
+  );
+
+  const handleOpenMemoryModal = async (rec: SharedMemoryRecord) => {
+    try {
+      const res = await memoryRead(rec.slug);
+      if ("Ok" in res) {
+        setEditingMemory({
+          slug: res.Ok.record.slug,
+          scope: res.Ok.record.scope,
+          title: res.Ok.record.title,
+          kind: res.Ok.record.kind,
+          description: res.Ok.record.description || "",
+          content: res.Ok.body ?? res.Ok.record.content ?? "",
+          pinned: res.Ok.record.pinned,
+        });
+        return;
+      }
+    } catch {
+      // fall through to cached record
+    }
+    setEditingMemory({
+      slug: rec.slug,
+      scope: rec.scope,
+      title: rec.title,
+      kind: rec.kind,
+      description: rec.description || "",
+      content: rec.content || "",
+      pinned: rec.pinned,
+    });
+  };
+
+  const handleSaveMemoryModal = async (draft: MemoryEditorDraft) => {
+    if (!draft.title.trim()) return;
+    setSavingMemory(true);
+    try {
+      if (draft.slug) {
+        await updateMemoryItem({
+          slug: draft.slug,
+          scope: draft.scope,
+          project_id: workspace.slug,
+          kind: draft.kind,
+          title: draft.title.trim(),
+          description: draft.description.trim(),
+          content: draft.content,
+          pinned: draft.pinned,
+        });
+      } else {
+        await memoryWrite({
+          scope: draft.scope,
+          project_id: workspace.slug,
+          kind: draft.kind,
+          title: draft.title.trim(),
+          description: draft.description.trim() || null,
+          body: draft.content,
+          pinned: draft.pinned,
+          human_confirmed: true,
+        });
+      }
+      setEditingMemory(null);
+      await loadOverviewMeta();
+      onStatusToast("项目记忆已保存，自下个任务起生效");
+    } catch (e) {
+      onStatusToast(`保存记忆失败: ${String(e)}`);
+    } finally {
+      setSavingMemory(false);
+    }
+  };
 
   const filteredRuns = useMemo(() => {
     const q = taskFilter.trim().toLowerCase();
@@ -322,12 +455,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
           <div key={node.path}>
             <button
               type="button"
-              onClick={() =>
-                setExpandedDirs((prev) => ({
-                  ...prev,
-                  [node.path]: !prev[node.path],
-                }))
-              }
+              onClick={() => toggleProjectDir(node.path)}
               className="w-full flex items-center gap-1.5 pl-2 pr-2 py-1 rounded-full text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition text-left"
             >
               {expanded ? (
@@ -341,10 +469,25 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 <Folder className={`w-3.5 h-3.5 shrink-0 ${colorCls}`} />
               )}
               <span className="truncate font-medium">{node.name}</span>
+              {node.children.length > 0 && (
+                <span className="ml-auto text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                  {node.children.length}
+                </span>
+              )}
             </button>
-            {expanded && node.children.length > 0 && (
+            {expanded && (
               <div className="space-y-0.5 ml-3 pl-1 border-l border-white/[0.055]">
-                {renderTreeNodes(node.children, depth + 1)}
+                {loadingDirs[node.path] && node.children.length === 0 ? (
+                  <div className="pl-3 py-1 text-[11px] text-[var(--text-muted)]">
+                    加载中...
+                  </div>
+                ) : node.children.length > 0 ? (
+                  renderTreeNodes(node.children, depth + 1)
+                ) : (
+                  <div className="pl-3 py-1 text-[11px] text-[var(--text-muted)]/70 italic">
+                    (空文件夹)
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -614,6 +757,26 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={handleToggleHiddenFiles}
+                    className={`p-1 rounded-full transition ${
+                      effectiveShowHidden
+                        ? "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                        : "hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                    title={
+                      effectiveShowHidden
+                        ? "隐藏系统内部目录 (.handler/)"
+                        : "显示隐藏内部文件 (.handler/)"
+                    }
+                  >
+                    {effectiveShowHidden ? (
+                      <Eye className="w-3.5 h-3.5" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void onRefreshWorkspaceFiles?.()}
                     className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
                     title="刷新文件树"
@@ -781,7 +944,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
 
-            {/* Card 3: 记忆 (ClawsGO style + click to view & edit!) */}
+            {/* Card 3: 记忆 (v0.6.8 Minimalist Single-Column Cards + Direct Click-to-Edit Modal) */}
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -796,33 +959,26 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   onClick={() => onOpenProjectSettings("memory")}
                   className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
                 >
-                  <span>查看</span>
+                  <span>管理</span>
                   <ChevronRight className="w-3 h-3" />
                 </button>
               </div>
 
               {memories.length === 0 ? (
                 <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                  暂无项目记忆，点击「查看」可新增或编辑跨智能体共享记忆。
+                  暂无项目记忆，点击「管理」可新增或编辑跨智能体共享记忆。
                 </p>
               ) : (
-                <div className="space-y-1.5">
-                  {memories.slice(0, 5).map((m) => (
-                    <button
-                      key={m.slug}
-                      type="button"
-                      onClick={() => onOpenProjectSettings("memory", m.slug)}
-                      className="w-full text-left flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-canvas)] transition"
-                    >
-                      <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] shrink-0 mt-0.5">
-                        {MEMORY_KIND_LABELS[m.kind] || m.kind}
-                      </span>
-                      <span className="text-[12px] text-[var(--text-primary)] leading-snug line-clamp-2">
-                        {m.title}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                <MemoryListView
+                  memories={memories.slice(0, 5)}
+                  compact
+                  onSelect={(rec) => void handleOpenMemoryModal(rec)}
+                  onDelete={async (slug) => {
+                    await deleteMemoryItem(slug);
+                    await loadOverviewMeta();
+                    onStatusToast("已删除记忆");
+                  }}
+                />
               )}
             </div>
 
@@ -848,6 +1004,14 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("policy")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  <Scale className="w-3 h-3 text-rose-400" />
+                  <span>评分标准</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => onOpenProjectSettings("skills")}
@@ -883,6 +1047,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
       </div>
+      <MemoryEditorModal
+        open={Boolean(editingMemory)}
+        initialDraft={editingMemory}
+        saving={savingMemory}
+        onClose={() => setEditingMemory(null)}
+        onSave={handleSaveMemoryModal}
+      />
       {assetGraphModalOpen && (
         <Suspense fallback={null}>
           <AssetGraphModal

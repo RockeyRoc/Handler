@@ -90,6 +90,7 @@ fn make_sample_card(run_id: &str, node_id: &str, evidence_path: &str) -> Experie
     ExperienceCard {
         id: String::new(),
         title: "Boolean SQL Injection via /search?q= parameter".to_string(),
+        description: "SQLi on /search?q= confirmed via boolean diff".to_string(),
         category: "web".to_string(),
         target_fingerprint: "http://<INTERNAL_IP>:8080/search | Flask Werkzeug SQLite".to_string(),
         trigger_condition: "q parameter concatenated directly into LIKE query".to_string(),
@@ -105,6 +106,7 @@ fn make_sample_card(run_id: &str, node_id: &str, evidence_path: &str) -> Experie
         ],
         confidence: 0.94,
         severity: Some("high".to_string()),
+        pinned: false,
         source_workspace: "/tmp/ws-alpha".to_string(),
         source_run_id: run_id.to_string(),
         source_node_id: node_id.to_string(),

@@ -9,8 +9,9 @@ use handler_core::{
 };
 use handler_gateway::{resolve_secret_ref, GatewayLlmClient};
 use handler_judge::{
-    CommandEvidence, CompositeJudgeRouter, HardGateOutcome, HardGateValidator, JudgeRequest,
-    LocalJudge, OnlineGeneralLlmJudge, TypeSafeJevJudge,
+    enforce_l4_and_grade_verdict, CommandEvidence, CompositeJudgeRouter, HardGateOutcome,
+    HardGateValidator, JudgeRequest, LocalJudge, OnlineGeneralLlmJudge, PolicyEvaluationContext,
+    TypeSafeJevJudge,
 };
 use handler_llm::OpenAiCompatClient;
 use handler_store::GraphStore;
@@ -105,7 +106,8 @@ pub fn build_workspace_artifact_index(ws: &Workspace, run_id: &str) -> String {
     let mut rows: Vec<String> = Vec::new();
     for (dir_label, dir_path) in [
         ("artifacts", ws.run_artifacts_dir(run_id)),
-        ("scratch", ws.scratch_dir()),
+        ("blobs", ws.run_blobs_dir(run_id)),
+        ("scratch", ws.run_scratch_dir(run_id)),
         ("reports", ws.reports_dir()),
     ] {
         if let Ok(rd) = fs::read_dir(&dir_path) {
@@ -551,6 +553,7 @@ pub fn build_desktop_judge_router(
         cfg.judge.high_severity_score_threshold,
     );
 
+    let mut has_general_llm_backend = false;
     for entry in &cfg.judge.chain {
         if !entry.enabled {
             continue;
@@ -611,6 +614,7 @@ pub fn build_desktop_judge_router(
                         cfg.judge.verify_threshold,
                     ) {
                         router.push_backend(Box::new(judge));
+                        has_general_llm_backend = true;
                     }
                 }
             }
@@ -656,6 +660,49 @@ pub fn build_desktop_judge_router(
             },
         }
     }
+    // Fallback: if no `GeneralLlm` judge was enabled in `cfg.judge.chain` (e.g. user didn't
+    // configure a separate `judge` group), attach `legion` / first valid online route group
+    // strictly with `fork_turns = none` so JEV adjudication never silently stalls into `None`.
+    if !has_general_llm_backend && !offline && !state.gateway.is_egress_blocked() {
+        let fallback_group = state
+            .gateway
+            .router
+            .resolve_group_name("judge")
+            .or_else(|| state.gateway.router.resolve_group_name("legion"))
+            .or_else(|| {
+                cfg.agent_groups
+                    .iter()
+                    .find(|(_, g)| !g.members.is_empty())
+                    .map(|(k, _)| k.clone())
+            });
+        if let Some(group_name) = fallback_group {
+            let max_ctx = cfg
+                .agent_groups
+                .get(&group_name)
+                .and_then(|g| g.members.first())
+                .map(|m| m.max_ctx)
+                .unwrap_or(128_000);
+            let client = Arc::new(GatewayLlmClient::new(
+                Arc::clone(&state.gateway),
+                format!("group/{group_name}"),
+                max_ctx,
+                1024,
+            ));
+            if let Ok(judge) = OnlineGeneralLlmJudge::new(
+                "fallback-general-llm-judge",
+                format!("gateway/{group_name}"),
+                vec![client],
+                &state.prompts_dir,
+                false,
+                1024,
+                false,
+                cfg.judge.confirm_threshold,
+                cfg.judge.verify_threshold,
+            ) {
+                router.push_backend(Box::new(judge));
+            }
+        }
+    }
     Ok(router)
 }
 
@@ -694,27 +741,77 @@ pub async fn run_jev_finding_validation_bound(
         }),
     };
 
-    let (verdict, judge_source_label) = match HardGateValidator.evaluate_deterministic(&req) {
-        Ok(HardGateOutcome::Decided(v)) => (v, "hard_gate".to_string()),
-        _ => {
-            let router = build_desktop_judge_router(state, cfg).ok()?;
-            let outcome = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                router.evaluate_detailed(req),
+    let mut policy_ctx = PolicyEvaluationContext::new().with_target_asset(hypothesis);
+    let policy_path = ws.policy_json_path();
+    if policy_path.is_file() {
+        if let Ok(pol) = handler_core::ScoringPolicy::load_from_path(&policy_path) {
+            policy_ctx = policy_ctx.with_policy(pol);
+        }
+    }
+
+    let (graded_verdict, judge_source_label) = match HardGateValidator.evaluate_deterministic(&req) {
+        Ok(HardGateOutcome::Decided(v)) => {
+            let graded = enforce_l4_and_grade_verdict(v, hypothesis, evidence_text, &policy_ctx);
+            (graded, "hard_gate".to_string())
+        }
+        _ => match build_desktop_judge_router(state, cfg) {
+            Ok(router) => match tokio::time::timeout(
+                std::time::Duration::from_secs(45),
+                router.evaluate_detailed_with_policy(req, &policy_ctx),
             )
             .await
-            .ok()?
-            .ok()?;
-            (outcome.verdict, outcome.primary_backend)
-        }
+            {
+                Ok(Ok(outcome)) => (outcome.graded, outcome.primary_backend),
+                Ok(Err(e)) => {
+                    let v = Verdict::NeedsVerify {
+                        confidence: 0.0,
+                        next_probe_hint: format!("JEV 裁决后端调用失败（{e}），请检查 judge 路由组或人工点击 Human Confirmed"),
+                    };
+                    (
+                        enforce_l4_and_grade_verdict(v, hypothesis, evidence_text, &policy_ctx),
+                        "judge_error_fallback".to_string(),
+                    )
+                }
+                Err(_) => {
+                    let v = Verdict::NeedsVerify {
+                        confidence: 0.0,
+                        next_probe_hint: "JEV 裁决超时 (>45s)，已保留证据供人工复核（可点击 Human Confirmed 确认）".to_string(),
+                    };
+                    (
+                        enforce_l4_and_grade_verdict(v, hypothesis, evidence_text, &policy_ctx),
+                        "judge_timeout_fallback".to_string(),
+                    )
+                }
+            },
+            Err(e) => {
+                let v = Verdict::NeedsVerify {
+                    confidence: 0.0,
+                    next_probe_hint: format!("JEV 裁决器初始化失败（{e}），请人工复核"),
+                };
+                (
+                    enforce_l4_and_grade_verdict(v, hypothesis, evidence_text, &policy_ctx),
+                    "judge_init_fallback".to_string(),
+                )
+            }
+        },
     };
+    let verdict = graded_verdict.verdict;
 
     let v_title = format!(
         "JEV Verdict ({}): {}",
         verdict.status().as_str(),
         truncate_preview(hypothesis, 42)
     );
-    let clean_summary = extract_concise_evidence_summary(evidence_text, 240);
+    let mut clean_summary = extract_concise_evidence_summary(evidence_text, 240);
+    if let Some(ref clause) = graded_verdict.matched_policy_clause {
+        if !clause.trim().is_empty() {
+            let sev_tag = graded_verdict
+                .policy_severity
+                .map(|s| s.label_zh())
+                .unwrap_or("已匹配条款");
+            clean_summary = format!("[SRC定级: {sev_tag} | 条款: {clause}] {clean_summary}");
+        }
+    }
     let verified_at = chrono::Utc::now().to_rfc3339();
     let mut v_node = GraphNode::new(
         run_id,
@@ -1126,7 +1223,7 @@ pub fn resolve_preset_specialist(
         "web_auditor" | "web" | "soldier" => (
             "web_auditor",
             "Web Auditor",
-            "You specialize in OWASP WSTG web/API auditing (Auth/Authz/IDOR/BOLA, Session/JWT, SQLi, SSRF, SSTI, LFI, Business Logic, GraphQL, RCE). Prioritize `kali_http_raw_replay`, `kali_sqli_three_gate`, `kali_jwt_cookie_audit`, `cyberchef_jwt_inspect`, `cve_search_latest`, and enabled proxy/browser MCPs (`burp-mcp`, `caido-mcp`, `yakit-mcp`, `playwright-mcp` via `mcp_discover_tools` -> `mcp_call_server`). Verify response body diffs (never trust bare HTTP 200) and immediately escalate cross-finding chains.",
+            "You specialize in OWASP WSTG web/API auditing (Auth/Authz/IDOR/BOLA, Session/JWT, SQLi, SSRF, SSTI, LFI, Business Logic, GraphQL, RCE). Prioritize `kali_http_raw_replay`, `kali_sqli_three_gate`, `kali_jwt_cookie_audit`, `cyberchef_jwt_inspect`, `cve_search_latest`, built-in `hacker_browser_get_cookies`/`hacker_browser_traffic`, and enabled proxy/recon MCPs (`tscanplus-mcp`, `burp-mcp`, `caido-mcp`, `yakit-mcp` via `mcp_discover_tools` -> `mcp_call_server`). Verify response body diffs (never trust bare HTTP 200) and immediately escalate cross-finding chains.",
         ),
         "crypto_decoder" | "crypto" | "decoder" => (
             "crypto_decoder",
@@ -1233,7 +1330,7 @@ pub fn resolve_preset_specialist(
                 (
                     "web_auditor",
                     "Web Auditor",
-                    "You specialize in OWASP WSTG web/API auditing using `kali_http_raw_replay`, `kali_sqli_three_gate`, `kali_jwt_cookie_audit`, `cyberchef_*`, `cve_search_latest`, and proxy/browser MCPs (`burp-mcp`/`caido-mcp`/`yakit-mcp`/`playwright-mcp`). Verify response bodies and escalate chains.",
+                    "You specialize in OWASP WSTG web/API auditing using `kali_http_raw_replay`, `kali_sqli_three_gate`, `kali_jwt_cookie_audit`, `cyberchef_*`, `cve_search_latest`, built-in `hacker_browser_get_cookies`, and proxy/recon MCPs (`tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`). Verify response bodies and escalate chains.",
                 )
             }
         }
@@ -1755,10 +1852,10 @@ where
     };
 
     let worker_sys = format!(
-        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.6.7).\n\
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.6.8).\n\
          {role_guidance}\n\
          ## High-Speed ReAct, MCP-First & Anti-Stall Discipline (MANDATORY)\n\
-         1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`) and `mcp_discover_tools` -> `mcp_call_server` (for `burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`playwright-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\
+         1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for `tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\
          2. **Batch Scripting over HTTP Spam**: NEVER loop >3 single HTTP probes turn-by-turn! Write ONE concise Python (`urllib.request`) script under `scratch/` and run it once via `run_shell` to test 50–500 payloads in <2s.\n\
          3. **Long Scans & Fast Pivot**: Run `>20s` scans via `start_background_task`. Stop immediately on repeated 502/503/429 target backpressure or after 2–3 identical dead-end errors—pivot or report cleanly instead of looping.\n\
          4. **Zero Duplicate Work & Intel Sync**: Check the Unlocked Capabilities Backpack & Workspace Artifact Index below BEFORE calling `Read`. Log every newly discovered domain/URL/endpoint/tech via `report_asset`; verify response bodies (bare HTTP 200 is not proof).\n\

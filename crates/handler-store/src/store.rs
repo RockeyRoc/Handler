@@ -106,6 +106,7 @@ impl GraphStore {
         migrate_v061_schema(&conn)?;
         migrate_v065_schema(&conn)?;
         migrate_v067_schema(&conn)?;
+        migrate_v068_schema(&conn)?;
         Ok(Self {
             conn,
             event_tx: None,
@@ -2443,6 +2444,76 @@ fn migrate_v067_schema(conn: &Connection) -> StoreResult<()> {
                 "ALTER TABLE shared_memories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
             ),
         ],
+    )?;
+
+    Ok(())
+}
+
+fn migrate_v068_schema(conn: &Connection) -> StoreResult<()> {
+    let add_cols = |table: &str, specs: &[(&str, &str)]| -> StoreResult<()> {
+        let existing: HashSet<String> = {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let cols: HashSet<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            cols
+        };
+        for (col, ddl) in specs {
+            if !existing.contains(*col) {
+                if let Err(err) = conn.execute(ddl, []) {
+                    let msg = err.to_string().to_ascii_lowercase();
+                    if !msg.contains("duplicate column") {
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+
+    add_cols(
+        "asset_nodes",
+        &[
+            (
+                "business_tier",
+                "ALTER TABLE asset_nodes ADD COLUMN business_tier TEXT",
+            ),
+            (
+                "suspected_honeypot",
+                "ALTER TABLE asset_nodes ADD COLUMN suspected_honeypot INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "honeypot_reason",
+                "ALTER TABLE asset_nodes ADD COLUMN honeypot_reason TEXT",
+            ),
+        ],
+    )?;
+
+    add_cols(
+        "asset_anchors",
+        &[
+            (
+                "policy_clause_matched",
+                "ALTER TABLE asset_anchors ADD COLUMN policy_clause_matched TEXT",
+            ),
+            (
+                "repro_steps_json",
+                "ALTER TABLE asset_anchors ADD COLUMN repro_steps_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "http_snapshots_json",
+                "ALTER TABLE asset_anchors ADD COLUMN http_snapshots_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+        ],
+    )?;
+
+    add_cols(
+        "shared_memories",
+        &[(
+            "description",
+            "ALTER TABLE shared_memories ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+        )],
     )?;
 
     Ok(())

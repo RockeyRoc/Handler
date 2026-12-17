@@ -8,8 +8,23 @@ import type {
   AssetImportResultDto,
   AssetNodeRecord,
   BackgroundTaskDto,
+  BusinessTier,
   ChatAttachmentItem,
+  GeneratedSrcReportDto,
+  HackerBrowserCookiesResultDto,
+  HackerBrowserStateDto,
+  HackerProxyEntryDto,
+  HoneypotActionKind,
+  ImportPolicyResultDto,
   InjectedUserMessageDto,
+  ProjectLayoutMigrationResultDto,
+  ProjectLayoutStatusDto,
+  PromptProfile,
+  ScoringPolicy,
+  SecurityAlertEvent,
+  SessionMcpMountResultDto,
+  SlashCommandResultDto,
+  UpdateMemoryItemRequest,
   KaliToolPackDto,
   KbApplyResult,
   KbEvolutionProposalRecord,
@@ -1562,21 +1577,43 @@ export async function listMissingSkills(
 
 export async function listWorkspaceFiles(
   workspacePath: string,
+  showHiddenHandlerDir = false,
 ): Promise<WorkspaceFileDto[]> {
   if (isTauriRuntime()) {
-    return invoke<WorkspaceFileDto[]>("list_workspace_files", { workspacePath });
+    return invoke<WorkspaceFileDto[]>("list_workspace_files", {
+      workspacePath,
+      showHiddenHandlerDir,
+    });
   }
-  return [
-    { name: "artifacts", relative_path: "artifacts", is_dir: true, size_bytes: 0 },
-    {
-      name: "http_three_gate_diff.json",
-      relative_path: "artifacts/run_demo_web_01/http_three_gate_diff.json",
-      is_dir: false,
-      size_bytes: 1842,
-    },
+  const base: WorkspaceFileDto[] = [
+    { name: "assets", relative_path: "assets", is_dir: true, size_bytes: 0 },
     { name: "reports", relative_path: "reports", is_dir: true, size_bytes: 0 },
+    { name: "runs", relative_path: "runs", is_dir: true, size_bytes: 0 },
+    { name: "uploads", relative_path: "uploads", is_dir: true, size_bytes: 0 },
     { name: "scope.md", relative_path: "scope.md", is_dir: false, size_bytes: 128 },
   ];
+  if (showHiddenHandlerDir) {
+    base.push(
+      { name: ".handler", relative_path: ".handler", is_dir: true, size_bytes: 0 },
+      { name: "handler.db", relative_path: ".handler/handler.db", is_dir: false, size_bytes: 4096 },
+    );
+  }
+  return base;
+}
+
+export async function listWorkspaceDir(
+  workspacePath: string,
+  relDir: string,
+  showHiddenHandlerDir = false,
+): Promise<WorkspaceFileDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileDto[]>("list_workspace_dir", {
+      workspacePath,
+      relDir,
+      showHiddenHandlerDir,
+    });
+  }
+  return [];
 }
 
 export async function getProjectMeta(
@@ -2818,10 +2855,10 @@ export async function listMcpTemplates(): Promise<McpServerConfig[]> {
   }
   return [
     {
-      name: "hackbrowser-mcp",
+      name: "tscanplus-mcp",
       transport: "stdio",
-      command: "npx",
-      args: ["-y", "@cyberstrike/hackbrowser-mcp"],
+      command: "TscanPlus_Win_Amd64.exe",
+      args: ["mcp", "stdio"],
       offline_safe: false,
     },
     {
@@ -3237,7 +3274,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.6.7",
+    version: "0.6.8",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3270,7 +3307,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.6.7",
+      current_version: "0.6.8",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3282,13 +3319,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.6.7",
-    latest_version: "0.6.7",
-    release_notes: "当前已是最新稳定版本 v0.6.7。",
+    current_version: "0.6.8",
+    latest_version: "0.6.8",
+    release_notes: "当前已是最新稳定版本 v0.6.8。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.6.7)。",
+    message: "已是最新版本 (v0.6.8)。",
   };
 }
 
@@ -4665,6 +4702,18 @@ export async function assetAnchorOverrideSeverity(
   });
 }
 
+export async function assetAnchorHumanVerify(
+  workspacePath: string,
+  anchorId: string,
+  decision: "confirm" | "reject",
+): Promise<boolean> {
+  return invoke<boolean>("asset_anchor_human_verify", {
+    workspacePath,
+    anchorId,
+    decision,
+  });
+}
+
 export async function assetImportBatch(
   workspacePath: string,
   format: "scope_txt" | "httpx" | "burp_xml" | "har",
@@ -4817,4 +4866,431 @@ export async function readAttachmentDataUrl(
     });
   }
   return "";
+}
+
+// ---- v0.6.8 Asset Graph Extensions, Scoring Policy, Slash Commands, Anti-Honeypot & Layout ----
+
+export async function setAssetManualOverride(
+  workspacePath: string,
+  assetId: string,
+  manualOverride: boolean,
+): Promise<AssetNodeRecord> {
+  if (isTauriRuntime()) {
+    return invoke<AssetNodeRecord>("set_asset_manual_override", {
+      workspacePath,
+      assetId,
+      manualOverride,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function updateAssetBusinessTier(
+  workspacePath: string,
+  assetId: string,
+  businessTier: BusinessTier,
+): Promise<AssetNodeRecord> {
+  if (isTauriRuntime()) {
+    return invoke<AssetNodeRecord>("update_asset_business_tier", {
+      workspacePath,
+      assetId,
+      businessTier,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function generateSrcReport(
+  workspacePath: string,
+  assetId: string,
+  anchorId?: string | null,
+): Promise<GeneratedSrcReportDto> {
+  if (isTauriRuntime()) {
+    return invoke<GeneratedSrcReportDto>("generate_src_report", {
+      workspacePath,
+      assetId,
+      anchorId: anchorId ?? null,
+    });
+  }
+  return {
+    report_path: "reports/src_report_demo.md",
+    fields: {
+      program_name: "Demo SRC",
+      vuln_title: "Demo-功能点-安全漏洞",
+      vuln_domain: "example.com",
+      vuln_category_l1: "Web漏洞",
+      vuln_category_l2: "逻辑漏洞",
+      severity: "medium",
+      policy_clause_basis: "依据默认评分标准",
+      summary: "目标业务接口存在访问控制缺陷，可能导致未授权信息泄露。",
+      repro_steps_markdown: "1. 访问目标功能模块\n2. 构造测试请求并验证响应差异",
+      remediation: "在服务端补充细粒度鉴权校验，并验证当前登录主体归属。",
+    },
+    markdown: "# Demo SRC 漏洞报告",
+    summary_validation_passed: true,
+    summary_validation_warnings: [],
+  };
+}
+
+export async function honeypotAction(
+  workspacePath: string,
+  assetId: string,
+  action: HoneypotActionKind,
+  runId?: string | null,
+): Promise<AssetNodeRecord> {
+  if (isTauriRuntime()) {
+    return invoke<AssetNodeRecord>("honeypot_action", {
+      workspacePath,
+      assetId,
+      action,
+      runId: runId ?? null,
+    });
+  }
+  throw new Error("Tauri runtime required");
+}
+
+export async function importProjectPolicyPdf(
+  workspacePath: string,
+  params: {
+    filePath?: string | null;
+    fileName?: string | null;
+    contentBase64?: string | null;
+  } = {},
+): Promise<ImportPolicyResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<ImportPolicyResultDto>("import_project_policy_pdf", {
+      workspacePath,
+      filePath: params.filePath ?? null,
+      fileName: params.fileName ?? null,
+      contentBase64: params.contentBase64 ?? null,
+    });
+  }
+  const policy: ScoringPolicy = {
+    program_name: "Demo SRC",
+    version: "1.0",
+    authorized_scope: ["*.example.com"],
+    business_tiers: { L0: ["主站/支付"], L1: ["用户中心"], L2: ["管理后台"], L3: ["测试环境"] },
+    severity_rubric: {
+      critical: ["核心系统 RCE"],
+      high: ["核心越权/SSRF"],
+      medium: ["普通越权/存储 XSS"],
+      low: ["轻微信息泄露"],
+      ignore: ["仅内网 IP 泄露", "Self-XSS"],
+    },
+    dedup_rules: ["同一漏洞源计 1 个"],
+    prohibited_actions: ["严禁拖库", "严禁上传 webshell"],
+    source_file: params.fileName ?? params.filePath ?? null,
+    updated_at: new Date().toISOString(),
+  };
+  return {
+    policy,
+    source_path: params.filePath ?? params.fileName ?? "uploads/policy.pdf",
+    extracted_chars: 1024,
+    redline_summary: "严禁拖库；严禁上传 webshell。",
+    warnings: [],
+  };
+}
+
+export async function getProjectPolicy(
+  workspacePath: string,
+): Promise<ScoringPolicy | null> {
+  if (isTauriRuntime()) {
+    return invoke<ScoringPolicy | null>("get_project_policy", { workspacePath });
+  }
+  return null;
+}
+
+export async function saveProjectPolicy(
+  workspacePath: string,
+  policy: ScoringPolicy,
+): Promise<ScoringPolicy> {
+  if (isTauriRuntime()) {
+    return invoke<ScoringPolicy>("save_project_policy", { workspacePath, policy });
+  }
+  return policy;
+}
+
+export async function setPromptProfile(
+  workspacePath: string,
+  profile: PromptProfile,
+  runId?: string | null,
+): Promise<PromptProfile> {
+  if (isTauriRuntime()) {
+    return invoke<PromptProfile>("set_prompt_profile", {
+      workspacePath,
+      profile,
+      runId: runId ?? null,
+    });
+  }
+  return profile;
+}
+
+export async function getPromptProfile(
+  workspacePath: string,
+  runId?: string | null,
+): Promise<PromptProfile> {
+  if (isTauriRuntime()) {
+    return invoke<PromptProfile>("get_prompt_profile", {
+      workspacePath,
+      runId: runId ?? null,
+    });
+  }
+  return "minimal";
+}
+
+export async function executeSlashCommand(params: {
+  workspacePath: string;
+  runId?: string | null;
+  rawCommand: string;
+  target?: string | null;
+  goal?: string | null;
+  modelLabel?: string | null;
+  groupName?: string | null;
+}): Promise<SlashCommandResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<SlashCommandResultDto>("execute_slash_command", {
+      workspacePath: params.workspacePath,
+      runId: params.runId ?? null,
+      rawCommand: params.rawCommand,
+      target: params.target ?? null,
+      goal: params.goal ?? null,
+      modelLabel: params.modelLabel ?? null,
+      groupName: params.groupName ?? null,
+    });
+  }
+  return {
+    command: params.rawCommand,
+    action_kind: "compact",
+    handled: true,
+    message: `Demo executed ${params.rawCommand}`,
+  };
+}
+
+export async function mountSessionMcp(
+  runId: string,
+  serverName: string,
+  workspacePath?: string | null,
+): Promise<SessionMcpMountResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<SessionMcpMountResultDto>("mount_session_mcp", {
+      runId,
+      serverName,
+      workspacePath: workspacePath ?? null,
+    });
+  }
+  return { server_name: serverName, tools: [], mounted_servers: [serverName] };
+}
+
+export async function listMountedSessionMcps(runId: string): Promise<string[]> {
+  if (!runId) return [];
+  if (isTauriRuntime()) {
+    return invoke<string[]>("list_mounted_session_mcps", { runId });
+  }
+  return [];
+}
+
+export async function subscribeSecurityAlerts(
+  handler: (ev: SecurityAlertEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<SecurityAlertEvent>("handler://security-alert", (e) =>
+      handler(e.payload),
+    );
+  }
+  return () => {};
+}
+
+export async function updateMemoryItem(
+  request: UpdateMemoryItemRequest,
+): Promise<SharedMemoryRecord> {
+  if (isTauriRuntime()) {
+    return invoke<SharedMemoryRecord>("update_memory_item", { request });
+  }
+  return {
+    slug: request.slug,
+    scope: request.scope ?? "project",
+    project_id: request.project_id ?? null,
+    agent_id: null,
+    kind: request.kind,
+    title: request.title,
+    description: request.description,
+    content: request.content,
+    file_path: `.handler/memory/${request.slug}.md`,
+    tags: [],
+    verdict: null,
+    evidence_path: null,
+    pinned: request.pinned,
+    strength: 1,
+    access_count: 1,
+    updated_at: Math.floor(Date.now() / 1000),
+    last_accessed_at: Math.floor(Date.now() / 1000),
+    links: [],
+    gate_downgraded: false,
+    gate_note: null,
+  };
+}
+
+export async function deleteMemoryItem(slug: string): Promise<boolean> {
+  return memoryDelete(slug);
+}
+
+export async function migrateProjectToV068(
+  workspacePath: string,
+): Promise<ProjectLayoutMigrationResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<ProjectLayoutMigrationResultDto>("migrate_project_to_v068", {
+      workspacePath,
+    });
+  }
+  return {
+    workspace_path: workspacePath,
+    migrated: true,
+    already_v068: false,
+    moved_entries: [],
+    warnings: [],
+    layout_version: "v0.6.8",
+  };
+}
+
+export async function getProjectLayoutStatus(
+  workspacePath: string,
+): Promise<ProjectLayoutStatusDto> {
+  if (isTauriRuntime()) {
+    return invoke<ProjectLayoutStatusDto>("get_project_layout_status", {
+      workspacePath,
+    });
+  }
+  return {
+    workspace_path: workspacePath,
+    layout_version: "v0.6.8",
+    is_legacy: false,
+    has_hidden_handler_dir: true,
+    has_policy_json: false,
+  };
+}
+
+// ---- Embedded Hacker Browser (Persistent Proxy + WebView2 Cookie Engine) ----
+
+export async function hackerBrowserGetState(): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_get_state");
+  }
+  return {
+    active: false,
+    visible: false,
+    current_url: "https://www.bilibili.com/",
+    proxy_mode: "builtin",
+    active_proxy_url: "http://127.0.0.1:18089",
+    builtin_proxy_listen: "http://127.0.0.1:18089",
+    custom_proxy_url: "http://127.0.0.1:8080",
+    upstream_proxy_url: "",
+    profile_dir: "~/.handler/hacker_browser_profile",
+    proxy_log_count: 0,
+  };
+}
+
+export async function hackerBrowserOpenOrSync(params: {
+  url?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_open_or_sync", {
+      url: params.url ?? null,
+      x: params.x,
+      y: params.y,
+      width: params.width,
+      height: params.height,
+      visible: params.visible,
+    });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserHide(): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_hide");
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserNavigate(url: string): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_navigate", { url });
+  }
+  const st = await hackerBrowserGetState();
+  return { ...st, current_url: url };
+}
+
+export async function hackerBrowserAction(
+  action: "back" | "forward" | "reload" | "devtools" | "clear_data",
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_action", { action });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserSetProxy(
+  proxyMode: string,
+  customProxyUrl?: string,
+  upstreamProxyUrl?: string,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_set_proxy", {
+      proxyMode,
+      customProxyUrl: customProxyUrl ?? null,
+      upstreamProxyUrl: upstreamProxyUrl ?? null,
+    });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserGetCookies(
+  url?: string,
+): Promise<HackerBrowserCookiesResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserCookiesResultDto>("hacker_browser_get_cookies", {
+      url: url ?? null,
+    });
+  }
+  return {
+    url: url || "https://www.bilibili.com/",
+    cookie_header: "",
+    count: 0,
+    http_only_count: 0,
+    cookies: [],
+  };
+}
+
+export async function hackerBrowserSyncCookiesToWorkspace(
+  workspacePath: string,
+  url?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("hacker_browser_sync_cookies_to_workspace", {
+      workspacePath,
+      url: url ?? null,
+    });
+  }
+  return `${workspacePath}/scratch/hacker_browser_cookies.json`;
+}
+
+export async function hackerBrowserGetProxyLog(
+  limit = 100,
+): Promise<HackerProxyEntryDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<HackerProxyEntryDto[]>("hacker_browser_get_proxy_log", { limit });
+  }
+  return [];
+}
+
+export async function hackerBrowserClearProxyLog(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("hacker_browser_clear_proxy_log");
+  }
+  return true;
 }

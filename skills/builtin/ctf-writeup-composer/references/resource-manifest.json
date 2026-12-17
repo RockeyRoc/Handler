@@ -1,0 +1,12 @@
+{
+  "schema_version": "0.6.8",
+  "skill_id": "ctf-writeup-composer",
+  "file_count": 5,
+  "resources": [
+    { "path": "SKILL.md", "kind": "doc" },
+    { "path": "agents/trigger.yaml", "kind": "trigger" },
+    { "path": "references/workflow.md", "kind": "reference" },
+    { "path": "references/verification-rules.md", "kind": "reference" },
+    { "path": "scripts/writeup_helper.py", "kind": "script" }
+  ]
+}

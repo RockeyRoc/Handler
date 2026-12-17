@@ -1,0 +1,8 @@
+skill_id: ctf-writeup-composer
+version: "0.6.8"
+tech_stack: ["ctf", "writeup", "pwn", "web", "crypto", "reverse", "misc"]
+keywords: ["ctf", "writeup", "wp", "flag", "题解", "复现", "写wp", "ctf复现"]
+file_magic: []
+stages: ["reporting", "verification"]
+recommended_mcp: ["kb_search", "memory_search"]
+permission_ceiling: read_only

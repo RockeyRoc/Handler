@@ -49,14 +49,18 @@ use tokio_util::sync::CancellationToken;
 
 pub mod assets;
 pub mod dto;
+pub mod hacker_browser;
 pub mod mcp_bus;
 pub mod tools_store;
+pub mod v068;
 pub(crate) mod arsenal;
 pub(crate) mod docker;
 mod settings;
 pub use assets::*;
+pub use hacker_browser::*;
 pub use mcp_bus::*;
 pub use tools_store::*;
+pub use v068::*;
 
 pub use dto::*;
 pub use settings::parse_semver_tuple;
@@ -124,6 +128,10 @@ pub struct DesktopState {
     pub live_compact_requests: Arc<StdMutex<HashSet<String>>>,
     pub live_context_usage: Arc<StdMutex<HashMap<String, RunContextUsage>>>,
     pub active_subagent_dispatches: Arc<StdMutex<HashSet<String>>>,
+    pub session_prompt_profiles: Arc<StdMutex<HashMap<String, String>>>,
+    pub session_mounted_mcps: Arc<StdMutex<HashMap<String, Vec<String>>>>,
+    pub honeypot_detectors: Arc<StdMutex<HashMap<String, handler_core::TarpitHoneypotDetector>>>,
+    pub hacker_browser: Arc<HackerBrowserRuntime>,
 }
 
 
@@ -354,19 +362,99 @@ const EMBEDDED_PROMPTS: &[(&str, &str)] = &[
             "/../../../prompts/observer.md"
         )),
     ),
+    (
+        "guided/master_system.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/master_system.md"
+        )),
+    ),
+    (
+        "guided/solo_operator.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/solo_operator.md"
+        )),
+    ),
+    (
+        "guided/planner.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/planner.md"
+        )),
+    ),
+    (
+        "guided/offline_jev.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/offline_jev.md"
+        )),
+    ),
+    (
+        "guided/online_llm_judge.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/online_llm_judge.md"
+        )),
+    ),
+    (
+        "guided/distiller.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/distiller.md"
+        )),
+    ),
+    (
+        "guided/skill_opt.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/skill_opt.md"
+        )),
+    ),
+    (
+        "guided/coordinator.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/coordinator.md"
+        )),
+    ),
+    (
+        "guided/worker.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/worker.md"
+        )),
+    ),
+    (
+        "guided/cluster_orchestrator.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/cluster_orchestrator.md"
+        )),
+    ),
+    (
+        "guided/observer.md",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../prompts/guided/observer.md"
+        )),
+    ),
 ];
 
 pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(prompts_dir)?;
     for (name, content) in EMBEDDED_PROMPTS {
         let target = prompts_dir.join(name);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let should_upgrade = if !target.is_file() {
             true
         } else {
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.6.7")
+                    !existing.contains("v0.6.8")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -573,6 +661,10 @@ impl DesktopState {
             live_compact_requests: Arc::new(StdMutex::new(HashSet::new())),
             live_context_usage: Arc::new(StdMutex::new(HashMap::new())),
             active_subagent_dispatches: Arc::new(StdMutex::new(HashSet::new())),
+            session_prompt_profiles: Arc::new(StdMutex::new(HashMap::new())),
+            session_mounted_mcps: Arc::new(StdMutex::new(HashMap::new())),
+            honeypot_detectors: Arc::new(StdMutex::new(HashMap::new())),
+            hacker_browser: Arc::new(HackerBrowserRuntime::new(&handler_home_dir())),
         };
         state.init_mcp_router_on_gateway();
         Ok(state)
@@ -666,6 +758,10 @@ impl DesktopState {
             live_compact_requests: Arc::clone(&self.live_compact_requests),
             live_context_usage: Arc::clone(&self.live_context_usage),
             active_subagent_dispatches: Arc::clone(&self.active_subagent_dispatches),
+            session_prompt_profiles: Arc::clone(&self.session_prompt_profiles),
+            session_mounted_mcps: Arc::clone(&self.session_mounted_mcps),
+            honeypot_detectors: Arc::clone(&self.honeypot_detectors),
+            hacker_browser: Arc::clone(&self.hacker_browser),
         }
     }
 
@@ -1398,6 +1494,7 @@ impl DesktopState {
 
     pub fn set_app_handle(&self, app: tauri::AppHandle) {
         *lock_or_recover(&self.app_handle) = Some(app);
+        self.start_hacker_browser_proxy();
     }
 
     pub fn emit_app_event<S: serde::Serialize + Clone>(&self, event: &str, payload: S) {
@@ -1768,7 +1865,7 @@ impl DesktopState {
                 if let Ok(entries) = fs::read_dir(&scan_root) {
                     for entry in entries.flatten() {
                         let p = entry.path();
-                        if p.is_dir() && p.join("workspace.toml").is_file() {
+                        if p.is_dir() && Workspace::is_workspace_dir(&p) {
                             candidate_dirs.push(p);
                         }
                     }
@@ -1777,7 +1874,7 @@ impl DesktopState {
         }
         for reg_raw in load_workspace_registry(&self.brain_db_path) {
             let p = resolve_host_path_for_os(&reg_raw, &wsl_distro);
-            if p.is_dir() && p.join("workspace.toml").is_file() {
+            if p.is_dir() && Workspace::is_workspace_dir(&p) {
                 candidate_dirs.push(p);
             }
         }
@@ -1946,7 +2043,10 @@ impl DesktopState {
             let mode = handler_core::ProjectMode::parse(mode_raw);
             ws.set_project_mode(mode)?;
             // Also keep `project_meta.json` in sync when switching project mode
-            let meta_path = ws.root().join("project_meta.json");
+            let meta_path = ws.project_meta_path();
+            if let Some(parent) = meta_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             let mut meta = self.get_project_meta(workspace_path).unwrap_or_default();
             meta.project_mode = mode.as_str().to_string();
             let _ = fs::write(&meta_path, serde_json::to_string_pretty(&meta)?);
@@ -3540,17 +3640,106 @@ impl DesktopState {
 
     // ---- v0.3 Workspace Files & Project Overview Methods ----
 
-    pub fn list_workspace_files(&self, workspace_path: &Path) -> anyhow::Result<Vec<WorkspaceFileDto>> {
+    pub fn list_workspace_files(
+        &self,
+        workspace_path: &Path,
+        show_hidden_handler_dir: bool,
+    ) -> anyhow::Result<Vec<WorkspaceFileDto>> {
         let root = effective_workspace_files_root(workspace_path)?;
         let mut files = Vec::new();
-        collect_dir_files(&root, &root, &mut files, 0);
+        collect_dir_files(&root, &root, &mut files, 0, show_hidden_handler_dir);
         files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
         Ok(files)
     }
 
+    /// Lists direct children of a specific relative directory inside a workspace (supports arbitrary depth
+    /// and large workspaces without hitting initial shallow-scan caps).
+    pub fn list_workspace_dir(
+        &self,
+        workspace_path: &Path,
+        rel_dir: &str,
+        show_hidden_handler_dir: bool,
+    ) -> anyhow::Result<Vec<WorkspaceFileDto>> {
+        let root = effective_workspace_files_root(workspace_path)?;
+        let clean_rel = rel_dir
+            .trim()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+        let target_dir = if clean_rel.is_empty() || clean_rel == "." {
+            root.clone()
+        } else {
+            let mut joined = root.clone();
+            for seg in clean_rel.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    anyhow::bail!("非法目录路径: 不允许包含 ..");
+                }
+                joined.push(seg);
+            }
+            joined
+        };
+        if !target_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let Ok(entries) = fs::read_dir(&target_dir) else {
+            return Ok(Vec::new());
+        };
+        let mut items: Vec<WorkspaceFileDto> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                let allow_handler = show_hidden_handler_dir
+                    && (name == ".handler"
+                        || clean_rel == ".handler"
+                        || clean_rel.starts_with(".handler/"));
+                if !allow_handler {
+                    continue;
+                }
+            }
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            let is_dir = meta.is_dir();
+            items.push(WorkspaceFileDto {
+                name,
+                relative_path: rel,
+                is_dir,
+                size_bytes: if is_dir { 0 } else { meta.len() },
+            });
+            if items.len() >= 500 {
+                break;
+            }
+        }
+        items.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        Ok(items)
+    }
+
     pub fn get_project_meta(&self, workspace_path: &Path) -> anyhow::Result<ProjectMetaDto> {
         let ws = Workspace::open(workspace_path)?;
-        let meta_path = ws.root().join("project_meta.json");
+        let layout_ver = if ws.layout() == handler_core::WorkspaceLayout::MinimalV068 {
+            "v0.6.8"
+        } else {
+            "v0.6.7"
+        };
+        let meta_path = if ws.project_meta_path().is_file() {
+            ws.project_meta_path()
+        } else {
+            ws.root().join("project_meta.json")
+        };
         if meta_path.is_file() {
             let raw = fs::read_to_string(&meta_path)?;
             if let Ok(mut meta) = serde_json::from_str::<ProjectMetaDto>(&raw) {
@@ -3562,16 +3751,23 @@ impl DesktopState {
                         }
                     }
                 }
+                if meta.layout_version.is_none() {
+                    meta.layout_version = Some(layout_ver.to_string());
+                }
+                if meta.policy_file.is_none() && ws.policy_json_path().is_file() {
+                    meta.policy_file = Some("policy.json".to_string());
+                }
                 return Ok(meta);
             }
         }
-        let scope_path = ws.root().join("scope.md");
+        let scope_path = ws.scope_md_path();
         let scope = if scope_path.is_file() {
             fs::read_to_string(&scope_path).unwrap_or_default()
         } else {
             String::new()
         };
-        let custom_prompt = fs::read_to_string(ws.root().join(".agent").join("goal.md"))
+        let custom_prompt = fs::read_to_string(ws.agents_md_path())
+            .or_else(|_| fs::read_to_string(ws.root().join(".agent").join("goal.md")))
             .or_else(|_| fs::read_to_string(ws.root().join("AGENTS.md")))
             .unwrap_or_default();
         Ok(ProjectMetaDto {
@@ -3587,6 +3783,9 @@ impl DesktopState {
             default_mode: None,
             default_jev_mode: None,
             project_mode: ws.config().project_mode.as_str().to_string(),
+            prompt_profile: Some("minimal".to_string()),
+            policy_file: ws.policy_json_path().is_file().then(|| "policy.json".to_string()),
+            layout_version: Some(layout_ver.to_string()),
         })
     }
 
@@ -3600,14 +3799,14 @@ impl DesktopState {
             let mode = handler_core::ProjectMode::parse(&meta.project_mode);
             let _ = ws.set_project_mode(mode);
         }
-        let meta_path = ws.root().join("project_meta.json");
+        let meta_path = ws.project_meta_path();
+        if let Some(parent) = meta_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
-        let scope_path = ws.root().join("scope.md");
+        let scope_path = ws.scope_md_path();
         fs::write(&scope_path, &meta.scope)?;
 
-        // Write `.agent/goal.md` and sync `AGENTS.md` so both `.agent` and Layer-2 prompt loader read them
-        let dot_agent_dir = ws.root().join(".agent");
-        let _ = fs::create_dir_all(&dot_agent_dir);
         let mut combined = String::new();
         if !meta.goal_url.trim().is_empty() {
             combined.push_str(&format!("# Goal URL\n{}\n\n", meta.goal_url.trim()));
@@ -3618,18 +3817,27 @@ impl DesktopState {
         if !meta.custom_prompt.trim().is_empty() {
             combined.push_str(&format!("# Persona & Instructions\n{}\n", meta.custom_prompt.trim()));
         }
-        let _ = fs::write(dot_agent_dir.join("goal.md"), &combined);
-        let _ = fs::write(
-            dot_agent_dir.join("config.json"),
-            serde_json::to_string_pretty(&serde_json::json!({
-                "goal_url": meta.goal_url,
-                "goal_prompt": meta.goal_prompt,
-                "persona": meta.custom_prompt,
-                "scope": meta.scope,
-            }))?,
-        );
+        // Only write legacy `.agent/` when workspace is still v0.6.7; v0.6.8 keeps everything under `.handler/`
+        if ws.layout() != handler_core::WorkspaceLayout::MinimalV068 {
+            let dot_agent_dir = ws.root().join(".agent");
+            let _ = fs::create_dir_all(&dot_agent_dir);
+            let _ = fs::write(dot_agent_dir.join("goal.md"), &combined);
+            let _ = fs::write(
+                dot_agent_dir.join("config.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "goal_url": meta.goal_url,
+                    "goal_prompt": meta.goal_prompt,
+                    "persona": meta.custom_prompt,
+                    "scope": meta.scope,
+                }))?,
+            );
+        }
         if !combined.trim().is_empty() {
-            let _ = fs::write(ws.root().join("AGENTS.md"), &combined);
+            let agents_path = ws.agents_md_path();
+            if let Some(parent) = agents_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&agents_path, &combined);
         }
         Ok(meta)
     }
@@ -4084,37 +4292,74 @@ pub(super) fn ensure_wsl_linux_dir(wsl_distro: &str, linux_dir: &str) -> anyhow:
 }
 
 
-fn collect_dir_files(root: &Path, dir: &Path, out: &mut Vec<WorkspaceFileDto>, depth: usize) {
-    if depth > 4 || out.len() >= 250 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+fn collect_dir_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<WorkspaceFileDto>,
+    _depth: usize,
+    show_hidden_handler_dir: bool,
+) {
+    // Breadth-first traversal with per-directory fairness so a single huge folder
+    // (e.g. `artifacts/` with thousands of files) NEVER starves sibling folders (`assets/`,
+    // `reports/`, `runs/`, `uploads/`, `memory/`, `scratch/`).
+    use std::collections::VecDeque;
+    const MAX_DEPTH: usize = 3;
+    const MAX_TOTAL: usize = 1200;
+    const MAX_PER_DIR: usize = 80;
+
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((dir.to_path_buf(), 0));
+
+    while let Some((cur_dir, depth)) = queue.pop_front() {
+        if depth > MAX_DEPTH || out.len() >= MAX_TOTAL {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&cur_dir) else {
             continue;
         };
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .display()
-            .to_string()
-            .replace('\\', "/");
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
-            continue;
+        let mut batch: Vec<(PathBuf, String, String, bool, u64)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            if name.starts_with('.') {
+                let allow_handler = show_hidden_handler_dir
+                    && (name == ".handler" || rel.starts_with(".handler/"));
+                if !allow_handler {
+                    continue;
+                }
+            }
+            let is_dir = meta.is_dir();
+            let size_bytes = if is_dir { 0 } else { meta.len() };
+            batch.push((path, name, rel, is_dir, size_bytes));
         }
-        let is_dir = meta.is_dir();
-        out.push(WorkspaceFileDto {
-            name,
-            relative_path: rel,
-            is_dir,
-            size_bytes: if is_dir { 0 } else { meta.len() },
+        // Always sort directories before files so subfolders are never dropped by per-dir cap
+        batch.sort_by(|a, b| {
+            b.3.cmp(&a.3)
+                .then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()))
         });
-        if is_dir {
-            collect_dir_files(root, &path, out, depth + 1);
+        let per_dir_limit = if depth == 0 { 200 } else { MAX_PER_DIR };
+        for (path, name, rel, is_dir, size_bytes) in batch.into_iter().take(per_dir_limit) {
+            if out.len() >= MAX_TOTAL {
+                break;
+            }
+            out.push(WorkspaceFileDto {
+                name,
+                relative_path: rel,
+                is_dir,
+                size_bytes,
+            });
+            if is_dir && depth < MAX_DEPTH {
+                queue.push_back((path, depth + 1));
+            }
         }
     }
 }

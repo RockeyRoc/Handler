@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.6.7",
+  "schema_version": "0.6.8",
   "required_sections": ["漏洞概要", "影响资产与范围确认", "危害与评级依据", "复现步骤与脱敏证据", "SHA-256 证据摘要", "修复建议"],
   "require_jev_confirmed": true
 }

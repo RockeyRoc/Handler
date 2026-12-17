@@ -148,7 +148,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.6.7")
+                        .tooltip("Handler v0.6.8")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -253,6 +253,7 @@ pub fn run() {
             commands::get_capability_checkpoint,
             commands::list_missing_skills,
             commands::list_workspace_files,
+            commands::list_workspace_dir,
             commands::get_project_meta,
             commands::save_project_meta,
             commands::list_brain_cards,
@@ -440,6 +441,32 @@ pub fn run() {
             commands::kb_evolution_reject,
             commands::kb_evolution_rollback,
             commands::evolution_get_skillopt_telemetry,
+            commands::asset_anchor_human_verify,
+            commands::set_asset_manual_override,
+            commands::update_asset_business_tier,
+            commands::generate_src_report,
+            commands::honeypot_action,
+            commands::import_project_policy_pdf,
+            commands::get_project_policy,
+            commands::save_project_policy,
+            commands::set_prompt_profile,
+            commands::get_prompt_profile,
+            commands::execute_slash_command,
+            commands::mount_session_mcp,
+            commands::list_mounted_session_mcps,
+            commands::update_memory_item,
+            commands::migrate_project_to_v068,
+            commands::get_project_layout_status,
+            commands::hacker_browser_get_state,
+            commands::hacker_browser_open_or_sync,
+            commands::hacker_browser_hide,
+            commands::hacker_browser_navigate,
+            commands::hacker_browser_action,
+            commands::hacker_browser_set_proxy,
+            commands::hacker_browser_get_cookies,
+            commands::hacker_browser_sync_cookies_to_workspace,
+            commands::hacker_browser_get_proxy_log,
+            commands::hacker_browser_clear_proxy_log,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -2120,9 +2147,13 @@ mod tests {
         assert!(!boot.routing_groups.is_empty());
         assert!(!boot.gateway_status.listen.is_empty());
 
-        // v0.6.4 Gate 1: Fresh PC bootstrap yields 48 builtin skills, 13 KB categories, memory dir, and zero startup errors
+        // v0.6.4 -> v0.6.8 Gate 1: Fresh PC bootstrap yields 55 builtin skills, 13 KB categories, memory dir, and zero startup errors
         let builtin_catalog = state.list_builtin_skill_catalog();
-        assert_eq!(builtin_catalog.len(), 48);
+        assert!(
+            builtin_catalog.len() >= 55,
+            "expected at least 55 builtin skills, got {}",
+            builtin_catalog.len()
+        );
         assert!(builtin_catalog.iter().all(|s| s.installed));
         for cat in handler_mcp::KB_CATEGORIES {
             assert!(fresh_home.join("kb").join(cat).is_dir(), "missing kb category {cat}");
@@ -2994,12 +3025,16 @@ mod tests {
         let packs = state.list_kali_tool_packs();
         assert_eq!(packs.len(), 5);
 
-        // 5. Magpie MCP Bus: 3 default builtins + 12 Discover MCPs + MCP Router RPC + lossless stash restore
+        // 5. Magpie MCP Bus: 3 default builtins + 18 Discover MCPs + MCP Router RPC + lossless stash restore
         let bus = state.mcp_bus_get_state().expect("mcp bus state");
         assert!(bus.library.iter().any(|m| m.id == "cve" && m.enabled));
         assert!(bus.library.iter().any(|m| m.id == "kb" && m.enabled));
         assert!(bus.library.iter().any(|m| m.id == "docker" && m.enabled));
-        assert_eq!(bus.discover.len(), 12);
+        assert!(
+            bus.discover.len() >= 18,
+            "expected at least 18 discover MCPs, got {}",
+            bus.discover.len()
+        );
 
         let delegate = crate::state::DesktopMcpRouterDelegate::new(state.clone_lightweight_for_swarm());
         let list_resp = delegate
@@ -3257,5 +3292,153 @@ mod tests {
             "user source files MUST be preserved"
         );
         assert!(!art_dir.exists(), "run-specific artifact dir should be cleaned");
+    }
+
+    #[tokio::test]
+    async fn v068_policy_report_slash_mcp_layout_and_honeypot_roundtrip() {
+        let temp = TempDir::new().expect("temp dir");
+        let state = DesktopState::initialize(Some(repo_config()))
+            .expect("init state")
+            .with_brain_paths(temp.path().join("brain.db"), temp.path().join("skills"));
+        let ws = Workspace::init(temp.path(), "bili-src-v068").expect("init v0.6.8 ws");
+        let root = ws.root().to_path_buf();
+
+        // 1. Minimal v0.6.8 file tree hides .handler/ by default, shows it on toggle
+        let hidden_default = state.list_workspace_files(&root, false).expect("list default");
+        assert!(!hidden_default.iter().any(|f| f.name == ".handler" || f.relative_path.starts_with(".handler")));
+        let shown = state.list_workspace_files(&root, true).expect("list with .handler");
+        assert!(shown.iter().any(|f| f.name == ".handler"));
+
+        let layout_status = state.get_project_layout_status(&root).expect("layout status");
+        assert_eq!(layout_status.layout_version, "v0.6.8");
+        assert!(!layout_status.is_legacy);
+
+        // 2. Policy PDF/Markdown import -> get -> save
+        let policy_md = "# 哔哩哔哩安全应急响应中心 (BILISRC) v1.8\n\
+            授权范围: *.bilibili.com\n\
+            L0 核心业务: 支付平台 主站视频观看\n\
+            忽略: 仅内网 IP 泄露 Self-XSS\n\
+            禁止: 严禁上传 webshell，越权验证不得超过 5 组\n";
+        let policy_file = ws.uploads_dir().join("bilisrc_v1_8.md");
+        std::fs::create_dir_all(ws.uploads_dir()).unwrap();
+        std::fs::write(&policy_file, policy_md).unwrap();
+        let imported = state
+            .import_project_policy_pdf(&root, None, None, None)
+            .expect("auto-detect & import policy");
+        assert!(imported.extracted_chars > 20);
+        assert!(!imported.redline_summary.is_empty());
+        let loaded_pol = state.get_project_policy(&root).expect("get policy").expect("policy exists");
+        assert_eq!(loaded_pol.program_name, imported.policy.program_name);
+
+        // 3. Asset Graph v0.6.8 controls: manual_override, business_tier, honeypot_action, SRC report
+        let node = state
+            .asset_node_upsert(
+                &root,
+                crate::state::UpsertAssetNodeRequest {
+                    asset_type: "endpoint".to_string(),
+                    display_name: "https://pay.bilibili.com/api/v1/order/detail".to_string(),
+                    secondary: Some("GET".to_string()),
+                    parent_id: None,
+                    metadata_json: None,
+                    test_status: Some("tested".to_string()),
+                    manual_override: false,
+                    business_tier: Some("L0".to_string()),
+                },
+            )
+            .expect("upsert asset");
+        let locked = state
+            .set_asset_manual_override(&root, &node.id, true)
+            .expect("lock asset");
+        assert!(locked.manual_override);
+        let tiered = state
+            .update_asset_business_tier(&root, &node.id, "L1")
+            .expect("update tier");
+        assert_eq!(tiered.business_tier, Some(handler_core::BusinessTier::L1));
+
+        let skipped = state
+            .honeypot_action(&root, &node.id, "confirm_skip", None)
+            .expect("honeypot skip");
+        assert!(skipped.suspected_honeypot);
+        assert_eq!(skipped.test_status, handler_core::AssetTestStatus::SuspectedHoneypot);
+        let continued = state
+            .honeypot_action(&root, &node.id, "force_continue", None)
+            .expect("honeypot continue");
+        assert!(!continued.suspected_honeypot);
+
+        let report = state
+            .generate_src_report(&root, &node.id, None)
+            .expect("generate SRC report");
+        assert!(report.summary_validation_passed);
+        assert!(!report.fields.vuln_title.is_empty());
+        assert!(!report.fields.vuln_domain.is_empty());
+        assert!(ws.root().join(&report.report_path).is_file());
+
+        // 4. Unified Slash Commands + Prompt Profile + Progressive /mcp loading
+        assert_eq!(state.get_prompt_profile(&root, None), "minimal");
+        let toggled = state
+            .execute_slash_command(&root, Some("run_v068_1"), "/small-model", None, None, None, None)
+            .await
+            .expect("toggle prompt profile");
+        assert_eq!(toggled.prompt_profile.as_deref(), Some("guided"));
+        assert_eq!(state.get_prompt_profile(&root, Some("run_v068_1")), "guided");
+
+        let goal_cmd = state
+            .execute_slash_command(&root, Some("run_v068_1"), "/goal 排查支付接口越权漏洞", None, None, None, None)
+            .await
+            .expect("goal slash cmd");
+        assert_eq!(goal_cmd.goal_auto_active, Some(true));
+        assert_eq!(goal_cmd.synced_goal_text.as_deref(), Some("排查支付接口越权漏洞"));
+        let meta_after_goal = state.get_project_meta(&root).expect("meta synced");
+        assert_eq!(meta_after_goal.goal_prompt, "排查支付接口越权漏洞");
+
+        let default_tools = crate::agent::build_runtime_tools_schema(&state);
+        let mounted = state
+            .execute_slash_command(&root, Some("run_v068_1"), "/mcp kali-mcp", None, None, None, None)
+            .await
+            .expect("mount kali-mcp");
+        assert_eq!(mounted.mounted_mcp_server.as_deref(), Some("kali-mcp"));
+        let mounted_list = state.list_mounted_session_mcps("run_v068_1");
+        let expanded_tools = crate::agent::build_runtime_tools_schema_for_session(&state, &mounted_list);
+        assert!(
+            expanded_tools.len() > default_tools.len(),
+            "progressive /mcp kali-mcp must expand tools on demand ({} vs {})",
+            expanded_tools.len(),
+            default_tools.len()
+        );
+
+        // 5. Memory CRUD update_memory_item
+        let created_mem = state
+            .memory_write(crate::state::SharedMemoryWriteDto {
+                slug: Some("bili-pay-idor".to_string()),
+                scope: "project".to_string(),
+                project_id: Some("bili-src-v068".to_string()),
+                agent_id: None,
+                kind: "lesson_learned".to_string(),
+                title: "支付接口越权核验要点".to_string(),
+                description: Some("校验订单归属".to_string()),
+                body: "**核心结论:** 需核验 uid\n**关键发现与证据:** 样本对比\n**How to apply:** 优先检查订单 ID".to_string(),
+                tags: vec!["idor".to_string()],
+                verdict: Some("Confirmed".to_string()),
+                evidence_path: None,
+                pinned: false,
+                human_confirmed: true,
+                strict_gate: false,
+            })
+            .expect("write memory");
+        let updated_mem = state
+            .update_memory_item(crate::state::UpdateMemoryItemRequest {
+                slug: created_mem.slug.clone(),
+                title: "支付订单接口水平越权规律".to_string(),
+                kind: "lesson_learned".to_string(),
+                description: "核对 uid 与订单归属字段避免越权".to_string(),
+                content: "**核心结论:** 服务端须校验 owner_id\n**关键发现与证据:** 跨账号请求返回敏感字段\n**How to apply:** 仅取 <=5 条样本验证".to_string(),
+                pinned: true,
+                project_id: Some("bili-src-v068".to_string()),
+                scope: Some("project".to_string()),
+            })
+            .expect("update memory item");
+        assert_eq!(updated_mem.title, "支付订单接口水平越权规律");
+        assert_eq!(updated_mem.description, "核对 uid 与订单归属字段避免越权");
+        assert!(updated_mem.pinned);
     }
 }

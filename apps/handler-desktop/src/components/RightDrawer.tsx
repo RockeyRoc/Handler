@@ -9,6 +9,8 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Eye,
+  EyeOff,
   FileCode2,
   FileImage,
   FileJson,
@@ -18,13 +20,21 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  Globe,
   Layers,
   Minimize2,
   RefreshCw,
   Terminal,
   X,
 } from "lucide-react";
-import { createWorkspaceEntry, openLocalPath, uploadWorkspaceFile } from "../api/bridge";
+import {
+  createWorkspaceEntry,
+  hackerBrowserHide,
+  listWorkspaceDir,
+  listWorkspaceFiles,
+  openLocalPath,
+  uploadWorkspaceFile,
+} from "../api/bridge";
 import type {
   ActivityLogEntry,
   CapabilityKind,
@@ -45,6 +55,7 @@ import {
   type BackgroundTaskItem,
 } from "./BackgroundTasksDrawer";
 import { AgentBrandIcon } from "./BrandIcons";
+import { HackerBrowserPane } from "./HackerBrowserPane";
 import { InteractivePtyTerminal } from "./InteractivePtyTerminal";
 import { ResearchGraphView } from "./ResearchGraphView";
 import { SubagentsDockedPanel } from "./SubagentDrawer";
@@ -60,6 +71,8 @@ interface RightDrawerProps {
   runId?: string | null;
   selectedHostEnv?: string;
   workspaceFiles: WorkspaceFileDto[];
+  showHiddenFiles?: boolean;
+  onToggleShowHiddenFiles?: () => void;
   activeFilePath?: string | null;
   onOpenWorkspaceFile?: (relPath: string) => void;
   graph: ResearchGraph | null;
@@ -296,7 +309,15 @@ function phaseLabelZh(phase: string): string {
   return "分析与执行";
 }
 
-function buildWorkspaceTree(files: WorkspaceFileDto[]): WorkspaceTreeNode[] {
+function isHiddenHandlerPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return norm === ".handler" || norm.startsWith(".handler/");
+}
+
+function buildWorkspaceTree(
+  files: WorkspaceFileDto[],
+  showHiddenFiles = false,
+): WorkspaceTreeNode[] {
   const root: WorkspaceTreeNode = {
     name: "",
     relPath: "",
@@ -306,6 +327,7 @@ function buildWorkspaceTree(files: WorkspaceFileDto[]): WorkspaceTreeNode[] {
   };
 
   for (const f of files) {
+    if (!showHiddenFiles && isHiddenHandlerPath(f.relative_path)) continue;
     const clean = f.relative_path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
     if (!clean) continue;
     const parts = clean.split("/");
@@ -376,6 +398,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   runId,
   selectedHostEnv = "host_local",
   workspaceFiles,
+  showHiddenFiles,
+  onToggleShowHiddenFiles,
   activeFilePath = null,
   onOpenWorkspaceFile,
   graph,
@@ -419,7 +443,41 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [creatingKind, setCreatingKind] = useState<"file" | "dir" | null>(null);
   const [createDraft, setCreateDraft] = useState("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [localShowHidden, setLocalShowHidden] = useState(false);
+  const [hiddenFetchFiles, setHiddenFetchFiles] = useState<WorkspaceFileDto[] | null>(null);
+  const [lazyDirFiles, setLazyDirFiles] = useState<Record<string, WorkspaceFileDto[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const drawerUploadRef = useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    setLazyDirFiles({});
+    setLoadingDirs({});
+  }, [workspacePath, showHiddenFiles]);
+
+  // Ensure native embedded Hacker Browser WebView hides immediately when drawer closes or switches tab
+  React.useEffect(() => {
+    if (!open || activeTab !== "browser") {
+      void hackerBrowserHide().catch(() => {});
+    }
+  }, [open, activeTab]);
+
+  const effectiveShowHidden =
+    showHiddenFiles !== undefined ? showHiddenFiles : localShowHidden;
+  const handleToggleHiddenFiles = () => {
+    if (onToggleShowHiddenFiles) {
+      onToggleShowHiddenFiles();
+      return;
+    }
+    const next = !localShowHidden;
+    setLocalShowHidden(next);
+    if (next && workspacePath) {
+      void listWorkspaceFiles(workspacePath, true)
+        .then(setHiddenFetchFiles)
+        .catch(() => {});
+    } else {
+      setHiddenFetchFiles(null);
+    }
+  };
 
   const handleDrawerUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !workspacePath) return;
@@ -463,7 +521,31 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
   const [showAllDeliverables, setShowAllDeliverables] = useState(false);
 
-  const fileTree = useMemo(() => buildWorkspaceTree(workspaceFiles), [workspaceFiles]);
+  const effectiveFilesSource = useMemo(() => {
+    const base =
+      effectiveShowHidden && hiddenFetchFiles && showHiddenFiles === undefined
+        ? hiddenFetchFiles
+        : workspaceFiles;
+    const lazyLists = Object.values(lazyDirFiles);
+    if (lazyLists.length === 0) return base;
+    const byRel = new Map<string, WorkspaceFileDto>();
+    for (const f of base) byRel.set(f.relative_path.replace(/\\/g, "/"), f);
+    for (const arr of lazyLists) {
+      for (const f of arr) byRel.set(f.relative_path.replace(/\\/g, "/"), f);
+    }
+    return Array.from(byRel.values());
+  }, [effectiveShowHidden, hiddenFetchFiles, showHiddenFiles, workspaceFiles, lazyDirFiles]);
+  const visibleWorkspaceFiles = useMemo(
+    () =>
+      effectiveShowHidden
+        ? effectiveFilesSource
+        : effectiveFilesSource.filter((f) => !isHiddenHandlerPath(f.relative_path)),
+    [effectiveFilesSource, effectiveShowHidden],
+  );
+  const fileTree = useMemo(
+    () => buildWorkspaceTree(visibleWorkspaceFiles, effectiveShowHidden),
+    [visibleWorkspaceFiles, effectiveShowHidden],
+  );
 
   const terminalLines = useMemo(() => {
     const lines: string[] = [];
@@ -782,6 +864,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     { id: "files", label: "文件", icon: <FolderOpen className="w-3.5 h-3.5" /> },
     { id: "graph", label: "攻击图", icon: <GitBranch className="w-3.5 h-3.5" /> },
     { id: "terminal", label: "终端", icon: <Terminal className="w-3.5 h-3.5" /> },
+    { id: "browser", label: "浏览器", icon: <Globe className="w-3.5 h-3.5" /> },
     {
       id: "subagents",
       label: "子智能体",
@@ -948,7 +1031,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   };
 
   const toggleDir = (relPath: string) => {
-    setExpandedDirs((prev) => ({ ...prev, [relPath]: !prev[relPath] }));
+    const willExpand = !expandedDirs[relPath];
+    setExpandedDirs((prev) => ({ ...prev, [relPath]: willExpand }));
+    if (willExpand && workspacePath) {
+      setLoadingDirs((prev) => ({ ...prev, [relPath]: true }));
+      void listWorkspaceDir(workspacePath, relPath, effectiveShowHidden)
+        .then((children) => {
+          setLazyDirFiles((prev) => ({ ...prev, [relPath]: children }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          setLoadingDirs((prev) => ({ ...prev, [relPath]: false }));
+        });
+    }
   };
 
   const handleCreateEntry = async (e: React.FormEvent) => {
@@ -1001,7 +1096,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               </span>
             </button>
             <AnimatePresence initial={false}>
-              {isExpanded && node.children.length > 0 && (
+              {isExpanded && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: "auto" }}
@@ -1009,7 +1104,23 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   transition={{ duration: 0.14, ease: "easeOut" }}
                   className="overflow-hidden border-l border-white/[0.06] ml-3"
                 >
-                  {renderTreeNodes(node.children, depth + 1)}
+                  {loadingDirs[node.relPath] && node.children.length === 0 ? (
+                    <div
+                      style={{ paddingLeft: `${24 + depth * 14}px` }}
+                      className="py-1 text-[11px] text-[var(--text-muted)]"
+                    >
+                      加载中...
+                    </div>
+                  ) : node.children.length > 0 ? (
+                    renderTreeNodes(node.children, depth + 1)
+                  ) : (
+                    <div
+                      style={{ paddingLeft: `${24 + depth * 14}px` }}
+                      className="py-1 text-[11px] text-[var(--text-muted)]/70 italic"
+                    >
+                      (空文件夹)
+                    </div>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1042,31 +1153,18 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const ptySessionKey = `conv:${graph?.run.id || workspacePath || "default"}`;
 
+  if (!open) return null;
+
   return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.aside
-          ref={drawerRef}
-          initial={{ width: 0, opacity: 0 }}
-          animate={isResizing ? { opacity: 1 } : { width, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
-          transition={
-            isResizing
-              ? { duration: 0 }
-              : {
-                  width: { duration: 0.28, ease: [0.22, 1, 0.36, 1] },
-                  opacity: { duration: 0.2, ease: "easeOut" },
-                }
-          }
-          className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 ${
-            isResizing ? "will-change-[width] pointer-events-none select-none" : ""
-          }`}
-        >
-          {/* Fixed-width inner surface prevents text reflow jitter during smooth width glide (ClawsGO Video 2 physics) */}
-          <div
-            style={isResizing ? { width: "100%" } : { width: `${width}px` }}
-            className="h-full flex flex-col overflow-hidden min-w-0"
-          >
+    <aside
+      ref={drawerRef}
+      style={{ width: `${width}px` }}
+      className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 ${
+        isResizing ? "will-change-[width] pointer-events-none select-none transition-none" : ""
+      }`}
+    >
+      {/* Inner surface follows exact width with zero Framer Motion snap-back */}
+      <div className="w-full h-full flex flex-col overflow-hidden min-w-0">
           {/* Drawer Tab Header (ClawsGO unified capsule dock, adaptive dark & light theme) */}
           <div className="h-11 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0">
             <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--bg-pill-dock)]">
@@ -1875,7 +1973,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                      文件 ({workspaceFiles.length})
+                      文件 ({visibleWorkspaceFiles.length})
                     </div>
                     {workspacePath && (
                       <div
@@ -1913,6 +2011,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       title="新建文件夹"
                     >
                       <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleHiddenFiles}
+                      className={`p-1.5 rounded-full transition ${
+                        effectiveShowHidden
+                          ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+                      }`}
+                      title={
+                        effectiveShowHidden
+                          ? "隐藏系统内部目录 (.handler/)"
+                          : "显示隐藏内部文件 (.handler/)"
+                      }
+                    >
+                      {effectiveShowHidden ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -2065,6 +2183,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 )}
               </div>
             )}
+            {activeTab === "browser" && (
+              <HackerBrowserPane
+                visible={open && activeTab === "browser"}
+                isResizing={isResizing}
+                workspacePath={workspacePath}
+                onStatusToast={onStatusToast}
+              />
+            )}
             {activeTab === "subagents" && (
               <SubagentsDockedPanel
                 subagents={subagents}
@@ -2087,8 +2213,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
             )}
           </div>
           </div>
-        </motion.aside>
-      )}
-    </AnimatePresence>
+    </aside>
   );
 });

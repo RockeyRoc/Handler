@@ -322,6 +322,12 @@ pub struct ProjectMetaDto {
     pub default_jev_mode: Option<String>,
     #[serde(default = "default_project_mode_str")]
     pub project_mode: String,
+    #[serde(default)]
+    pub prompt_profile: Option<String>,
+    #[serde(default)]
+    pub policy_file: Option<String>,
+    #[serde(default)]
+    pub layout_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -595,6 +601,14 @@ pub struct LaunchTaskRequest {
     pub jev_guard_mode: Option<String>,
     #[serde(default)]
     pub attachments: Vec<handler_core::ChatAttachmentItem>,
+    #[serde(default)]
+    pub goal_auto_active: bool,
+    #[serde(default)]
+    pub prompt_profile: Option<String>,
+    #[serde(default)]
+    pub mounted_mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub plan_first: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -798,6 +812,8 @@ pub struct SharedMemoryWriteDto {
     pub agent_id: Option<String>,
     pub kind: String,
     pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub body: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -809,6 +825,22 @@ pub struct SharedMemoryWriteDto {
     pub human_confirmed: bool,
     #[serde(default)]
     pub strict_gate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateMemoryItemRequest {
+    pub slug: String,
+    pub title: String,
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    pub content: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 // ---- Skills Center v2 DTOs (handler-skill-ui-optimization-guide.md) ----
@@ -1038,4 +1070,124 @@ pub struct UserInjectionUpdatedEvent {
     pub run_id: String,
     pub pending: Vec<InjectedUserMessageDto>,
     pub consumed: Option<InjectedUserMessageDto>,
+}
+
+// ---- v0.6.8 DTOs: Scoring Policy, SRC Report, Slash Commands, Security Alerts, Layout Migration ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossAssetEdgeDto {
+    pub id: String,
+    pub from_asset_id: String,
+    pub to_asset_id: String,
+    pub relation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportPolicyResultDto {
+    pub policy: handler_core::ScoringPolicy,
+    pub source_path: String,
+    pub extracted_chars: usize,
+    pub redline_summary: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SrcReportFormFields {
+    pub program_name: String,
+    pub vuln_title: String,
+    pub vuln_domain: String,
+    pub vuln_category_l1: String,
+    pub vuln_category_l2: String,
+    pub severity: String,
+    pub policy_clause_basis: String,
+    pub summary: String,
+    pub repro_steps_markdown: String,
+    pub remediation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedSrcReportDto {
+    pub report_path: String,
+    pub fields: SrcReportFormFields,
+    pub markdown: String,
+    pub summary_validation_passed: bool,
+    #[serde(default)]
+    pub summary_validation_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlashCommandResultDto {
+    pub command: String,
+    pub action_kind: String,
+    pub handled: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_auto_active: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_goal_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounted_mcp_server: Option<String>,
+    #[serde(default)]
+    pub mounted_mcp_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btw_answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<GeneratedSrcReportDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writeup: Option<ExportWriteupDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMcpMountResultDto {
+    pub server_name: String,
+    pub tools: Vec<String>,
+    pub mounted_servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityAlertEvent {
+    pub id: String,
+    pub run_id: String,
+    pub workspace_path: String,
+    pub layer: String,
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub action_required: bool,
+    #[serde(default)]
+    pub paused: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectLayoutMigrationResultDto {
+    pub workspace_path: String,
+    pub migrated: bool,
+    pub already_v068: bool,
+    pub moved_entries: Vec<String>,
+    pub warnings: Vec<String>,
+    pub layout_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectLayoutStatusDto {
+    pub workspace_path: String,
+    pub layout_version: String,
+    pub is_legacy: bool,
+    pub has_hidden_handler_dir: bool,
+    pub has_policy_json: bool,
 }

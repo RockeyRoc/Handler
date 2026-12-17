@@ -17,7 +17,7 @@ use handler_store::{GraphStore, KbEvolutionProposalRecord};
 use serde::{Deserialize, Serialize};
 
 use crate::doc_reader;
-use crate::state::DesktopState;
+use crate::state::{CrossAssetEdgeDto, DesktopState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetGraphViewDto {
@@ -27,6 +27,8 @@ pub struct AssetGraphViewDto {
     pub nodes: Vec<AssetNodeRecord>,
     pub anchors: Vec<AssetAnchorRecord>,
     pub traffic: Vec<TrafficEvidenceRecord>,
+    #[serde(default)]
+    pub cross_asset_edges: Vec<CrossAssetEdgeDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +45,8 @@ pub struct UpsertAssetNodeRequest {
     pub test_status: Option<String>,
     #[serde(default)]
     pub manual_override: bool,
+    #[serde(default)]
+    pub business_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +60,10 @@ pub struct ManualUpdateAssetNodeRequest {
     pub test_status: Option<String>,
     #[serde(default = "default_true_flag")]
     pub manual_override: bool,
+    #[serde(default)]
+    pub business_tier: Option<String>,
+    #[serde(default)]
+    pub suspected_honeypot: Option<bool>,
 }
 
 fn default_true_flag() -> bool {
@@ -114,6 +122,7 @@ impl DesktopState {
         let nodes = store.list_asset_nodes(&pid)?;
         let anchors = store.list_asset_anchors(&pid, None)?;
         let traffic = store.list_traffic_evidence(None, 200)?;
+        let cross_asset_edges = derive_cross_asset_edges(&nodes, &anchors);
         Ok(AssetGraphViewDto {
             project_id: pid,
             project_mode: ws.config().project_mode.as_str().to_string(),
@@ -121,6 +130,7 @@ impl DesktopState {
             nodes,
             anchors,
             traffic,
+            cross_asset_edges,
         })
     }
 
@@ -159,6 +169,9 @@ impl DesktopState {
         rec.parent_id = req.parent_id;
         rec.metadata_json = req.metadata_json.unwrap_or_else(|| "{}".to_string());
         rec.manual_override = req.manual_override;
+        if let Some(ref tier_raw) = req.business_tier {
+            rec.business_tier = handler_core::BusinessTier::parse(tier_raw);
+        }
 
         // Check `scope.md` guard to auto-tag out-of-scope nodes unless manually overridden
         if let Some(ref status_raw) = req.test_status {
@@ -188,13 +201,21 @@ impl DesktopState {
         let ws = Workspace::open(workspace_path)?;
         let store = GraphStore::open(&ws.graph_db_path())?;
         let status = req.test_status.as_deref().map(AssetTestStatus::parse);
-        let updated = store.update_asset_node_manual(
+        let mut updated = store.update_asset_node_manual(
             &req.asset_id,
             req.display_name.as_deref(),
             req.metadata_json.as_deref(),
             status,
             req.manual_override,
         )?;
+        if let Some(ref tier_raw) = req.business_tier {
+            if let Some(tier) = handler_core::BusinessTier::parse(tier_raw) {
+                updated = store.update_asset_business_tier(&req.asset_id, Some(tier), req.manual_override)?;
+            }
+        }
+        if let Some(hp) = req.suspected_honeypot {
+            updated = store.set_asset_suspected_honeypot(&req.asset_id, hp, None)?;
+        }
         self.refresh_asset_mirrors(&ws, &store);
         Ok(updated)
     }
@@ -222,6 +243,24 @@ impl DesktopState {
         let sev = VulnSeverity::parse(severity)
             .ok_or_else(|| anyhow::anyhow!("invalid severity: {severity}"))?;
         store.override_anchor_severity(anchor_id, sev)?;
+        self.refresh_asset_mirrors(&ws, &store);
+        Ok(true)
+    }
+
+    /// Human confirmation or rejection of a `vuln_verify` anchor (`Human Confirmed` / `驳回忽略`).
+    pub fn asset_anchor_human_verify(
+        &self,
+        workspace_path: &Path,
+        anchor_id: &str,
+        decision: &str,
+    ) -> anyhow::Result<bool> {
+        let ws = Workspace::open(workspace_path)?;
+        let store = GraphStore::open(&ws.graph_db_path())?;
+        let confirmed = matches!(
+            decision.trim().to_ascii_lowercase().as_str(),
+            "confirm" | "confirmed" | "human_confirmed" | "approve"
+        );
+        store.verify_asset_anchor_human(anchor_id, confirmed)?;
         self.refresh_asset_mirrors(&ws, &store);
         Ok(true)
     }
@@ -637,4 +676,105 @@ fn is_text_like_ext(name: &str) -> bool {
         classify_attachment_type(name).as_str(),
         "code" | "text" | "capture"
     )
+}
+
+/// Derives cross-asset reference/leak/redirect edges for Connected Papers network visualization
+/// from node metadata (`cross_refs` / `references` / `redirect_to`) and co-discovered anchors.
+fn derive_cross_asset_edges(
+    nodes: &[AssetNodeRecord],
+    anchors: &[AssetAnchorRecord],
+) -> Vec<CrossAssetEdgeDto> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut edges = Vec::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+
+    let by_key: HashMap<String, &AssetNodeRecord> = nodes
+        .iter()
+        .flat_map(|n| {
+            vec![
+                (n.id.to_ascii_lowercase(), n),
+                (n.canonical_key.to_ascii_lowercase(), n),
+                (n.display_name.to_ascii_lowercase(), n),
+            ]
+        })
+        .collect();
+
+    // 1. Explicit metadata references (e.g. JS-extracted endpoints, redirects, cross-domain leaks)
+    for node in nodes {
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&node.metadata_json) else {
+            continue;
+        };
+        for (field, rel) in [
+            ("cross_refs", "js_ref"),
+            ("js_refs", "js_ref"),
+            ("redirects_to", "redirect"),
+            ("leaks_to", "leak"),
+            ("dependencies", "dependency"),
+        ] {
+            if let Some(arr) = meta.get(field).and_then(|v| v.as_array()) {
+                for item in arr {
+                    let Some(raw) = item.as_str() else { continue };
+                    if let Some(target) = by_key.get(&raw.trim().to_ascii_lowercase()) {
+                        if target.id != node.id
+                            && node.parent_id.as_deref() != Some(target.id.as_str())
+                            && target.parent_id.as_deref() != Some(node.id.as_str())
+                            && seen.insert((node.id.clone(), target.id.clone(), rel.to_string()))
+                        {
+                            edges.push(CrossAssetEdgeDto {
+                                id: format!("xref_{}_{}_{}", node.id, target.id, rel),
+                                from_asset_id: node.id.clone(),
+                                to_asset_id: target.id.clone(),
+                                relation: rel.to_string(),
+                                label: Some(rel.to_string()),
+                                evidence_path: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Shared-run attack-chain edges between distinct parent-unrelated vulnerability/tested assets
+    let mut by_run: HashMap<&str, Vec<&AssetAnchorRecord>> = HashMap::new();
+    for a in anchors {
+        if matches!(
+            a.relation,
+            handler_core::AssetAnchorRelation::VulnConfirmed
+                | handler_core::AssetAnchorRelation::VulnVerify
+        ) {
+            by_run.entry(a.run_id.as_str()).or_default().push(a);
+        }
+    }
+    let parent_map: HashMap<&str, Option<&str>> = nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    for (_run_id, list) in by_run {
+        for pair in list.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if a.asset_id == b.asset_id {
+                continue;
+            }
+            if parent_map.get(a.asset_id.as_str()).copied().flatten() == Some(b.asset_id.as_str())
+                || parent_map.get(b.asset_id.as_str()).copied().flatten() == Some(a.asset_id.as_str())
+            {
+                continue;
+            }
+            if seen.insert((a.asset_id.clone(), b.asset_id.clone(), "leak".to_string())) {
+                edges.push(CrossAssetEdgeDto {
+                    id: format!("xref_chain_{}_{}", a.asset_id, b.asset_id),
+                    from_asset_id: a.asset_id.clone(),
+                    to_asset_id: b.asset_id.clone(),
+                    relation: "leak".to_string(),
+                    label: a.vuln_title.clone().or_else(|| Some("attack_chain".to_string())),
+                    evidence_path: None,
+                });
+            }
+        }
+    }
+
+    edges
 }

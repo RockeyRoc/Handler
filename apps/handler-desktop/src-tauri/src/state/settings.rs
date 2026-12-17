@@ -816,7 +816,11 @@ impl DesktopState {
         workspace_path: &str,
     ) -> anyhow::Result<crate::state::ProjectInstructionsDto> {
         let ws = Workspace::open(Path::new(workspace_path))?;
-        let agents_md_path = ws.root().join("AGENTS.md");
+        let agents_md_path = if ws.agents_md_path().is_file() {
+            ws.agents_md_path()
+        } else {
+            ws.root().join("AGENTS.md")
+        };
         let content = fs::read_to_string(&agents_md_path).unwrap_or_default();
         Ok(crate::state::ProjectInstructionsDto {
             workspace_path: ws.root().display().to_string(),
@@ -831,7 +835,10 @@ impl DesktopState {
         content: &str,
     ) -> anyhow::Result<crate::state::ProjectInstructionsDto> {
         let ws = Workspace::open(Path::new(workspace_path))?;
-        let agents_md_path = ws.root().join("AGENTS.md");
+        let agents_md_path = ws.agents_md_path();
+        if let Some(parent) = agents_md_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         fs::write(&agents_md_path, content)?;
         Ok(crate::state::ProjectInstructionsDto {
             workspace_path: ws.root().display().to_string(),
@@ -2986,7 +2993,14 @@ fn open_external_url_blocking(raw_url: &str) -> anyhow::Result<()> {
 }
 
 fn default_changelog_markdown() -> &'static str {
-    "## v0.6.7 (2026-12-15)\n\
+    "## v0.6.8 (2026-12-16)\n\
+    - 三大第一性原理立纲：Minimal Goldilocks 提示词全量瘦身（-41.2%）+ 小模型引导档（`/small-model`）+ `ToolOutputCompactor`（>4KB 自动落盘截断，5 场景平均 Token 下降 76.8%、效率提升 25%）\n\
+    - Connected Papers 风格可伸缩三栏「全局态势网状图工作台」：60fps 力导向网状/分层双视图、1 跳邻域高亮、人工锁定胶囊开关、L0–L3 业务分级、完整复现步骤与一键生成可复制 SRC 标准报告\n\
+    - SRC 评分标准 PDF 自动解析（`PolicyExtractor` -> `policy.json`）：驱动 JEV 对照条款原文定级（含 Ignore 条款）与 `ScopeGuard` 禁测红线硬拦截，升级 `src-report-composer`（漏洞简述零 URL/Payload 校验）并新增 `ctf-writeup-composer`\n\
+    - 统一简约图标 `/` 命令面板（`/goal`、`/compact`、`/small-model`、`/plan`、`/btw`、`/teamwork`、`/mcp` 按需挂载、`/report`）+ 靶标栏非空自动激活 `Goal` 模式与双向同步\n\
+    - 反 AI 蜜罐与反间接提示词注入五层免疫护盾（`<12ms` 纯 Rust L1 净化隔离 + L2 CFI 外连硬锁 0% 劫持 + L3 SimHash64 焦油坑熔断 + L4 对照差分 + L5 宿主机凭据隔离）\n\
+    - SRC 项目目录收敛为 4 业务目录 + `.handler/` 隐藏区（提供一键迁移）+ 极简单栏记忆卡片、点击居中编辑弹窗与空中断零废话硬门禁\n\n\
+    ## v0.6.7 (2026-12-15)\n\
     - SRC 实战模式（src / pentest / ctf / audit）与确定性 ScopeGuard 护栏、模式感知 SkillRouter\n\
     - 项目级全局态势图（资产母图）卡片与 3 栏工作台（Burp XML / HAR / httpx / scope.txt 批量导入、人工覆写锁定与 HTTP 流量时间线）\n\
     - 双层项目记忆（会话战报 / 全局资产 / 攻防教训）+ 证据驱动自进化引擎（SurpriseScore + ReasoningBank 双轨蒸馏 + KbSanitizer 脱敏门禁 + 知识库 Diff 审阅与一键回滚）\n\

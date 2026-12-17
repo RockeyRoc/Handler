@@ -236,7 +236,11 @@ impl PostMortemDistiller {
                     if let Ok(parsed) = parse_json_lenient::<DistilledLlmPayload>(raw) {
                         used_llm_any = true;
                         if !parsed.title.trim().is_empty() {
-                            card.title = parsed.title.trim().to_string();
+                            card.title = crate::shared_memory::generate_human_readable_memory_title(
+                                &chain.target,
+                                parsed.title.trim(),
+                                Some(parsed.title.trim()),
+                            );
                         }
                         if !parsed.category.trim().is_empty() {
                             card.category = parsed.category.trim().to_lowercase();
@@ -367,11 +371,15 @@ fn build_deterministic_card(chain: &ConfirmedCausalChain, workspace_label: &str)
                 .trim()
                 .to_string()
         });
-    let title = if raw_title.is_empty() {
-        chain.verdict_node.title.clone()
-    } else {
-        raw_title
-    };
+    let title = crate::shared_memory::generate_human_readable_memory_title(
+        &chain.target,
+        &chain.goal,
+        if raw_title.is_empty() {
+            Some(&chain.verdict_node.title)
+        } else {
+            Some(&raw_title)
+        },
+    );
 
     let trigger_condition = parsed_task
         .as_ref()
@@ -448,9 +456,11 @@ fn build_deterministic_card(chain: &ConfirmedCausalChain, workspace_label: &str)
         .unwrap_or_default();
     let now = Utc::now().to_rfc3339();
 
+    let description = crate::shared_memory::generate_memory_description(&title, &trigger_condition);
     ExperienceCard {
         id: format!("exp_{}", Uuid::new_v4().simple()),
         title,
+        description,
         category,
         target_fingerprint,
         trigger_condition,
@@ -459,6 +469,7 @@ fn build_deterministic_card(chain: &ConfirmedCausalChain, workspace_label: &str)
         tags,
         confidence,
         severity: Some(severity),
+        pinned: false,
         source_workspace: workspace_label.to_string(),
         source_run_id: chain.run_id.clone(),
         source_node_id: chain.verdict_node.id.clone(),

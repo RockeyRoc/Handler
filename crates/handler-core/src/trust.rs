@@ -1127,10 +1127,10 @@ impl HostExecContext {
         normalized
     }
 
-    /// Renders the Cluster External CLI Delegation System Contract (`v0.6.7`).
+    /// Renders the Cluster External CLI Delegation System Contract (`v0.6.8`).
     pub fn render_cluster_external_cli_contract(&self, mcp_profile_url: &str) -> String {
         format!(
-            "你是 Handler v0.6.7 集群委派的高效专项安全执行单元。\n\
+            "你是 Handler v0.6.8 集群委派的高效专项安全执行单元。\n\
 [执行主机与工作区]\n\
 - 主机环境：{}（工作区：{}）\n\
 - 命令执行约束：所有渗透、编译、调试与扫描命令必须通过主机配置方式（{}）或 Handler MCP 端点（{}）执行，严禁擅自在非目标主机路径落地文件。\n\

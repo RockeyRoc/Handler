@@ -374,6 +374,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   });
   const [containerWidth, setContainerWidth] = useState(0);
   const [resizingDrawer, setResizingDrawer] = useState(false);
+  const [dragDrawerWidth, setDragDrawerWidth] = useState<number | null>(null);
   const resizingDrawerRef = useRef(false);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequestEvent[]>([]);
@@ -488,43 +489,51 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     };
   }, [chatMessages, workspacePath, imagePreviewMap]);
 
-  const maxRightWidth =
-    containerWidth > 0 ? Math.max(260, Math.min(840, containerWidth - 360)) : 840;
-  const effectiveDrawerWidth = activeEditorFile
-    ? Math.max(
-        240,
-        Math.min(
-          drawerWidth,
-          Math.max(260, Math.min(310, Math.floor((containerWidth || 1200) * 0.25))),
-        ),
-      )
-    : Math.max(260, Math.min(drawerWidth, maxRightWidth));
+  const computeMaxRightWidth = (cw: number, hasEditor: boolean) => {
+    const safeCw = cw > 0 ? cw : 1280;
+    if (hasEditor) {
+      return Math.max(260, Math.min(480, Math.floor(safeCw * 0.36)));
+    }
+    // Keep at least 320px for center chat pane, allow dragging right drawer wide (up to 1320px)
+    return Math.max(280, Math.min(1320, safeCw - 320));
+  };
+
+  const maxRightWidth = computeMaxRightWidth(containerWidth, Boolean(activeEditorFile));
+  const clampedDrawerWidth = Math.max(260, Math.min(drawerWidth, maxRightWidth));
+  const effectiveDrawerWidth = dragDrawerWidth ?? clampedDrawerWidth;
 
   const startDrawerResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
     const drawerEl = rightDrawerRef.current;
     const startX = e.clientX;
-    const startWidth = drawerEl?.offsetWidth || effectiveDrawerWidth;
+    const startWidth = Math.round(drawerEl?.getBoundingClientRect().width || clampedDrawerWidth);
+    const hasEditor = Boolean(activeEditorFile);
     let latestWidth = startWidth;
     let rafId = 0;
-    if (drawerEl) {
-      drawerEl.style.width = `${startWidth}px`;
-    }
+
     resizingDrawerRef.current = true;
     setResizingDrawer(true);
+    setDragDrawerWidth(startWidth);
     document.body.classList.add("is-resizing-panel");
 
     const onMove = (ev: PointerEvent) => {
-      const cap = activeEditorFile ? 380 : maxRightWidth;
+      const liveContainerWidth = containerRef.current?.clientWidth || containerWidth || 1280;
+      const cap = computeMaxRightWidth(liveContainerWidth, hasEditor);
       latestWidth = Math.round(
-        Math.max(240, Math.min(cap, startWidth - (ev.clientX - startX))),
+        Math.max(260, Math.min(cap, startWidth - (ev.clientX - startX))),
       );
+      if (rightDrawerRef.current) {
+        rightDrawerRef.current.style.width = `${latestWidth}px`;
+      }
       if (!rafId) {
         rafId = window.requestAnimationFrame(() => {
           rafId = 0;
-          if (rightDrawerRef.current) {
-            rightDrawerRef.current.style.width = `${latestWidth}px`;
-          }
+          setDragDrawerWidth(latestWidth);
         });
       }
     };
@@ -540,6 +549,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
       resizingDrawerRef.current = false;
       document.body.classList.remove("is-resizing-panel");
       onDrawerWidthChange(latestWidth);
+      setDragDrawerWidth(null);
       setResizingDrawer(false);
       if (containerRef.current) {
         setContainerWidth(containerRef.current.clientWidth);

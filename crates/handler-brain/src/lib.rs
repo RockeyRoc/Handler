@@ -29,14 +29,21 @@ pub use model::{
     SkillExportOptions,
 };
 pub use prompt_assembler::{
-    assemble_three_layer_prompt, detect_versioned_service_banner, AssembledThreeLayerPrompt,
-    DynamicPromptContext, PromptRole, TurnReminderContext,
+    assemble_three_layer_prompt, assemble_three_layer_prompt_with_profile,
+    detect_versioned_service_banner, format_policy_redline_block, load_role_prompt_template,
+    AssembledThreeLayerPrompt, DynamicPromptContext, PromptProfile, PromptRole,
+    TurnReminderContext, POLICY_REDLINE_MAX_TOKENS,
 };
 pub use schema::INIT_BRAIN_SQL;
 pub use shared_memory::{
     compute_decay_weight, compute_memory_strength, extract_query_terms, extract_wikilinks,
-    EmbeddingConfig, MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SharedMemoryEngine,
-    SharedMemoryRecord, SharedMemorySearchHit, SharedMemoryWriteRequest,
+    format_three_section_memory_body, generate_human_readable_memory_title,
+    generate_memory_description, has_forbidden_memory_title_noise,
+    is_user_interrupted_empty_boilerplate, should_skip_empty_session_report,
+    truncate_single_line_description, validate_three_section_memory_body, EmbeddingConfig,
+    MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SessionReportInput,
+    SharedMemoryEngine, SharedMemoryRecord, SharedMemorySearchHit, SharedMemoryUpdateRequest,
+    SharedMemoryWriteRequest, MEMORY_DESCRIPTION_MAX_CHARS,
 };
 pub use skill_export::{
     ensure_skills_root, export_card_to_skill, render_skill_markdown, slugify_skill_name,

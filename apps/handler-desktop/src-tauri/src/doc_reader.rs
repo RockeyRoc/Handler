@@ -224,7 +224,7 @@ fn extract_pdf(path: &Path, wsl_distro: &str) -> Option<ExtractedDocument> {
     if let Some(text) = run_hidden_capture("pdftotext", &["-enc", "UTF-8", "-layout", &host_path, "-"])
     {
         return Some(ExtractedDocument {
-            text,
+            text: handler_core::normalize_policy_text(&text),
             format_label: "pdf-pdftotext".to_string(),
         });
     }
@@ -250,7 +250,7 @@ fn extract_pdf(path: &Path, wsl_distro: &str) -> Option<ExtractedDocument> {
         };
         if let Some(text) = run_hidden_capture("wsl.exe", &args) {
             return Some(ExtractedDocument {
-                text,
+                text: handler_core::normalize_policy_text(&text),
                 format_label: "pdf-wsl-pdftotext".to_string(),
             });
         }
@@ -304,7 +304,7 @@ sys.exit(1)
 
     if let Some(text) = run_python_script_on_path(PDF_PY, path, wsl_distro) {
         return Some(ExtractedDocument {
-            text,
+            text: handler_core::normalize_policy_text(&text),
             format_label: "pdf-python".to_string(),
         });
     }

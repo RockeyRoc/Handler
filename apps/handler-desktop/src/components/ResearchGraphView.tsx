@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Background,
   Controls,
@@ -452,13 +453,22 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
+
   const staleCount = graph?.nodes.filter((n) => n.is_stale).length ?? 0;
 
-  return (
+  const graphShell = (
     <div
       className={
         fullscreen
-          ? "fixed inset-3 z-50 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-2xl flex flex-col overflow-hidden"
+          ? "w-full h-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-2xl flex flex-col overflow-hidden"
           : "h-full w-full flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
       }
       onClick={() => setContextMenu(null)}
@@ -632,4 +642,15 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
       )}
     </div>
   );
+
+  if (fullscreen && typeof document !== "undefined") {
+    return createPortal(
+      <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-xs p-3 sm:p-4 flex flex-col">
+        {graphShell}
+      </div>,
+      document.body,
+    );
+  }
+
+  return graphShell;
 };

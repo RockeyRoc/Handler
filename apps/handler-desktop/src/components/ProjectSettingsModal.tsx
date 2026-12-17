@@ -1,24 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bot,
   Box,
   Brain,
   Check,
-  CheckCircle2,
   Copy,
+  FileText,
+  FileUp,
   Folder,
   FolderOpen,
-  Link2,
+  FolderSync,
   Loader2,
-  Pencil,
-  Pin,
   Plug,
   Plus,
   RefreshCw,
   Save,
+  Scale,
   Search,
   Server,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -27,16 +28,23 @@ import {
 } from "lucide-react";
 import {
   deleteMcpServer,
+  deleteMemoryItem,
   dockerGetOverview,
+  getProjectLayoutStatus,
   getProjectMeta,
-  memoryDelete,
+  getProjectPolicy,
+  importProjectPolicyPdf,
+  listWorkspaceFiles,
   memoryList,
   memoryRead,
   memorySearch,
   memoryWrite,
+  migrateProjectToV068,
   openLocalPath,
   probeMcpServer,
   saveProjectMeta,
+  saveProjectPolicy,
+  updateMemoryItem,
   updateWorkspaceBasics,
 } from "../api/bridge";
 import type {
@@ -45,19 +53,23 @@ import type {
   ExternalAgentStatusDto,
   HostEnvironmentDto,
   McpServerConfig,
-  MemoryKind,
-  MemoryScope,
+  ProjectLayoutStatusDto,
   ProjectMetaDto,
   ProjectMode,
+  ScoringPolicy,
   SharedMemoryRecord,
   SkillIndexEntry,
+  WorkspaceFileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
 import { AddMcpServerModal } from "./AddMcpServerModal";
 import { CapsuleSelect } from "./CapsuleSelect";
+import { MemoryEditorModal, type MemoryEditorDraft } from "./MemoryEditorModal";
+import { MemoryListView } from "./MemoryListView";
 
 export type ProjectSettingsTab =
   | "basics"
+  | "policy"
   | "persona"
   | "memory"
   | "skills"
@@ -83,16 +95,41 @@ interface ProjectSettingsModalProps {
   onStatusToast: (msg: string) => void;
 }
 
-const MEMORY_KIND_LABELS: Record<string, string> = {
-  project: "项目事实",
-  reference: "参考资料",
-  feedback: "经验反馈",
-  user: "用户偏好",
-  finding: "验证发现",
-  session_report: "会话战报",
-  global_asset: "全局资产",
-  lesson_learned: "攻防教训",
+const EMPTY_POLICY_TEMPLATE: ScoringPolicy = {
+  program_name: "",
+  version: "1.0",
+  authorized_scope: [],
+  business_tiers: { L0: [], L1: [], L2: [], L3: [] },
+  severity_rubric: { critical: [], high: [], medium: [], low: [], ignore: [] },
+  dedup_rules: [],
+  prohibited_actions: [],
+  source_file: null,
+  updated_at: null,
 };
+
+function linesToArray(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function arrayToLines(items?: string[]): string {
+  return (items ?? []).join("\n");
+}
+
+function readPolicyFileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
 
 const BUILTIN_MCPS = [
   { name: "handler-kb", desc: "离线多库安全知识库 (FTS5 + 相对资产)" },
@@ -120,11 +157,22 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<ProjectSettingsTab>(initialTab);
 
-  // ---- Basics ----
+  // ---- Basics & v0.6.8 Layout ----
   const [titleDraft, setTitleDraft] = useState("");
   const [projectModeDraft, setProjectModeDraft] = useState<ProjectMode>("pentest");
   const [hostDraft, setHostDraft] = useState("");
   const [savingBasics, setSavingBasics] = useState(false);
+  const [layoutStatus, setLayoutStatus] = useState<ProjectLayoutStatusDto | null>(null);
+  const [migratingLayout, setMigratingLayout] = useState(false);
+
+  // ---- Scoring Policy & Redlines (policy.json) ----
+  const [policyDraft, setPolicyDraft] = useState<ScoringPolicy | null>(null);
+  const [loadingPolicy, setLoadingPolicy] = useState(false);
+  const [extractingPolicy, setExtractingPolicy] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [policyRedlineSummary, setPolicyRedlineSummary] = useState<string>("");
+  const [uploadPolicyCandidates, setUploadPolicyCandidates] = useState<WorkspaceFileDto[]>([]);
+  const policyFileInputRef = useRef<HTMLInputElement>(null);
 
   // ---- Persona & Instructions (.agent / Goal URL / Goal Prompt) ----
   const [meta, setMeta] = useState<ProjectMetaDto>({
@@ -137,17 +185,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [loadingPersona, setLoadingPersona] = useState(false);
   const [savingPersona, setSavingPersona] = useState(false);
 
-  // ---- Memory ----
+  // ---- Memory (Minimalist Single-Column + Centered Editor Modal) ----
   const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
   const [memoryQuery, setMemoryQuery] = useState("");
-  const [editingMemory, setEditingMemory] = useState<{
-    slug?: string;
-    title: string;
-    scope: MemoryScope;
-    kind: MemoryKind;
-    pinned: boolean;
-    body: string;
-  } | null>(null);
+  const [editingMemory, setEditingMemory] = useState<MemoryEditorDraft | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
 
   // ---- Capabilities: MCP & Docker ----
@@ -193,8 +234,30 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     [memoryQuery, workspace.slug],
   );
 
+  const loadPolicyAndLayout = useCallback(async () => {
+    setLoadingPolicy(true);
+    try {
+      const [pol, layout, files] = await Promise.all([
+        getProjectPolicy(workspace.path).catch(() => null),
+        getProjectLayoutStatus(workspace.path).catch(() => null),
+        listWorkspaceFiles(workspace.path, false).catch(() => [] as WorkspaceFileDto[]),
+      ]);
+      setPolicyDraft(pol);
+      setLayoutStatus(layout);
+      const candidates = files.filter(
+        (f) =>
+          !f.is_dir &&
+          f.relative_path.replace(/\\/g, "/").startsWith("uploads/") &&
+          /\.(pdf|md|markdown|txt)$/i.test(f.name),
+      );
+      setUploadPolicyCandidates(candidates);
+    } finally {
+      setLoadingPolicy(false);
+    }
+  }, [workspace.path]);
+
   const openMemoryForEdit = useCallback(
-    async (slug: string) => {
+    async (slug: string, fallbackRecord?: SharedMemoryRecord) => {
       try {
         const res = await memoryRead(slug);
         if ("Ok" in res) {
@@ -204,8 +267,19 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
             title: rec.title,
             scope: rec.scope,
             kind: rec.kind,
+            description: rec.description || "",
             pinned: rec.pinned,
-            body: res.Ok.body,
+            content: res.Ok.body ?? rec.content ?? "",
+          });
+        } else if (fallbackRecord) {
+          setEditingMemory({
+            slug: fallbackRecord.slug,
+            title: fallbackRecord.title,
+            scope: fallbackRecord.scope,
+            kind: fallbackRecord.kind,
+            description: fallbackRecord.description || "",
+            pinned: fallbackRecord.pinned,
+            content: fallbackRecord.content || "",
           });
         } else {
           onStatusToast(`记忆 \`${slug}\` 不可用 (${res.Unknown.reason})`);
@@ -236,8 +310,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     setProjectModeDraft(workspace.project_mode || "pentest");
     setHostDraft(workspace.default_host || hostEnvironments[0]?.id || "local");
     setEditingMemory(null);
+    setPolicyRedlineSummary("");
     void loadPersona();
     void loadMemories("");
+    void loadPolicyAndLayout();
     if (initialMemorySlug) {
       void openMemoryForEdit(initialMemorySlug);
     }
@@ -252,6 +328,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     hostEnvironments,
     loadPersona,
     loadMemories,
+    loadPolicyAndLayout,
     openMemoryForEdit,
   ]);
 
@@ -264,11 +341,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !addMcpOpen) onClose();
+      if (e.key === "Escape" && !addMcpOpen && !editingMemory) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, addMcpOpen, onClose]);
+  }, [open, addMcpOpen, editingMemory, onClose]);
 
   const customSkills = useMemo(
     () =>
@@ -330,24 +407,120 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     }
   };
 
-  const handleSaveMemory = async () => {
-    if (!editingMemory || !editingMemory.title.trim()) return;
+  const handleMigrateLayout = async () => {
+    setMigratingLayout(true);
+    try {
+      const res = await migrateProjectToV068(workspace.path);
+      await loadPolicyAndLayout();
+      await onProjectUpdated?.();
+      if (res.already_v068) {
+        onStatusToast("当前项目已是 v0.6.8 精简目录结构");
+      } else {
+        onStatusToast(
+          `已归整为 v0.6.8 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
+        );
+      }
+    } catch (e) {
+      onStatusToast(`目录归整失败: ${String(e)}`);
+    } finally {
+      setMigratingLayout(false);
+    }
+  };
+
+  const handleUploadPolicyFile = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setExtractingPolicy(true);
+    try {
+      const b64 = await readPolicyFileBase64(file);
+      const res = await importProjectPolicyPdf(workspace.path, {
+        fileName: file.name,
+        contentBase64: b64,
+      });
+      setPolicyDraft(res.policy);
+      setPolicyRedlineSummary(res.redline_summary || "");
+      await loadPolicyAndLayout();
+      await onProjectUpdated?.();
+      onStatusToast(
+        `已解析评分标准 ${file.name}（提取 ${res.extracted_chars} 字符），请审阅并保存 policy.json`,
+      );
+    } catch (e) {
+      onStatusToast(`解析评分标准失败: ${String(e)}`);
+    } finally {
+      setExtractingPolicy(false);
+      if (policyFileInputRef.current) policyFileInputRef.current.value = "";
+    }
+  };
+
+  const handleExtractUploadCandidate = async (relPath: string) => {
+    setExtractingPolicy(true);
+    try {
+      const res = await importProjectPolicyPdf(workspace.path, {
+        filePath: relPath,
+      });
+      setPolicyDraft(res.policy);
+      setPolicyRedlineSummary(res.redline_summary || "");
+      await loadPolicyAndLayout();
+      await onProjectUpdated?.();
+      onStatusToast(
+        `已从 ${relPath} 提炼评分标准（${res.extracted_chars} 字符）`,
+      );
+    } catch (e) {
+      onStatusToast(`提取评分标准失败: ${String(e)}`);
+    } finally {
+      setExtractingPolicy(false);
+    }
+  };
+
+  const handleSavePolicy = async () => {
+    if (!policyDraft) return;
+    setSavingPolicy(true);
+    try {
+      const saved = await saveProjectPolicy(workspace.path, {
+        ...policyDraft,
+        updated_at: new Date().toISOString(),
+      });
+      setPolicyDraft(saved);
+      await onProjectUpdated?.();
+      onStatusToast("已保存 policy.json，JEV 定级与 ScopeGuard 红线规则已生效");
+    } catch (e) {
+      onStatusToast(`保存 policy.json 失败: ${String(e)}`);
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const handleSaveMemory = async (draft: MemoryEditorDraft) => {
+    if (!draft.title.trim()) return;
     setSavingMemory(true);
     try {
-      await memoryWrite({
-        slug: editingMemory.slug,
-        scope: editingMemory.scope,
-        project_id: workspace.slug,
-        kind: editingMemory.kind,
-        title: editingMemory.title.trim(),
-        body: editingMemory.body,
-        pinned: editingMemory.pinned,
-        human_confirmed: true,
-      });
+      if (draft.slug) {
+        await updateMemoryItem({
+          slug: draft.slug,
+          scope: draft.scope,
+          project_id: workspace.slug,
+          kind: draft.kind,
+          title: draft.title.trim(),
+          description: draft.description.trim(),
+          content: draft.content,
+          pinned: draft.pinned,
+        });
+      } else {
+        await memoryWrite({
+          scope: draft.scope,
+          project_id: workspace.slug,
+          kind: draft.kind,
+          title: draft.title.trim(),
+          description: draft.description.trim() || null,
+          body: draft.content,
+          pinned: draft.pinned,
+          human_confirmed: true,
+        });
+      }
       setEditingMemory(null);
       await loadMemories(memoryQuery);
       await onProjectUpdated?.();
-      onStatusToast("项目记忆已保存");
+      onStatusToast("项目记忆已保存，自下个任务起生效");
     } catch (e) {
       onStatusToast(`保存记忆失败: ${String(e)}`);
     } finally {
@@ -374,7 +547,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     <div
       className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !addMcpOpen) onClose();
+        if (e.target === e.currentTarget && !addMcpOpen && !editingMemory) onClose();
       }}
     >
       <div className="w-full max-w-4xl h-[min(640px,86vh)] rounded-3xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden flex animate-popover-in">
@@ -395,6 +568,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
             >
               <Folder className="w-3.5 h-3.5 shrink-0" />
               <span>基本信息</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("policy")}
+              className={navBtnClass(tab === "policy")}
+            >
+              <Scale className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">评分标准与红线</span>
             </button>
           </div>
 
@@ -465,6 +646,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           <div className="px-6 py-4 flex items-center justify-between gap-2 shrink-0">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
               {tab === "basics" && "基本信息"}
+              {tab === "policy" && "评分标准与红线 (policy.json)"}
               {tab === "persona" && "人格与指令 Prompt"}
               {tab === "memory" && "记忆 Memory"}
               {tab === "skills" && "技能 Skills"}
@@ -582,6 +764,45 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   </div>
                 </div>
 
+                {/* v0.6.8 Minimal Directory Migration Card */}
+                <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <FolderSync className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                      <span className="font-medium text-[var(--text-primary)]">
+                        项目目录结构
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${
+                          layoutStatus?.is_legacy
+                            ? "bg-amber-500/12 border-amber-500/35 text-amber-300"
+                            : "bg-emerald-500/12 border-emerald-500/35 text-emerald-300"
+                        }`}
+                      >
+                        {layoutStatus?.is_legacy ? "v0.6.7 旧版目录" : "v0.6.8 精简目录"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      根目录收敛为 4 个清晰业务文件夹（<code className="font-mono">assets / reports / uploads / runs</code>）+ <code className="font-mono">scope.md</code>，系统元数据自动收口至隐藏 <code className="font-mono">.handler/</code>。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={migratingLayout}
+                    onClick={() => void handleMigrateLayout()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-strong)] hover:bg-[var(--bg-card-hover)] text-[11.5px] font-medium text-[var(--text-primary)] disabled:opacity-50 transition shrink-0"
+                  >
+                    {migratingLayout ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FolderSync className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {migratingLayout ? "归整中..." : "归整为 v0.6.8 精简目录"}
+                    </span>
+                  </button>
+                </div>
+
                 <div className="flex justify-end pt-2">
                   <button
                     type="button"
@@ -593,6 +814,337 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     <span>{savingBasics ? "保存中..." : "保存基本信息"}</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* 1.5. 评分标准与红线 (SRC Policy PDF -> policy.json) */}
+            {tab === "policy" && (
+              <div className="space-y-4">
+                <input
+                  ref={policyFileInputRef}
+                  type="file"
+                  accept=".pdf,.md,.markdown,.txt"
+                  className="hidden"
+                  onChange={(e) => void handleUploadPolicyFile(e.target.files)}
+                />
+
+                {/* Top Upload / Auto-Detect Banner */}
+                <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                        <Scale className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                        <span>SRC 评分标准 PDF / Markdown 自动提炼</span>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        上传一次即由 PolicyExtractor 提炼为 <code className="font-mono">policy.json</code>，同时驱动 JEV 裁决器定级、ScopeGuard 禁测红线拦截与主 Agent 极简红线区。
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={extractingPolicy}
+                        onClick={() => policyFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold hover:opacity-90 disabled:opacity-50 transition"
+                      >
+                        {extractingPolicy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileUp className="w-3.5 h-3.5" />
+                        )}
+                        <span>{extractingPolicy ? "解析中..." : "上传评分标准 PDF / MD"}</span>
+                      </button>
+                      {!policyDraft && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPolicyDraft({
+                              ...EMPTY_POLICY_TEMPLATE,
+                              program_name: workspace.display_name || workspace.slug,
+                            })
+                          }
+                          className="px-3.5 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)] transition"
+                        >
+                          手动新建
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Auto-detected files in uploads/ */}
+                  {uploadPolicyCandidates.length > 0 && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        在 <code className="font-mono">uploads/</code> 中检测到候选评分文档（点击一键解析）：
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {uploadPolicyCandidates.map((cand) => (
+                          <button
+                            key={cand.relative_path}
+                            type="button"
+                            disabled={extractingPolicy}
+                            onClick={() =>
+                              void handleExtractUploadCandidate(cand.relative_path)
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] disabled:opacity-50 transition"
+                          >
+                            <FileText className="w-3 h-3 text-[var(--text-secondary)]" />
+                            <span className="font-mono">{cand.name}</span>
+                            <span className="text-[10px] text-sky-400">解析</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {policyRedlineSummary && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/8 border border-amber-500/25 text-[11px] text-amber-200 leading-relaxed">
+                      <span className="font-semibold">提炼红线摘要（≤150 tokens）：</span>
+                      {policyRedlineSummary}
+                    </div>
+                  )}
+                </div>
+
+                {loadingPolicy ? (
+                  <div className="py-10 text-center text-[var(--text-muted)]">
+                    正在加载项目评分标准 policy.json...
+                  </div>
+                ) : !policyDraft ? (
+                  <div className="p-8 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-center space-y-2">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">
+                      当前项目尚未配置评分标准（policy.json）
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      请点击上方按钮上传厂商 SRC 评分标准 PDF / Markdown（如 BILISRC v1.8.pdf），或从 uploads/ 选择已上传文档自动解析。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Basic Policy Header */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2 space-y-1.5">
+                        <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                          项目 / SRC 名称 (program_name)
+                        </label>
+                        <input
+                          value={policyDraft.program_name}
+                          onChange={(e) =>
+                            setPolicyDraft({
+                              ...policyDraft,
+                              program_name: e.target.value,
+                            })
+                          }
+                          placeholder="如：哔哩哔哩安全应急响应中心 (BILISRC)"
+                          className="w-full px-3.5 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                          版本 (version)
+                        </label>
+                        <input
+                          value={policyDraft.version}
+                          onChange={(e) =>
+                            setPolicyDraft({ ...policyDraft, version: e.target.value })
+                          }
+                          placeholder="如：1.8"
+                          className="w-full px-3.5 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] font-mono text-xs text-[var(--text-primary)] outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Authorized Scope */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        授权资产范围 (authorized_scope，每行一条)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={arrayToLines(policyDraft.authorized_scope)}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            authorized_scope: linesToArray(e.target.value),
+                          })
+                        }
+                        placeholder={"*.bilibili.com\n*.biligame.com"}
+                        className="w-full p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] font-mono text-[11.5px] text-[var(--text-primary)] outline-none resize-y"
+                      />
+                    </div>
+
+                    {/* Business Tiers L0-L3 */}
+                    <div className="space-y-2">
+                      <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        业务重要等级划分 (business_tiers L0–L3，每行一项)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {(
+                          [
+                            { key: "L0", title: "L0 核心业务", hint: "主站核心、登录授权、支付平台等" },
+                            { key: "L1", title: "L1 重要业务", hint: "用户信息、核心业务后台等" },
+                            { key: "L2", title: "L2 一般业务", hint: "OA、运维平台、小程序等" },
+                            { key: "L3", title: "L3 其他业务", hint: "测试环境、客服系统、待下线系统等" },
+                          ] as const
+                        ).map((tier) => (
+                          <div
+                            key={tier.key}
+                            className="p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono font-semibold text-[11.5px] text-[var(--text-primary)]">
+                                {tier.title}
+                              </span>
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                {policyDraft.business_tiers[tier.key]?.length ?? 0} 项
+                              </span>
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={arrayToLines(policyDraft.business_tiers[tier.key])}
+                              onChange={(e) =>
+                                setPolicyDraft({
+                                  ...policyDraft,
+                                  business_tiers: {
+                                    ...policyDraft.business_tiers,
+                                    [tier.key]: linesToArray(e.target.value),
+                                  },
+                                })
+                              }
+                              placeholder={tier.hint}
+                              className="w-full p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] leading-relaxed outline-none resize-y"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Severity Rubric (Critical / High / Medium / Low / Ignore) */}
+                    <div className="space-y-2">
+                      <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        定级判据与忽略条款 (severity_rubric，每行一条判据)
+                      </div>
+                      <div className="space-y-2">
+                        {(
+                          [
+                            {
+                              key: "critical",
+                              label: "严重 (Critical)",
+                              badgeCls:
+                                "bg-[var(--sev-critical-bg)] border-[var(--sev-critical-border)] text-[var(--sev-critical-text)]",
+                            },
+                            {
+                              key: "high",
+                              label: "高危 (High)",
+                              badgeCls:
+                                "bg-[var(--sev-high-bg)] border-[var(--sev-high-border)] text-[var(--sev-high-text)]",
+                            },
+                            {
+                              key: "medium",
+                              label: "中危 (Medium)",
+                              badgeCls:
+                                "bg-[var(--sev-medium-bg)] border-[var(--sev-medium-border)] text-[var(--sev-medium-text)]",
+                            },
+                            {
+                              key: "low",
+                              label: "低危 (Low)",
+                              badgeCls:
+                                "bg-[var(--sev-low-bg)] border-[var(--sev-low-border)] text-[var(--sev-low-text)]",
+                            },
+                            {
+                              key: "ignore",
+                              label: "忽略 / 不收 (Ignore)",
+                              badgeCls:
+                                "bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-secondary)]",
+                            },
+                          ] as const
+                        ).map((sev) => (
+                          <div
+                            key={sev.key}
+                            className="p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
+                          >
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full border text-[10.5px] font-medium ${sev.badgeCls}`}
+                            >
+                              {sev.label}
+                            </span>
+                            <textarea
+                              rows={2}
+                              value={arrayToLines(policyDraft.severity_rubric[sev.key])}
+                              onChange={(e) =>
+                                setPolicyDraft({
+                                  ...policyDraft,
+                                  severity_rubric: {
+                                    ...policyDraft.severity_rubric,
+                                    [sev.key]: linesToArray(e.target.value),
+                                  },
+                                })
+                              }
+                              className="w-full p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] leading-relaxed outline-none resize-y"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Prohibited Actions (ScopeGuard Redlines) */}
+                    <div className="p-3.5 rounded-2xl bg-rose-500/6 border border-rose-500/25 space-y-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-rose-300 text-[12px]">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>禁测红线 (prohibited_actions · ScopeGuard 硬拦截规则，每行一条)</span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={arrayToLines(policyDraft.prohibited_actions)}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            prohibited_actions: linesToArray(e.target.value),
+                          })
+                        }
+                        placeholder={
+                          "SQL 注入禁止读取表数据，严禁对 UPDATE/DELETE/INSERT 使用自动化工具\n越权验证读取真实数据不得超过 5 组\nRCE 仅允许上传纯文本证明文件，严禁上传 webshell 或反弹 shell"
+                        }
+                        className="w-full p-3 rounded-xl bg-[var(--bg-canvas)] border border-rose-500/25 focus:border-rose-400/50 text-[11.5px] text-[var(--text-primary)] leading-relaxed outline-none resize-y"
+                      />
+                    </div>
+
+                    {/* Dedup Rules */}
+                    <div className="space-y-1.5">
+                      <label className="block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        去重规则 (dedup_rules，每行一条)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={arrayToLines(policyDraft.dedup_rules)}
+                        onChange={(e) =>
+                          setPolicyDraft({
+                            ...policyDraft,
+                            dedup_rules: linesToArray(e.target.value),
+                          })
+                        }
+                        placeholder="同一漏洞源计 1 个"
+                        className="w-full p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11.5px] text-[var(--text-primary)] outline-none resize-y"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2">
+                      <span className="text-[10.5px] font-mono text-[var(--text-muted)] truncate">
+                        {policyDraft.source_file
+                          ? `来源文档: ${policyDraft.source_file}`
+                          : "将保存至 <project_root>/policy.json"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingPolicy}
+                        onClick={() => void handleSavePolicy()}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold hover:opacity-90 disabled:opacity-45 transition shrink-0"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{savingPolicy ? "保存中..." : "保存 policy.json"}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -667,7 +1219,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
               </div>
             )}
 
-            {/* 3. 记忆 Memory (View & Edit in-place) */}
+            {/* 3. 记忆 Memory (v0.6.8 Minimalist Single-Column Cards + Centered Edit Modal) */}
             {tab === "memory" && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -679,7 +1231,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       onKeyDown={(e) =>
                         e.key === "Enter" && void loadMemories(memoryQuery)
                       }
-                      placeholder="搜索项目记忆（支持 [[slug]] 双链）..."
+                      placeholder="搜索项目记忆标题或内容..."
                       className="flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none"
                     />
                   </div>
@@ -699,8 +1251,9 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                           title: "",
                           scope: "project",
                           kind: "project",
+                          description: "",
                           pinned: false,
-                          body: "",
+                          content: "",
                         })
                       }
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold"
@@ -711,190 +1264,19 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   </div>
                 </div>
 
-                {editingMemory && (
-                  <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-emerald-500/35 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        {editingMemory.slug
-                          ? `编辑记忆 · ${editingMemory.slug}`
-                          : "新建项目记忆"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setEditingMemory(null)}
-                        className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <input
-                      value={editingMemory.title}
-                      onChange={(e) =>
-                        setEditingMemory({ ...editingMemory, title: e.target.value })
-                      }
-                      placeholder="记忆标题（如：靶场内网拓扑与核心凭据约定）"
-                      className="w-full px-4 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CapsuleSelect
-                        size="xs"
-                        value={editingMemory.scope}
-                        onChange={(v) =>
-                          setEditingMemory({
-                            ...editingMemory,
-                            scope: v as MemoryScope,
-                          })
-                        }
-                        options={[
-                          { value: "project", label: "范围: 当前项目 (project)" },
-                          { value: "everywhere", label: "范围: 全局共享 (everywhere)" },
-                          { value: "agent", label: "范围: 智能体私有 (agent)" },
-                        ]}
-                      />
-                      <CapsuleSelect
-                        size="xs"
-                        value={editingMemory.kind}
-                        onChange={(v) =>
-                          setEditingMemory({
-                            ...editingMemory,
-                            kind: v as MemoryKind,
-                          })
-                        }
-                        options={[
-                          { value: "project", label: "类型: 项目事实" },
-                          { value: "reference", label: "类型: 参考资料" },
-                          { value: "feedback", label: "类型: 反馈约定" },
-                          { value: "user", label: "类型: 用户偏好" },
-                          { value: "session_report", label: "类型: 会话战报 (session_report)" },
-                          { value: "global_asset", label: "类型: 全局资产 (global_asset)" },
-                          { value: "lesson_learned", label: "类型: 攻防教训 (lesson_learned)" },
-                          { value: "finding", label: "类型: 验证发现 (finding)" },
-                        ]}
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditingMemory({
-                            ...editingMemory,
-                            pinned: !editingMemory.pinned,
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 px-3 py-1 rounded-full border text-[11px] transition ${
-                          editingMemory.pinned
-                            ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                            : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)]"
-                        }`}
-                      >
-                        <Pin className="w-3 h-3" />
-                        <span>{editingMemory.pinned ? "已置顶（免衰减）" : "置顶记忆"}</span>
-                      </button>
-                    </div>
-                    <textarea
-                      rows={6}
-                      value={editingMemory.body}
-                      onChange={(e) =>
-                        setEditingMemory({ ...editingMemory, body: e.target.value })
-                      }
-                      placeholder="记忆正文（支持 Markdown 与 [[other-slug]] 双链引用）..."
-                      className="w-full p-3.5 rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] leading-relaxed outline-none resize-none"
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingMemory(null)}
-                        className="px-4 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-secondary)]"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingMemory || !editingMemory.title.trim()}
-                        onClick={() => void handleSaveMemory()}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-semibold disabled:opacity-45"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{savingMemory ? "保存中..." : "保存记忆"}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {memories.length === 0 ? (
-                  <div className="py-12 text-center text-[var(--text-muted)]">
-                    当前项目尚无记忆条目，点击右上角「新建记忆」添加。
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {memories
-                      .filter((m) => !editingMemory?.slug || m.slug !== editingMemory.slug)
-                      .map((m) => (
-                      <div
-                        key={m.slug}
-                        className="px-4 py-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex items-center justify-between gap-3 transition"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void openMemoryForEdit(m.slug)}
-                          className="flex-1 min-w-0 text-left space-y-1 bg-transparent border-0 outline-none focus:outline-none rounded-xl"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] shrink-0">
-                              {MEMORY_KIND_LABELS[m.kind] || m.kind}
-                            </span>
-                            <span className="font-medium text-[var(--text-primary)] truncate">
-                              {m.title}
-                            </span>
-                            {m.pinned && (
-                              <Pin className="w-3 h-3 text-amber-400 shrink-0" />
-                            )}
-                            {m.verdict === "Confirmed" && (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-[var(--text-muted)]">
-                            <span>{m.slug}</span>
-                            <span>·</span>
-                            <span>{m.scope}</span>
-                            {m.links.slice(0, 3).map((lnk) => (
-                              <span
-                                key={lnk}
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-sky-500/10 text-sky-300"
-                              >
-                                <Link2 className="w-2.5 h-2.5" /> [[{lnk}]]
-                              </span>
-                            ))}
-                          </div>
-                        </button>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void openMemoryForEdit(m.slug)}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)]"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>查看/编辑</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await memoryDelete(m.slug);
-                              if (editingMemory?.slug === m.slug) {
-                                setEditingMemory(null);
-                              }
-                              await loadMemories(memoryQuery);
-                              await onProjectUpdated?.();
-                              onStatusToast("已删除记忆");
-                            }}
-                            className="p-1.5 rounded-full text-[var(--text-muted)] hover:text-rose-400 hover:bg-rose-500/10"
-                            title="删除记忆"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <MemoryListView
+                  memories={memories}
+                  onSelect={(rec) => void openMemoryForEdit(rec.slug, rec)}
+                  onDelete={async (slug) => {
+                    await deleteMemoryItem(slug);
+                    if (editingMemory?.slug === slug) {
+                      setEditingMemory(null);
+                    }
+                    await loadMemories(memoryQuery);
+                    await onProjectUpdated?.();
+                    onStatusToast("已删除记忆");
+                  }}
+                />
               </div>
             )}
 
@@ -1248,6 +1630,15 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Centered Memory Editor Modal */}
+      <MemoryEditorModal
+        open={Boolean(editingMemory)}
+        initialDraft={editingMemory}
+        saving={savingMemory}
+        onClose={() => setEditingMemory(null)}
+        onSave={handleSaveMemory}
+      />
 
       {/* Nested 3-mode Add MCP Server Modal */}
       <AddMcpServerModal

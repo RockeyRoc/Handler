@@ -29,7 +29,10 @@ export function useStickToBottomSpring<T extends HTMLElement>({
   const stickyRef = useRef(true);
   const velocityRef = useRef(0);
   const rafRef = useRef<number | null>(null);
-  const programmaticRef = useRef(false);
+  const programmaticTargetRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const userEscapedUntilRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
 
   const stopSpring = useCallback(() => {
     if (rafRef.current !== null) {
@@ -37,9 +40,11 @@ export function useStickToBottomSpring<T extends HTMLElement>({
       rafRef.current = null;
     }
     velocityRef.current = 0;
+    programmaticTargetRef.current = null;
   }, []);
 
   const disengage = useCallback(() => {
+    userEscapedUntilRef.current = Date.now() + 500;
     if (stickyRef.current) {
       stickyRef.current = false;
       setIsSticky(false);
@@ -48,18 +53,23 @@ export function useStickToBottomSpring<T extends HTMLElement>({
   }, [stopSpring]);
 
   const animateToBottom = useCallback(() => {
+    if (!stickyRef.current || Date.now() < userEscapedUntilRef.current) {
+      return;
+    }
     stopSpring();
     const step = () => {
       const el = containerRef.current;
-      if (!el || !stickyRef.current) {
+      if (!el || !stickyRef.current || Date.now() < userEscapedUntilRef.current) {
         rafRef.current = null;
+        programmaticTargetRef.current = null;
         return;
       }
       const target = Math.max(0, el.scrollHeight - el.clientHeight);
       const diff = target - el.scrollTop;
       if (Math.abs(diff) <= 0.75 && Math.abs(velocityRef.current) <= 0.5) {
-        programmaticRef.current = true;
+        programmaticTargetRef.current = target;
         el.scrollTop = target;
+        lastScrollTopRef.current = el.scrollTop;
         rafRef.current = null;
         velocityRef.current = 0;
         return;
@@ -67,14 +77,17 @@ export function useStickToBottomSpring<T extends HTMLElement>({
       const force = diff * stiffness;
       const accel = force / mass;
       velocityRef.current = (velocityRef.current + accel) * damping;
-      programmaticRef.current = true;
-      el.scrollTop = Math.min(target, el.scrollTop + velocityRef.current + diff * 0.14);
+      const nextTop = Math.min(target, el.scrollTop + velocityRef.current + diff * 0.14);
+      programmaticTargetRef.current = nextTop;
+      el.scrollTop = nextTop;
+      lastScrollTopRef.current = el.scrollTop;
       rafRef.current = requestAnimationFrame(step);
     };
     rafRef.current = requestAnimationFrame(step);
   }, [damping, mass, stiffness, stopSpring]);
 
   const scrollToBottom = useCallback(() => {
+    userEscapedUntilRef.current = 0;
     stickyRef.current = true;
     setIsSticky(true);
     animateToBottom();
@@ -83,6 +96,7 @@ export function useStickToBottomSpring<T extends HTMLElement>({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    lastScrollTopRef.current = el.scrollTop;
 
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) {
@@ -90,23 +104,60 @@ export function useStickToBottomSpring<T extends HTMLElement>({
       }
     };
 
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const curY = e.touches[0]?.clientY;
+      if (touchStartYRef.current !== null && curY !== undefined && curY > touchStartYRef.current + 4) {
+        disengage();
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       const rect = el.getBoundingClientRect();
       // Scrollbar track click or drag near right edge -> release lock immediately
-      if (e.clientX >= rect.right - 16) {
+      if (e.clientX >= rect.right - 24) {
+        disengage();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "PageUp" || e.key === "ArrowUp" || e.key === "Home") {
         disengage();
       }
     };
 
     const onScroll = () => {
-      if (programmaticRef.current) {
-        programmaticRef.current = false;
+      const currentTop = el.scrollTop;
+      const prevTop = lastScrollTopRef.current;
+      lastScrollTopRef.current = currentTop;
+
+      // Any upward scroll movement ALWAYS belongs to the user — disengage immediately even mid-RAF
+      if (currentTop < prevTop - 2) {
+        disengage();
         return;
       }
-      const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
+
+      if (
+        programmaticTargetRef.current !== null &&
+        Math.abs(currentTop - programmaticTargetRef.current) <= 2
+      ) {
+        programmaticTargetRef.current = null;
+        return;
+      }
+      programmaticTargetRef.current = null;
+
+      const dist = el.scrollHeight - el.clientHeight - currentTop;
       if (dist > bottomThresholdPx) {
         disengage();
-      } else if (!stickyRef.current && dist <= bottomThresholdPx * 0.6) {
+      } else if (
+        !stickyRef.current &&
+        dist <= 12 &&
+        currentTop > prevTop &&
+        Date.now() >= userEscapedUntilRef.current
+      ) {
         const sel = window.getSelection()?.toString() ?? "";
         if (!sel) {
           stickyRef.current = true;
@@ -116,11 +167,17 @@ export function useStickToBottomSpring<T extends HTMLElement>({
     };
 
     el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
     el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    el.addEventListener("keydown", onKeyDown, { passive: true });
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("keydown", onKeyDown);
       el.removeEventListener("scroll", onScroll);
       stopSpring();
     };
@@ -132,7 +189,7 @@ export function useStickToBottomSpring<T extends HTMLElement>({
       disengage();
       return;
     }
-    if (stickyRef.current) {
+    if (stickyRef.current && Date.now() >= userEscapedUntilRef.current) {
       animateToBottom();
     }
   }, [dependencyKey, animateToBottom, disengage]);

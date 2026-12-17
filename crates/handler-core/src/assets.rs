@@ -4,6 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::scoring_policy::BusinessTier;
 use crate::trust::{sha256_hex, CapabilitySanitizer};
 
 /// First-class project operating mode (`v0.6.7`).
@@ -157,6 +158,7 @@ pub enum AssetTestStatus {
     InProgress,
     Tested,
     OutOfScope,
+    SuspectedHoneypot,
 }
 
 impl AssetTestStatus {
@@ -166,6 +168,7 @@ impl AssetTestStatus {
             Self::InProgress => "in_progress",
             Self::Tested => "tested",
             Self::OutOfScope => "out_of_scope",
+            Self::SuspectedHoneypot => "suspected_honeypot",
         }
     }
 
@@ -174,6 +177,7 @@ impl AssetTestStatus {
             "in_progress" => Self::InProgress,
             "tested" => Self::Tested,
             "out_of_scope" => Self::OutOfScope,
+            "suspected_honeypot" | "honeypot" | "疑似蜜罐" => Self::SuspectedHoneypot,
             _ => Self::Untested,
         }
     }
@@ -217,6 +221,7 @@ pub enum VulnSeverity {
     Medium,
     Low,
     Info,
+    Ignore,
 }
 
 impl VulnSeverity {
@@ -227,6 +232,7 @@ impl VulnSeverity {
             Self::Medium => "medium",
             Self::Low => "low",
             Self::Info => "info",
+            Self::Ignore => "ignore",
         }
     }
 
@@ -237,6 +243,7 @@ impl VulnSeverity {
             "medium" | "中危" | "p3" => Some(Self::Medium),
             "low" | "低危" | "p4" => Some(Self::Low),
             "info" | "informational" | "信息" | "p5" => Some(Self::Info),
+            "ignore" | "ignored" | "忽略" | "不收" => Some(Self::Ignore),
             _ => None,
         }
     }
@@ -249,8 +256,39 @@ impl VulnSeverity {
             Self::Medium => 0.5,
             Self::Low => 0.2,
             Self::Info => 0.05,
+            Self::Ignore => 0.0,
         }
     }
+}
+
+/// Structured reproduction step attached to a confirmed/verify asset vulnerability anchor (`v0.6.8`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReproStep {
+    pub step_number: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_path: Option<String>,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_response: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_sha256: Option<String>,
+}
+
+/// Structured HTTP request/response snapshot attached to a finding or asset (`v0.6.8`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpSnapshot {
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<i64>,
+    pub request_raw: String,
+    pub response_raw: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +306,12 @@ pub struct AssetNodeRecord {
     pub test_status: AssetTestStatus,
     #[serde(default)]
     pub manual_override: bool,
+    #[serde(default)]
+    pub business_tier: Option<BusinessTier>,
+    #[serde(default)]
+    pub suspected_honeypot: bool,
+    #[serde(default)]
+    pub honeypot_reason: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -294,6 +338,9 @@ impl AssetNodeRecord {
             metadata_json: "{}".to_string(),
             test_status: AssetTestStatus::Untested,
             manual_override: false,
+            business_tier: None,
+            suspected_honeypot: false,
+            honeypot_reason: None,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -315,6 +362,12 @@ pub struct AssetAnchorRecord {
     pub evidence_sha256: Option<String>,
     #[serde(default)]
     pub manual_override: bool,
+    #[serde(default)]
+    pub policy_clause_matched: Option<String>,
+    #[serde(default)]
+    pub repro_steps: Vec<ReproStep>,
+    #[serde(default)]
+    pub http_snapshots: Vec<HttpSnapshot>,
     pub created_at: String,
 }
 
@@ -335,6 +388,9 @@ impl AssetAnchorRecord {
             vuln_title: None,
             evidence_sha256: None,
             manual_override: false,
+            policy_clause_matched: None,
+            repro_steps: Vec::new(),
+            http_snapshots: Vec::new(),
             created_at: Utc::now().to_rfc3339(),
         }
     }
@@ -400,6 +456,8 @@ pub struct AssetGraphSummary {
     pub total_in_scope: usize,
     pub tested_in_scope: usize,
     pub coverage_pct: f32,
+    #[serde(default)]
+    pub suspected_honeypot_count: usize,
 }
 
 /// Persisted Composer attachment metadata (`chat_messages.attachments_json`).

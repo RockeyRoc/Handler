@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.6.7</h1>
+  <h1>Handler v0.6.8</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Multi-Hop TDG Causal Graph Workbench · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · 多跳因果攻击图工作台 · 安全第二大脑</strong>
@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Rust-12%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.6.7.md"><img src="https://img.shields.io/badge/Bench-T01--T22%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.7" /></a>
+    <a href="docs/RELEASE_v0.6.8.md"><img src="https://img.shields.io/badge/Bench-T01--T28%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.8" /></a>
   </p>
 </div>
 
@@ -22,7 +22,32 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.6.7 Key Highlights | 核心升级
+### v0.6.8 Key Highlights | 核心升级
+
+* **Three First Principles & High-SNR Harness (`prompts/*.md`, `prompts/guided/*.md`, `ToolOutputCompactor`)**:
+  * Refactors all 11 `prompts/*.md` templates into Minimal Goldilocks form (**-41.2% bytes**, KV-Cache-stable Layer-1 prefix) while shipping 11 step-by-step `prompts/guided/*.md` templates for 14B–32B / Flash models (`/small-model` instant toggle).
+  * Introduces `ToolOutputCompactor` (`>4KB` automatic spill to `runs/<run_id>/blobs/<sha256>.txt` with header + head/tail + keyword summary) and progressive `/mcp <name>` schema mounting — achieving **-76.8% average token usage** and **+25.0% completion efficiency** across the `T23` 5-scenario Web/SRC benchmark.
+* **Connected Papers-Style Resizable 3-Pane Asset Graph Workbench (`AssetGraphModal.tsx`, `asset-graph/*`, `assets_store.rs`)**:
+  * Zero-dependency 60fps Verlet force-directed canvas + layered topology toggle, resizable/collapsible left hierarchy tree (`220–420px`) & right inspector (`320–520px`), 1-hop neighborhood highlight with 20% unrelated dimming, explicit `人工锁定 / 解锁` (`manual_override`) toggle, `L0–L3` business tiers, suspected honeypot amber dashed warning rings, full repro steps tab, and one-click copyable SRC standard report drawer.
+  * Unifies top-bar & left-tree active vulnerability counts (`已确认 + 待复核`, hover breakdown), turns `待复核 N` into a live canvas + tree toggle filter, adds **`Human Confirmed`** / **`驳回`** verification actions (`asset_anchor_human_verify`), and auto-extracts URL parameters + 22 service/framework/AI fingerprints (`extract_asset_candidates_from_text`) while filtering filename false positives.
+* **SRC Scoring Policy PDF Engine, JEV Clause Grading & Report Skills (`scoring_policy.rs`, `policy_grader.rs`, `doc_reader.rs`, `src-report-composer`, `ctf-writeup-composer`)**:
+  * Extracts vendor SRC policy PDFs/Markdown (`BILISRC v1.8` etc., including multi-column & Kangxi-radical Unicode normalization) into `policy.json` (`<=150`-token redline summary), binding compact JEV clause grading (`45s` timeout + fallback router + diagnostic notes) and `ScopeGuard` deterministic prohibited-action blocks.
+  * Upgrades `src-report-composer` to 100% 漏洞盒子/BILISRC form parity with deterministic zero-URL/zero-payload `漏洞简述` validation, and adds `ctf-writeup-composer` with `kb-mcp` archival linkage.
+* **Embedded Hacker Browser (Persistent Proxy + Cookie Bridge) & TscanPlus Arsenal (`HackerBrowserPane.tsx`, `hacker_browser.rs`, `mcp_bus.rs`, `tools.rs`, `BrandIcons.tsx`)**:
+  * Adds an embedded Tauri child-WebView **Hacker Browser** tab between Terminal & Subagents backed by an isolated persistent Chromium/WebView2 profile and an always-on local HTTP/HTTPS forward proxy (`127.0.0.1:18089`) with instant **Built-in Proxy / Burp 8080 / Yakit 8083 / Custom Proxy / Direct** switching, live traffic inspection, and 1-click Cookie (including `HttpOnly`) copy & workspace sync via native Agent tools (`hacker_browser_get_cookies`, `hacker_browser_navigate`, `hacker_browser_traffic`); retires redundant external browser MCPs (`playwright-mcp`/`hackbrowser-mcp`).
+  * Integrates **TscanPlus (`无影`)** across both MCP Discover/Bus (`TscanPlus-mcp`, 46 tools with automatic binary CWD resolution & `v3.3+` host detection) and Arsenal Software/Tools (`TscanPlus`), featuring its official claw logo (`tscanplus.png`) alongside Handler's bespoke shield-neural icon (`handler-memory.png`) for built-in `memory-mcp`.
+* **Unified Minimalist-Icon `/` Command Palette & Target-Bar Goal Auto-Activation (`SlashCommandPalette.tsx`, `Composer.tsx`, `state/v068.rs`)**:
+  * Grouped monochrome wireframe `/` command palette (`/goal`, `/compact`, `/small-model`, `/plan`, `/btw`, `/teamwork`, `/mcp`, `/report` + mode-filtered `/<skill-slug>`).
+  * Non-empty Composer target bar automatically activates `Goal` autonomous mode on send (`GOAL` capsule badge) with bidirectional `/goal <content>` sync.
+* **5-Layer Anti-Honeypot & Anti-Indirect-Prompt-Injection Shield (`anti_honeypot.rs`, `<12ms` Pure Rust)**:
+  * **L1**: zero-width/BiDi/homoglyph stripping + HTML comment & nested Base64 injection neutralization + `<untrusted_target_artifact sha256="...">` isolation; **L2**: CFI egress & reverse-shell hard-lock (**0% hijack rate**); **L3**: SimHash64 tarpit & bait detector with per-conversation isolated banners, deduplication & working `确认跳过` / `强制继续` resolution (`L3_RESOLVED`); **L4**: active baseline differential gate before JEV `Confirmed`; **L5**: host secret env & sensitive path isolation.
+* **Minimal 4-Directory SRC Layout, Governance Guard & UI/UX Polish (`workspace.rs`, `shared_memory.rs`, `agent.rs`, `RightDrawer.tsx`, `ProjectOverview.tsx`, `useStickToBottomSpring.ts`)**:
+  * Converges new SRC project roots to 4 business folders (`assets/`, `reports/`, `uploads/`, `runs/`) + `scope.md` + hidden `.handler/` with non-blocking breadth-first & lazy-loaded nested folder expansion (`list_workspace_dir`), plus hard write-protection guarding `scope.md`, `policy.json`, `AGENTS.md`, and `project_meta.json` from single-run Agent overwrites.
+  * Fixes left/right splitter drag snap-back (allowing right workbench up to `1320px`), narrow-pane Composer overlap (`ResizeObserver`), streaming auto-scroll lock, project/standalone sidebar sync, portal-backed fullscreen Research Graph (`createPortal`), and isolated Docker NAT `bridge` approvals + global permission prompt fallback.
+  * Replaces noisy inline memory lists with minimalist single-column rounded cards + centered `MemoryEditorModal` and quality hard gates.
+* **`T01–T28` + 5 Micro-Benchmarks Acceptance Gate**: Full 12-crate workspace (`148/148` tests PASS) + `src-tauri` + frontend `tsc --noEmit && vite build` zero-error verified.
+
+### v0.6.7 Key Highlights | 既往核心升级
 
 * **SRC Combat Mode (`src` / `pentest` / `ctf` / `audit`), Deterministic Scope Guard & Precise `SkillRouter`**:
   * Project-level mode switching in both **New Project** and **Project Settings**, driving `scope.md` authorization guards, backpressure tuning, directory initialization (`assets/`, `runs/`, `memory/`, `reports/`, `uploads/`), and boilerplate-denylisted, word-boundary, intent-scored `SkillRouter` activation (plus Windows `\\?\` -> WSL path normalization).
@@ -103,7 +128,7 @@
 
 ```mermaid
 flowchart TD
-    UI["Tauri v2 Desktop (apps/handler-desktop)<br/>Welcome · TaskWorkbench · RightDrawer · Arsenal · MCP Bus · Settings"]
+    UI["Tauri v2 Desktop (apps/handler-desktop)<br/>Welcome · TaskWorkbench · HackerBrowser · RightDrawer · Arsenal · Settings"]
     CLI["Headless CLI (crates/handler-cli)<br/>run · swarm · orchestration · skills · brain · team · graph"]
 
     GW["Local Gateway (handler-gateway @ 127.0.0.1:6520)<br/>legion/judge/local Delegent Router · /v1/responses · /v1/messages · /mcp?profile="]
@@ -111,7 +136,7 @@ flowchart TD
     MCP["Native Rust MCP Bus (handler-mcp)<br/>15-Tool kali-mcp · cyberchef · cve · kb · docker · aig · osint · semgrep · trivy"]
     STORE["Research Graph & Master Assets (handler-store · handler.db)<br/>Asset Nodes & Anchors · Hash-Bound JEV · LaneOutcome · Gatyusha STALE"]
     JUDGE["Two-Stage Arbiter (handler-judge)<br/>Level-0 HardGate + Independent judge Group (fork_turns=none)"]
-    BRAIN["Second Brain, Self-Evolution & Bench (handler-brain · handler-bench)<br/>Dual-Layer Memory · KB Evolution · SkillOpt · T01–T22 + 5 Micro-Benchmarks"]
+    BRAIN["Second Brain, Self-Evolution & Bench (handler-brain · handler-bench)<br/>Dual-Layer Memory · KB Evolution · SkillOpt · T01–T28 + 5 Micro-Benchmarks"]
 
     UI --> GW
     CLI --> GW
@@ -129,10 +154,10 @@ flowchart TD
 ### 1. Run Tests, Offline Benchmark & Build from Source
 
 ```powershell
-# Run all Rust workspace tests (12 crates, including handler-bench T01-T22 & 5 micro-benchmarks)
+# Run all Rust workspace tests (12 crates, including handler-bench T01-T28 & 5 micro-benchmarks)
 cargo test --workspace
 
-# Run T01-T22 regression matrix & quantitative benchmark report
+# Run T01-T28 regression matrix & quantitative benchmark report
 cargo test -p handler-bench -- --nocapture
 
 # Run Tauri v2 desktop backend tests
@@ -187,6 +212,7 @@ cargo run -p handler-cli -- graph <run_id> --workspace $env:USERPROFILE\.handler
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
+* **v0.6.8 Release Notes**: [docs/RELEASE_v0.6.8.md](docs/RELEASE_v0.6.8.md)
 * **v0.6.7 Release Notes**: [docs/RELEASE_v0.6.7.md](docs/RELEASE_v0.6.7.md)
 * **v0.6.6 Quantitative Report**: [docs/BENCHMARK_v0.6.6.md](docs/BENCHMARK_v0.6.6.md)
 * **Full Release History**: [CHANGELOG.md](CHANGELOG.md)

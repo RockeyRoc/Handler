@@ -100,6 +100,7 @@ impl ToolRegistry {
     /// Returns the built-in 24-tool catalog spanning all 7 penetration domains.
     pub fn builtin_catalog() -> Vec<SecurityToolSpec> {
         let rows: Vec<(&str, &str, &str, ToolCategory, &str, &str, Option<&str>)> = vec![
+            ("tscanplus", "TscanPlus (无影)", "TscanPlus_Win_Amd64.exe", ToolCategory::ReconAsset, "TscanPlus_Win_Amd64.exe -m url,poc,dir,js -u {target} -proxy http://127.0.0.1:18089", "无影综合安全测绘与漏扫套件（51873+ 指纹、8800+ POC、多代理池请求、空间测绘、AK 验证与 MCP 原生联动）", None),
             ("nmap", "Nmap", "nmap", ToolCategory::ReconAsset, "nmap -sV -Pn -T4 {target}", "网络端口与服务指纹探测", Some("--version")),
             ("masscan", "Masscan", "masscan", ToolCategory::ReconAsset, "masscan -p1-65535 --rate=1000 {target}", "高速异步全端口扫描", Some("--version")),
             ("subfinder", "Subfinder", "subfinder", ToolCategory::ReconAsset, "subfinder -d {target} -silent", "被动子域名枚举", Some("-version")),
@@ -162,7 +163,14 @@ impl ToolRegistry {
                     && weapons_dir
                         .map(|d| d.join("http_diff.py").is_file())
                         .unwrap_or(false);
-                let host_bin = host_bins.get(&spec.binary.to_ascii_lowercase()).cloned();
+                let local_tscan = if spec.id == "tscanplus" {
+                    detect_local_tscanplus_binary()
+                } else {
+                    None
+                };
+                let host_bin = local_tscan
+                    .clone()
+                    .or_else(|| host_bins.get(&spec.binary.to_ascii_lowercase()).cloned());
                 SecurityToolStatus {
                     id: spec.id,
                     name: spec.name,
@@ -170,13 +178,24 @@ impl ToolRegistry {
                     category: spec.category,
                     category_label: spec.category.label_zh().to_string(),
                     installed: is_local_weapon || host_bin.is_some(),
-                    version: None,
+                    version: if local_tscan.is_some() {
+                        Some("v3.6.1 (GUI+CLI+MCP)".to_string())
+                    } else {
+                        None
+                    },
                     location: if is_local_weapon {
                         Some("weapons/http_diff.py".to_string())
                     } else {
                         host_bin
                     },
-                    exec_env: if cfg!(windows) { "wsl_kali" } else { "linux_bash" }.to_string(),
+                    exec_env: if local_tscan.is_some() {
+                        "host_windows"
+                    } else if cfg!(windows) {
+                        "wsl_kali"
+                    } else {
+                        "linux_bash"
+                    }
+                    .to_string(),
                     safe_args_template: spec.safe_args_template,
                     description: spec.description,
                     is_custom: spec.is_custom,
@@ -228,6 +247,20 @@ impl ToolRegistry {
                 }
             }
 
+            let mut item_exec_env = exec_env.clone();
+            if !installed && spec.id == "tscanplus" {
+                if let Some(ts_path) = detect_local_tscanplus_binary() {
+                    installed = true;
+                    location = Some(ts_path);
+                    version = Some("v3.6.1 (GUI+CLI+MCP)".to_string());
+                    item_exec_env = if cfg!(windows) {
+                        "host_windows".to_string()
+                    } else {
+                        "host_bash".to_string()
+                    };
+                }
+            }
+
             if !installed {
                 if let Some((loc, ver)) = probed_map.get(&spec.id) {
                     installed = true;
@@ -248,7 +281,7 @@ impl ToolRegistry {
                 installed,
                 version,
                 location,
-                exec_env: exec_env.clone(),
+                exec_env: item_exec_env,
                 safe_args_template: spec.safe_args_template,
                 description: spec.description,
                 is_custom: spec.is_custom,
@@ -402,4 +435,73 @@ fn binary_on_host_path(binary: &str) -> Option<String> {
     resolve_binaries_on_host_path(&[binary])
         .get(&binary.to_ascii_lowercase())
         .cloned()
+}
+
+/// Scans standard Windows/Linux security tool directories & PATH for a local `TscanPlus` binary (cached).
+pub fn detect_local_tscanplus_binary() -> Option<String> {
+    static CACHED_TSCAN: OnceLock<Option<String>> = OnceLock::new();
+    CACHED_TSCAN
+        .get_or_init(|| {
+            for bin in ["TscanPlus_Win_Amd64.exe", "TscanPlus_Win_Amd64", "TscanPlus.exe", "TscanPlus"] {
+                if let Some(p) = binary_on_host_path(bin) {
+                    return Some(p);
+                }
+            }
+            let mut roots: Vec<std::path::PathBuf> = vec![
+                std::path::PathBuf::from(r"D:\Security\Tools"),
+                std::path::PathBuf::from(r"D:\Tools"),
+                std::path::PathBuf::from(r"C:\Tools"),
+                std::path::PathBuf::from(r"E:\Tools"),
+                std::path::PathBuf::from(r"E:\Security\Tools"),
+            ];
+            if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+                roots.push(std::path::PathBuf::from(&home).join("Tools"));
+                roots.push(std::path::PathBuf::from(&home).join("Desktop"));
+            }
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            for root in roots {
+                let Ok(entries) = std::fs::read_dir(&root) else {
+                    continue;
+                };
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let name_low = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                    if p.is_file() && name_low.starts_with("tscanplus") && name_low.ends_with(".exe") {
+                        candidates.push(p);
+                        continue;
+                    }
+                    if !p.is_dir() || !name_low.contains("tscanplus") {
+                        continue;
+                    }
+                    if let Ok(sub) = std::fs::read_dir(&p) {
+                        for s in sub.flatten() {
+                            let sp = s.path();
+                            let sname = s.file_name().to_string_lossy().to_ascii_lowercase();
+                            if sp.is_file()
+                                && sname.starts_with("tscanplus")
+                                && (sname.ends_with(".exe") || !sname.contains('.'))
+                            {
+                                candidates.push(sp);
+                            } else if sp.is_dir() && sname.contains("tscanplus") {
+                                if let Ok(ssub) = std::fs::read_dir(&sp) {
+                                    for ss in ssub.flatten() {
+                                        let ssp = ss.path();
+                                        let ssname = ss.file_name().to_string_lossy().to_ascii_lowercase();
+                                        if ssp.is_file()
+                                            && ssname.starts_with("tscanplus")
+                                            && (ssname.ends_with(".exe") || !ssname.contains('.'))
+                                        {
+                                            candidates.push(ssp);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            candidates.sort();
+            candidates.pop().map(|p| p.display().to_string())
+        })
+        .clone()
 }

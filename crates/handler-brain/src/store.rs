@@ -89,6 +89,15 @@ impl BrainStore {
 
         let now = Utc::now().to_rfc3339();
         let mut stored = card.clone();
+        if stored.description.trim().is_empty() {
+            stored.description = crate::shared_memory::generate_memory_description(
+                &stored.title,
+                &stored.trigger_condition,
+            );
+        } else {
+            stored.description =
+                crate::shared_memory::truncate_single_line_description(&stored.description);
+        }
         if let Some((existing_id, created_at, recall_count, existing_skill)) = existing {
             stored.id = existing_id;
             stored.created_at = created_at;
@@ -112,13 +121,14 @@ impl BrainStore {
 
         tx.execute(
             "INSERT INTO experience_cards (
-                id, title, category, target_fingerprint, trigger_condition, payload_template,
-                pitfalls_json, tags_json, confidence, severity, source_workspace,
+                id, title, description, category, target_fingerprint, trigger_condition, payload_template,
+                pitfalls_json, tags_json, confidence, severity, pinned, source_workspace,
                 source_run_id, source_node_id, evidence_path, causal_chain_summary,
                 exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
              ON CONFLICT(source_run_id, source_node_id) DO UPDATE SET
                 title = excluded.title,
+                description = excluded.description,
                 category = excluded.category,
                 target_fingerprint = excluded.target_fingerprint,
                 trigger_condition = excluded.trigger_condition,
@@ -127,6 +137,7 @@ impl BrainStore {
                 tags_json = excluded.tags_json,
                 confidence = excluded.confidence,
                 severity = excluded.severity,
+                pinned = excluded.pinned,
                 source_workspace = excluded.source_workspace,
                 evidence_path = excluded.evidence_path,
                 causal_chain_summary = excluded.causal_chain_summary,
@@ -137,6 +148,7 @@ impl BrainStore {
             params![
                 stored.id,
                 stored.title,
+                stored.description,
                 stored.category,
                 stored.target_fingerprint,
                 stored.trigger_condition,
@@ -145,6 +157,7 @@ impl BrainStore {
                 tags_json,
                 stored.confidence,
                 stored.severity,
+                if stored.pinned { 1i64 } else { 0i64 },
                 stored.source_workspace,
                 stored.source_run_id,
                 stored.source_node_id,
@@ -193,7 +206,8 @@ impl BrainStore {
             "SELECT id, title, category, target_fingerprint, trigger_condition, payload_template,
                     pitfalls_json, tags_json, confidence, severity, source_workspace,
                     source_run_id, source_node_id, evidence_path, causal_chain_summary,
-                    exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at
+                    exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at,
+                    description, pinned
              FROM experience_cards
              WHERE id = ?1",
         )?;
@@ -237,10 +251,11 @@ impl BrainStore {
                 "SELECT id, title, category, target_fingerprint, trigger_condition, payload_template,
                         pitfalls_json, tags_json, confidence, severity, source_workspace,
                         source_run_id, source_node_id, evidence_path, causal_chain_summary,
-                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at
+                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at,
+                        description, pinned
                  FROM experience_cards
                  WHERE category = ?1 AND {retracted_clause}
-                 ORDER BY updated_at DESC, confidence DESC
+                 ORDER BY pinned DESC, updated_at DESC, confidence DESC
                  LIMIT ?2"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -253,10 +268,11 @@ impl BrainStore {
                 "SELECT id, title, category, target_fingerprint, trigger_condition, payload_template,
                         pitfalls_json, tags_json, confidence, severity, source_workspace,
                         source_run_id, source_node_id, evidence_path, causal_chain_summary,
-                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at
+                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at,
+                        description, pinned
                  FROM experience_cards
                  WHERE {retracted_clause}
-                 ORDER BY updated_at DESC, confidence DESC
+                 ORDER BY pinned DESC, updated_at DESC, confidence DESC
                  LIMIT ?1"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -368,6 +384,7 @@ impl BrainStore {
                         c.source_workspace, c.source_run_id, c.source_node_id, c.evidence_path,
                         c.causal_chain_summary, c.exported_skill_name, c.recall_count,
                         c.retracted, c.retracted_reason, c.created_at, c.updated_at,
+                        c.description, c.pinned,
                         bm25(experience_cards_fts) AS rank_score
                  FROM experience_cards_fts
                  JOIN experience_cards c ON c.id = experience_cards_fts.card_id
@@ -377,7 +394,7 @@ impl BrainStore {
             )?;
             let rows = stmt.query_map(params![match_expr, cap as i64], |row| {
                 let card = row_to_card(row)?;
-                let bm25: f64 = row.get(21)?;
+                let bm25: f64 = row.get(23)?;
                 Ok((card, bm25))
             })?;
             for r in rows {
@@ -398,10 +415,11 @@ impl BrainStore {
                 "SELECT id, title, category, target_fingerprint, trigger_condition, payload_template,
                         pitfalls_json, tags_json, confidence, severity, source_workspace,
                         source_run_id, source_node_id, evidence_path, causal_chain_summary,
-                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at
+                        exported_skill_name, recall_count, retracted, retracted_reason, created_at, updated_at,
+                        description, pinned
                  FROM experience_cards
                  WHERE retracted = 0
-                 ORDER BY confidence DESC, updated_at DESC
+                 ORDER BY pinned DESC, confidence DESC, updated_at DESC
                  LIMIT 250",
             )?;
             let rows = stmt.query_map([], row_to_card)?;
@@ -478,9 +496,12 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExperienceCard> {
     let pitfalls: Vec<String> = serde_json::from_str(&pitfalls_json).unwrap_or_default();
     let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
     let retracted_int: i64 = row.get(17)?;
+    let description: String = row.get::<_, Option<String>>(21).unwrap_or(None).unwrap_or_default();
+    let pinned_int: i64 = row.get::<_, i64>(22).unwrap_or(0);
     Ok(ExperienceCard {
         id: row.get(0)?,
         title: row.get(1)?,
+        description,
         category: row.get(2)?,
         target_fingerprint: row.get(3)?,
         trigger_condition: row.get(4)?,
@@ -489,6 +510,7 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExperienceCard> {
         tags,
         confidence: row.get(8)?,
         severity: row.get(9)?,
+        pinned: pinned_int != 0,
         source_workspace: row.get(10)?,
         source_run_id: row.get(11)?,
         source_node_id: row.get(12)?,
@@ -518,6 +540,18 @@ fn migrate_brain_schema(conn: &Connection) -> BrainResult<()> {
     if !cols.contains("retracted_reason") {
         conn.execute(
             "ALTER TABLE experience_cards ADD COLUMN retracted_reason TEXT",
+            [],
+        )?;
+    }
+    if !cols.contains("description") {
+        conn.execute(
+            "ALTER TABLE experience_cards ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !cols.contains("pinned") {
+        conn.execute(
+            "ALTER TABLE experience_cards ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }

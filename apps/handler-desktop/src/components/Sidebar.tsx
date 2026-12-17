@@ -1,5 +1,4 @@
 import React, { useRef, useState } from "react";
-import { motion } from "motion/react";
 import {
   ArrowLeft,
   BookOpen,
@@ -183,17 +182,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : "个人";
 
   return (
-    <motion.aside
+    <aside
       ref={sidebarRef}
-      initial={false}
-      animate={isResizing ? undefined : { width: collapsed ? 56 : width }}
-      transition={
-        isResizing
-          ? { duration: 0 }
-          : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }
-      }
+      style={{ width: `${collapsed ? 56 : width}px` }}
       className={`shrink-0 h-full relative bg-[var(--bg-rail)] select-none overflow-hidden ${
-        isResizing ? "will-change-[width]" : ""
+        isResizing ? "will-change-[width] transition-none" : "transition-[width] duration-200 ease-out"
       }`}
     >
       {/* Collapsed Icon Rail Layer (smoothly crossfades in/out without unmounting sidebar) */}
@@ -1329,6 +1322,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
       </div>
-    </motion.aside>
+    </aside>
   );
 };

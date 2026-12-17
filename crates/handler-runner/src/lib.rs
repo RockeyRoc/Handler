@@ -13,16 +13,23 @@ pub use backend::{
     ShellBackend, WslKaliBackend,
 };
 pub use error::{RunnerError, RunnerResult};
-pub use guard::check_command_safety;
+pub use guard::{
+    check_command_safety, enforce_command_guard, evaluate_command_guard, CommandGuardContext,
+    CommandGuardDecision,
+};
 pub use path_bridge::{win_to_wsl_path, wsl_to_win_path};
 pub use persistent_shell::{
     PersistentShellPool, PersistentSshShell, PersistentWslShell, SshConnectionSpec, SshShellPool,
 };
 pub use process::{
-    configure_isolated_process_group, hidden_command, hidden_std_command,
-    terminate_process_tree_confirmed, IdempotentStopController, DEFAULT_STOP_GRACE_SECS,
+    apply_host_exec_isolation, configure_isolated_process_group, hidden_command,
+    hidden_std_command, terminate_process_tree_confirmed, IdempotentStopController,
+    DEFAULT_STOP_GRACE_SECS,
 };
-pub use spill::{append_audit_log, spill_if_needed, AuditLogEntry, SpillResult};
+pub use spill::{
+    append_audit_log, spill_if_needed, AuditLogEntry, CompactOutputConfig, CompactedToolOutput,
+    SpillResult, ToolOutputCompactor, DEFAULT_COMPACT_THRESHOLD_BYTES,
+};
 pub use tools::{SecurityToolSpec, SecurityToolStatus, ToolCategory, ToolRegistry};
 pub use windows_shell::{
     decode_wsl_output, detect_windows_shells, encode_powershell_utf16le_base64,

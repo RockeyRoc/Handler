@@ -1,7 +1,7 @@
 skill_id: src-report-composer
-version: "0.6.7"
-tech_stack: ["hackerone", "bugcrowd", "butian", "src-report"]
-keywords: ["writeup", "butian", "hackerone", "bugcrowd", "漏洞报告", "提交报告", "报告生成", "生成报告", "复现报告", "补天"]
+version: "0.6.8"
+tech_stack: ["bilisrc", "vulbox", "butian", "hackerone", "src-report"]
+keywords: ["writeup", "butian", "bilisrc", "vulbox", "漏洞盒子", "hackerone", "漏洞报告", "提交报告", "报告生成", "生成报告", "复现报告", "补天"]
 file_magic: []
 stages: ["reporting", "verification"]
 recommended_mcp: ["memory_search", "kb_search"]

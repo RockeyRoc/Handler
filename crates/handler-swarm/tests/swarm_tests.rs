@@ -397,6 +397,7 @@ async fn phase6_acceptance_three_concurrent_experts_kill_one_watchdog_recovers_w
 
     let sched_bg = Arc::clone(&scheduler);
     let store_bg = Arc::clone(&store);
+    let marker_path = ws.scratch_dir().join("attempt1.marker");
     let run_handle = tokio::spawn(async move {
         sched_bg.run_tasks(&ws, store_bg, run, tasks).await
     });
@@ -412,10 +413,7 @@ async fn phase6_acceptance_three_concurrent_experts_kill_one_watchdog_recovers_w
             .find(|e| e.value().adapter == "host_external_cli" && e.value().pid.is_some())
         {
             let pid = entry.value().pid.unwrap();
-            let marker_exists = temp
-                .path()
-                .join("swarm-acceptance/scratch/attempt1.marker")
-                .is_file();
+            let marker_exists = marker_path.is_file();
             if marker_exists {
                 kill_os_process(pid);
                 killed_pid = Some(pid);

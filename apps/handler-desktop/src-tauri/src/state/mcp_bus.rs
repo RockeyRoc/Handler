@@ -244,21 +244,21 @@ fn curated_12_mcp_specs() -> Vec<DiscoverSpec> {
             docker_extra_args: &[],
         },
         DiscoverSpec {
-            id: "playwright-mcp",
-            name: "playwright-mcp",
-            author: "Microsoft / Playwright",
-            direction: "Web 动态审计",
-            connection_badge: "docker可选 / npx",
-            dependency_badge: "独立运行",
-            description: "微软官方无头浏览器自动化与 DOM/SPA 动态渲染审计（25 项完整浏览器工具），支持 Docker 容器秒连或本机 npx 启动。",
+            id: "tscanplus-mcp",
+            name: "TscanPlus-mcp",
+            author: "TideSec / 无影",
+            direction: "SRC 综合测绘与漏扫",
+            connection_badge: "stdio / http / sse",
+            dependency_badge: "需本地本体",
+            description: "无影 TscanPlus 原生 MCP（46 项工具：空间测绘、子域/端口/Web 指纹 51873+、8800+ POC、目录/JS 敏感提取、弱口令、云 AK 泄露验证、多代理池请求、小程序反编译与 tscan_scan 多模块联动），配合 SRC 模式高效打点。",
             transport: "stdio",
-            command_or_url: "npx",
-            args: &["-y", "@playwright/mcp@latest"],
-            required_runtime: &["npx"],
-            requires_host_app: false,
-            download_url: "https://github.com/microsoft/playwright-mcp",
-            host_hint: "Docker (mcr.microsoft.com/playwright/mcp) 或 Node.js npx",
-            docker_image: Some("mcr.microsoft.com/playwright/mcp:latest"),
+            command_or_url: "TscanPlus_Win_Amd64.exe",
+            args: &["mcp", "stdio"],
+            required_runtime: &[],
+            requires_host_app: true,
+            download_url: "https://github.com/TideSec/TscanPlus",
+            host_hint: "本地无影 TscanPlus v3.3+ 二进制（自动探测 D:\\Security\\Tools\\TscanPlus*，或切换 http://127.0.0.1:8088/mcp）",
+            docker_image: None,
             docker_extra_args: &[],
         },
         DiscoverSpec {
@@ -519,6 +519,17 @@ fn curated_12_mcp_specs() -> Vec<DiscoverSpec> {
 
 fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
     match spec_id {
+        "tscanplus-mcp" => {
+            if let Some(bin) = handler_runner::tools::detect_local_tscanplus_binary() {
+                return Some(bin);
+            }
+            if let Ok(addr) = "127.0.0.1:8088".parse::<SocketAddr>() {
+                if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
+                    return Some("http://127.0.0.1:8088/mcp".to_string());
+                }
+            }
+            None
+        }
         "trivy-mcp" => {
             if binary_in_path("trivy") {
                 return Some("trivy (PATH)".to_string());
@@ -712,8 +723,7 @@ fn tool_matches_mcp_profile(profile: &str, server_id: &str, tool_name: &str) -> 
                     | "kali_host_exec"
                     | "cve_enrich"
                     | "kb_search"
-            ) || (sid.contains("playwright")
-                && (t.contains("navigate") || t.contains("snapshot") || t.contains("evaluate") || t.contains("click")))
+            ) || sid.contains("tscanplus")
                 || (sid.contains("yakit") && (t.contains("http") || t.contains("mitm") || t.contains("fuzz") || t.contains("scan")))
         }
         "re" => {
@@ -738,6 +748,7 @@ fn tool_matches_mcp_profile(profile: &str, server_id: &str, tool_name: &str) -> 
         }
         "osint" => {
             sid.contains("osint")
+                || sid.contains("tscanplus")
                 || matches!(
                     t.as_str(),
                     "kali_web_fingerprint" | "kali_port_service_scan" | "cve_enrich" | "kb_search"
@@ -1144,8 +1155,8 @@ impl DesktopState {
                 "web http proxy mitm fuzz brute directory scanner api request cookie header"
             } else if low.contains("osint") {
                 "osint dns subdomain crt http headers robots sitemap rdap whois recon web"
-            } else if low.contains("playwright") {
-                "browser dom javascript render web spa screenshot click navigate form xss"
+            } else if low.contains("tscanplus") {
+                "tscanplus src recon asset subdomain port url fingerprint poc crack dir js cyber ak proxy wechat miniapp scan"
             } else if low.contains("cyberchef") {
                 "decode encode base64 hex jwt crypto hash cipher xor magic decrypt"
             } else if low.contains("cve") {
@@ -1283,7 +1294,7 @@ impl DesktopState {
         }
         matches.sort_by(|a, b| b.0.cmp(&a.0));
         // Server-diverse ranking: cap at 4 tools per server (when no explicit server_hint) so `kali-mcp`
-        // never crowds out `yakit-mcp`, `osint-mcp-server`, `playwright-mcp`, `cyberchef-mcp`, `cve`, etc.
+        // never crowds out `tscanplus-mcp`, `yakit-mcp`, `osint-mcp-server`, `cyberchef-mcp`, `cve`, etc.
         let per_server_cap = if hint_low.is_some() { 16 } else { 4 };
         let mut counts_by_server: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
@@ -2093,8 +2104,58 @@ impl DesktopState {
                         "--max-workers".to_string(),
                         "1".to_string(),
                     ];
+                } else if spec.id == "tscanplus-mcp" {
+                    let low_t = trimmed.to_ascii_lowercase();
+                    if low_t.starts_with("http://") || low_t.starts_with("https://") {
+                        transport = if low_t.ends_with("/sse") {
+                            "sse".to_string()
+                        } else {
+                            "streamable_http".to_string()
+                        };
+                        command_or_url = trimmed.to_string();
+                        args = Vec::new();
+                    } else {
+                        let p = Path::new(trimmed);
+                        let resolved_exe = if p.is_dir() {
+                            fs::read_dir(p)
+                                .ok()
+                                .and_then(|rd| {
+                                    rd.flatten()
+                                        .map(|e| e.path())
+                                        .find(|ep| {
+                                            ep.is_file()
+                                                && ep
+                                                    .file_name()
+                                                    .map(|n| {
+                                                        let nl = n.to_string_lossy().to_ascii_lowercase();
+                                                        nl.starts_with("tscanplus")
+                                                            && (nl.ends_with(".exe") || !nl.contains('.'))
+                                                    })
+                                                    .unwrap_or(false)
+                                        })
+                                })
+                                .unwrap_or_else(|| p.join("TscanPlus_Win_Amd64.exe"))
+                        } else {
+                            p.to_path_buf()
+                        };
+                        transport = "stdio".to_string();
+                        command_or_url = resolved_exe.display().to_string();
+                        args = vec!["mcp".to_string(), "stdio".to_string()];
+                    }
                 } else if matches!(spec.id, "trivy-mcp" | "jadx-mcp") {
                     command_or_url = trimmed.to_string();
+                }
+            }
+        } else if spec.id == "tscanplus-mcp" {
+            if let Some(auto_path) = detect_local_host_app_path("tscanplus-mcp") {
+                if auto_path.starts_with("http://") || auto_path.starts_with("https://") {
+                    transport = "streamable_http".to_string();
+                    command_or_url = auto_path;
+                    args = Vec::new();
+                } else {
+                    transport = "stdio".to_string();
+                    command_or_url = auto_path;
+                    args = vec!["mcp".to_string(), "stdio".to_string()];
                 }
             }
         }

@@ -236,6 +236,27 @@
     --brand-logo-primary: #0b2e4e;
     --brand-logo-accent: #0284c7;
   }
+
+  [data-theme="system"] .text-emerald-300:not(.keep-dark *),
+  [data-theme="system"] .text-emerald-200:not(.keep-dark *) {
+    color: #047857;
+  }
+  [data-theme="system"] .text-sky-300:not(.keep-dark *),
+  [data-theme="system"] .text-sky-200:not(.keep-dark *) {
+    color: #0369a1;
+  }
+  [data-theme="system"] .text-amber-300:not(.keep-dark *),
+  [data-theme="system"] .text-amber-200:not(.keep-dark *) {
+    color: #b45309;
+  }
+  [data-theme="system"] .text-orange-300:not(.keep-dark *),
+  [data-theme="system"] .text-orange-200:not(.keep-dark *) {
+    color: #c2410c;
+  }
+  [data-theme="system"] .text-rose-300:not(.keep-dark *),
+  [data-theme="system"] .text-rose-200:not(.keep-dark *) {
+    color: #be123c;
+  }
 }
 
 html,

@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use handler_core::{ProcessLifecycleState, ProcessTerminationRecord};
+use handler_core::{
+    build_allowlisted_env, HostExecIsolation, ProcessLifecycleState, ProcessTerminationRecord,
+};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
@@ -22,6 +25,24 @@ pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     #[cfg(not(windows))]
     let _ = &mut cmd;
     cmd
+}
+
+/// Configures `cmd` with L5 host sensitive-surface environment isolation:
+/// clears inherited environment, strips LLM API keys / cloud credentials via `HostExecIsolation`,
+/// filters through `SUBPROCESS_ENV_ALLOWLIST`, and returns the list of stripped sensitive variable names.
+pub fn apply_host_exec_isolation(
+    cmd: &mut Command,
+    inherited_env: &BTreeMap<String, String>,
+    explicit_env: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let (sanitized_inherited, mut stripped) = HostExecIsolation::sanitize_env(inherited_env);
+    let (sanitized_explicit, stripped_explicit) = HostExecIsolation::sanitize_env(explicit_env);
+    stripped.extend(stripped_explicit);
+
+    let allowlisted = build_allowlisted_env(&sanitized_inherited, &sanitized_explicit);
+    cmd.env_clear();
+    cmd.envs(allowlisted);
+    stripped
 }
 
 /// Configures `cmd` so that spawned child processes live in an isolated process group on Unix

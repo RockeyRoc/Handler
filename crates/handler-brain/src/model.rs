@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct ExperienceCard {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub description: String,
     pub category: String,
     pub target_fingerprint: String,
     pub trigger_condition: String,
@@ -20,6 +22,8 @@ pub struct ExperienceCard {
     pub confidence: f32,
     #[serde(default)]
     pub severity: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
     pub source_workspace: String,
     pub source_run_id: String,
     pub source_node_id: String,

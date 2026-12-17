@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use handler_core::{JudgeSource, Verdict};
+use handler_core::{JudgeSource, PolicyGradedVerdict, ScoringPolicy, Verdict};
 use handler_llm::{
     parse_json_lenient, ChatCompletionRequest, ChatMessage, LlmClient, PromptAssembler,
     PromptRole, ResponseFormat,
@@ -10,7 +10,11 @@ use handler_llm::{
 use tokio::task::JoinSet;
 
 use crate::error::{JudgeError, JudgeResult};
-use crate::offline_judge::{build_sanitized_jev_user_prompt, map_jev_decision_to_verdict};
+use crate::offline_judge::map_jev_decision_to_verdict;
+use crate::policy_grader::{
+    build_sanitized_jev_user_prompt_with_policy, map_jev_decision_to_policy_verdict,
+    PolicyEvaluationContext,
+};
 use crate::types::{ChainJudgeBackend, JevChoice, JevDecision, JudgeEngine, JudgeRequest};
 
 /// Mode 2 online general LLM arbiter (Claude / GPT / Gemini / DeepSeek via `handler-gateway` or direct).
@@ -28,6 +32,7 @@ pub struct OnlineGeneralLlmJudge {
     confirm_threshold: f32,
     verify_threshold: f32,
     online: bool,
+    scoring_policy: Option<ScoringPolicy>,
 }
 
 impl OnlineGeneralLlmJudge {
@@ -59,12 +64,66 @@ impl OnlineGeneralLlmJudge {
             confirm_threshold,
             verify_threshold,
             online: true,
+            scoring_policy: None,
         })
     }
 
     pub fn with_online(mut self, online: bool) -> Self {
         self.online = online;
         self
+    }
+
+    pub fn with_scoring_policy(mut self, policy: ScoringPolicy) -> Self {
+        self.scoring_policy = Some(policy);
+        self
+    }
+
+    /// Evaluates a request with L1 sanitization, L4 baseline differential check, and `ScoringPolicy` grading.
+    pub async fn evaluate_with_policy(
+        &self,
+        req: JudgeRequest,
+        ctx: &PolicyEvaluationContext,
+    ) -> JudgeResult<PolicyGradedVerdict> {
+        let mut effective_ctx = ctx.clone();
+        if effective_ctx.policy.is_none() {
+            effective_ctx.policy = self.scoring_policy.clone();
+        }
+        let sys_prompt = self.load_system_prompt()?;
+        let user_prompt = build_sanitized_jev_user_prompt_with_policy(
+            &req,
+            effective_ctx.policy.as_ref(),
+            effective_ctx.target_asset.as_deref(),
+            effective_ctx.baseline_diff.as_ref(),
+        )?;
+        let (decision, source) = if self.cross_vote && self.clients.len() >= 2 {
+            self.evaluate_cross_vote(&sys_prompt, &user_prompt).await?
+        } else {
+            let client = Arc::clone(&self.clients[0]);
+            let (dec, model) = Self::query_client(
+                client,
+                sys_prompt,
+                user_prompt,
+                self.use_server_json_schema,
+                self.max_output_tokens,
+            )
+            .await?;
+            (
+                dec,
+                JudgeSource::OnlineGeneralLlm {
+                    provider: self.provider_label.clone(),
+                    model,
+                },
+            )
+        };
+        map_jev_decision_to_policy_verdict(
+            &decision,
+            &req.hypothesis,
+            &req.evidence_path,
+            source,
+            self.confirm_threshold,
+            self.verify_threshold,
+            &effective_ctx,
+        )
     }
 
     fn load_system_prompt(&self) -> JudgeResult<String> {
@@ -276,7 +335,12 @@ impl ChainJudgeBackend for OnlineGeneralLlmJudge {
 
     async fn evaluate_decision(&self, req: &JudgeRequest) -> JudgeResult<(JevDecision, JudgeSource)> {
         let sys_prompt = self.load_system_prompt()?;
-        let user_prompt = build_sanitized_jev_user_prompt(req)?;
+        let user_prompt = build_sanitized_jev_user_prompt_with_policy(
+            req,
+            self.scoring_policy.as_ref(),
+            None,
+            None,
+        )?;
 
         if self.cross_vote && self.clients.len() >= 2 {
             return self.evaluate_cross_vote(&sys_prompt, &user_prompt).await;

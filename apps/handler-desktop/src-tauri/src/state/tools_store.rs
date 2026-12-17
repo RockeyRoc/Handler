@@ -64,6 +64,14 @@ struct ToolRecipe {
 
 fn lookup_tool_recipe(tool_id: &str) -> ToolRecipe {
     match tool_id.trim().to_ascii_lowercase().as_str() {
+        "tscanplus" => ToolRecipe {
+            id: "tscanplus",
+            apt_pkg: None,
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "forensics",
+        },
         "nmap" => ToolRecipe {
             id: "nmap",
             apt_pkg: Some("nmap"),

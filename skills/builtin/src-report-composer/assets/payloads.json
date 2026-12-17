@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.6.7",
+  "schema_version": "0.6.8",
   "mode": "compliant_src_report_generation",
   "templates": ["butian", "vulbox", "hackerone", "enterprise_src"]
 }
