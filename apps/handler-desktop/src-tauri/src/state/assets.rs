@@ -113,14 +113,15 @@ pub struct StageKbEvolutionInput {
 }
 
 impl DesktopState {
-    /// Returns the full Master Asset Graph payload for a project workspace.
+    /// Returns the full Master Asset Graph payload for a project workspace in a SINGLE SQLite pass
+    /// (zero duplicate table scans, zero duplicate `metadata_json` parsing, read-only WAL handle).
     pub fn asset_graph_get(&self, workspace_path: &Path) -> anyhow::Result<AssetGraphViewDto> {
         let ws = Workspace::open(workspace_path)?;
-        let store = GraphStore::open(&ws.graph_db_path())?;
+        let store = GraphStore::open_readonly(&ws.graph_db_path())?;
         let pid = ws.config().project_slug.clone();
-        let summary = store.summarize_asset_graph(&pid)?;
         let nodes = store.list_asset_nodes(&pid)?;
         let anchors = store.list_asset_anchors(&pid, None)?;
+        let summary = GraphStore::summarize_asset_graph_from_slice(&nodes, &anchors);
         let traffic = store.list_traffic_evidence(None, 200)?;
         let cross_asset_edges = derive_cross_asset_edges(&nodes, &anchors);
         Ok(AssetGraphViewDto {
@@ -136,7 +137,7 @@ impl DesktopState {
 
     pub fn asset_graph_summary(&self, workspace_path: &Path) -> anyhow::Result<AssetGraphSummary> {
         let ws = Workspace::open(workspace_path)?;
-        let store = GraphStore::open(&ws.graph_db_path())?;
+        let store = GraphStore::open_readonly(&ws.graph_db_path())?;
         Ok(store.summarize_asset_graph(&ws.config().project_slug)?)
     }
 
@@ -320,17 +321,18 @@ impl DesktopState {
         })
     }
 
-    /// Persists `assets/inventory.json` and syncs `memory/global_assets.md` + `SharedMemoryEngine`.
+    /// Persists `assets/inventory.json` and syncs `memory/global_assets.md` + `SharedMemoryEngine`
+    /// in a single read pass (no double SQLite scan).
     pub fn refresh_asset_mirrors(&self, ws: &Workspace, store: &GraphStore) {
         if ws.config().is_standalone {
             return;
         }
         let pid = &ws.config().project_slug;
-        if let (Ok(summary), Ok(nodes), Ok(anchors)) = (
-            store.summarize_asset_graph(pid),
+        if let (Ok(nodes), Ok(anchors)) = (
             store.list_asset_nodes(pid),
             store.list_asset_anchors(pid, None),
         ) {
+            let summary = GraphStore::summarize_asset_graph_from_slice(&nodes, &anchors);
             let inv = serde_json::json!({
                 "project_id": pid,
                 "project_mode": ws.config().project_mode.as_str(),
@@ -343,7 +345,7 @@ impl DesktopState {
             }
             let _ = fs::write(
                 ws.inventory_json_path(),
-                serde_json::to_string_pretty(&inv).unwrap_or_default(),
+                serde_json::to_string(&inv).unwrap_or_default(),
             );
             let _ = self.shared_memory.sync_global_asset_memory(
                 pid,
@@ -361,6 +363,37 @@ impl DesktopState {
                 }),
             );
         }
+    }
+
+    /// Coalesced async mirror refresher (800ms debounce per workspace) for hot agent loops so
+    /// callers NEVER rewrite `inventory.json` or open `orchestration.db` while holding `store.lock().await`.
+    pub fn schedule_refresh_asset_mirrors(&self, workspace_path: PathBuf) {
+        let should_spawn = {
+            let mut dirty = super::lock_or_recover(&self.mirror_dirty);
+            dirty.insert(workspace_path.clone())
+        };
+        if !should_spawn {
+            return;
+        }
+        let st = self.clone_lightweight_for_swarm();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            {
+                let mut dirty = super::lock_or_recover(&st.mirror_dirty);
+                dirty.remove(&workspace_path);
+            }
+            if st.shutdown_started.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(ws) = Workspace::open(&workspace_path) {
+                    if let Ok(store) = GraphStore::open_readonly(&ws.graph_db_path()) {
+                        st.refresh_asset_mirrors(&ws, &store);
+                    }
+                }
+            })
+            .await;
+        });
     }
 
     /// Uploads a Composer attachment via base64 (from `+` picker or `Ctrl+V` paste) into

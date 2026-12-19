@@ -1,171 +1,265 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import {
   Activity,
-  CheckCircle2,
+  ArrowLeft,
+  ArrowRight,
+  Box,
+  ChevronDown,
+  ChevronRight,
   Cpu,
-  Eraser,
   HardDrive,
-  KeyRound,
-  Laptop,
-  Pencil,
-  Plus,
+  LayoutGrid,
+  Loader2,
   RefreshCw,
-  RotateCw,
-  Server,
-  ShieldCheck,
-  Star,
+  Settings,
   Terminal,
-  Trash2,
-  Wifi,
-  X,
 } from "lucide-react";
 import {
-  closeHostPtySession,
   deleteSshHost,
   deleteWslHost,
-  detectWindowsShells,
-  getHostPoolConfig,
+  getHostEnvironment,
   getHostTelemetry,
-  listHosts,
-  listWslDistros,
-  openHostPtySession,
-  resizeHostPty,
   setDefaultHost,
   setWindowsShell,
-  setWslAsHostEnabled,
-  startWslHost,
-  subscribeHostPtyExit,
-  subscribeHostPtyOutput,
-  upsertSshHost,
   upsertWslHost,
-  writeHostPty,
 } from "../api/bridge";
-import { CapsuleSelect } from "./CapsuleSelect";
-import { CapsuleSwitch } from "./CapsuleSwitch";
-import { AddSshHostModal } from "./AddSshHostModal";
 import type {
+  HostEnvDetailsDto,
   HostOverviewDto,
   HostPoolConfigDto,
   HostTelemetryDto,
-  UpsertSshHostRequest,
+  RunRecord,
   WindowsShellAvailability,
-  WslProbeReport,
 } from "../types/handler";
+import { CapsuleSelect } from "./CapsuleSelect";
+import { CapsuleSwitch } from "./CapsuleSwitch";
+import { InteractivePtyTerminal } from "./InteractivePtyTerminal";
+
+export type HostWorkspaceTab = "overview" | "environment" | "terminal" | "settings";
 
 interface HostsViewProps {
+  hosts: HostOverviewDto[];
+  hostPoolCfg: HostPoolConfigDto;
+  windowsShells: WindowsShellAvailability[];
+  selectedHostId: string;
+  activeTab: HostWorkspaceTab;
+  onChangeTab: (tab: HostWorkspaceTab) => void;
+  recentRuns: RunRecord[];
+  workspacePath: string;
+  operatorName: string;
+  onSelectHost: (hostId: string) => void;
+  onHostsUpdated: (hosts: HostOverviewDto[]) => void;
+  onHostPoolCfgUpdated: (cfg: HostPoolConfigDto) => void;
   onStatusToast: (msg: string) => void;
   onHostsChanged?: () => void | Promise<void>;
 }
 
-function clampPercent(val?: number | null): number {
+const HOST_TAB_LABELS: Record<HostWorkspaceTab, string> = {
+  overview: "概览",
+  environment: "环境",
+  terminal: "终端",
+  settings: "设置",
+};
+
+function clampPct(val?: number | null): number {
   if (typeof val !== "number" || Number.isNaN(val)) return 0;
   return Math.max(0, Math.min(100, val));
 }
 
-function decodeBase64Bytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0);
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
+function formatGiBFromMb(mb?: number | null): string {
+  if (mb == null || Number.isNaN(mb)) return "--";
+  return `${(mb / 1024).toFixed(2)} GiB`;
 }
 
+function formatGiB(gb?: number | null): string {
+  if (gb == null || Number.isNaN(gb)) return "--";
+  return `${gb.toFixed(2)} GiB`;
+}
+
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return iso;
+  const diffMin = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  if (diffMin < 1) return "刚刚";
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const h = Math.floor(diffMin / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+}
+
+const MiniSparkline: React.FC<{
+  values: number[];
+  strokeColor?: string;
+  fillColor?: string;
+}> = React.memo(({ values, strokeColor = "#d4d4d8", fillColor = "rgba(212,212,216,0.14)" }) => {
+  const pts = values.length > 1 ? values : [values[0] ?? 0, values[0] ?? 0];
+  const w = 220;
+  const h = 42;
+  const coords = pts.map((v, idx) => {
+    const x = (idx / Math.max(1, pts.length - 1)) * w;
+    const y = h - (clampPct(v) / 100) * (h - 6) - 2;
+    return [x, y] as const;
+  });
+  const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${w},${h} L0,${h} Z`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full h-10 block">
+      <path d={areaD} fill={fillColor} />
+      <path d={lineD} fill="none" stroke={strokeColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+});
+
+MiniSparkline.displayName = "MiniSparkline";
+
 export const HostsView: React.FC<HostsViewProps> = ({
+  hosts,
+  hostPoolCfg,
+  windowsShells,
+  selectedHostId,
+  activeTab,
+  onChangeTab,
+  recentRuns,
+  workspacePath,
+  operatorName,
+  onSelectHost,
+  onHostsUpdated,
+  onHostPoolCfgUpdated,
   onStatusToast,
   onHostsChanged,
 }) => {
-  const [hosts, setHosts] = useState<HostOverviewDto[]>([]);
-  const [loadingHosts, setLoadingHosts] = useState(true);
-  const [selectedHostId, setSelectedHostId] = useState<string>("host_local");
   const [telemetry, setTelemetry] = useState<HostTelemetryDto | null>(null);
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
+  const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
+  const [memHistory, setMemHistory] = useState<Record<string, number[]>>({});
 
-  // Phase 21: Windows-first shell & WSL-as-Host state
-  const [shellAvail, setShellAvail] = useState<WindowsShellAvailability[]>([]);
-  const [hostPoolCfg, setHostPoolCfg] = useState<HostPoolConfigDto>({
-    windows_shell: "power_shell",
-    wsl_as_host_enabled: true,
-    local_hostname: "此电脑",
-  });
-  const [wslProbe, setWslProbe] = useState<WslProbeReport | null>(null);
-  const [loadingWslProbe, setLoadingWslProbe] = useState(false);
-  const [showWslModal, setShowWslModal] = useState(false);
-  const [selectedDistroName, setSelectedDistroName] = useState("");
-  const [wslConnectOnLaunchDraft, setWslConnectOnLaunchDraft] = useState(false);
+  // Environment tab cache per hostId
+  const [envByHost, setEnvByHost] = useState<Record<string, HostEnvDetailsDto>>({});
+  const [loadingEnv, setLoadingEnv] = useState(false);
+  const [toolchainsOpen, setToolchainsOpen] = useState(true);
+  const [pythonOpen, setPythonOpen] = useState(false);
+  const [npmOpen, setNpmOpen] = useState(true);
 
-  // Interactive xterm.js PTY state
-  const xtermHostRef = useRef<HTMLDivElement | null>(null);
-  const xtermInstanceRef = useRef<XTerm | null>(null);
-  const [ptyEpoch, setPtyEpoch] = useState(0);
-  const [ptyConnected, setPtyConnected] = useState(false);
-  const [ptyShellLabel, setPtyShellLabel] = useState<string>("");
-  const [ptyError, setPtyError] = useState<string | null>(null);
-
-  // Add/Edit SSH Host Modal
-  const [showSshModal, setShowSshModal] = useState(false);
-  const [editingHostId, setEditingHostId] = useState<string | null>(null);
-  const [editingHasKey, setEditingHasKey] = useState(false);
-  const [savingHost, setSavingHost] = useState(false);
-  const [sshForm, setSshForm] = useState({
-    alias: "",
-    username: "root",
-    host: "",
-    port: 22,
-    private_key: "",
-    sync_ssh_config: true,
-    notes: "",
-  });
-
-  const refreshHostsList = useCallback(async () => {
-    setLoadingHosts(true);
+  // Per-host custom display name & teammate permission (persisted in localStorage, Figures 2 & 3)
+  const [hostDisplayNames, setHostDisplayNames] = useState<Record<string, string>>(() => {
     try {
-      const [list, shells, poolCfg] = await Promise.all([
-        listHosts(),
-        detectWindowsShells(),
-        getHostPoolConfig(),
-      ]);
-      setHosts(list);
-      setShellAvail(shells);
-      setHostPoolCfg(poolCfg);
-      setSelectedHostId((curr) => {
-        if (list.some((h) => h.id === curr)) return curr;
-        return list.find((h) => h.is_default)?.id ?? list[0]?.id ?? "host_local";
-      });
-    } catch (err) {
-      onStatusToast(`加载主机列表失败: ${String(err)}`);
-    } finally {
-      setLoadingHosts(false);
+      const raw = window.localStorage.getItem("handler.hosts.displayNames.v1");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
     }
-  }, [onStatusToast]);
-
-  const refreshWslDistros = useCallback(async () => {
-    setLoadingWslProbe(true);
+  });
+  const [hostTeammatePerms, setHostTeammatePerms] = useState<
+    Record<string, "self_only" | "can_dispatch" | "full_control">
+  >(() => {
     try {
-      const report = await listWslDistros();
-      setWslProbe(report);
-      if (report.distros.length > 0) {
-        setSelectedDistroName((prev) =>
-          report.distros.some((d) => d.name === prev) ? prev : report.distros[0].name,
-        );
+      const raw = window.localStorage.getItem("handler.hosts.teammatePerms.v1");
+      return raw
+        ? (JSON.parse(raw) as Record<string, "self_only" | "can_dispatch" | "full_control">)
+        : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Breadcrumb back/forward history across Host tabs
+  const [tabHistory, setTabHistory] = useState<HostWorkspaceTab[]>([activeTab]);
+  const [tabHistoryIdx, setTabHistoryIdx] = useState(0);
+  const tabHistoryRef = useRef({ list: tabHistory, idx: tabHistoryIdx });
+  tabHistoryRef.current = { list: tabHistory, idx: tabHistoryIdx };
+
+  const selectedHost = useMemo(
+    () => hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null,
+    [hosts, selectedHostId],
+  );
+  const activeHostId = selectedHost?.id ?? "host_local";
+  const baseHostName =
+    selectedHost?.kind === "windows_host" || selectedHost?.id === "host_local"
+      ? hostPoolCfg.local_hostname || selectedHost?.label || "此电脑"
+      : selectedHost?.label || selectedHost?.alias || activeHostId;
+  const displayHostName = hostDisplayNames[activeHostId]?.trim() || baseHostName;
+  const currentTeammatePerm = hostTeammatePerms[activeHostId] ?? "self_only";
+
+  const handleUpdateDisplayName = (val: string) => {
+    setHostDisplayNames((prev) => {
+      const next = { ...prev, [activeHostId]: val };
+      try {
+        window.localStorage.setItem("handler.hosts.displayNames.v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
       }
-    } catch (err) {
-      onStatusToast(`探测 WSL 发行版失败: ${String(err)}`);
-    } finally {
-      setLoadingWslProbe(false);
-    }
-  }, [onStatusToast]);
+      return next;
+    });
+  };
 
-  const refreshTelemetry = useCallback(async (hostId: string) => {
+  const handleUpdateTeammatePerm = (perm: "self_only" | "can_dispatch" | "full_control") => {
+    setHostTeammatePerms((prev) => {
+      const next = { ...prev, [activeHostId]: perm };
+      try {
+        window.localStorage.setItem("handler.hosts.teammatePerms.v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    const labels = {
+      self_only: "仅自己",
+      can_dispatch: "可派任务",
+      full_control: "完全控制",
+    };
+    onStatusToast(`已将 ${displayHostName} 队友权限设为「${labels[perm]}」`);
+  };
+
+  const navigateTab = useCallback(
+    (next: HostWorkspaceTab) => {
+      if (next === activeTab) return;
+      const cur = tabHistoryRef.current;
+      const truncated = cur.list.slice(0, cur.idx + 1);
+      truncated.push(next);
+      setTabHistory(truncated);
+      setTabHistoryIdx(truncated.length - 1);
+      onChangeTab(next);
+    },
+    [activeTab, onChangeTab],
+  );
+
+  const canGoBack = tabHistoryIdx > 0;
+  const canGoForward = tabHistoryIdx < tabHistory.length - 1;
+
+  const goBack = () => {
+    if (!canGoBack) return;
+    const nextIdx = tabHistoryIdx - 1;
+    setTabHistoryIdx(nextIdx);
+    onChangeTab(tabHistory[nextIdx]);
+  };
+
+  const goForward = () => {
+    if (!canGoForward) return;
+    const nextIdx = tabHistoryIdx + 1;
+    setTabHistoryIdx(nextIdx);
+    onChangeTab(tabHistory[nextIdx]);
+  };
+
+  const refreshTelemetry = useCallback(async (hostId: string, silent = false) => {
     if (!hostId) return;
-    setLoadingTelemetry(true);
+    if (!silent) setLoadingTelemetry(true);
     try {
       const res = await getHostTelemetry(hostId);
       setTelemetry(res);
+      const cpuVal = clampPct(res.cpu_percent);
+      const memVal =
+        res.mem_used_mb != null && res.mem_total_mb != null && res.mem_total_mb > 0
+          ? clampPct((res.mem_used_mb / res.mem_total_mb) * 100)
+          : 0;
+      setCpuHistory((prev) => {
+        const arr = prev[hostId] ?? [cpuVal];
+        return { ...prev, [hostId]: [...arr.slice(-23), cpuVal] };
+      });
+      setMemHistory((prev) => {
+        const arr = prev[hostId] ?? [memVal];
+        return { ...prev, [hostId]: [...arr.slice(-23), memVal] };
+      });
     } catch (err) {
       setTelemetry({
         host_id: hostId,
@@ -181,1113 +275,757 @@ export const HostsView: React.FC<HostsViewProps> = ({
         error: String(err),
       });
     } finally {
-      setLoadingTelemetry(false);
+      if (!silent) setLoadingTelemetry(false);
     }
   }, []);
 
-  useEffect(() => {
-    void refreshHostsList();
-  }, [refreshHostsList]);
-
-  useEffect(() => {
-    if (selectedHostId) {
-      void refreshTelemetry(selectedHostId);
-    }
-  }, [selectedHostId, refreshTelemetry]);
-
-  const localWindowsHosts = useMemo(
-    () => hosts.filter((h) => h.kind === "windows_host" || h.id === "host_local"),
-    [hosts],
-  );
-  const wslHosts = useMemo(
-    () => hosts.filter((h) => h.kind === "wsl_kali" && h.id !== "host_local"),
-    [hosts],
-  );
-  const sshHosts = useMemo(
-    () => hosts.filter((h) => h.kind === "ssh"),
-    [hosts],
-  );
-  const selectedHost = useMemo(
-    () => hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null,
-    [hosts, selectedHostId],
-  );
-  const activeHostId = selectedHost?.id ?? "";
-
-  // Attach/mount live PTY xterm session when activeHostId or ptyEpoch changes
-  useEffect(() => {
-    if (!activeHostId || !xtermHostRef.current) return;
-
-    let disposed = false;
-    setPtyError(null);
-    setPtyConnected(false);
-
-    const term = new XTerm({
-      cursorBlink: true,
-      fontSize: 12.5,
-      lineHeight: 1.25,
-      scrollback: 5000,
-      fontFamily:
-        "'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace",
-      theme: {
-        background: "#0e1013",
-        foreground: "#e4e4e7",
-        cursor: "#34d399",
-        selectionBackground: "rgba(52, 211, 153, 0.28)",
-      },
-    });
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(xtermHostRef.current);
-    xtermInstanceRef.current = term;
-
-    const safeFit = () => {
-      if (disposed) return;
+  const refreshEnvironment = useCallback(
+    async (hostId: string, force = false) => {
+      if (!hostId) return;
+      if (!force && envByHost[hostId]) return;
+      setLoadingEnv(true);
       try {
-        fitAddon.fit();
-      } catch {
-        // Container may have 0 size during initial layout frame
-      }
-    };
-    safeFit();
-
-    term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
-      if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey) {
-        if (ev.key === "C" || ev.key === "c") {
-          if (term.hasSelection()) {
-            void navigator.clipboard?.writeText(term.getSelection());
-            onStatusToast("已复制选中终端内容");
-          }
-          return false;
-        }
-        if (ev.key === "V" || ev.key === "v") {
-          void navigator.clipboard
-            ?.readText()
-            .then((txt) => {
-              if (txt && !disposed) {
-                void writeHostPty(activeHostId, txt);
-              }
-            })
-            .catch(() => {});
-          return false;
-        }
-      }
-      return true;
-    });
-
-    const openedAt = Date.now();
-    const sanitizeTerminalReplies = (raw: string) => {
-      let cleaned = raw
-        .replace(/\x1b\[[?>=][0-9;]*c/g, "")
-        .replace(/\x1b\](?:4;\d+|1[012]);[^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
-      if (Date.now() - openedAt < 2500) {
-        cleaned = cleaned
-          .replace(/\x1b\[\d+;\d+R/g, "")
-          .replace(/\x1b\[[03]n/g, "");
-      }
-      return cleaned;
-    };
-
-    const dataSub = term.onData((data) => {
-      if (disposed) return;
-      const filtered = sanitizeTerminalReplies(data);
-      if (!filtered) return;
-      void writeHostPty(activeHostId, filtered);
-    });
-
-    const ro = new ResizeObserver(() => {
-      if (disposed) return;
-      requestAnimationFrame(() => {
-        if (disposed) return;
-        safeFit();
-        if (term.cols > 0 && term.rows > 0) {
-          void resizeHostPty(activeHostId, term.cols, term.rows);
-        }
-      });
-    });
-    ro.observe(xtermHostRef.current);
-
-    let unOut: (() => void) | null = null;
-    let unExit: (() => void) | null = null;
-
-    const init = async () => {
-      const u1 = await subscribeHostPtyOutput((ev) => {
-        if (disposed || ev.host_id !== activeHostId) return;
-        const bytes = decodeBase64Bytes(ev.data_b64);
-        if (bytes.length > 0) {
-          term.write(bytes);
-        }
-      });
-      if (disposed) {
-        u1();
-        return;
-      }
-      unOut = u1;
-
-      const u2 = await subscribeHostPtyExit((ev) => {
-        if (disposed || ev.host_id !== activeHostId) return;
-        setPtyConnected(false);
-        term.writeln(`\r\n\x1b[33m[${ev.message}]\x1b[0m`);
-      });
-      if (disposed) {
-        u2();
-        return;
-      }
-      unExit = u2;
-
-      try {
-        safeFit();
-        const cols = Math.max(40, term.cols || 80);
-        const rows = Math.max(12, term.rows || 24);
-        const res = await openHostPtySession(activeHostId, cols, rows);
-        if (disposed) return;
-        setPtyShellLabel(res.shell_label);
-        setPtyConnected(true);
-        if (res.scrollback_b64) {
-          const prevBytes = decodeBase64Bytes(res.scrollback_b64);
-          if (prevBytes.length > 0) {
-            term.write(prevBytes);
-          }
-        }
-        term.focus();
+        const res = await getHostEnvironment(hostId, force);
+        setEnvByHost((prev) => ({ ...prev, [hostId]: res }));
       } catch (err) {
-        if (disposed) return;
-        const msg = String(err);
-        setPtyConnected(false);
-        setPtyError(msg);
-        term.writeln(`\x1b[31m[终端启动失败] ${msg}\x1b[0m`);
+        onStatusToast(`读取主机环境失败: ${String(err)}`);
+      } finally {
+        setLoadingEnv(false);
       }
-    };
+    },
+    [envByHost, onStatusToast],
+  );
 
-    void init();
-
-    return () => {
-      disposed = true;
-      dataSub.dispose();
-      ro.disconnect();
-      unOut?.();
-      unExit?.();
-      if (xtermInstanceRef.current === term) {
-        xtermInstanceRef.current = null;
-      }
-      term.dispose();
-    };
-  }, [activeHostId, ptyEpoch, onStatusToast]);
-
-  const handleRestartPty = async () => {
+  // Live telemetry polling ONLY while on "overview" tab (0% idle CPU on other tabs!)
+  useEffect(() => {
     if (!activeHostId) return;
+    if (activeTab === "overview") {
+      void refreshTelemetry(activeHostId);
+      const timer = window.setInterval(() => {
+        void refreshTelemetry(activeHostId, true);
+      }, 3000);
+      return () => window.clearInterval(timer);
+    }
+    if (activeTab === "environment") {
+      void refreshEnvironment(activeHostId, false);
+    }
+  }, [activeHostId, activeTab, refreshTelemetry, refreshEnvironment]);
+
+  const handleSetDefault = async () => {
+    if (!selectedHost) return;
     try {
-      await closeHostPtySession(activeHostId);
-    } catch {
-      // Ignore if session already closed
-    }
-    setPtyEpoch((e) => e + 1);
-    onStatusToast("正在重建交互终端会话...");
-  };
-
-  const handleTerminalContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    const term = xtermInstanceRef.current;
-    if (!term || !activeHostId) return;
-    if (term.hasSelection()) {
-      const text = term.getSelection();
-      void navigator.clipboard?.writeText(text);
-      term.clearSelection();
-      onStatusToast("已复制终端选中文本");
-    } else {
-      void navigator.clipboard
-        ?.readText()
-        .then((txt) => {
-          if (txt) {
-            void writeHostPty(activeHostId, txt);
-            term.focus();
-          }
-        })
-        .catch(() => {});
-    }
-  };
-
-  const openAddModal = () => {
-    setEditingHostId(null);
-    setEditingHasKey(false);
-    setSshForm({
-      alias: "",
-      username: "root",
-      host: "",
-      port: 22,
-      private_key: "",
-      sync_ssh_config: true,
-      notes: "",
-    });
-    setShowSshModal(true);
-  };
-
-  const openEditModal = (host: HostOverviewDto) => {
-    setEditingHostId(host.id);
-    setEditingHasKey(host.has_private_key);
-    setSshForm({
-      alias: host.alias,
-      username: host.username || "root",
-      host: host.host || "",
-      port: host.port || 22,
-      private_key: "",
-      sync_ssh_config: host.sync_ssh_config,
-      notes: host.notes || "",
-    });
-    setShowSshModal(true);
-  };
-
-  const handleSaveSshHost = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sshForm.alias.trim() || !sshForm.username.trim() || !sshForm.host.trim()) {
-      onStatusToast("请填写别名、用户名和主机地址");
-      return;
-    }
-    setSavingHost(true);
-    try {
-      const payload: UpsertSshHostRequest = {
-        id: editingHostId,
-        alias: sshForm.alias.trim(),
-        username: sshForm.username.trim(),
-        host: sshForm.host.trim(),
-        port: Number(sshForm.port) || 22,
-        private_key: sshForm.private_key.trim() ? sshForm.private_key : null,
-        sync_ssh_config: sshForm.sync_ssh_config,
-        notes: sshForm.notes,
-      };
-      const updated = await upsertSshHost(payload);
-      setHosts(updated);
-      const target =
-        updated.find((h) => h.alias === payload.alias && h.kind === "ssh") ??
-        updated.find((h) => h.id === editingHostId);
-      if (target) {
-        setSelectedHostId(target.id);
-      }
-      setShowSshModal(false);
+      const updated = await setDefaultHost(selectedHost.id);
+      onHostsUpdated(updated);
       void onHostsChanged?.();
-      onStatusToast(
-        editingHostId
-          ? `已更新 SSH 主机 ${payload.alias}`
-          : `已添加 SSH 主机 ${payload.alias}（私钥已加密托管）`,
-      );
+      onStatusToast(`已将 ${displayHostName} 设为默认执行主机`);
     } catch (err) {
-      onStatusToast(`保存 SSH 主机失败: ${String(err)}`);
-    } finally {
-      setSavingHost(false);
+      onStatusToast(`设置默认主机失败: ${String(err)}`);
     }
   };
 
   const handleSwitchWindowsShell = async (shellId: string) => {
     try {
       const updated = await setWindowsShell(shellId);
-      setHosts(updated);
-      setHostPoolCfg((prev) => ({ ...prev, windows_shell: shellId }));
-      setPtyEpoch((e) => e + 1);
+      onHostsUpdated(updated);
+      onHostPoolCfgUpdated({ ...hostPoolCfg, windows_shell: shellId });
       void onHostsChanged?.();
-      onStatusToast(`默认 Windows Shell 已切换为 ${shellId}`);
+      onStatusToast(`默认本地终端 Shell 已切换为 ${shellId}`);
     } catch (err) {
-      onStatusToast(`切换 Windows Shell 失败: ${String(err)}`);
+      onStatusToast(`切换本地 Shell 失败: ${String(err)}`);
     }
   };
 
-  const handleToggleWslAsHost = async () => {
-    try {
-      const next = await setWslAsHostEnabled(!hostPoolCfg.wsl_as_host_enabled);
-      setHostPoolCfg(next);
-      onStatusToast(
-        next.wsl_as_host_enabled
-          ? "已开启「WSL 发行版作为主机」"
-          : "已关闭新增 WSL 主机（已保存主机仍可使用）",
-      );
-    } catch (err) {
-      onStatusToast(`更新 WSL 主机开关失败: ${String(err)}`);
-    }
-  };
-
-  const handleOpenAddWslModal = () => {
-    setShowWslModal(true);
-    setWslConnectOnLaunchDraft(false);
-    void refreshWslDistros();
-  };
-
-  const handleAddWslHost = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedDistroName.trim()) {
-      onStatusToast("请先选择或刷新可用的 WSL 发行版");
-      return;
-    }
+  const handleToggleWslAutoConnect = async () => {
+    if (!selectedHost?.distro_name) return;
     try {
       const updated = await upsertWslHost({
-        distro_name: selectedDistroName.trim(),
-        connect_on_launch: wslConnectOnLaunchDraft,
-        enabled: true,
+        distro_name: selectedHost.distro_name,
+        connect_on_launch: !selectedHost.connect_on_launch,
+        enabled: selectedHost.enabled ?? true,
       });
-      setHosts(updated);
-      setShowWslModal(false);
+      onHostsUpdated(updated);
+    } catch (err) {
+      onStatusToast(`更新启动时自动连接失败: ${String(err)}`);
+    }
+  };
+
+  const handleRemoveHost = async () => {
+    if (!selectedHost || selectedHost.id === "host_local") return;
+    try {
+      const updated =
+        selectedHost.kind === "ssh"
+          ? await deleteSshHost(selectedHost.id)
+          : await deleteWslHost(selectedHost.id);
+      onHostsUpdated(updated);
+      onSelectHost(updated[0]?.id ?? "host_local");
       void onHostsChanged?.();
-      onStatusToast(`已添加 WSL 主机: ${selectedDistroName.trim()}`);
+      onStatusToast(`已移除主机 ${displayHostName}`);
     } catch (err) {
-      onStatusToast(`添加 WSL 主机失败: ${String(err)}`);
+      onStatusToast(`移除主机失败: ${String(err)}`);
     }
   };
 
-  const handleToggleWslConnectOnLaunch = async (host: HostOverviewDto) => {
-    if (!host.distro_name) return;
-    try {
-      const updated = await upsertWslHost({
-        distro_name: host.distro_name,
-        connect_on_launch: !host.connect_on_launch,
-        enabled: host.enabled ?? true,
-      });
-      setHosts(updated);
-    } catch (err) {
-      onStatusToast(`更新 Connect on launch 失败: ${String(err)}`);
-    }
-  };
-
-  const handleStartWslHost = async (host: HostOverviewDto) => {
-    try {
-      const updated = await startWslHost(host.id);
-      setHosts(updated);
-      setSelectedHostId(host.id);
-      void refreshTelemetry(host.id);
-      onStatusToast(`WSL 主机 ${host.label} 已启动`);
-    } catch (err) {
-      onStatusToast(`启动 WSL 主机失败: ${String(err)}`);
-    }
-  };
-
-  const handleDeleteWslHost = async (host: HostOverviewDto) => {
-    try {
-      const updated = await deleteWslHost(host.id);
-      setHosts(updated);
-      if (selectedHostId === host.id) {
-        setSelectedHostId(updated[0]?.id ?? "host_local");
-      }
-      void onHostsChanged?.();
-      onStatusToast(`已移除 WSL 主机 ${host.label}`);
-    } catch (err) {
-      onStatusToast(`移除 WSL 主机失败: ${String(err)}`);
-    }
-  };
-
-  const handleDeleteSshHost = async (host: HostOverviewDto) => {
-    try {
-      const updated = await deleteSshHost(host.id);
-      setHosts(updated);
-      if (selectedHostId === host.id) {
-        setSelectedHostId(updated[0]?.id ?? "host_local");
-      }
-      void onHostsChanged?.();
-      onStatusToast(`已删除主机 ${host.alias} 并清理 SSH 配置块`);
-    } catch (err) {
-      onStatusToast(`删除主机失败: ${String(err)}`);
-    }
-  };
-
-  const handleSetDefault = async (host: HostOverviewDto) => {
-    try {
-      const updated = await setDefaultHost(host.id);
-      setHosts(updated);
-      void onHostsChanged?.();
-      onStatusToast(`已将 ${host.label} 设为默认执行环境`);
-    } catch (err) {
-      onStatusToast(`设置默认主机失败: ${String(err)}`);
-    }
-  };
-
-  const memPercent =
+  const cpuPct = clampPct(telemetry?.cpu_percent);
+  const memPct =
     telemetry?.mem_used_mb != null &&
     telemetry?.mem_total_mb != null &&
     telemetry.mem_total_mb > 0
-      ? (telemetry.mem_used_mb / telemetry.mem_total_mb) * 100
+      ? clampPct((telemetry.mem_used_mb / telemetry.mem_total_mb) * 100)
       : 0;
-  const diskPercent =
+  const diskPct =
     telemetry?.disk_used_gb != null &&
     telemetry?.disk_total_gb != null &&
     telemetry.disk_total_gb > 0
-      ? (telemetry.disk_used_gb / telemetry.disk_total_gb) * 100
+      ? clampPct((telemetry.disk_used_gb / telemetry.disk_total_gb) * 100)
       : 0;
 
+  const envData = envByHost[activeHostId] ?? null;
+  const pythonPackages = envData?.python_packages ?? [];
+
+  const cpuCountHint =
+    typeof navigator !== "undefined" && navigator.hardwareConcurrency
+      ? `${navigator.hardwareConcurrency} CPU`
+      : "CPU";
+  const ramSpecHint =
+    telemetry?.mem_total_mb != null
+      ? `${Math.round(telemetry.mem_total_mb / 1024)} GB RAM`
+      : "-- RAM";
+
+  const subTabs: Array<{ id: HostWorkspaceTab; label: string; icon: React.ReactNode }> = [
+    { id: "overview", label: "概览", icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+    { id: "environment", label: "环境", icon: <Box className="w-3.5 h-3.5" /> },
+    { id: "terminal", label: "终端", icon: <Terminal className="w-3.5 h-3.5" /> },
+    { id: "settings", label: "设置", icon: <Settings className="w-3.5 h-3.5" /> },
+  ];
+
   return (
-    <div className="flex-1 flex h-full min-h-0 overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Left Sub-rail */}
-      <aside className="w-[260px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] flex flex-col min-h-0">
-        <div className="p-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Server className="w-4 h-4 text-emerald-400" />
-            <span>执行主机池</span>
+    <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Top Breadcrumb Header (ClawsGO Figure 11/13/14/15) */}
+      <div className="h-11 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 text-xs min-w-0">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={!canGoBack}
+              onClick={goBack}
+              className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-35 transition"
+              title="后退"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!canGoForward}
+              onClick={goForward}
+              className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-35 transition"
+              title="前进"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => void refreshHostsList()}
-            className="p-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-            title="刷新主机列表"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingHosts ? "animate-spin" : ""}`} />
-          </button>
+          <span className="text-[var(--text-secondary)] truncate">{displayHostName}</span>
+          <span className="text-[var(--text-muted)]">&gt;</span>
+          <span className="font-semibold text-[var(--text-primary)] shrink-0">
+            {HOST_TAB_LABELS[activeTab]}
+          </span>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-5">
-          {/* 1. 此电脑（Local Windows） */}
-          <div className="space-y-2">
-            <div className="px-2 flex items-center justify-between">
-              <span className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                此电脑（Local）
-              </span>
-              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                在线
-              </span>
-            </div>
-            {localWindowsHosts.map((host) => {
-              const active = selectedHost?.id === host.id;
-              return (
-                <button
-                  key={host.id}
-                  type="button"
-                  onClick={() => setSelectedHostId(host.id)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl border transition flex items-start gap-2.5 ${
-                    active
-                      ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
-                      : "bg-transparent border-transparent hover:bg-[var(--bg-card)]/60"
-                  }`}
-                >
-                  <Laptop className="w-4 h-4 text-sky-400 mt-0.5 shrink-0" />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-medium truncate">
-                        {hostPoolCfg.local_hostname || host.label}
+        <div className="flex items-center gap-2 text-[11px] shrink-0">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border ${
+              telemetry?.connected ?? selectedHost?.is_running ?? true
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                : "bg-zinc-500/10 border-zinc-500/30 text-zinc-400"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                telemetry?.connected ?? selectedHost?.is_running ?? true
+                  ? "bg-emerald-400"
+                  : "bg-zinc-500"
+              }`}
+            />
+            <span>{selectedHost?.kind === "ssh" ? "SSH" : selectedHost?.kind === "wsl_kali" ? "WSL2" : "Local"}</span>
+            {telemetry?.latency_ms != null && (
+              <span className="font-mono opacity-80">{telemetry.latency_ms}ms</span>
+            )}
+          </span>
+        </div>
+      </div>
+
+      {/* Main Split: Left Narrow Sub-Nav (这台主机: 概览 / 环境 / 终端 / 设置) + Right Content */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <nav className="w-44 shrink-0 border-r border-[var(--border-subtle)] p-3 space-y-1.5">
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+            这台主机
+          </div>
+          {subTabs.map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => navigateTab(t.id)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs font-medium transition ${
+                  active
+                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 border border-transparent"
+                }`}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Host Content Canvas */}
+        <section className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {/* 1. 概览 (Figure 11) */}
+          {activeTab === "overview" && (
+            <div className="flex-1 overflow-y-auto px-7 py-6">
+              <div className="max-w-4xl space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">概览</h2>
+                  <button
+                    type="button"
+                    onClick={() => void refreshTelemetry(activeHostId)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingTelemetry ? "animate-spin" : ""}`} />
+                    <span>刷新</span>
+                  </button>
+                </div>
+
+                {/* 3 Live Telemetry Cards with Sparklines */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                  {/* CPU */}
+                  <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>CPU</span>
                       </span>
-                      {host.is_default && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                          默认
+                      <span className="font-mono">{cpuCountHint}</span>
+                    </div>
+                    <div className="text-2xl font-bold font-mono tracking-tight">
+                      {telemetry?.cpu_percent != null ? `${cpuPct.toFixed(1)}%` : "--"}
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
+                        style={{ width: `${Math.max(2, cpuPct)}%` }}
+                      />
+                    </div>
+                    <MiniSparkline values={cpuHistory[activeHostId] ?? [cpuPct]} />
+                  </div>
+
+                  {/* Memory */}
+                  <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5" />
+                        <span>内存</span>
+                      </span>
+                      <span className="font-mono">
+                        共 {formatGiBFromMb(telemetry?.mem_total_mb)}
+                      </span>
+                    </div>
+                    <div className="text-2xl font-bold font-mono tracking-tight">
+                      {formatGiBFromMb(telemetry?.mem_used_mb)}
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
+                        style={{ width: `${Math.max(2, memPct)}%` }}
+                      />
+                    </div>
+                    <MiniSparkline values={memHistory[activeHostId] ?? [memPct]} />
+                  </div>
+
+                  {/* Disk */}
+                  <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <HardDrive className="w-3.5 h-3.5" />
+                        <span>磁盘</span>
+                      </span>
+                      <span className="font-mono">
+                        共 {formatGiB(telemetry?.disk_total_gb)}
+                      </span>
+                    </div>
+                    <div className="text-2xl font-bold font-mono tracking-tight">
+                      {formatGiB(telemetry?.disk_used_gb)}
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
+                        style={{ width: `${Math.max(2, diskPct)}%` }}
+                      />
+                    </div>
+                    <MiniSparkline values={[diskPct, diskPct]} />
+                  </div>
+                </div>
+
+                {/* Recent Activity Card */}
+                <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                    <Activity className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    <span>最近活动</span>
+                  </div>
+                  {recentRuns.length === 0 ? (
+                    <div className="text-xs text-[var(--text-muted)] py-2">
+                      暂无最近执行记录。发起任务后将在此展示活动时间线。
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {recentRuns.slice(0, 5).map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex items-center justify-between gap-3 text-xs py-1"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold flex items-center justify-center shrink-0">
+                              {(operatorName || "H").slice(0, 1).toUpperCase()}
+                            </span>
+                            <span className="font-medium text-[var(--text-primary)] shrink-0">
+                              {operatorName || "Operator"}
+                            </span>
+                            <span className="text-[var(--text-muted)]">·</span>
+                            <span className="text-[var(--text-secondary)] truncate">
+                              {r.title || r.goal || r.target}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                            {formatRelativeTime(r.created_at)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Host Metadata Specs Card */}
+                <div className="p-5 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-y-4 gap-x-8 text-xs">
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-[var(--text-muted)]">规格</div>
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {cpuCountHint} · {ramSpecHint}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-[var(--text-muted)]">工作目录</div>
+                    <div className="font-semibold font-mono text-[var(--text-primary)] truncate" title={workspacePath || "默认工作区"}>
+                      {workspacePath || "默认工作区"}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-[var(--text-muted)]">系统 / 执行通道</div>
+                    <div className="font-semibold text-[var(--text-primary)] truncate">
+                      {telemetry?.os_info && telemetry.os_info !== "unknown"
+                        ? telemetry.os_info
+                        : selectedHost?.os_info || displayHostName}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-[var(--text-muted)]">运行时长</div>
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {telemetry?.uptime && telemetry.uptime !== "unknown"
+                        ? telemetry.uptime
+                        : "运行中"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. 环境 (Figure 13) */}
+          {activeTab === "environment" && (
+            <div className="flex-1 overflow-y-auto px-7 py-6">
+              <div className="max-w-4xl space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-[var(--text-primary)]">环境</h2>
+                  <button
+                    type="button"
+                    disabled={loadingEnv}
+                    onClick={() => void refreshEnvironment(activeHostId, true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-primary)] transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingEnv ? "animate-spin" : ""}`} />
+                    <span>{loadingEnv ? "探测中..." : "刷新环境"}</span>
+                  </button>
+                </div>
+
+                {loadingEnv && !envData ? (
+                  <div className="p-8 rounded-2xl bg-[var(--bg-card)]/70 border border-[var(--border-subtle)] flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>正在探测主机系统、工具链与依赖包...</span>
+                  </div>
+                ) : (
+                  <>
+                    {/* System / Kernel / Arch / OpenSSL Summary Card */}
+                    <div className="p-5 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] text-[var(--text-muted)]">系统</div>
+                        <div className="font-semibold text-[var(--text-primary)] truncate" title={envData?.system}>
+                          {envData?.system || selectedHost?.os_info || "--"}
+                        </div>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] text-[var(--text-muted)]">内核</div>
+                        <div className="font-semibold font-mono text-[var(--text-primary)] truncate" title={envData?.kernel}>
+                          {envData?.kernel || "--"}
+                        </div>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] text-[var(--text-muted)]">架构</div>
+                        <div className="font-semibold font-mono text-[var(--text-primary)]">
+                          {envData?.arch || "--"}
+                        </div>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] text-[var(--text-muted)]">OpenSSL</div>
+                        <div className="font-semibold font-mono text-[var(--text-primary)]">
+                          {envData?.openssl || "--"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Toolchains Accordion */}
+                    <div className="rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setToolchainsOpen((v) => !v)}
+                        className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                      >
+                        <span>工具链</span>
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-muted)]">
+                          <span>{envData?.toolchains.length ?? 0}</span>
+                          {toolchainsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                         </span>
+                      </button>
+                      {toolchainsOpen && (
+                        <div className="px-5 pb-4 pt-1 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-xs">
+                          {(envData?.toolchains ?? []).length === 0 ? (
+                            <div className="text-[var(--text-muted)] py-1">未检测到常用工具链</div>
+                          ) : (
+                            (envData?.toolchains ?? []).map((t) => (
+                              <div key={t.name} className="flex items-center justify-between gap-3 py-0.5">
+                                <span className="font-semibold text-[var(--text-primary)]">{t.name}</span>
+                                <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                                  {t.version}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
                       )}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] truncate">
-                      {host.os_info || host.status}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
 
-            {/* Windows Shell 3-way segmented control */}
-            <div className="px-1 space-y-1">
-              <div className="text-[10px] text-[var(--text-muted)] px-1">
-                默认本地终端 Shell
-              </div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
-                {(shellAvail.length > 0
-                  ? shellAvail
-                  : ([
-                      {
-                        kind: "power_shell",
-                        id: "power_shell",
-                        label: "PowerShell",
-                        installed: true,
-                        binary_path: null,
-                        install_hint: "",
-                      },
-                      {
-                        kind: "cmd",
-                        id: "cmd",
-                        label: "命令提示符",
-                        installed: true,
-                        binary_path: null,
-                        install_hint: "",
-                      },
-                      {
-                        kind: "git_bash",
-                        id: "git_bash",
-                        label: "git bash",
-                        installed: false,
-                        binary_path: null,
-                        install_hint: "未检测到 Git Bash",
-                      },
-                    ] as WindowsShellAvailability[])
-                ).map((sh) => {
-                  const isSel = hostPoolCfg.windows_shell === sh.id;
-                  return (
-                    <button
-                      key={sh.id}
-                      type="button"
-                      disabled={!sh.installed}
-                      title={sh.installed ? sh.binary_path || sh.label : sh.install_hint}
-                      onClick={() => void handleSwitchWindowsShell(sh.id)}
-                      className={`px-2 py-1 rounded-full text-[10px] font-medium truncate transition ${
-                        !sh.installed
-                          ? "opacity-40 cursor-not-allowed text-[var(--text-muted)]"
-                          : isSel
-                            ? "bg-[var(--accent-primary)] text-[var(--accent-fg)] shadow-sm"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-                      }`}
-                    >
-                      {sh.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* 2. 服务器（SSH 主机） */}
-          <div className="space-y-1.5">
-            <div className="px-2 flex items-center justify-between">
-              <span className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                服务器（SSH 主机）
-              </span>
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="inline-flex items-center gap-0.5 text-[10px] text-sky-300 hover:text-sky-200"
-              >
-                <Plus className="w-3 h-3" /> 添加服务器
-              </button>
-            </div>
-
-            {sshHosts.length === 0 ? (
-              <div className="px-3 py-2.5 rounded-xl border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                暂未配置 SSH 服务器。点击右上角「+ 添加服务器」。
-              </div>
-            ) : (
-              sshHosts.map((host) => {
-                const active = selectedHost?.id === host.id;
-                return (
-                  <button
-                    key={host.id}
-                    type="button"
-                    onClick={() => setSelectedHostId(host.id)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl border transition flex items-start gap-2.5 ${
-                      active
-                        ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
-                        : "bg-transparent border-transparent hover:bg-[var(--bg-card)]/60"
-                    }`}
-                  >
-                    <Server className="w-4 h-4 text-violet-400 mt-0.5 shrink-0" />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-medium truncate">{host.alias}</span>
-                        {host.is_default && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                            默认
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                        {host.username}@{host.host}:{host.port || 22}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* 3. WSL 主机 */}
-          <div className="space-y-2">
-            <div className="px-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                WSL 主机
-              </span>
-              <div className="inline-flex items-center gap-1.5">
-                <span className="text-[10px] text-[var(--text-muted)]">作为主机</span>
-                <CapsuleSwitch
-                  checked={hostPoolCfg.wsl_as_host_enabled}
-                  onChange={() => void handleToggleWslAsHost()}
-                  title="开启后允许添加 WSL 发行版作为独立 Linux 主机"
-                />
-              </div>
-            </div>
-
-            {hostPoolCfg.wsl_as_host_enabled && (
-              <button
-                type="button"
-                onClick={handleOpenAddWslModal}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
-              >
-                <Plus className="w-3.5 h-3.5 text-emerald-400" />
-                <span>添加 WSL 发行版</span>
-              </button>
-            )}
-
-            {wslHosts.length === 0 ? (
-              <div className="px-3 py-2.5 rounded-xl border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                未添加 WSL 发行版（无 WSL 不影响本地 Windows 核心功能）。
-              </div>
-            ) : (
-              wslHosts.map((host) => {
-                const active = selectedHost?.id === host.id;
-                const running = Boolean(host.is_running);
-                return (
-                  <div
-                    key={host.id}
-                    className={`rounded-2xl border transition p-3 space-y-2.5 ${
-                      active
-                        ? "bg-[var(--bg-card)] border-[var(--border-strong)]"
-                        : "bg-transparent border-[var(--border-subtle)] hover:bg-[var(--bg-card)]/60"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedHostId(host.id)}
-                      className="w-full text-left flex items-start gap-2"
-                    >
-                      <Terminal className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-medium truncate">{host.label}</span>
-                          <span
-                            className={`inline-flex items-center gap-1 text-[10px] shrink-0 ${
-                              running ? "text-emerald-300" : "text-[var(--text-muted)]"
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                running ? "bg-emerald-400" : "bg-zinc-500"
-                              }`}
-                            />
-                            {running ? "已连接" : "已停止"}
-                          </span>
+                    {/* Python Packages Accordion (Figure 4: clean 2-column list with bottom fade) */}
+                    <div className="rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setPythonOpen((v) => !v)}
+                        className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                      >
+                        <span>Python 包</span>
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-muted)]">
+                          <span>{pythonPackages.length}</span>
+                          {pythonOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+                      {pythonOpen && (
+                        <div className="px-5 pb-4 pt-1 border-t border-[var(--border-subtle)]">
+                          {pythonPackages.length === 0 ? (
+                            <div className="text-xs text-[var(--text-muted)] py-1">未检测到已安装的 Python 包</div>
+                          ) : (
+                            <div
+                              className="grid grid-cols-1 sm:grid-cols-2 gap-x-10 gap-y-2 text-xs max-h-[460px] overflow-y-auto pr-1 pt-1"
+                              style={{
+                                WebkitMaskImage:
+                                  pythonPackages.length > 24
+                                    ? "linear-gradient(to bottom, black 86%, transparent 100%)"
+                                    : undefined,
+                                maskImage:
+                                  pythonPackages.length > 24
+                                    ? "linear-gradient(to bottom, black 86%, transparent 100%)"
+                                    : undefined,
+                              }}
+                            >
+                              {pythonPackages.map((p) => (
+                                <div key={`${p.name}@${p.version}`} className="flex items-center justify-between gap-3 py-0.5">
+                                  <span className="font-semibold text-[var(--text-primary)] truncate">
+                                    {p.name}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                                    {p.version}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="text-[10px] text-[var(--text-muted)] truncate mt-0.5">
-                          {host.is_default ? "默认执行主机 · " : ""}
-                          {host.os_info}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="pt-2 border-t border-[var(--divider-hairline)] space-y-2 text-[10.5px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[var(--text-secondary)]">启动时自动连接</span>
-                        <CapsuleSwitch
-                          checked={Boolean(host.connect_on_launch)}
-                          onChange={() => void handleToggleWslConnectOnLaunch(host)}
-                          title="启动 Handler 时自动连接该 WSL 发行版"
-                        />
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleStartWslHost(host)}
-                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-emerald-400/50 hover:text-emerald-300 transition text-center"
-                        >
-                          启动
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedHostId(host.id)}
-                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-sky-400/50 hover:text-sky-300 transition text-center"
-                        >
-                          终端
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteWslHost(host)}
-                          className="px-2.5 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-rose-400/50 hover:text-rose-300 transition text-center"
-                        >
-                          移除
-                        </button>
-                      </div>
+                      )}
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
 
-        <div className="p-3 border-t border-[var(--border-subtle)]">
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>添加 SSH 服务器</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* Right Detail + Telemetry + Live xterm.js PTY Terminal */}
-      <main className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden p-6 space-y-4">
-        {!selectedHost ? (
-          <div className="text-xs text-[var(--text-muted)]">请选择或添加主机。</div>
-        ) : (
-          <>
-            {/* Host Header */}
-            <div className="flex flex-wrap items-start justify-between gap-4 pb-3 border-b border-[var(--border-subtle)] shrink-0">
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h1 className="text-lg font-semibold tracking-tight truncate">
-                    {selectedHost.label}
-                  </h1>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                    {selectedHost.kind === "wsl_kali"
-                      ? "WSL2 Persistent Bash"
-                      : selectedHost.kind === "windows_host"
-                        ? "Windows ConPTY PowerShell"
-                        : "SSH Remote PTY"}
-                  </span>
-                  {selectedHost.is_default && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                      <CheckCircle2 className="w-3 h-3" /> 默认执行环境
-                    </span>
-                  )}
-                  {telemetry && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${
-                        telemetry.connected
-                          ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
-                          : "bg-rose-500/10 text-rose-300 border-rose-500/30"
-                      }`}
-                    >
-                      <Wifi className="w-3 h-3" />
-                      {telemetry.connected
-                        ? `在线${telemetry.latency_ms != null ? ` · ${telemetry.latency_ms}ms` : ""}`
-                        : "未连通"}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)] font-mono">
-                  <span>id: {selectedHost.id}</span>
-                  {selectedHost.kind === "ssh" && (
-                    <span>
-                      ssh {selectedHost.username}@{selectedHost.host} -p{" "}
-                      {selectedHost.port || 22}
-                    </span>
-                  )}
-                  {selectedHost.has_private_key && (
-                    <span className="inline-flex items-center gap-1 text-emerald-300 font-sans">
-                      <ShieldCheck className="w-3.5 h-3.5" /> DPAPI 私钥托管
-                    </span>
-                  )}
-                  {selectedHost.sync_ssh_config && (
-                    <span className="inline-flex items-center gap-1 text-sky-300 font-sans">
-                      <KeyRound className="w-3.5 h-3.5" /> 已同步 ~/.ssh/config
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={loadingTelemetry}
-                  onClick={() => void refreshTelemetry(selectedHost.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${loadingTelemetry ? "animate-spin" : ""}`}
-                  />
-                  <span>刷新状态</span>
-                </button>
-                {!selectedHost.is_default && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSetDefault(selectedHost)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25 text-xs"
-                  >
-                    <Star className="w-3.5 h-3.5" />
-                    <span>设为默认</span>
-                  </button>
-                )}
-                {selectedHost.kind === "ssh" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(selectedHost)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>编辑</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteSshHost(selectedHost)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-200 hover:bg-rose-500/25 text-xs"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>删除</span>
-                    </button>
+                    {/* npm Global Packages Accordion */}
+                    <div className="rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setNpmOpen((v) => !v)}
+                        className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                      >
+                        <span>npm 全局包</span>
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-muted)]">
+                          <span>{envData?.npm_packages.length ?? 0}</span>
+                          {npmOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        </span>
+                      </button>
+                      {npmOpen && (
+                        <div className="px-5 pb-4 pt-1 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-xs">
+                          {(envData?.npm_packages ?? []).length === 0 ? (
+                            <div className="text-[var(--text-muted)] py-1">暂无 npm 全局包</div>
+                          ) : (
+                            (envData?.npm_packages ?? []).map((p) => (
+                              <div key={p.name} className="flex items-center justify-between gap-3 py-0.5">
+                                <span className="font-medium text-[var(--text-primary)] truncate">{p.name}</span>
+                                <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                                  {p.version}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
             </div>
+          )}
 
-            {/* Resource Telemetry Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 shrink-0">
-              <div className="p-3.5 rounded-2xl bg-[var(--bg-card)]/60 border border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-emerald-400" />
-                    CPU 负载
-                  </span>
-                  <span className="font-mono text-[var(--text-primary)]">
-                    {telemetry?.cpu_percent != null
-                      ? `${telemetry.cpu_percent.toFixed(1)}%`
-                      : "--"}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-400 transition-all duration-500"
-                    style={{ width: `${clampPercent(telemetry?.cpu_percent)}%` }}
-                  />
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  OS: {telemetry?.os_info || selectedHost.os_info || "未知"}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-[var(--bg-card)]/60 border border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Activity className="w-3.5 h-3.5 text-sky-400" />
-                    内存占用
-                  </span>
-                  <span className="font-mono text-[var(--text-primary)]">
-                    {telemetry?.mem_used_mb != null && telemetry?.mem_total_mb != null
-                      ? `${telemetry.mem_used_mb} / ${telemetry.mem_total_mb} MB`
-                      : "--"}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full bg-sky-400 transition-all duration-500"
-                    style={{ width: `${clampPercent(memPercent)}%` }}
-                  />
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  Uptime: {telemetry?.uptime || "--"}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-[var(--bg-card)]/60 border border-[var(--border-subtle)] space-y-2">
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <HardDrive className="w-3.5 h-3.5 text-violet-400" />
-                    根分区磁盘
-                  </span>
-                  <span className="font-mono text-[var(--text-primary)]">
-                    {telemetry?.disk_used_gb != null && telemetry?.disk_total_gb != null
-                      ? `${telemetry.disk_used_gb.toFixed(1)} / ${telemetry.disk_total_gb.toFixed(1)} GB`
-                      : "--"}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full bg-violet-400 transition-all duration-500"
-                    style={{ width: `${clampPercent(diskPercent)}%` }}
-                  />
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  {telemetry?.error ? `提示: ${telemetry.error}` : "状态采样正常"}
-                </div>
-              </div>
-            </div>
-
-            {/* Planner Notes */}
-            <div className="p-3 rounded-2xl bg-[var(--bg-card)]/40 border border-[var(--border-subtle)] space-y-1 shrink-0">
-              <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                Planner 注入备注（Agent 路由到该主机时可见）
-              </div>
-              <div className="text-xs text-[var(--text-muted)] whitespace-pre-wrap break-words">
-                {selectedHost.notes?.trim() || "暂无主机备注。"}
-              </div>
-            </div>
-
-            {/* Real Interactive PTY Terminal (xterm.js + ConPTY/WSL2/SSH) */}
-            <div className="keep-dark flex-1 min-h-[300px] rounded-2xl bg-[#0e1013] border border-[var(--border-subtle)] flex flex-col overflow-hidden">
-              <div className="px-4 py-2 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-[#14171c] shrink-0">
-                <div className="flex items-center gap-2 text-xs text-zinc-300">
-                  <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>交互 PTY 终端 · {selectedHost.alias}</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-0.5 rounded-full border ${
-                      ptyConnected
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                        : "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        ptyConnected ? "bg-emerald-400" : "bg-amber-400"
-                      }`}
-                    />
-                    {ptyShellLabel ||
-                      (selectedHost.kind === "windows_host"
-                        ? "ConPTY 交互终端"
-                        : selectedHost.kind === "wsl_kali"
-                          ? "WSL2 Bash PTY"
-                          : "SSH 交互 PTY")}
-                    {ptyConnected ? " · 已连接" : " · 未连接"}
-                  </span>
-                  <span className="text-[10px] text-zinc-400 hidden md:inline">
-                    支持 Tab 补全 / 上下历史 / Ctrl+Shift+C·V / 右键复制粘贴
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeHostId) {
-                        void writeHostPty(activeHostId, "\x03");
-                        xtermInstanceRef.current?.focus();
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-[11px] font-mono text-zinc-300 hover:text-white transition"
-                    title="发送中断信号 (Ctrl+C)"
-                  >
-                    Ctrl+C
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      xtermInstanceRef.current?.clear();
-                      xtermInstanceRef.current?.focus();
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-[11px] text-zinc-300 hover:text-white transition"
-                    title="清空当前屏幕"
-                  >
-                    <Eraser className="w-3 h-3" />
-                    <span>清屏</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRestartPty()}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-[11px] text-emerald-300 transition"
-                    title="重建 PTY 会话"
-                  >
-                    <RotateCw className="w-3 h-3" />
-                    <span>重启终端</span>
-                  </button>
-                </div>
-              </div>
-
-              {ptyError && (
-                <div className="px-4 py-1.5 text-[11px] bg-rose-500/10 border-b border-rose-500/25 text-rose-300 shrink-0">
-                  {ptyError}
-                </div>
-              )}
-
-              <div
-                ref={xtermHostRef}
-                onClick={() => xtermInstanceRef.current?.focus()}
-                onContextMenu={handleTerminalContextMenu}
-                className="flex-1 min-h-0 p-2 bg-[#0e1013] overflow-hidden cursor-text"
-              />
-            </div>
-          </>
-        )}
-      </main>
-
-      {/* Add WSL Distro Modal (Fig 6) */}
-      {showWslModal && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={(e) => void handleAddWslHost(e)}
-            className="w-full max-w-md rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-6 space-y-4 shadow-2xl text-xs"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                  添加 WSL 发行版
-                </h2>
-                <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-relaxed">
-                  git、文件和终端在 Linux 中原生运行。现有的 WSL 项目会留在 Windows 上，直到你在其项目菜单中选择‘移到 ... 主机’。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowWslModal(false)}
-                className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] text-[var(--text-secondary)]">
-                  选择本机 WSL 发行版（自动过滤 docker-desktop*）
-                </label>
-                <button
-                  type="button"
-                  disabled={loadingWslProbe}
-                  onClick={() => void refreshWslDistros()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] hover:border-[var(--border-strong)]"
-                >
-                  <RefreshCw className={`w-3 h-3 ${loadingWslProbe ? "animate-spin" : ""}`} />
-                  <span>刷新</span>
-                </button>
-              </div>
-
-              {wslProbe && !wslProbe.wsl_available ? (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
-                  当前未检测到可用的 WSL 环境，可直接继续使用本地 Windows 主机（PowerShell / CMD / Git Bash）。
-                </div>
-              ) : wslProbe && wslProbe.distros.length === 0 ? (
-                <div className="p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
-                  未发现已安装的 Linux 发行版，可通过 `wsl --install -d kali-linux` 安装后点击「刷新」。
-                </div>
-              ) : (
-                <CapsuleSelect
-                  value={selectedDistroName}
-                  onChange={setSelectedDistroName}
-                  placeholder="选择 WSL 发行版..."
-                  options={(wslProbe?.distros ?? []).map((d) => ({
-                    value: d.name,
-                    label: `${d.name} (${d.state}, WSL${d.version})`,
-                  }))}
-                  className="w-full"
-                />
-              )}
-
-              <div className="flex items-center justify-between gap-3 pt-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
-                <span className="truncate">
-                  Connect on launch（仅连接运行中实例）
+          {/* 3. 终端 (Figure 14) */}
+          {activeTab === "terminal" && (
+            <div className="flex-1 min-h-0 flex flex-col px-7 py-5 gap-3 overflow-hidden">
+              <div className="flex items-center justify-between shrink-0">
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">终端</h2>
+                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                  {displayHostName} ({activeHostId})
                 </span>
-                <CapsuleSwitch
-                  checked={wslConnectOnLaunchDraft}
-                  onChange={() => setWslConnectOnLaunchDraft((v) => !v)}
-                  ariaLabel="Connect on launch"
+              </div>
+              <div className="keep-dark flex-1 min-h-0 rounded-2xl bg-[#111113] border border-[var(--border-subtle)] overflow-hidden">
+                <InteractivePtyTerminal
+                  key={`host_term_${activeHostId}_${hostPoolCfg.windows_shell}`}
+                  sessionKey={activeHostId}
+                  mode="workspace"
+                  hostId={activeHostId}
+                  cwd={workspacePath || undefined}
+                  title={displayHostName}
+                  onStatusToast={onStatusToast}
                 />
               </div>
             </div>
+          )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowWslModal(false)}
-                className="px-4 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={!selectedDistroName}
-                className="px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] font-medium disabled:opacity-50"
-              >
-                添加主机
-              </button>
+          {/* 4. 设置 (Figures 2 & 3 exact layout) */}
+          {activeTab === "settings" && (
+            <div className="flex-1 overflow-y-auto px-7 py-6">
+              <div className="max-w-3xl space-y-4">
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">设置</h2>
+
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {/* 名称 */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">名称</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        在团队里显示的主机名
+                      </div>
+                    </div>
+                    <input
+                      value={hostDisplayNames[activeHostId] ?? baseHostName}
+                      onChange={(e) => handleUpdateDisplayName(e.target.value)}
+                      placeholder={baseHostName}
+                      className="w-56 px-4 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] outline-none transition"
+                    />
+                  </div>
+
+                  {/* 队友权限 (Figure 3 dropdown: 仅自己 / 可派任务 / 完全控制) */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">队友权限</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        允许队友在这台设备上做什么
+                      </div>
+                    </div>
+                    <div className="w-56">
+                      <CapsuleSelect
+                        size="sm"
+                        value={currentTeammatePerm}
+                        onChange={(v) =>
+                          handleUpdateTeammatePerm(
+                            v as "self_only" | "can_dispatch" | "full_control",
+                          )
+                        }
+                        options={[
+                          { value: "self_only", label: "仅自己" },
+                          { value: "can_dispatch", label: "可派任务" },
+                          { value: "full_control", label: "完全控制" },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 本地连接 / 远程连接 */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">
+                        {selectedHost?.id === "host_local" ? "本地连接" : "主机连接"}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {selectedHost?.id === "host_local"
+                          ? "此电脑上的 Handler 后台服务"
+                          : `${displayHostName} 上的 Handler 执行通道`}
+                      </div>
+                    </div>
+                    <span className="text-xs text-[var(--text-secondary)]">
+                      {selectedHost?.is_running ?? true ? "运行中" : "已停止"}
+                    </span>
+                  </div>
+
+                  {/* 默认执行主机 */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">默认执行主机</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        新建任务与底部终端点击「+」时默认打开此主机
+                      </div>
+                    </div>
+                    {selectedHost?.is_default ? (
+                      <span className="px-3.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-emerald-300">
+                        当前默认
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleSetDefault()}
+                        className="px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-xs text-[var(--text-primary)] transition"
+                      >
+                        设为默认主机
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Local Shell Selector OR WSL Auto-connect */}
+                  {selectedHost?.id === "host_local" && (
+                    <div className="py-4 flex items-center justify-between gap-6">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          默认本地终端 Shell
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          本地主机 PTY 与底部终端使用的默认命令行
+                        </div>
+                      </div>
+                      <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                        {(windowsShells.length > 0
+                          ? windowsShells
+                          : [
+                              { id: "power_shell", label: "PowerShell", installed: true },
+                              { id: "cmd", label: "命令提示符", installed: true },
+                              { id: "git_bash", label: "git bash", installed: true },
+                            ]
+                        ).map((sh) => (
+                          <button
+                            key={sh.id}
+                            type="button"
+                            disabled={!sh.installed}
+                            onClick={() => void handleSwitchWindowsShell(sh.id)}
+                            className={`px-3 py-1 rounded-full text-xs transition ${
+                              hostPoolCfg.windows_shell === sh.id
+                                ? "bg-[var(--bg-popover)] text-[var(--text-primary)] border border-[var(--border-strong)] font-medium"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                            }`}
+                          >
+                            {sh.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedHost?.kind === "wsl_kali" && (
+                    <div className="py-4 flex items-center justify-between gap-6">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          启动时自动连接
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          打开 Handler 时自动拉起 {selectedHost.distro_name || selectedHost.label}
+                        </div>
+                      </div>
+                      <CapsuleSwitch
+                        checked={Boolean(selectedHost.connect_on_launch)}
+                        onChange={() => void handleToggleWslAutoConnect()}
+                      />
+                    </div>
+                  )}
+
+                  {/* 移出团队 (Figure 2 & 3) */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-rose-400">移出团队</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        其上的项目与任务将一并移除，设备本身不受影响
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleUpdateTeammatePerm("self_only");
+                        onStatusToast(`已将 ${displayHostName} 移出团队共享范围`);
+                      }}
+                      className="px-4 py-1.5 rounded-full bg-transparent hover:bg-rose-500/15 border border-rose-500/35 text-xs font-medium text-rose-400 transition shrink-0"
+                    >
+                      移出团队
+                    </button>
+                  </div>
+
+                  {/* 断开此电脑 / 移除此主机 (Figure 2 & 3) */}
+                  <div className="py-4 flex items-center justify-between gap-6">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-semibold text-rose-400">
+                        {selectedHost?.id === "host_local" ? "断开此电脑" : "移除此主机"}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {selectedHost?.id === "host_local"
+                          ? "吊销设备凭据并从所有团队移除，其上的项目与任务一并移除"
+                          : "从 Handler 执行主机池中移除配置（不会删除远程或 WSL 发行版数据）"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedHost && selectedHost.id !== "host_local") {
+                          void handleRemoveHost();
+                        } else {
+                          handleUpdateTeammatePerm("self_only");
+                          onStatusToast("已重置本地设备团队凭据与连接状态");
+                        }
+                      }}
+                      className="px-4 py-1.5 rounded-full bg-transparent hover:bg-rose-500/15 border border-rose-500/35 text-xs font-medium text-rose-400 transition shrink-0"
+                    >
+                      {selectedHost?.id === "host_local" ? "断开此电脑" : "移除主机"}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
-          </form>
-        </div>
-      )}
-
-      {/* Add / Edit SSH Host Modal (Shared with HandoffView) */}
-      <AddSshHostModal
-        open={showSshModal}
-        editingHostId={editingHostId}
-        editingHasKey={editingHasKey}
-        saving={savingHost}
-        form={sshForm}
-        onChange={setSshForm}
-        onClose={() => setShowSshModal(false)}
-        onSubmit={(e) => void handleSaveSshHost(e)}
-      />
+          )}
+        </section>
+      </div>
     </div>
   );
 };

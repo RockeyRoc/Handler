@@ -10,11 +10,20 @@ import type {
   BackgroundTaskDto,
   BusinessTier,
   ChatAttachmentItem,
+  BrowserDownloadEntryDto,
+  BrowserHistoryEntryDto,
+  BrowserImportRequestDto,
+  BrowserImportResultDto,
+  BrowserScreenshotResultDto,
+  ClearBrowsingDataRequestDto,
+  ExternalBrowserProfileDto,
   GeneratedSrcReportDto,
+  HackerBrowserConfigDto,
   HackerBrowserCookiesResultDto,
   HackerBrowserStateDto,
   HackerProxyEntryDto,
   HoneypotActionKind,
+  HostEnvDetailsDto,
   ImportPolicyResultDto,
   InjectedUserMessageDto,
   ProjectLayoutMigrationResultDto,
@@ -2604,6 +2613,32 @@ export async function getHostTelemetry(hostId: string): Promise<HostTelemetryDto
   };
 }
 
+export async function getHostEnvironment(
+  hostId: string,
+  forceRefresh = false,
+): Promise<HostEnvDetailsDto> {
+  if (isTauriRuntime()) {
+    return invoke<HostEnvDetailsDto>("get_host_environment", {
+      hostId,
+      forceRefresh,
+    });
+  }
+  return {
+    host_id: hostId,
+    system: "Windows 11",
+    kernel: "NT 10.0",
+    arch: "x86_64",
+    openssl: "3.5.0",
+    cpu_cores: 16,
+    workdir: "C:\\Users\\operator",
+    user: "operator",
+    boot_time: "",
+    toolchains: [],
+    python_packages: [],
+    npm_packages: [],
+  };
+}
+
 export async function execHostTerminalCommand(
   hostId: string,
   command: string,
@@ -5178,14 +5213,20 @@ export async function hackerBrowserGetState(): Promise<HackerBrowserStateDto> {
   return {
     active: false,
     visible: false,
-    current_url: "https://www.bilibili.com/",
-    proxy_mode: "builtin",
-    active_proxy_url: "http://127.0.0.1:18089",
-    builtin_proxy_listen: "http://127.0.0.1:18089",
+    current_url: "",
+    proxy_mode: "system",
+    active_proxy_url: "http://127.0.0.1:6521",
+    builtin_proxy_listen: "http://127.0.0.1:6521",
     custom_proxy_url: "http://127.0.0.1:8080",
     upstream_proxy_url: "",
-    profile_dir: "~/.handler/hacker_browser_profile",
+    profile_dir: "~/.handler/browser_profiles/shared",
     proxy_log_count: 0,
+    profile_mode: "project",
+    active_project_slug: null,
+    browser_binary: null,
+    cdp_port: null,
+    start_page_url: null,
+    tabs: [],
   };
 }
 
@@ -5226,7 +5267,7 @@ export async function hackerBrowserNavigate(url: string): Promise<HackerBrowserS
 }
 
 export async function hackerBrowserAction(
-  action: "back" | "forward" | "reload" | "devtools" | "clear_data",
+  action: string,
 ): Promise<HackerBrowserStateDto> {
   if (isTauriRuntime()) {
     return invoke<HackerBrowserStateDto>("hacker_browser_action", { action });
@@ -5258,7 +5299,7 @@ export async function hackerBrowserGetCookies(
     });
   }
   return {
-    url: url || "https://www.bilibili.com/",
+    url: url || "",
     cookie_header: "",
     count: 0,
     http_only_count: 0,
@@ -5293,4 +5334,301 @@ export async function hackerBrowserClearProxyLog(): Promise<boolean> {
     return invoke<boolean>("hacker_browser_clear_proxy_log");
   }
   return true;
+}
+
+export async function hackerBrowserSetZoom(scaleFactor: number): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_set_zoom", { scaleFactor });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserFindInPage(
+  query: string,
+  forward = true,
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("hacker_browser_find_in_page", { query, forward });
+  }
+  return false;
+}
+
+export async function hackerBrowserSetDeviceMode(
+  preset: "desktop" | "iphone" | "ipad" | "android" | string,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_set_device_mode", { preset });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserCaptureScreenshot(
+  workspacePath?: string | null,
+): Promise<BrowserScreenshotResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserScreenshotResultDto>("hacker_browser_capture_screenshot", {
+      workspacePath: workspacePath ?? null,
+    });
+  }
+  return { path: "", data_url: "", bytes: 0 };
+}
+
+export async function hackerBrowserClearBrowsingData(
+  request: ClearBrowsingDataRequestDto,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_clear_browsing_data", { request });
+  }
+  return hackerBrowserGetState();
+}
+
+export const DEFAULT_BROWSER_SETTINGS: HackerBrowserConfigDto = {
+  proxy_mode: "system",
+  custom_proxy_url: "http://127.0.0.1:8080",
+  upstream_proxy_url: "",
+  profile_mode: "project",
+  agent_control_enabled: true,
+  external_link_target: "builtin",
+  local_link_target: "builtin",
+  search_engine: "bing",
+  show_full_url: true,
+  annotate_screenshot_mode: "always",
+  ask_download_location: false,
+  agent_history_access: "ask",
+  default_allow_web_tools: true,
+  site_permissions: [
+    { pattern: "default", browse: "ask", download: "ask", upload: "ask" },
+  ],
+  full_cdp_enabled: false,
+};
+
+export async function hackerBrowserGetSettings(): Promise<HackerBrowserConfigDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserConfigDto>("hacker_browser_get_settings");
+  }
+  return DEFAULT_BROWSER_SETTINGS;
+}
+
+export async function hackerBrowserUpdateSettings(
+  settings: HackerBrowserConfigDto,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_update_settings", { settings });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserListHistory(
+  limit = 150,
+): Promise<BrowserHistoryEntryDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserHistoryEntryDto[]>("hacker_browser_list_history", { limit });
+  }
+  return [];
+}
+
+export async function hackerBrowserDeleteHistoryItem(
+  id: string,
+): Promise<BrowserHistoryEntryDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserHistoryEntryDto[]>("hacker_browser_delete_history_item", { id });
+  }
+  return [];
+}
+
+export async function hackerBrowserClearHistory(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("hacker_browser_clear_history");
+  }
+  return true;
+}
+
+export async function hackerBrowserListDownloads(
+  limit = 100,
+): Promise<BrowserDownloadEntryDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserDownloadEntryDto[]>("hacker_browser_list_downloads", { limit });
+  }
+  return [];
+}
+
+export async function hackerBrowserClearDownloads(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("hacker_browser_clear_downloads");
+  }
+  return true;
+}
+
+export async function hackerBrowserDetectExternalProfiles(): Promise<ExternalBrowserProfileDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<ExternalBrowserProfileDto[]>("hacker_browser_detect_external_profiles");
+  }
+  return [];
+}
+
+export async function hackerBrowserImportBrowserData(
+  request: BrowserImportRequestDto,
+): Promise<BrowserImportResultDto> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserImportResultDto>("hacker_browser_import_browser_data", { request });
+  }
+  return {
+    ok: false,
+    imported_history: 0,
+    imported_bookmarks: 0,
+    imported_cookies: 0,
+    imported_extensions: 0,
+    imported_passwords: 0,
+    warnings: [],
+    message: "仅桌面端可用",
+  };
+}
+
+export async function hackerBrowserImportCookiesRaw(
+  rawText: string,
+  targetUrl?: string | null,
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("hacker_browser_import_cookies_raw", {
+      rawText,
+      targetUrl: targetUrl ?? null,
+    });
+  }
+  return 0;
+}
+
+export async function hackerBrowserCdpCall(
+  method: string,
+  paramsJson?: string,
+): Promise<unknown> {
+  if (isTauriRuntime()) {
+    return invoke<unknown>("hacker_browser_cdp_call", {
+      method,
+      paramsJson: paramsJson ?? "{}",
+    });
+  }
+  return {};
+}
+
+export async function hackerBrowserDeleteDownloadItem(
+  id: string,
+): Promise<BrowserDownloadEntryDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<BrowserDownloadEntryDto[]>("hacker_browser_delete_download_item", { id });
+  }
+  return [];
+}
+
+export async function hackerBrowserAddExtension(
+  dirPath: string,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_add_extension", { dirPath });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserRemoveExtension(
+  id: string,
+): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_remove_extension", { id });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserUpdateExtension(params: {
+  id: string;
+  enabled?: boolean;
+  pinned?: boolean;
+  shortcut?: string;
+}): Promise<HackerBrowserStateDto> {
+  if (isTauriRuntime()) {
+    return invoke<HackerBrowserStateDto>("hacker_browser_update_extension", {
+      id: params.id,
+      enabled: params.enabled ?? null,
+      pinned: params.pinned ?? null,
+      shortcut: params.shortcut ?? null,
+    });
+  }
+  return hackerBrowserGetState();
+}
+
+export async function hackerBrowserDevtoolsEval(expression: string): Promise<any> {
+  if (isTauriRuntime()) {
+    return invoke<any>("hacker_browser_devtools_eval", { expression });
+  }
+  return {};
+}
+
+export async function hackerBrowserDevtoolsSnapshot(): Promise<any> {
+  if (isTauriRuntime()) {
+    return invoke<any>("hacker_browser_devtools_snapshot");
+  }
+  return {};
+}
+
+export async function hackerBrowserQuickFrame(): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>("hacker_browser_quick_frame");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function hackerBrowserDevtoolsCdp(
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<any> {
+  if (isTauriRuntime()) {
+    return invoke<any>("hacker_browser_devtools_cdp", {
+      method,
+      paramsJson: params ? JSON.stringify(params) : "{}",
+    });
+  }
+  return {};
+}
+
+export async function subscribeSecurityToolsUpdated(
+  handler: (tools: SecurityToolStatus[]) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const unlisten = await listen<SecurityToolStatus[]>(
+    "handler://security-tools-updated",
+    (ev) => {
+      if (Array.isArray(ev.payload)) handler(ev.payload);
+    },
+  );
+  return unlisten;
+}
+
+export async function subscribeWorkspacesUpdated(
+  handler: (payload: { path?: string }) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{ path?: string }>("handler://workspaces-updated", (ev) => {
+    handler(ev.payload ?? {});
+  });
+}
+
+export async function subscribeRunsUpdated(
+  handler: (payload: {
+    workspace_path?: string;
+    run_id?: string;
+    running?: boolean;
+    title?: string;
+  }) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{
+    workspace_path?: string;
+    run_id?: string;
+    running?: boolean;
+    title?: string;
+  }>("handler://runs-updated", (ev) => {
+    handler(ev.payload ?? {});
+  });
 }

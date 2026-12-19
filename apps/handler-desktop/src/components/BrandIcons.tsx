@@ -89,17 +89,20 @@ export const TerminalFallbackIcon: React.FC<{ size?: number; className?: string 
 );
 
 /**
- * Loads a bundled SVG/PNG or official network brand logo and degrades cleanly to `>_` on error.
+ * Loads a bundled SVG/PNG or official network brand logo (with multi-URL fallback chain)
+ * and degrades cleanly to `>_` only when completely offline.
  */
 export const SmartBrandImg: React.FC<{
-  src: string;
+  src: string | string[];
   alt: string;
   size: number;
   className?: string;
 }> = ({ src, alt, size, className = "" }) => {
-  const [failed, setFailed] = useState(false);
+  const sources = Array.isArray(src) ? src.filter(Boolean) : src ? [src] : [];
+  const [idx, setIdx] = useState(0);
+  const current = sources[idx] ?? "";
 
-  if (!src || failed) {
+  if (!current) {
     return <TerminalFallbackIcon size={size} className={className} />;
   }
 
@@ -109,7 +112,7 @@ export const SmartBrandImg: React.FC<{
       className={`inline-flex items-center justify-center rounded-lg bg-[#222226] border border-white/10 overflow-hidden shrink-0 select-none ${className}`}
     >
       <img
-        src={src}
+        src={current}
         alt={alt}
         width={Math.round(size * 0.78)}
         height={Math.round(size * 0.78)}
@@ -119,8 +122,9 @@ export const SmartBrandImg: React.FC<{
         }}
         className="object-contain"
         loading="lazy"
+        referrerPolicy="no-referrer"
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={() => setIdx((prev) => prev + 1)}
       />
     </span>
   );
@@ -177,46 +181,170 @@ export const AgentBrandIcon: React.FC<BrandIconProps> = ({
   return <TerminalFallbackIcon size={size} className={className} />;
 };
 
-const TOOL_ICON_MAP: Record<string, string> = {
-  nmap: "https://nmap.org/images/sitelogo-nmap.svg",
+const KALI_SVG = (slug: string) =>
+  `https://www.kali.org/tools/${slug}/images/${slug}-logo.svg`;
+
+const TOOL_ICON_MAP: Record<string, string | string[]> = {
+  // ---- 1. 资产测绘 (ReconAsset) ----
   tscanplus: "/icons/mcp/tscanplus.png",
-  masscan: "https://github.com/robertdavidgraham.png?size=64",
-  subfinder: "https://avatars.githubusercontent.com/u/50994705?s=64",
-  httpx: "https://avatars.githubusercontent.com/u/50994705?s=64",
-  nuclei: "https://avatars.githubusercontent.com/u/50994705?s=64",
-  ffuf: "https://github.com/ffuf.png?size=64",
-  feroxbuster: "https://github.com/epi052.png?size=64",
-  sqlmap: "https://github.com/sqlmapproject.png?size=64",
-  nikto: "https://github.com/sullo.png?size=64",
-  hydra: "https://github.com/vanhauser-thc.png?size=64",
-  john: "https://github.com/openwall.png?size=64",
-  hashcat: "https://github.com/hashcat.png?size=64",
-  jwt_tool: "https://github.com/ticarpi.png?size=64",
-  gdb: "https://www.gnu.org/graphics/heckert_gnu.transp.small.png",
-  radare2: "https://github.com/radareorg.png?size=64",
-  r2: "https://github.com/radareorg.png?size=64",
-  binwalk: "https://github.com/ReFirmLabs.png?size=64",
-  impacket: "https://github.com/fortra.png?size=64",
-  nxc: "https://github.com/Pennyw0rth.png?size=64",
-  netexec: "https://github.com/Pennyw0rth.png?size=64",
-  chisel: "https://github.com/jpillora.png?size=64",
-  mitmproxy: "https://github.com/mitmproxy.png?size=64",
-  tshark: "https://www.wireshark.org/assets/images/wireshark-logo.png",
-  wireshark: "https://www.wireshark.org/assets/images/wireshark-logo.png",
-  curl: "/icons/curl.svg",
+  tscanplus_win_amd64: "/icons/mcp/tscanplus.png",
+  nmap: ["https://nmap.org/images/sitelogo-nmap.svg", KALI_SVG("nmap")],
+  masscan: [KALI_SVG("masscan"), "https://github.com/robertdavidgraham.png?size=64"],
+  naabu: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  rustscan: ["https://github.com/RustScan.png?size=64", "https://cdn.simpleicons.org/rust/ffffff"],
+  subfinder: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  amass: [KALI_SVG("amass"), "https://github.com/owasp-amass.png?size=64"],
+  dnsx: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  theharvester: [KALI_SVG("theharvester"), "https://github.com/laramies.png?size=64"],
+  whois: ["https://cdn.simpleicons.org/icann/38bdf8", "https://cdn.simpleicons.org/linux/ffffff"],
+  dig: ["https://www.isc.org/favicon.ico", "https://cdn.simpleicons.org/cloudflare/F38020"],
+  arp_scan: [KALI_SVG("arp-scan"), "https://github.com/royhills.png?size=64"],
+  "arp-scan": [KALI_SVG("arp-scan"), "https://github.com/royhills.png?size=64"],
+  netdiscover: [KALI_SVG("netdiscover"), "/icons/mcp/kali.svg"],
+  // ---- 2. Web 枚举 (WebEnum) ----
+  httpx: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  katana: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  ffuf: [KALI_SVG("ffuf"), "https://github.com/ffuf.png?size=64"],
+  feroxbuster: [KALI_SVG("feroxbuster"), "https://github.com/epi052.png?size=64"],
+  gobuster: [KALI_SVG("gobuster"), "https://github.com/OJ.png?size=64"],
+  dirsearch: [KALI_SVG("dirsearch"), "https://github.com/maurosoria.png?size=64"],
+  wfuzz: [KALI_SVG("wfuzz"), "https://github.com/xmendez.png?size=64"],
+  whatweb: [KALI_SVG("whatweb"), "https://github.com/urbanadventurer.png?size=64"],
+  wafw00f: [KALI_SVG("wafw00f"), "https://github.com/EnableSecurity.png?size=64"],
+  wpscan: [KALI_SVG("wpscan"), "https://github.com/wpscanteam.png?size=64"],
+  arjun: ["https://github.com/s0md3v.png?size=64", KALI_SVG("arjun")],
+  gau: ["https://github.com/lc.png?size=64", "https://cdn.simpleicons.org/go/00ADD8"],
+  // ---- 3. 漏洞扫描 (VulnScan) ----
+  nuclei: ["https://avatars.githubusercontent.com/u/50994705?s=64", "/icons/mcp/projectdiscovery.png"],
+  sqlmap: [KALI_SVG("sqlmap"), "https://github.com/sqlmapproject.png?size=64"],
+  nikto: [KALI_SVG("nikto"), "https://github.com/sullo.png?size=64"],
+  dalfox: ["https://github.com/hahwul.png?size=64", "https://cdn.simpleicons.org/go/00ADD8"],
+  commix: [KALI_SVG("commix"), "https://github.com/commixproject.png?size=64"],
+  searchsploit: [KALI_SVG("exploitdb"), "https://github.com/offensive-security.png?size=64"],
+  msfconsole: [KALI_SVG("metasploit-framework"), "https://cdn.simpleicons.org/metasploit/2596CD"],
+  metasploit: [KALI_SVG("metasploit-framework"), "https://cdn.simpleicons.org/metasploit/2596CD"],
+  semgrep: ["https://cdn.simpleicons.org/semgrep/2ECDA7", "/icons/mcp/semgrep.png"],
+  trivy: ["https://cdn.simpleicons.org/trivy/1904DA", "/icons/mcp/trivy.png"],
+  gitleaks: ["https://github.com/gitleaks.png?size=64", "https://cdn.simpleicons.org/git/F05032"],
+  // ---- 4. 密码认证 (AuthCrypto) ----
+  hydra: [KALI_SVG("hydra"), "https://github.com/vanhauser-thc.png?size=64"],
+  john: [KALI_SVG("john"), "https://github.com/openwall.png?size=64"],
+  hashcat: [KALI_SVG("hashcat"), "https://github.com/hashcat.png?size=64"],
+  medusa: [KALI_SVG("medusa"), "https://github.com/jmk-foofus.png?size=64"],
+  jwt_tool: ["https://github.com/ticarpi.png?size=64", "https://cdn.simpleicons.org/jsonwebtokens/ffffff"],
+  hashid: [KALI_SVG("hashid"), "https://github.com/psypanda.png?size=64"],
+  cewl: [KALI_SVG("cewl"), "https://github.com/digininja.png?size=64"],
+  openssl: ["https://cdn.simpleicons.org/openssl/721412", "https://github.com/openssl.png?size=64"],
+  // ---- 5. 二进制与 Pwn / RE (PwnBinary) ----
+  gdb: ["https://www.gnu.org/graphics/heckert_gnu.transp.small.png", KALI_SVG("gdb")],
+  gdb_multiarch: ["https://www.gnu.org/graphics/heckert_gnu.transp.small.png", KALI_SVG("gdb")],
+  "gdb-multiarch": ["https://www.gnu.org/graphics/heckert_gnu.transp.small.png", KALI_SVG("gdb")],
+  pwndbg: ["https://github.com/pwndbg.png?size=64", "https://www.gnu.org/graphics/heckert_gnu.transp.small.png"],
+  radare2: [KALI_SVG("radare2"), "https://github.com/radareorg.png?size=64"],
+  r2: [KALI_SVG("radare2"), "https://github.com/radareorg.png?size=64"],
+  ghidra: [KALI_SVG("ghidra"), "https://github.com/NationalSecurityAgency.png?size=64"],
+  checksec: ["https://github.com/slimm609.png?size=64", KALI_SVG("checksec")],
+  ropgadget: ["https://github.com/JonathanSalwan.png?size=64", "/icons/mcp/kali.svg"],
+  ropper: ["https://github.com/sashs.png?size=64", "/icons/mcp/kali.svg"],
+  one_gadget: ["https://github.com/david942j.png?size=64", "https://cdn.simpleicons.org/ruby/CC342D"],
+  patchelf: ["https://github.com/NixOS.png?size=64", "https://cdn.simpleicons.org/nixos/5277C3"],
+  pwninit: ["https://github.com/io12.png?size=64", "https://cdn.simpleicons.org/rust/ffffff"],
+  "seccomp-tools": ["https://github.com/david942j.png?size=64", "https://cdn.simpleicons.org/linux/FCC624"],
+  upx: ["https://github.com/upx.png?size=64", "https://cdn.simpleicons.org/gnubash/4EAA25"],
+  binwalk: [KALI_SVG("binwalk"), "https://github.com/ReFirmLabs.png?size=64"],
+  wasm2wat: ["https://cdn.simpleicons.org/webassembly/654FF0", "https://github.com/WebAssembly.png?size=64"],
+  apktool: [KALI_SVG("apktool"), "https://github.com/iBotPeaches.png?size=64"],
+  jadx: ["https://github.com/skylot.png?size=64", "/icons/mcp/jadx.png"],
+  pycdc: ["https://github.com/zrax.png?size=64", "https://cdn.simpleicons.org/python/3776AB"],
+  frida: ["https://github.com/frida.png?size=64", "https://frida.re/favicon.ico"],
+  "qemu-x86_64": ["https://cdn.simpleicons.org/qemu/FF6600", "https://github.com/qemu.png?size=64"],
+  "qemu-system-x86_64": ["https://cdn.simpleicons.org/qemu/FF6600", "https://github.com/qemu.png?size=64"],
+  qemu: ["https://cdn.simpleicons.org/qemu/FF6600", "https://github.com/qemu.png?size=64"],
+  objdump: ["https://www.gnu.org/graphics/heckert_gnu.transp.small.png", "https://cdn.simpleicons.org/gnu/A42E2B"],
+  readelf: ["https://www.gnu.org/graphics/heckert_gnu.transp.small.png", "https://cdn.simpleicons.org/gnu/A42E2B"],
+  strace: ["https://github.com/strace.png?size=64", "https://cdn.simpleicons.org/linux/FCC624"],
+  ltrace: ["https://cdn.simpleicons.org/linux/FCC624", "https://www.gnu.org/graphics/heckert_gnu.transp.small.png"],
+  exiftool: ["https://exiftool.org/favicon.ico", "https://github.com/exiftool.png?size=64"],
+  steghide: [KALI_SVG("steghide"), "/icons/mcp/kali.svg"],
+  // ---- 6. 内网横向 (LateralAd) ----
+  impacket: [KALI_SVG("impacket"), "https://github.com/fortra.png?size=64"],
+  "impacket-secretsdump": [KALI_SVG("impacket"), "https://github.com/fortra.png?size=64"],
+  nxc: [KALI_SVG("netexec"), "https://github.com/Pennyw0rth.png?size=64"],
+  netexec: [KALI_SVG("netexec"), "https://github.com/Pennyw0rth.png?size=64"],
+  evil_winrm: [KALI_SVG("evil-winrm"), "https://github.com/Hackplayers.png?size=64"],
+  "evil-winrm": [KALI_SVG("evil-winrm"), "https://github.com/Hackplayers.png?size=64"],
+  responder: [KALI_SVG("responder"), "https://github.com/lgandx.png?size=64"],
+  bloodhound_py: [KALI_SVG("bloodhound"), "https://github.com/BloodHoundAD.png?size=64"],
+  "bloodhound-python": [KALI_SVG("bloodhound"), "https://github.com/BloodHoundAD.png?size=64"],
+  bloodhound: [KALI_SVG("bloodhound"), "https://github.com/BloodHoundAD.png?size=64"],
+  smbclient: ["https://www.samba.org/samba/style/2010/grey/favicon.ico", "https://github.com/samba-team.png?size=64"],
+  enum4linux: [KALI_SVG("enum4linux-ng"), "https://github.com/cddmp.png?size=64"],
+  "enum4linux-ng": [KALI_SVG("enum4linux-ng"), "https://github.com/cddmp.png?size=64"],
+  chisel: [KALI_SVG("chisel"), "https://github.com/jpillora.png?size=64"],
+  proxychains4: [KALI_SVG("proxychains-ng"), "https://github.com/rofl0r.png?size=64"],
+  proxychains: [KALI_SVG("proxychains-ng"), "https://github.com/rofl0r.png?size=64"],
+  socat: [KALI_SVG("socat"), "https://cdn.simpleicons.org/linux/FCC624"],
+  // ---- 7. 流量辅助与运行时 (TrafficAux) ----
+  curl: ["https://cdn.simpleicons.org/curl/073551", "/icons/curl.svg"],
+  mitmproxy: [KALI_SVG("mitmproxy"), "https://github.com/mitmproxy.png?size=64"],
+  mitmdump: [KALI_SVG("mitmproxy"), "https://github.com/mitmproxy.png?size=64"],
+  tshark: ["https://cdn.simpleicons.org/wireshark/1679A7", "https://www.wireshark.org/assets/images/wireshark-logo.png"],
+  wireshark: ["https://cdn.simpleicons.org/wireshark/1679A7", "https://www.wireshark.org/assets/images/wireshark-logo.png"],
+  tcpdump: [KALI_SVG("tcpdump"), "https://github.com/the-tcpdump-group.png?size=64"],
+  burpsuite: ["https://cdn.simpleicons.org/burpsuite/FF6633", "/icons/mcp/burp.png"],
+  yakit: ["/icons/mcp/yakit.png", "https://github.com/yaklang.png?size=64"],
+  jq: ["https://cdn.simpleicons.org/jq/ffffff", "https://github.com/jqlang.png?size=64"],
+  python3: ["https://cdn.simpleicons.org/python/3776AB", "https://github.com/python.png?size=64"],
+  docker: ["https://cdn.simpleicons.org/docker/2496ED", "/icons/mcp/docker.svg"],
   github: "/icons/github.svg",
+  // ---- Common Dynamic Kali Tools ----
+  aircrack: [KALI_SVG("aircrack-ng"), "https://github.com/aircrack-ng.png?size=64"],
+  bettercap: [KALI_SVG("bettercap"), "https://github.com/bettercap.png?size=64"],
+  ettercap: [KALI_SVG("ettercap"), "https://github.com/Ettercap.png?size=64"],
+  maltego: [KALI_SVG("maltego"), "https://github.com/paterva.png?size=64"],
+  zaproxy: [KALI_SVG("zaproxy"), "https://cdn.simpleicons.org/owasp/ffffff"],
+  wifite: [KALI_SVG("wifite"), "https://github.com/derv82.png?size=64"],
+  kismet: [KALI_SVG("kismet"), "https://github.com/kismetwireless.png?size=64"],
+  yara: [KALI_SVG("yara"), "https://github.com/VirusTotal.png?size=64"],
+  autopsy: [KALI_SVG("autopsy"), "https://github.com/sleuthkit.png?size=64"],
+  volatility: [KALI_SVG("volatility3"), "https://github.com/volatilityfoundation.png?size=64"],
+  beef: [KALI_SVG("beef-xss"), "https://github.com/beefproject.png?size=64"],
+  sherlock: [KALI_SVG("sherlock"), "https://github.com/sherlock-project.png?size=64"],
+  spiderfoot: [KALI_SVG("spiderfoot"), "https://github.com/smicallef.png?size=64"],
+  recon_ng: [KALI_SVG("recon-ng"), "https://github.com/lanmaster53.png?size=64"],
+  dirb: [KALI_SVG("dirb"), "/icons/mcp/kali.svg"],
+  dirbuster: [KALI_SVG("dirbuster"), "/icons/mcp/kali.svg"],
+  ncat: [KALI_SVG("nmap"), "https://nmap.org/images/sitelogo-nmap.svg"],
+  netcat: [KALI_SVG("netcat"), "/icons/mcp/kali.svg"],
+  crackmapexec: [KALI_SVG("netexec"), "https://github.com/Pennyw0rth.png?size=64"],
+  sliver: ["https://github.com/BishopFox.png?size=64", "/icons/mcp/kali.svg"],
+  pwntools: ["https://github.com/Gallopsled.png?size=64", "https://cdn.simpleicons.org/python/3776AB"],
+  angr: ["https://github.com/angr.png?size=64", "https://cdn.simpleicons.org/python/3776AB"],
+  cutter: ["https://github.com/rizinorg.png?size=64", KALI_SVG("radare2")],
+  rizin: ["https://github.com/rizinorg.png?size=64", KALI_SVG("radare2")],
+  caido: ["/icons/mcp/caido.png", "https://github.com/caido.png?size=64"],
+  kubectl: ["https://cdn.simpleicons.org/kubernetes/326CE5", "/icons/mcp/kubernetes.svg"],
+  git: ["https://cdn.simpleicons.org/git/F05032", "/icons/github.svg"],
+  tor: ["https://cdn.simpleicons.org/torproject/7D4698", KALI_SVG("tor")],
+  openvpn: ["https://cdn.simpleicons.org/openvpn/EA7E20", "/icons/mcp/kali.svg"],
+  wireguard: ["https://cdn.simpleicons.org/wireguard/88171A", "/icons/mcp/kali.svg"],
 };
 
 /**
- * Security tool icon loader using official network/bundled logos with automatic `>_` fallback.
+ * Security tool icon loader using authentic official online logos (with multi-URL fallback chain)
+ * plus automatic Kali Linux official tool SVG resolution for all dynamically discovered Kali tools.
  */
 export const ToolBrandIcon: React.FC<
   BrandIconProps & { binary?: string }
 > = ({ id, binary, size = 28, className = "" }) => {
-  const candidates = [
-    id.trim().toLowerCase(),
-    binary?.trim().toLowerCase() ?? "",
-  ];
+  const idNorm = id.trim().toLowerCase();
+  const binNorm = (binary?.trim().toLowerCase() ?? "").replace(/\.exe$/i, "");
+
+  if (idNorm.startsWith("handler") || binNorm.startsWith("handler")) {
+    return <HandlerLogo size={size} className={className} />;
+  }
+
+  const candidates = [idNorm, binNorm, idNorm.replace(/^kali_/, "")];
   for (const key of candidates) {
     if (!key) continue;
     if (TOOL_ICON_MAP[key]) {
@@ -230,12 +358,25 @@ export const ToolBrandIcon: React.FC<
       );
     }
     for (const [k, src] of Object.entries(TOOL_ICON_MAP)) {
-      if (key.includes(k)) {
+      if (k.length >= 3 && key.includes(k)) {
         return <SmartBrandImg src={src} alt={id} size={size} className={className} />;
       }
     }
   }
-  return <TerminalFallbackIcon size={size} className={className} />;
+
+  // Dynamically discovered Kali tools & unknown binaries -> try Kali official tool SVG first, then Kali badge
+  const kaliSlug = (binNorm || idNorm.replace(/^kali_/, "")).replace(/[^a-z0-9-]/g, "");
+  if (kaliSlug) {
+    return (
+      <SmartBrandImg
+        src={[KALI_SVG(kaliSlug), "/icons/mcp/kali.svg"]}
+        alt={id}
+        size={size}
+        className={className}
+      />
+    );
+  }
+  return <SmartBrandImg src="/icons/mcp/kali.svg" alt={id} size={size} className={className} />;
 };
 
 /**

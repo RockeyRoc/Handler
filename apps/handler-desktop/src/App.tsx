@@ -7,10 +7,12 @@ import {
   compactRunContext,
   createWorkspace,
   deleteWorkspace,
+  detectWindowsShells,
   executeSlashCommand,
   getBootstrapState,
   getCapabilityCheckpoint,
   getGraph,
+  getHostPoolConfig,
   getProjectMeta,
   getPromptProfile,
   getRunContextUsage,
@@ -18,8 +20,11 @@ import {
   getTeamStatus,
   honeypotAction,
   injectRunUserMessage,
+  installKaliToolPack,
+  installSecurityTool,
   launchTask,
   listChatMessages,
+  listHosts,
   listMountedSessionMcps,
   listPendingUserInjections,
   listRunBackgroundTasks,
@@ -28,6 +33,7 @@ import {
   listWorkspaceFiles,
   mountSessionMcp,
   openLocalPath,
+  refreshSecurityTools,
   renameRun,
   renameWorkspace,
   reorderRuns,
@@ -44,20 +50,31 @@ import {
   subscribeGraphEvents,
   subscribePermissionRequested,
   subscribeRunWorkspaceBound,
+  subscribeRunsUpdated,
   subscribeSecurityAlerts,
+  subscribeSecurityToolsUpdated,
   subscribeSubagentsUpdated,
   subscribeSwarmEvents,
   subscribeTaskStreamEvents,
   subscribeTeamEvents,
+  subscribeToolInstallProgress,
   subscribeUpdateProgress,
   subscribeUserInjectionUpdated,
+  subscribeWorkspacesUpdated,
   toggleEgressLock,
   updateSessionModelState,
 } from "./api/bridge";
 import type { BackgroundTaskItem } from "./components/BackgroundTasksDrawer";
+import {
+  BottomTerminalPanel,
+  type ActiveToolInstallState,
+  type BottomPanelTab,
+} from "./components/BottomTerminalPanel";
 import { Composer } from "./components/Composer";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { GlobalSearchModal } from "./components/GlobalSearchModal";
+import { HostPoolSidebarSection } from "./components/HostPoolSidebarSection";
+import type { HostWorkspaceTab } from "./components/HostsView";
 import { ProjectOverview } from "./components/ProjectOverview";
 import {
   ProjectSettingsModal,
@@ -83,6 +100,9 @@ const SettingsView = lazy(() =>
 const TaskWorkbenchView = lazy(() =>
   import("./components/TaskWorkbenchView").then((m) => ({ default: m.TaskWorkbenchView })),
 );
+const AssetGraphModal = lazy(() =>
+  import("./components/AssetGraphModal").then((m) => ({ default: m.AssetGraphModal })),
+);
 import type {
   ActivityLogEntry,
   AppSurface,
@@ -96,8 +116,11 @@ import type {
   ExecutionMode,
   ExecutionStepRecord,
   HoneypotActionKind,
+  HostOverviewDto,
+  HostPoolConfigDto,
   InjectedUserMessageDto,
   JevGuardMode,
+  KaliToolPackDto,
   PermissionDecisionKind,
   PermissionRequestEvent,
   ProjectMetaDto,
@@ -107,12 +130,15 @@ import type {
   RunContextUsage,
   RunRecord,
   SecurityAlertEvent,
+  SecurityToolStatus,
   SessionCapabilityRecord,
+  SettingsTab,
   SpaceMode,
   SubagentSummaryDto,
   TaskStreamEvent,
   ThemeMode,
   UpdateDownloadProgressEvent,
+  WindowsShellAvailability,
   WorkspaceFileDto,
 } from "./types/handler";
 
@@ -158,7 +184,7 @@ export function App() {
   const [rightDrawerWidth, setRightDrawerWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem("handler.layout.rightDrawerWidth"));
-      if (Number.isFinite(saved) && saved >= 260 && saved <= 840) return saved;
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 720) return saved;
     } catch {
       // ignore storage errors
     }
@@ -169,11 +195,30 @@ export function App() {
   const [spaceMode, setSpaceMode] = useState<SpaceMode>("personal");
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("graph");
+  const [bottomTerminalOpen, setBottomTerminalOpen] = useState(false);
+  const [bottomTerminalHeight, setBottomTerminalHeight] = useState(240);
+  const [bottomTerminalTab, setBottomTerminalTab] = useState<BottomPanelTab>("terminal");
+  const [activeToolInstall, setActiveToolInstall] = useState<ActiveToolInstallState | null>(null);
+  const [hostsList, setHostsList] = useState<HostOverviewDto[]>([]);
+  const [loadingHostsList, setLoadingHostsList] = useState(false);
+  const [hostPoolCfg, setHostPoolCfg] = useState<HostPoolConfigDto>({
+    windows_shell: "power_shell",
+    wsl_as_host_enabled: true,
+    local_hostname: "此电脑",
+  });
+  const [windowsShells, setWindowsShells] = useState<WindowsShellAvailability[]>([]);
+  const [selectedHostInPool, setSelectedHostInPool] = useState<string>("host_local");
+  const [hostWorkspaceTab, setHostWorkspaceTab] = useState<HostWorkspaceTab>("overview");
+  const prevSurfaceBeforeHostsRef = useRef<AppSurface>("welcome");
+  const prevRunIdForTerminalRef = useRef<string | null>(null);
   const [openTabs, setOpenTabs] = useState<OpenTabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [globalAssetGraphOpen, setGlobalAssetGraphOpen] = useState(false);
+  const lastFilesRefreshAtRef = useRef<number>(0);
+  const graphRefreshTimerRef = useRef<number | null>(null);
   const [drilledProjectPath, setDrilledProjectPath] = useState<string | null>(null);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [projectSettingsTab, setProjectSettingsTab] =
@@ -182,6 +227,9 @@ export function App() {
     useState<string | null>(null);
   const [projectMetaNonce, setProjectMetaNonce] = useState(0);
   const [arsenalInitialTab, setArsenalInitialTab] = useState<ArsenalTab | undefined>(
+    undefined,
+  );
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(
     undefined,
   );
   const [subagents, setSubagents] = useState<SubagentSummaryDto[]>([]);
@@ -211,7 +259,45 @@ export function App() {
     return {};
   }, []);
 
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPromptState] = useState("");
+  const [promptSyncVersion, setPromptSyncVersion] = useState(0);
+  const promptRef = useRef("");
+  const setPrompt = useCallback(
+    (val: string | ((prev: string) => string)) => {
+      const next = typeof val === "function" ? val(promptRef.current) : val;
+      promptRef.current = next;
+      setPromptState(next);
+      setPromptSyncVersion((v) => v + 1);
+    },
+    [],
+  );
+  const handlePromptLiveChange = useCallback((val: string) => {
+    promptRef.current = val;
+    const rid = selectedRunIdRef.current;
+    if (rid) {
+      const cur = runDraftsRef.current.get(rid);
+      runDraftsRef.current.set(rid, {
+        target: cur?.target ?? "",
+        goal: cur?.goal ?? "",
+        prompt: val,
+      });
+    }
+  }, []);
+  const handleOpenBrowserSettings = useCallback(() => {
+    setSettingsInitialTab("browser");
+    setSurface("settings");
+  }, []);
+  const handleSelectSurface = useCallback((s: AppSurface) => {
+    if (s === "settings") {
+      setSettingsInitialTab(undefined);
+    }
+    setSurface((prev) => {
+      if (s === "hosts" && prev !== "hosts") {
+        prevSurfaceBeforeHostsRef.current = prev;
+      }
+      return s;
+    });
+  }, []);
   const [target, setTarget] = useState("");
   const [goal, setGoal] = useState("");
   const [selectedHostEnv, setSelectedHostEnv] = useState("wsl_kali");
@@ -275,6 +361,96 @@ export function App() {
   useEffect(() => {
     showHiddenHandlerDirRef.current = showHiddenHandlerDir;
   }, [showHiddenHandlerDir]);
+
+  // Load Host Pool metadata & Windows shell availability once on startup (shared by Sidebar, HostsView, BottomTerminalPanel)
+  const refreshHostPool = useCallback(async () => {
+    setLoadingHostsList(true);
+    try {
+      const [list, shells, poolCfg] = await Promise.all([
+        listHosts(),
+        detectWindowsShells(),
+        getHostPoolConfig(),
+      ]);
+      setHostsList(list);
+      setWindowsShells(shells);
+      setHostPoolCfg(poolCfg);
+      setSelectedHostInPool((curr) =>
+        list.some((h) => h.id === curr)
+          ? curr
+          : list.find((h) => h.is_default)?.id ?? list[0]?.id ?? "host_local",
+      );
+    } catch {
+      // ignore in browser preview mode
+    } finally {
+      setLoadingHostsList(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshHostPool();
+  }, [refreshHostPool]);
+
+  // Auto-sync security tools across the app without needing manual Refresh in 武器库
+  useEffect(() => {
+    let unlistenTools: (() => void) | null = null;
+    void subscribeSecurityToolsUpdated((tools) => {
+      setBootstrap((prev) => (prev ? { ...prev, security_tools: tools } : prev));
+    }).then((fn) => {
+      unlistenTools = fn;
+    });
+
+    const probeTimer = window.setTimeout(() => {
+      void refreshSecurityTools()
+        .then((tools) => {
+          setBootstrap((prev) => (prev ? { ...prev, security_tools: tools } : prev));
+        })
+        .catch(() => {});
+    }, 650);
+
+    return () => {
+      window.clearTimeout(probeTimer);
+      unlistenTools?.();
+    };
+  }, []);
+
+  // Global tool/pack installation progress stream (persists even after closing Kali pack modal!)
+  useEffect(() => {
+    let unlistenProg: (() => void) | null = null;
+    void subscribeToolInstallProgress((ev) => {
+      setActiveToolInstall((prev) => {
+        const line = ev.line?.trim();
+        const prevLines = prev && prev.targetId === ev.target_id ? prev.lines : [];
+        const nextLines = line ? [...prevLines.slice(-150), line] : prevLines;
+        return {
+          targetId: ev.target_id,
+          title: prev && prev.targetId === ev.target_id ? prev.title : ev.target_id,
+          running: ev.stage !== "done" && ev.stage !== "error",
+          percent: ev.percent,
+          stage: ev.stage,
+          lines: nextLines,
+        };
+      });
+    }).then((fn) => {
+      unlistenProg = fn;
+    });
+    return () => {
+      unlistenProg?.();
+    };
+  }, []);
+
+  // Automatically close bottom terminal when switching to a different conversation
+  useEffect(() => {
+    const prev = prevRunIdForTerminalRef.current;
+    prevRunIdForTerminalRef.current = selectedRunId;
+    if (prev && selectedRunId && prev !== selectedRunId && !activeToolInstall?.running) {
+      setBottomTerminalOpen(false);
+    }
+  }, [selectedRunId, activeToolInstall?.running]);
+
+  const defaultPoolHostId = useMemo(
+    () => hostsList.find((h) => h.is_default)?.id ?? "host_local",
+    [hostsList],
+  );
 
   // Reclaim finished non-active run stream caches when switching tasks to keep RAM flat
   useEffect(() => {
@@ -361,9 +537,13 @@ export function App() {
 
   useEffect(() => {
     if (surface === "task" && selectedRunId) {
-      runDraftsRef.current.set(selectedRunId, { target, goal, prompt });
+      runDraftsRef.current.set(selectedRunId, {
+        target,
+        goal,
+        prompt: promptRef.current,
+      });
     }
-  }, [surface, selectedRunId, target, goal, prompt]);
+  }, [surface, selectedRunId, target, goal]);
 
   const runningRunIds = useMemo(() => {
     const ids = new Set<string>();
@@ -729,18 +909,27 @@ export function App() {
       "1M": 1048576,
     };
     const maxCtx = budgetMap[contextBudget] ?? 262144;
+    const now = Date.now();
+    const shouldRefreshFiles = now - lastFilesRefreshAtRef.current >= 4000;
+    if (shouldRefreshFiles) {
+      lastFilesRefreshAtRef.current = now;
+    }
     const [g, cp, files, usage, obs] = await Promise.all([
       getGraph(selectedWorkspace, selectedRunId).catch(() => null),
       getCapabilityCheckpoint(selectedWorkspace, selectedRunId).catch(() => null),
-      listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current).catch(
-        () => [] as WorkspaceFileDto[],
-      ),
+      shouldRefreshFiles
+        ? listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current).catch(
+            () => null,
+          )
+        : Promise.resolve(null),
       getRunContextUsage(selectedWorkspace, selectedRunId, maxCtx).catch(() => null),
       getRunObservability(selectedWorkspace, selectedRunId).catch(() => null),
     ]);
     setGraph(g);
     setCheckpoint(cp);
-    setWorkspaceFiles(files);
+    if (files !== null) {
+      setWorkspaceFiles(files);
+    }
     setContextUsage(usage);
     if (obs) {
       setSessionCapabilities(obs.capabilities);
@@ -863,7 +1052,18 @@ export function App() {
     register(
       subscribeGraphEvents((ev) => {
         appendLogRef.current("graph", `Graph: ${ev.event}`, JSON.stringify(ev));
-        void refreshActiveGraphRef.current();
+        // Filter by active run_id if present, and debounce 350ms to prevent 5-way IPC storms
+        const evRunId = (ev as { run_id?: string }).run_id;
+        if (evRunId && selectedRunIdRef.current && evRunId !== selectedRunIdRef.current) {
+          return;
+        }
+        if (graphRefreshTimerRef.current !== null) {
+          window.clearTimeout(graphRefreshTimerRef.current);
+        }
+        graphRefreshTimerRef.current = window.setTimeout(() => {
+          graphRefreshTimerRef.current = null;
+          void refreshActiveGraphRef.current();
+        }, 350);
       }),
     );
 
@@ -892,6 +1092,11 @@ export function App() {
             return;
           }
           seen.add(eid);
+          // Bounded ring eviction: never leak unbounded event IDs during long Swarm runs
+          if (seen.size > 2048) {
+            const firstKey = seen.values().next().value;
+            if (firstKey !== undefined) seen.delete(firstKey);
+          }
         }
         setLiveStreamsByRunId((prev) => {
           const cur: LiveRunStreamState = prev[rid] ?? {
@@ -911,7 +1116,7 @@ export function App() {
               };
               nextEvents = [...cur.events.slice(0, -1), merged];
             } else {
-              nextEvents = [...cur.events, ev];
+              nextEvents = [...cur.events.slice(-449), ev];
             }
           } else if (ev.event === "content_delta") {
             const last = cur.events[cur.events.length - 1];
@@ -1019,6 +1224,58 @@ export function App() {
               }
             })
             .catch(() => {});
+        }
+      }),
+    );
+
+    register(
+      subscribeWorkspacesUpdated(() => {
+        void refreshBootstrap();
+      }),
+    );
+
+    register(
+      subscribeRunsUpdated((ev) => {
+        const wsPath = ev.workspace_path?.trim();
+        const rid = ev.run_id?.trim();
+        if (rid && typeof ev.running === "boolean") {
+          setLiveStreamsByRunId((prev) => {
+            const cur = prev[rid];
+            if (!ev.running) {
+              if (!cur) return prev;
+              return {
+                ...prev,
+                [rid]: { ...cur, running: false },
+              };
+            }
+            return {
+              ...prev,
+              [rid]: cur
+                ? { ...cur, running: true }
+                : {
+                    running: true,
+                    events: [],
+                    optimisticMessages: [],
+                    basePersistedCount: 0,
+                  },
+            };
+          });
+        }
+        const curWs = selectedWorkspaceRef.current;
+        if (
+          wsPath &&
+          curWs &&
+          wsPath.replace(/\\/g, "/").toLowerCase() ===
+            curWs.replace(/\\/g, "/").toLowerCase()
+        ) {
+          void listRuns(curWs).then(setRuns).catch(() => {});
+          void listWorkspaceFiles(curWs, showHiddenHandlerDirRef.current)
+            .then(setWorkspaceFiles)
+            .catch(() => {});
+          if (rid && selectedRunIdRef.current === rid && !ev.running) {
+            void listChatMessages(curWs, rid).then(setChatMessages).catch(() => {});
+            void refreshActiveGraphRef.current?.();
+          }
         }
       }),
     );
@@ -1519,9 +1776,10 @@ export function App() {
 
   const handleLaunch = async (attachments?: import("./types/handler").ChatAttachmentItem[]) => {
     const hasAttachments = Boolean(attachments && attachments.length > 0);
-    if (!bootstrap || (!prompt.trim() && !hasAttachments)) return;
+    const livePrompt = promptRef.current;
+    if (!bootstrap || (!livePrompt.trim() && !hasAttachments)) return;
     const trimmedPrompt =
-      prompt.trim() ||
+      livePrompt.trim() ||
       `请分析附带的 ${attachments!.length} 个文件：${attachments!.map((a) => a.name).join(", ")}`;
     const continueExistingRun = Boolean(
       surface === "task" && selectedRunId && selectedWorkspace,
@@ -1745,7 +2003,7 @@ export function App() {
 
   const handleInjectMessage = async () => {
     const rid = selectedRunIdRef.current;
-    const text = prompt.trim();
+    const text = promptRef.current.trim();
     if (!rid || !text) return;
     setPrompt("");
     const wsPath = selectedWorkspaceRef.current || selectedWorkspace || "";
@@ -1771,13 +2029,216 @@ export function App() {
     () =>
       bootstrap?.workspaces.find((w) => w.path === selectedWorkspace) ??
       bootstrap?.workspaces[0] ?? {
-        slug: "default",
-        path: selectedWorkspace || "~/.handler/workspaces/default",
+        slug: "",
+        path: selectedWorkspace || "",
         created_at: new Date().toISOString(),
         run_count: 0,
       },
     [bootstrap, selectedWorkspace],
   );
+
+  const handleComposerFileUploaded = useCallback((f: WorkspaceFileDto) => {
+    setWorkspaceFiles((prev) => [f, ...prev]);
+  }, []);
+
+  const anyOverlayOpen =
+    searchOpen ||
+    createProjectOpen ||
+    projectSettingsOpen ||
+    teamModalOpen ||
+    globalAssetGraphOpen ||
+    Boolean(toast) ||
+    globalPendingPermissions.length > 0;
+
+  const mappedBackgroundTasks = useMemo<BackgroundTaskItem[]>(
+    () =>
+      runBackgroundTasks.map((t) => ({
+        id: t.id,
+        runId: t.run_id,
+        title: t.title,
+        target: t.command,
+        workspacePath: t.workspace_path || selectedWorkspace,
+        kind: t.kind,
+        command: t.command,
+        status:
+          t.status === "running"
+            ? "running"
+            : t.status === "stopping"
+              ? "stopping"
+              : t.status === "unknown"
+                ? "unknown"
+                : t.status === "stopped"
+                  ? "aborted"
+                  : t.status === "failed"
+                    ? "error"
+                    : "completed",
+        createdAt: t.started_at ? new Date(t.started_at * 1000).toISOString() : undefined,
+        preview: t.output_preview || undefined,
+        logPath: t.log_path ?? null,
+        exitCode: t.exit_code ?? null,
+        lastConfirmedAt: t.last_confirmed_at ?? null,
+        terminationReason: t.termination_reason ?? null,
+        elapsedMs: t.elapsed_ms,
+      })),
+    [runBackgroundTasks, selectedWorkspace],
+  );
+
+  const handleRefreshSubagents = useCallback(() => {
+    void listSubagents(selectedRunIdRef.current).then(setSubagents).catch(() => {});
+  }, []);
+
+  const handleRefreshBackgroundTasks = useCallback(() => {
+    const rid = selectedRunIdRef.current;
+    if (rid) {
+      void listRunBackgroundTasks(rid).then(setRunBackgroundTasks).catch(() => {});
+    }
+  }, []);
+
+  const handleOpenBackgroundTask = useCallback(
+    (item: BackgroundTaskItem) => {
+      if (item.logPath) {
+        void openLocalPath(item.logPath).catch((e) => pushToast(`打开日志失败: ${String(e)}`));
+      }
+    },
+    [pushToast],
+  );
+
+  const handleCancelBackgroundTask = useCallback(
+    (taskId: string) => {
+      void cancelBackgroundTask(taskId)
+        .then(() => {
+          pushToast(`已请求停止后台任务 ${taskId}（等待进程退出回执）`);
+          const rid = selectedRunIdRef.current;
+          if (rid) {
+            void listRunBackgroundTasks(rid).then(setRunBackgroundTasks).catch(() => {});
+          }
+        })
+        .catch((e) => pushToast(`停止后台任务失败: ${String(e)}`));
+    },
+    [pushToast],
+  );
+
+  const handleResetDrawerWidth = useCallback(() => setRightDrawerWidth(440), []);
+
+  const handleOpenDrawerTabStable = useCallback((t: DrawerTab) => {
+    if (t === "terminal") {
+      setBottomTerminalOpen(true);
+      setBottomTerminalTab("terminal");
+      return;
+    }
+    setRightDrawerOpen(true);
+    setDrawerTab(t);
+  }, []);
+
+  const handleStartToolInstall = useCallback(
+    async (tool: SecurityToolStatus, channel: "auto" | "docker_slot" = "auto") => {
+      setActiveToolInstall({
+        targetId: tool.id,
+        title: tool.name,
+        running: true,
+        percent: 8,
+        stage: "prepare",
+        lines: [`[Handler] 开始安装 ${tool.name} (${tool.binary})...`],
+      });
+      setBottomTerminalOpen(true);
+      setBottomTerminalTab("terminal");
+      try {
+        const res = await installSecurityTool(tool.id, channel);
+        setBootstrap((prev) =>
+          prev ? { ...prev, security_tools: res.refreshed_tools } : prev,
+        );
+        setActiveToolInstall((prev) =>
+          prev && prev.targetId === tool.id
+            ? {
+                ...prev,
+                running: false,
+                percent: 100,
+                stage: res.success ? "done" : "error",
+                lines: [
+                  ...prev.lines,
+                  ...(res.log_tail ? res.log_tail.split("\n").slice(-20) : []),
+                  `[Handler] ${res.message}`,
+                ],
+              }
+            : prev,
+        );
+        pushToast(res.message);
+      } catch (err) {
+        setActiveToolInstall((prev) =>
+          prev && prev.targetId === tool.id
+            ? {
+                ...prev,
+                running: false,
+                percent: 100,
+                stage: "error",
+                lines: [...prev.lines, `[ERR] 安装失败: ${String(err)}`],
+              }
+            : prev,
+        );
+        pushToast(`安装 ${tool.name} 失败: ${String(err)}`);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleStartPackInstall = useCallback(
+    async (pack: KaliToolPackDto, selectedIds: string[]) => {
+      setActiveToolInstall({
+        targetId: pack.id,
+        title: pack.name,
+        running: true,
+        percent: 8,
+        stage: "prepare",
+        lines: [`[Handler] 开始批量安装「${pack.name}」（共 ${selectedIds.length} 项）...`],
+      });
+      setBottomTerminalOpen(true);
+      setBottomTerminalTab("terminal");
+      try {
+        const res = await installKaliToolPack(pack.id, selectedIds);
+        setBootstrap((prev) =>
+          prev ? { ...prev, security_tools: res.refreshed_tools } : prev,
+        );
+        setActiveToolInstall((prev) =>
+          prev && prev.targetId === pack.id
+            ? {
+                ...prev,
+                running: false,
+                percent: 100,
+                stage: res.success ? "done" : "error",
+                lines: [
+                  ...prev.lines,
+                  ...(res.log_tail ? res.log_tail.split("\n").slice(-25) : []),
+                  `[Handler] ${res.message}`,
+                ],
+              }
+            : prev,
+        );
+        pushToast(res.message);
+      } catch (err) {
+        setActiveToolInstall((prev) =>
+          prev && prev.targetId === pack.id
+            ? {
+                ...prev,
+                running: false,
+                percent: 100,
+                stage: "error",
+                lines: [...prev.lines, `[ERR] 套装安装失败: ${String(err)}`],
+              }
+            : prev,
+        );
+        pushToast(`套装安装失败: ${String(err)}`);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleRefreshWorkspaceFilesStable = useCallback(() => {
+    return selectedWorkspace
+      ? listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current).then(
+          setWorkspaceFiles,
+        )
+      : Promise.resolve();
+  }, [selectedWorkspace]);
 
   if (!bootstrap) {
     return (
@@ -1799,7 +2260,8 @@ export function App() {
   const composerElement = (
     <Composer
       prompt={prompt}
-      onPromptChange={setPrompt}
+      promptSyncVersion={promptSyncVersion}
+      onPromptChange={handlePromptLiveChange}
       target={target}
       onTargetChange={setTarget}
       goal={goal}
@@ -1883,7 +2345,7 @@ export function App() {
       onInjectMessage={() => void handleInjectMessage()}
       pendingInjections={pendingInjections}
       onCancel={() => void handleCancel()}
-      onFileUploaded={(f) => setWorkspaceFiles((prev) => [f, ...prev])}
+      onFileUploaded={handleComposerFileUploaded}
       onPreviewAttachment={(relPath) => {
         if (selectedWorkspace) {
           void openLocalPath(`${selectedWorkspace}/${relPath}`).catch(() =>
@@ -1945,11 +2407,28 @@ export function App() {
         rightDrawerOpen={rightDrawerOpen}
         onToggleRightDrawer={() => {
           if (!rightDrawerOpen && surface !== "task") {
-            setSurface("task");
+            if (!selectedRunId && !selectedWorkspace) {
+              setSurface("task");
+              setDrawerTab("browser");
+            } else {
+              setSurface("task");
+            }
           }
           setRightDrawerOpen((v) => !v);
         }}
+        bottomTerminalOpen={bottomTerminalOpen}
+        onToggleBottomTerminal={() => setBottomTerminalOpen((v) => !v)}
+        hasActiveInstall={Boolean(activeToolInstall?.running)}
         onOpenDrawerTab={(t) => {
+          if (t === "terminal") {
+            setBottomTerminalOpen(true);
+            setBottomTerminalTab("terminal");
+            return;
+          }
+          if (t !== "browser" && !selectedRunId && !selectedWorkspace) {
+            pushToast("请先选择或启动一个项目任务，再查看工作区抽屉");
+            return;
+          }
           if (surface !== "task") {
             setSurface("task");
           }
@@ -1958,15 +2437,31 @@ export function App() {
         }}
         onOpenPlugins={() => setSurface("arsenal")}
         onOpenSubagents={() => {
+          if (!selectedRunId && !selectedWorkspace) {
+            pushToast("当前暂无活动任务，请先进入项目或新建任务");
+            return;
+          }
           if (surface !== "task") setSurface("task");
           setRightDrawerOpen(true);
           setDrawerTab("subagents");
           void listSubagents(selectedRunId).then(setSubagents).catch(() => {});
         }}
         onOpenBackgroundTasks={() => {
+          if (!selectedRunId && !selectedWorkspace) {
+            pushToast("当前暂无活动任务，请先进入项目或新建任务");
+            return;
+          }
           if (surface !== "task") setSurface("task");
           setRightDrawerOpen(true);
           setDrawerTab("background_tasks");
+        }}
+        canOpenAssetGraph={Boolean(activeWsObj.path && !activeWsObj.is_standalone)}
+        onOpenAssetGraph={() => {
+          if (!activeWsObj.path) {
+            pushToast("请先选择或创建一个项目工作区以查看全局态势图");
+            return;
+          }
+          setGlobalAssetGraphOpen(true);
         }}
         onStatusToast={pushToast}
         teamStatus={bootstrap.team_status}
@@ -1995,7 +2490,35 @@ export function App() {
           onOpenTeamModal={() => setTeamModalOpen(true)}
           teamStatus={bootstrap.team_status}
           surface={surface}
-          onSelectSurface={setSurface}
+          onSelectSurface={handleSelectSurface}
+          onExitHostsMode={() =>
+            setSurface(
+              prevSurfaceBeforeHostsRef.current === "hosts"
+                ? "welcome"
+                : prevSurfaceBeforeHostsRef.current,
+            )
+          }
+          hostPoolSidebarNode={
+            <HostPoolSidebarSection
+              hosts={hostsList}
+              loadingHosts={loadingHostsList}
+              hostPoolCfg={hostPoolCfg}
+              windowsShells={windowsShells}
+              selectedHostId={selectedHostInPool}
+              onSelectHost={(hid) => setSelectedHostInPool(hid)}
+              onOpenHostTerminal={(hid) => {
+                setSelectedHostInPool(hid);
+                setHostWorkspaceTab("terminal");
+              }}
+              onRefreshHosts={refreshHostPool}
+              onHostsUpdated={(next) => {
+                setHostsList(next);
+                void refreshBootstrap();
+              }}
+              onHostPoolCfgUpdated={setHostPoolCfg}
+              onStatusToast={pushToast}
+            />
+          }
           onNewStandaloneTask={() => {
             setDrilledProjectPath(null);
             setSelectedWorkspace("");
@@ -2244,7 +2767,8 @@ export function App() {
           </div>
         )}
 
-        {/* Center Workspace: in task mode TaskWorkbenchView owns the deep-black/white borderless rounded panel + external RightDrawer */}
+        {/* Center Column: Top Surface Card + Bottom Docked VSCode-Style Terminal */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         <main
           className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 ${
             surface === "task"
@@ -2473,88 +2997,26 @@ export function App() {
               onCompactContext={handleCompactContext}
               externalAgents={bootstrap.external_agents}
               subagents={subagents}
-              onRefreshSubagents={() => {
-                void listSubagents(selectedRunId).then(setSubagents).catch(() => {});
-              }}
-              backgroundTasks={runBackgroundTasks.map<BackgroundTaskItem>((t) => ({
-                id: t.id,
-                runId: t.run_id,
-                title: t.title,
-                target: t.command,
-                workspacePath: t.workspace_path || selectedWorkspace,
-                kind: t.kind,
-                command: t.command,
-                status:
-                  t.status === "running"
-                    ? "running"
-                    : t.status === "stopping"
-                      ? "stopping"
-                      : t.status === "unknown"
-                        ? "unknown"
-                        : t.status === "stopped"
-                          ? "aborted"
-                          : t.status === "failed"
-                            ? "error"
-                            : "completed",
-                createdAt: t.started_at
-                  ? new Date(t.started_at * 1000).toISOString()
-                  : undefined,
-                preview: t.output_preview || undefined,
-                logPath: t.log_path ?? null,
-                exitCode: t.exit_code ?? null,
-                lastConfirmedAt: t.last_confirmed_at ?? null,
-                terminationReason: t.termination_reason ?? null,
-                elapsedMs: t.elapsed_ms,
-              }))}
-              onRefreshBackgroundTasks={() => {
-                if (selectedRunId) {
-                  void listRunBackgroundTasks(selectedRunId)
-                    .then(setRunBackgroundTasks)
-                    .catch(() => {});
-                }
-              }}
-              onOpenBackgroundTask={(item) => {
-                if (item.logPath) {
-                  void openLocalPath(item.logPath).catch((e) =>
-                    pushToast(`打开日志失败: ${String(e)}`),
-                  );
-                }
-              }}
-              onCancelBackgroundTask={(taskId) => {
-                void cancelBackgroundTask(taskId)
-                  .then(() => {
-                    pushToast(`已请求停止后台任务 ${taskId}（等待进程退出回执）`);
-                    if (selectedRunId) {
-                      void listRunBackgroundTasks(selectedRunId)
-                        .then(setRunBackgroundTasks)
-                        .catch(() => {});
-                    }
-                  })
-                  .catch((e) => pushToast(`停止后台任务失败: ${String(e)}`));
-              }}
+              onRefreshSubagents={handleRefreshSubagents}
+              backgroundTasks={mappedBackgroundTasks}
+              onRefreshBackgroundTasks={handleRefreshBackgroundTasks}
+              onOpenBackgroundTask={handleOpenBackgroundTask}
+              onCancelBackgroundTask={handleCancelBackgroundTask}
+              overlayBlocked={anyOverlayOpen}
+              onOpenBrowserSettings={handleOpenBrowserSettings}
               sessionCapabilities={sessionCapabilities}
               executionSteps={executionSteps}
               drawerOpen={rightDrawerOpen}
               drawerWidth={rightDrawerWidth}
               onDrawerWidthChange={setRightDrawerWidth}
-              onResetDrawerWidth={() => setRightDrawerWidth(440)}
+              onResetDrawerWidth={handleResetDrawerWidth}
               drawerTab={drawerTab}
               onSelectDrawerTab={setDrawerTab}
-              onOpenDrawerTab={(t) => {
-                setRightDrawerOpen(true);
-                setDrawerTab(t);
-              }}
+              onOpenDrawerTab={handleOpenDrawerTabStable}
               teamStatus={bootstrap.team_status}
               operatorName={operatorName}
               onRefreshGraph={refreshActiveGraph}
-              onRefreshFiles={() =>
-                selectedWorkspace
-                  ? listWorkspaceFiles(
-                      selectedWorkspace,
-                      showHiddenHandlerDirRef.current,
-                    ).then(setWorkspaceFiles)
-                  : Promise.resolve()
-              }
+              onRefreshFiles={handleRefreshWorkspaceFilesStable}
               onOpenFolder={(p) =>
                 void openLocalPath(p).catch((e) =>
                   pushToast(`打开目录失败: ${String(e)}`),
@@ -2562,6 +3024,28 @@ export function App() {
               }
               onStatusToast={pushToast}
               composerElement={composerElement}
+              bottomTerminalElement={
+                <BottomTerminalPanel
+                  open={bottomTerminalOpen}
+                  height={bottomTerminalHeight}
+                  onHeightChange={setBottomTerminalHeight}
+                  onClose={() => setBottomTerminalOpen(false)}
+                  activeTab={bottomTerminalTab}
+                  onChangeTab={setBottomTerminalTab}
+                  defaultHostId={defaultPoolHostId}
+                  wslAsHostEnabled={hostPoolCfg.wsl_as_host_enabled}
+                  defaultWindowsShell={hostPoolCfg.windows_shell}
+                  hosts={hostsList}
+                  windowsShells={windowsShells}
+                  workspacePath={selectedWorkspace}
+                  terminalOutput={terminalOutput}
+                  taskStreamEvents={taskStreamEvents}
+                  graph={graph}
+                  activeInstall={activeToolInstall}
+                  onClearInstallLog={() => setActiveToolInstall(null)}
+                  onStatusToast={pushToast}
+                />
+              }
             />
             </Suspense>
           )}
@@ -2569,8 +3053,23 @@ export function App() {
           {surface === "hosts" && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载主机池...</div>}>
             <HostsView
+              hosts={hostsList}
+              hostPoolCfg={hostPoolCfg}
+              windowsShells={windowsShells}
+              selectedHostId={selectedHostInPool}
+              activeTab={hostWorkspaceTab}
+              onChangeTab={setHostWorkspaceTab}
+              recentRuns={[...runs, ...(bootstrap.standalone_runs ?? []).map((s) => s.run)]}
+              workspacePath={selectedWorkspace}
+              operatorName={operatorName}
+              onSelectHost={setSelectedHostInPool}
+              onHostsUpdated={setHostsList}
+              onHostPoolCfgUpdated={setHostPoolCfg}
               onStatusToast={pushToast}
-              onHostsChanged={() => void refreshBootstrap()}
+              onHostsChanged={() => {
+                void refreshHostPool();
+                void refreshBootstrap();
+              }}
             />
             </Suspense>
           )}
@@ -2602,6 +3101,18 @@ export function App() {
               gatewayListen={bootstrap.gateway_status.listen}
               egressLocked={bootstrap.gateway_status.egress_locked}
               initialTab={arsenalInitialTab}
+              activeInstall={activeToolInstall}
+              onStartToolInstall={handleStartToolInstall}
+              onStartPackInstall={handleStartPackInstall}
+              onOpenBottomTerminal={() => {
+                setBottomTerminalOpen(true);
+                setBottomTerminalTab("terminal");
+              }}
+              onUpdateSecurityTools={(tools) =>
+                setBootstrap((prev) =>
+                  prev ? { ...prev, security_tools: tools } : prev,
+                )
+              }
               onUpdateExternalAgents={(agents) =>
                 setBootstrap((prev) =>
                   prev ? { ...prev, external_agents: agents } : prev,
@@ -2621,6 +3132,7 @@ export function App() {
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载设置中心...</div>}>
             <SettingsView
               bootstrap={bootstrap}
+              initialTab={settingsInitialTab}
               onRefreshBootstrap={refreshBootstrap}
               onThemeChange={applyTheme}
               onSelectComposerModel={(label, group) => {
@@ -2700,101 +3212,176 @@ export function App() {
             </div>
           )}
         </main>
+
+        {/* Bottom Docked Terminal on non-task surfaces (AnimatePresence smoothly glides open & close) */}
+        {surface !== "task" && !(surface === "hosts" && hostWorkspaceTab === "terminal") && (
+          <BottomTerminalPanel
+            open={bottomTerminalOpen}
+            height={bottomTerminalHeight}
+            onHeightChange={setBottomTerminalHeight}
+            onClose={() => setBottomTerminalOpen(false)}
+            activeTab={bottomTerminalTab}
+            onChangeTab={setBottomTerminalTab}
+            defaultHostId={defaultPoolHostId}
+            wslAsHostEnabled={hostPoolCfg.wsl_as_host_enabled}
+            defaultWindowsShell={hostPoolCfg.windows_shell}
+            hosts={hostsList}
+            windowsShells={windowsShells}
+            workspacePath={selectedWorkspace}
+            terminalOutput={terminalOutput}
+            taskStreamEvents={taskStreamEvents}
+            graph={graph}
+            activeInstall={activeToolInstall}
+            onClearInstallLog={() => setActiveToolInstall(null)}
+            onStatusToast={pushToast}
+          />
+        )}
+        </div>
       </div>
 
-      {/* Ctrl+K Search Palette */}
-      <GlobalSearchModal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        workspaces={bootstrap.workspaces}
-        runs={runs}
-        nodes={graph?.nodes ?? []}
-        skills={bootstrap.skills}
-        onSelectWorkspace={(wsPath) => {
-          setSelectedWorkspace(wsPath);
-          setDrilledProjectPath(wsPath);
-          setSurface("project");
-          void refreshWorkspaceData(wsPath, null);
-        }}
-        onSelectRun={(runId) => {
-          void openTaskSurface(selectedWorkspace, runId);
-        }}
-        onInsertSkill={(skillName) => {
-          setPrompt(`/${skillName} `);
-          setSurface("welcome");
-        }}
-      />
+      {/* Ctrl+K Search Palette (conditionally mounted: 0 idle hooks/useMemo when closed) */}
+      {searchOpen && (
+        <GlobalSearchModal
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          workspaces={bootstrap.workspaces}
+          runs={runs}
+          standaloneRuns={bootstrap.standalone_runs ?? []}
+          selectedWorkspace={selectedWorkspace}
+          nodes={graph?.nodes ?? []}
+          skills={bootstrap.skills}
+          onSelectWorkspace={(wsPath) => {
+            setSelectedWorkspace(wsPath);
+            setDrilledProjectPath(wsPath);
+            setSurface("project");
+            void refreshWorkspaceData(wsPath, null);
+          }}
+          onSelectRun={(runId, wsPath) => {
+            void openTaskSurface(wsPath || selectedWorkspace, runId);
+          }}
+          onSelectNode={(node) => {
+            void openTaskSurface(selectedWorkspace, node.run_id);
+            setRightDrawerOpen(true);
+            setDrawerTab("graph");
+          }}
+          onInsertSkill={(skillName) => {
+            setPrompt((prev) => {
+              const trimmed = prev.trim();
+              return trimmed ? `/${skillName} ${trimmed}` : `/${skillName} `;
+            });
+            if (surface !== "task" && surface !== "project") {
+              setSurface("welcome");
+            }
+          }}
+        />
+      )}
 
-      {/* Create Project Modal (v0.4) */}
-      <CreateProjectModal
-        open={createProjectOpen}
-        hostEnvironments={bootstrap.host_environments}
-        defaultHostId={selectedHostEnv}
-        onClose={() => setCreateProjectOpen(false)}
-        onCreate={async ({ displayName, sourceDir, defaultHost, projectMode }) => {
-          const created = await createWorkspace(displayName, {
-            displayName,
-            sourceDir,
-            defaultHost,
-            projectMode,
-          });
-          await refreshBootstrap();
-          setSelectedWorkspace(created.path);
-          setDrilledProjectPath(created.path);
-          setSurface("project");
-          void refreshWorkspaceData(created.path, null);
-          pushToast(
-            `已创建项目: ${created.display_name || created.slug} (${(created.project_mode || projectMode).toUpperCase()})`,
-          );
-        }}
-      />
+      {/* Create Project Modal (conditionally mounted) */}
+      {createProjectOpen && (
+        <CreateProjectModal
+          open={createProjectOpen}
+          hostEnvironments={bootstrap.host_environments}
+          defaultHostId={selectedHostEnv}
+          onClose={() => setCreateProjectOpen(false)}
+          onCreate={async ({ displayName, sourceDir, defaultHost, projectMode }) => {
+            const created = await createWorkspace(displayName, {
+              displayName,
+              sourceDir,
+              defaultHost,
+              projectMode,
+            });
+            await refreshBootstrap();
+            setSelectedWorkspace(created.path);
+            setDrilledProjectPath(created.path);
+            setSurface("project");
+            void refreshWorkspaceData(created.path, null);
+            pushToast(
+              `已创建项目: ${created.display_name || created.slug} (${(created.project_mode || projectMode).toUpperCase()})`,
+            );
+          }}
+        />
+      )}
 
-      {/* ClawsGO Project Settings Modal (Basics / Persona & .agent / Memory / Capabilities) */}
-      <ProjectSettingsModal
-        open={projectSettingsOpen}
-        initialTab={projectSettingsTab}
-        initialMemorySlug={projectSettingsMemorySlug}
-        workspace={activeWsObj}
-        operatorName={operatorName}
-        hostEnvironments={bootstrap.host_environments}
-        skills={bootstrap.skills}
-        mcpServers={bootstrap.mcp_servers}
-        externalAgents={bootstrap.external_agents}
-        gatewayListen={bootstrap.gateway_status.listen}
-        onClose={() => setProjectSettingsOpen(false)}
-        onRefreshBootstrap={refreshBootstrap}
-        onProjectUpdated={async () => {
-          setProjectMetaNonce((n) => n + 1);
-          if (selectedWorkspace) {
-            await listWorkspaceFiles(
-              selectedWorkspace,
-              showHiddenHandlerDirRef.current,
-            )
-              .then(setWorkspaceFiles)
-              .catch(() => {});
+      {/* ClawsGO Project Settings Modal (conditionally mounted) */}
+      {projectSettingsOpen && activeWsObj.path && (
+        <ProjectSettingsModal
+          open={projectSettingsOpen}
+          initialTab={projectSettingsTab}
+          initialMemorySlug={projectSettingsMemorySlug}
+          workspace={activeWsObj}
+          operatorName={operatorName}
+          hostEnvironments={bootstrap.host_environments}
+          skills={bootstrap.skills}
+          mcpServers={bootstrap.mcp_servers}
+          externalAgents={bootstrap.external_agents}
+          gatewayListen={bootstrap.gateway_status.listen}
+          onClose={() => setProjectSettingsOpen(false)}
+          onRefreshBootstrap={refreshBootstrap}
+          onProjectUpdated={async () => {
+            setProjectMetaNonce((n) => n + 1);
+            if (selectedWorkspace) {
+              await listWorkspaceFiles(
+                selectedWorkspace,
+                showHiddenHandlerDirRef.current,
+              )
+                .then(setWorkspaceFiles)
+                .catch(() => {});
+            }
+          }}
+          onJumpToArsenal={(aTab) => {
+            setArsenalInitialTab(aTab);
+            setSurface("arsenal");
+          }}
+          onStatusToast={pushToast}
+        />
+      )}
+
+      {/* LAN Team Collaboration Modal (conditionally mounted) */}
+      {teamModalOpen && (
+        <TeamRoomModal
+          open={teamModalOpen}
+          onClose={() => setTeamModalOpen(false)}
+          workspacePath={selectedWorkspace}
+          gatewayListen={bootstrap.gateway_status.listen}
+          teamStatus={bootstrap.team_status}
+          operatorName={operatorName}
+          onChangeOperatorName={setOperatorName}
+          onTeamStatusChanged={(st) =>
+            setBootstrap((prev) => (prev ? { ...prev, team_status: st } : prev))
           }
-        }}
-        onJumpToArsenal={(aTab) => {
-          setArsenalInitialTab(aTab);
-          setSurface("arsenal");
-        }}
-        onStatusToast={pushToast}
-      />
+          onStatusToast={pushToast}
+        />
+      )}
 
-      {/* LAN Team Collaboration Modal */}
-      <TeamRoomModal
-        open={teamModalOpen}
-        onClose={() => setTeamModalOpen(false)}
-        workspacePath={selectedWorkspace}
-        gatewayListen={bootstrap.gateway_status.listen}
-        teamStatus={bootstrap.team_status}
-        operatorName={operatorName}
-        onChangeOperatorName={setOperatorName}
-        onTeamStatusChanged={(st) =>
-          setBootstrap((prev) => (prev ? { ...prev, team_status: st } : prev))
-        }
-        onStatusToast={pushToast}
-      />
+      {/* Global Situation Map Workbench Modal (accessible from TitleBar on any screen) */}
+      {globalAssetGraphOpen && activeWsObj.path && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 backdrop-blur-xs">
+              <div className="px-4 py-2.5 rounded-full bg-[var(--bg-popover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] shadow-2xl">
+                正在加载全局态势图工作台...
+              </div>
+            </div>
+          }
+        >
+          <AssetGraphModal
+            open={globalAssetGraphOpen}
+            workspace={activeWsObj}
+            onClose={() => setGlobalAssetGraphOpen(false)}
+            onJumpToRun={(runId) => {
+              setGlobalAssetGraphOpen(false);
+              void openTaskSurface(activeWsObj.path, runId);
+            }}
+            onLaunchWithTarget={(t) => {
+              setGlobalAssetGraphOpen(false);
+              setSelectedWorkspace(activeWsObj.path);
+              setTarget(t);
+              setSurface("welcome");
+            }}
+            onStatusToast={pushToast}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

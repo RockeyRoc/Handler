@@ -842,6 +842,48 @@ impl Workspace {
         }
     }
 
+    pub fn sanitize_task_folder_name(run_id: &str) -> String {
+        let cleaned: String = run_id
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+        if trimmed.is_empty() {
+            "task".to_string()
+        } else {
+            trimmed.chars().take(80).collect()
+        }
+    }
+
+    /// Per-task working directory:
+    /// - In `ProjectMode::Ctf`, each run gets its own dedicated folder directly under the project root
+    ///   (e.g. `<project>/<run_id>/`) so challenges never pollute each other.
+    /// - In `ProjectMode::Src` / `Pentest` / `Audit`, all tasks share the project root.
+    pub fn task_work_dir(&self, run_id: &str) -> PathBuf {
+        if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
+            self.root.join(Self::sanitize_task_folder_name(run_id))
+        } else {
+            self.root.clone()
+        }
+    }
+
+    /// Ensure the task working directory (and its `artifacts/` directory in CTF mode) exists on disk.
+    pub fn ensure_task_work_dir(&self, run_id: &str) -> std::io::Result<PathBuf> {
+        let dir = self.task_work_dir(run_id);
+        fs::create_dir_all(&dir)?;
+        if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
+            let _ = fs::create_dir_all(dir.join(ARTIFACTS_DIR));
+        }
+        Ok(dir)
+    }
+
     pub fn artifacts_dir(&self) -> PathBuf {
         match self.layout {
             WorkspaceLayout::MinimalV068 => self.runs_dir(),
@@ -850,6 +892,9 @@ impl Workspace {
     }
 
     pub fn run_artifacts_dir(&self, run_id: &str) -> PathBuf {
+        if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
+            return self.task_work_dir(run_id).join(ARTIFACTS_DIR);
+        }
         match self.layout {
             WorkspaceLayout::MinimalV068 => self.run_dir(run_id).join(ARTIFACTS_DIR),
             WorkspaceLayout::LegacyV067 => self.artifacts_dir().join(run_id),

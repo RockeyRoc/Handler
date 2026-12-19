@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "handler-bench"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "handler-brain"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "chrono",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "handler-cli"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "handler-collab"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "handler-core"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "chrono",
  "serde",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "handler-gateway"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "axum",
@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "handler-judge"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "handler-llm"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "handler-mcp"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "handler-runner"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "handler-store"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "chrono",
  "handler-core",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "handler-swarm"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "async-trait",
  "chrono",

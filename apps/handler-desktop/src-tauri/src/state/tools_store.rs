@@ -216,6 +216,118 @@ fn lookup_tool_recipe(tool_id: &str) -> ToolRecipe {
             linux_only: true,
             docker_slot: "forensics",
         },
+        "upx" => ToolRecipe {
+            id: "upx",
+            apt_pkg: Some("upx-ucl"),
+            wsl_fallback_cmd: None,
+            winget_id: Some("UPX.UPX"),
+            linux_only: false,
+            docker_slot: "pwn",
+        },
+        "wasm2wat" | "wabt" => ToolRecipe {
+            id: "wasm2wat",
+            apt_pkg: Some("wabt"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "pwn",
+        },
+        "apktool" => ToolRecipe {
+            id: "apktool",
+            apt_pkg: Some("apktool"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "forensics",
+        },
+        "jadx" => ToolRecipe {
+            id: "jadx",
+            apt_pkg: Some("jadx"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "forensics",
+        },
+        "patchelf" => ToolRecipe {
+            id: "patchelf",
+            apt_pkg: Some("patchelf"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "qemu-x86_64" | "qemu_user" => ToolRecipe {
+            id: "qemu-x86_64",
+            apt_pkg: Some("qemu-user"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "gdb-multiarch" => ToolRecipe {
+            id: "gdb-multiarch",
+            apt_pkg: Some("gdb-multiarch"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "frida" => ToolRecipe {
+            id: "frida",
+            apt_pkg: None,
+            wsl_fallback_cmd: Some("python3 -m pip install --break-system-packages frida-tools"),
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "python",
+        },
+        "pycdc" => ToolRecipe {
+            id: "pycdc",
+            apt_pkg: None,
+            wsl_fallback_cmd: Some("apt-get update -qq && apt-get install -y --no-install-recommends cmake g++ git && rm -rf /tmp/pycdc-build && git clone --depth 1 https://github.com/zrax/pycdc.git /tmp/pycdc-build && cmake -S /tmp/pycdc-build -B /tmp/pycdc-build/build && cmake --build /tmp/pycdc-build/build -j$(nproc) && install -m 755 /tmp/pycdc-build/build/pycdc /tmp/pycdc-build/build/pycdas /usr/local/bin/ && rm -rf /tmp/pycdc-build"),
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "seccomp-tools" => ToolRecipe {
+            id: "seccomp-tools",
+            apt_pkg: None,
+            wsl_fallback_cmd: Some("gem install seccomp-tools"),
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "ropper" => ToolRecipe {
+            id: "ropper",
+            apt_pkg: Some("ropper"),
+            wsl_fallback_cmd: Some("python3 -m pip install --break-system-packages ropper"),
+            winget_id: None,
+            linux_only: false,
+            docker_slot: "pwn",
+        },
+        "pwninit" => ToolRecipe {
+            id: "pwninit",
+            apt_pkg: None,
+            wsl_fallback_cmd: Some("apt-get update -qq && apt-get install -y --no-install-recommends elfutils curl && curl -fSL --http1.1 https://github.com/io12/pwninit/releases/download/3.3.3/pwninit -o /usr/local/bin/pwninit && chmod 755 /usr/local/bin/pwninit"),
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "musl-gcc" => ToolRecipe {
+            id: "musl-gcc",
+            apt_pkg: Some("musl-tools"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
+        "qemu-system-x86_64" => ToolRecipe {
+            id: "qemu-system-x86_64",
+            apt_pkg: Some("qemu-system-x86"),
+            wsl_fallback_cmd: None,
+            winget_id: None,
+            linux_only: true,
+            docker_slot: "pwn",
+        },
         "impacket" => ToolRecipe {
             id: "impacket",
             apt_pkg: Some("python3-impacket"),
@@ -305,7 +417,7 @@ fn probe_wsl_pack_extras_cached(distro: &str, force_refresh: bool) -> HashSet<St
     if !force_refresh {
         let guard = cell.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((ts, ref cached_distro, ref set)) = *guard {
-            if cached_distro == distro && ts.elapsed() < Duration::from_secs(30) {
+            if cached_distro == distro && ts.elapsed() < Duration::from_secs(120) {
                 return set.clone();
             }
         }
@@ -313,10 +425,10 @@ fn probe_wsl_pack_extras_cached(distro: &str, force_refresh: bool) -> HashSet<St
 
     let check_script = [
         "export PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:$HOME/go/bin:$HOME/.local/bin:/root/go/bin\"",
-        "for b in nmap masscan ffuf feroxbuster nuclei httpx httpx-toolkit katana sqlmap gdb checksec r2 radare2 binwalk tshark fcrackzip qpdf smbclient chisel hydra john impacket-secretsdump nxc netexec zsteg one_gadget pwn; do",
+        "for b in nmap masscan ffuf feroxbuster nuclei httpx httpx-toolkit katana sqlmap gdb gdb-multiarch checksec patchelf r2 radare2 binwalk upx wasm2wat wasm-decompile apktool jadx pycdc frida qemu-x86_64 qemu-aarch64 seccomp-tools pwninit ropper ROPgadget musl-gcc qemu-system-x86_64 pwndbg-mcp tshark fcrackzip qpdf smbclient chisel hydra john impacket-secretsdump nxc netexec zsteg one_gadget pwn; do",
         "  if command -v \"$b\" >/dev/null 2>&1; then echo \"BIN:$b\"; fi",
         "done",
-        "python3 -c 'import importlib.util; mods=[(\"pwntools\",\"pwn\"),(\"pycryptodome\",\"Crypto\"),(\"gmpy2\",\"gmpy2\"),(\"sympy\",\"sympy\"),(\"scapy\",\"scapy\"),(\"flask_unsign\",\"flask_unsign\"),(\"requests\",\"requests\"),(\"bs4\",\"bs4\"),(\"impacket\",\"impacket\")]; found=[n for n,m in mods if importlib.util.find_spec(m) is not None]; [print(\"PY:\"+n) for n in found]; print(\"PY:py_sec_libs\") if len([x for x in found if x != \"impacket\"]) >= 6 else None' 2>/dev/null || true",
+        "python3 -c 'import importlib.util; mods=[(\"pwntools\",\"pwn\"),(\"pycryptodome\",\"Crypto\"),(\"gmpy2\",\"gmpy2\"),(\"sympy\",\"sympy\"),(\"scapy\",\"scapy\"),(\"flask_unsign\",\"flask_unsign\"),(\"requests\",\"requests\"),(\"bs4\",\"bs4\"),(\"impacket\",\"impacket\"),(\"z3\",\"z3\"),(\"unicorn\",\"unicorn\"),(\"capstone\",\"capstone\"),(\"frida\",\"frida\"),(\"lief\",\"lief\"),(\"pefile\",\"pefile\")]; found=[n for n,m in mods if importlib.util.find_spec(m) is not None]; [print(\"PY:\"+n) for n in found]; print(\"PY:py_sec_libs\") if len([x for x in found if x in {\"pwntools\",\"pycryptodome\",\"gmpy2\",\"sympy\",\"scapy\",\"flask_unsign\",\"requests\",\"bs4\"}]) >= 6 else None; print(\"PY:re_py_libs\") if len([x for x in found if x in {\"pwntools\",\"z3\",\"unicorn\",\"capstone\",\"pycryptodome\",\"pefile\",\"lief\"}]) >= 5 else None' 2>/dev/null || true",
         "",
     ]
     .join("\n");
@@ -365,20 +477,74 @@ fn probe_wsl_pack_extras_cached(distro: &str, force_refresh: bool) -> HashSet<St
 }
 
 impl DesktopState {
-    pub fn probe_wsl_kali_available(&self) -> bool {
-        let distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
+    /// Resolves the active WSL distro name cleanly (prefers configured `wsl_distro`,
+    /// falls back to the first Kali / Linux distro from `wsl.exe --list --quiet`, cached 60s).
+    pub fn resolve_active_wsl_distro(&self) -> Option<String> {
         if !cfg!(windows) {
-            return true;
+            return Some("host".to_string());
         }
-        let target = if distro.trim().is_empty() {
-            "kali-linux"
+        let configured = lock_or_recover(&self.config).shell.wsl_distro.trim().to_string();
+        static DISTRO_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<Option<(Instant, String, Option<String>)>>,
+        > = std::sync::OnceLock::new();
+        let cell = DISTRO_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(guard) = cell.lock() {
+            if let Some((ts, ref cached_cfg, ref resolved)) = *guard {
+                if *cached_cfg == configured && ts.elapsed() < Duration::from_secs(60) {
+                    return resolved.clone();
+                }
+            }
+        }
+
+        let candidate = if configured.is_empty() {
+            "kali-linux".to_string()
         } else {
-            distro.trim()
+            configured.clone()
         };
-        handler_core::hidden_std_command("wsl.exe")
-            .args(["-d", target, "--", "true"])
+        let direct_ok = handler_core::hidden_std_command("wsl.exe")
+            .args(["-d", &candidate, "--", "true"])
             .output()
-            .is_ok_and(|o| o.status.success())
+            .is_ok_and(|o| o.status.success());
+        let resolved = if direct_ok {
+            Some(candidate)
+        } else {
+            // Auto-discover installed WSL distros (prefer kali* then any non-docker distro)
+            handler_core::hidden_std_command("wsl.exe")
+                .args(["-l", "-q"])
+                .output()
+                .ok()
+                .and_then(|out| {
+                    let bytes = &out.stdout;
+                    let text = if bytes.len() >= 2 && bytes[1] == 0 {
+                        let u16s: Vec<u16> = bytes
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
+                        String::from_utf16_lossy(&u16s)
+                    } else {
+                        String::from_utf8_lossy(bytes).into_owned()
+                    };
+                    let names: Vec<String> = text
+                        .lines()
+                        .map(|l| l.trim().trim_matches('\0').trim_start_matches('\u{feff}').to_string())
+                        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("docker-desktop"))
+                        .collect();
+                    names
+                        .iter()
+                        .find(|n| n.to_ascii_lowercase().contains("kali"))
+                        .or_else(|| names.first())
+                        .cloned()
+                })
+        };
+
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((Instant::now(), configured, resolved.clone()));
+        }
+        resolved
+    }
+
+    pub fn probe_wsl_kali_available(&self) -> bool {
+        self.resolve_active_wsl_distro().is_some()
     }
 
     pub fn list_kali_tool_packs(&self) -> Vec<KaliToolPackDto> {
@@ -396,24 +562,64 @@ impl DesktopState {
                 ]
             })
             .collect();
-        let wsl_available = self.probe_wsl_kali_available();
-        if wsl_available {
-            let distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
-            let target_distro = if distro.trim().is_empty() {
-                "kali-linux"
-            } else {
-                distro.trim()
-            };
+        let active_distro = self.resolve_active_wsl_distro();
+        let wsl_available = active_distro.is_some();
+        if let Some(ref target_distro) = active_distro {
             installed_bins.extend(probe_wsl_pack_extras_cached(target_distro, force_refresh));
         }
-        let (docker_available, _, _) = self.docker_engine.check_daemon();
+        // Cache docker daemon probe for 60s so opening Tools Store is instant (<1ms)
+        static DOCKER_AVAIL_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<Option<(Instant, bool)>>,
+        > = std::sync::OnceLock::new();
+        let docker_available = {
+            let cell = DOCKER_AVAIL_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+            let cached = cell.lock().ok().and_then(|g| {
+                g.and_then(|(ts, ok)| {
+                    if !force_refresh && ts.elapsed() < Duration::from_secs(60) {
+                        Some(ok)
+                    } else {
+                        None
+                    }
+                })
+            });
+            match cached {
+                Some(v) => v,
+                None => {
+                    let (ok, _, _) = self.docker_engine.check_daemon();
+                    if let Ok(mut g) = cell.lock() {
+                        *g = Some((Instant::now(), ok));
+                    }
+                    ok
+                }
+            }
+        };
 
         let mk_item = |id: &str, label: &str, bin: &str, method: &str, target: &str| {
             let is_inst = match id {
                 "py_sec_libs" => installed_bins.contains("py_sec_libs"),
+                "re_py_libs" => installed_bins.contains("re_py_libs"),
                 "pwntools" => installed_bins.contains("pwntools") || installed_bins.contains("pwn"),
                 "pycryptodome" => installed_bins.contains("pycryptodome"),
                 "gmpy2" => installed_bins.contains("gmpy2"),
+                "wabt" => {
+                    installed_bins.contains("wasm2wat")
+                        || installed_bins.contains("wasm-decompile")
+                }
+                "qemu_user" => {
+                    installed_bins.contains("qemu-x86_64")
+                        || installed_bins.contains("qemu-aarch64")
+                }
+                "apktool" => installed_bins.contains("apktool"),
+                "pwn_extras" => {
+                    installed_bins.contains("seccomp-tools")
+                        && installed_bins.contains("pwninit")
+                        && installed_bins.contains("ropper")
+                        && (installed_bins.contains("ropgadget") || installed_bins.contains("ROPgadget"))
+                }
+                "kernel_pwn" => {
+                    installed_bins.contains("musl-gcc")
+                        && installed_bins.contains("qemu-system-x86_64")
+                }
                 "ruby_tools" => installed_bins.contains("zsteg") && installed_bins.contains("one_gadget"),
                 "web_bundle" => {
                     installed_bins.contains("ffuf")
@@ -471,16 +677,23 @@ impl DesktopState {
                 "kali_re",
                 "逆向与二进制套装",
                 "Pwn / RE",
-                "覆盖 ELF/固件逆向、保护检查、动态调试与 ROP/Pwn 利用工具链。",
-                "Pwn、ELF/固件逆向",
+                "覆盖 ELF/PE/Android/Wasm/Python 逆向、脱壳解包、跨架构仿真、Frida 插桩与 Pwn 利用工具链。",
+                "CTF RE、Android/Wasm/固件逆向与 Pwn",
                 Some("kali-tools-reverse-engineering"),
                 "pwn",
                 vec![
-                    mk_item("gdb", "GDB (动态调试器)", "gdb", "apt", "gdb"),
-                    mk_item("checksec", "checksec (ELF 保护核查)", "checksec", "apt", "checksec"),
+                    mk_item("gdb", "GDB + gdb-multiarch (动态与跨架构调试)", "gdb", "apt", "gdb gdb-multiarch"),
+                    mk_item("checksec", "checksec + patchelf (ELF 保护与对齐)", "checksec", "apt", "checksec patchelf"),
                     mk_item("radare2", "radare2 (静态反汇编)", "r2", "apt", "radare2"),
-                    mk_item("binwalk", "Binwalk (固件解包)", "binwalk", "apt", "binwalk"),
-                    mk_item("pwntools", "pwntools (Python 利用库)", "pwn", "pip", "pwntools"),
+                    mk_item("binwalk", "Binwalk (固件与嵌套载荷解包)", "binwalk", "apt", "binwalk"),
+                    mk_item("upx", "UPX (壳识别与快速脱壳)", "upx", "apt", "upx-ucl"),
+                    mk_item("wabt", "WABT (wasm2wat / wasm-decompile)", "wasm2wat", "apt", "wabt"),
+                    mk_item("apktool", "Apktool + JADX (Android 静态解包与反编译)", "apktool", "apt", "apktool jadx"),
+                    mk_item("qemu_user", "QEMU User (跨架构仿真与 GDB Stub)", "qemu-x86_64", "apt", "qemu-user"),
+                    mk_item("re_py_libs", "RE 核心 Python 库 (z3/unicorn/capstone/lief/pefile/pwntools)", "python3", "pip", "pwntools z3-solver unicorn capstone pefile pycryptodome lief"),
+                    mk_item("frida", "Frida CLI (动态插桩与运行时 Dump)", "frida", "pip", "frida-tools"),
+                    mk_item("pwn_extras", "Pwn 进阶套件 (seccomp-tools/pwninit/ropper/ROPgadget)", "seccomp-tools", "apt", "elfutils"),
+                    mk_item("kernel_pwn", "Kernel Pwn (musl-gcc + qemu-system-x86_64)", "musl-gcc", "apt", "musl-tools qemu-system-x86"),
                     mk_item("one_gadget", "one_gadget (Glibc 跳转查找)", "one_gadget", "gem", "one_gadget"),
                 ],
             ),
@@ -668,22 +881,24 @@ impl DesktopState {
         let script = if !fallback_cmd.is_empty() && recipe.apt_pkg.is_some() {
             format!(
                 "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"; \
-                 echo '[Handler] apt-get update && install {apt_pkg}'; \
-                 (apt-get update -qq && apt-get install -y --no-install-recommends {apt_pkg}) || ({fallback_cmd})"
+                 echo '[Handler] 刷新 APT 索引并安装 {apt_pkg}...'; \
+                 apt-get update -qq || true; \
+                 apt-get install -y --fix-missing --no-install-recommends {apt_pkg} || ({fallback_cmd})"
             )
         } else if !fallback_cmd.is_empty() {
             format!(
                 "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"; \
-                 if echo '{fallback_cmd}' | grep -q '^gem '; then command -v gem >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y --no-install-recommends ruby ruby-dev build-essential); fi; \
-                 if echo '{fallback_cmd}' | grep -q '^go '; then command -v go >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y --no-install-recommends golang-go); fi; \
-                 echo '[Handler] running: {fallback_cmd}'; \
+                 if echo '{fallback_cmd}' | grep -q '^gem '; then command -v gem >/dev/null 2>&1 || (apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends ruby ruby-dev build-essential); fi; \
+                 if echo '{fallback_cmd}' | grep -q '^go '; then command -v go >/dev/null 2>&1 || (apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends golang-go); fi; \
+                 echo '[Handler] 执行: {fallback_cmd}'; \
                  {fallback_cmd}"
             )
         } else {
             format!(
                 "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin\"; \
-                 echo '[Handler] apt-get update && install {apt_pkg}'; \
-                 apt-get update -qq && apt-get install -y --no-install-recommends {apt_pkg}"
+                 echo '[Handler] 刷新 APT 索引并安装 {apt_pkg}...'; \
+                 apt-get update -qq || true; \
+                 apt-get install -y --fix-missing --no-install-recommends {apt_pkg}"
             )
         };
 
@@ -806,40 +1021,66 @@ impl DesktopState {
         let mut steps = vec![
             "export DEBIAN_FRONTEND=noninteractive".to_string(),
             "export PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"".to_string(),
-            "FAIL=0".to_string(),
+            "OK_COUNT=0".to_string(),
+            "ERR_COUNT=0".to_string(),
         ];
         if !apt_pkgs.is_empty() {
             let pkg_list = apt_pkgs.join(" ");
             steps.push(format!(
-                "echo '[Handler] 正在更新 APT 索引并安装: {pkg_list}'; \
-                 apt-get update -qq && (apt-get install -y --no-install-recommends {pkg_list} || {{ for p in {pkg_list}; do apt-get install -y --no-install-recommends \"$p\" || FAIL=1; done; }})"
+                "echo '[Handler] 正在更新 APT 软件源索引...'; \
+                 apt-get update -qq || echo '[Handler][WARN] apt-get update 存在软件源警告，继续尝试安装可用软件包...'; \
+                 echo '[Handler] 开始安装 APT 工具: {pkg_list}'; \
+                 if apt-get install -y --fix-missing --no-install-recommends {pkg_list}; then \
+                   OK_COUNT=$((OK_COUNT + 1)); \
+                 else \
+                   for p in {pkg_list}; do \
+                     echo \"[Handler] 逐项安装: $p\"; \
+                     if apt-get install -y --fix-missing --no-install-recommends \"$p\"; then \
+                       OK_COUNT=$((OK_COUNT + 1)); \
+                     else \
+                       echo \"[Handler][WARN] 软件包 $p 跳过或源不可用\"; \
+                       ERR_COUNT=$((ERR_COUNT + 1)); \
+                     fi; \
+                   done; \
+                 fi"
             ));
         }
         if !go_cmds.is_empty() {
-            steps.push("command -v go >/dev/null 2>&1 || (echo '[Handler] 安装 Go 工具链...'; apt-get update -qq && apt-get install -y --no-install-recommends golang-go)".to_string());
+            steps.push("command -v go >/dev/null 2>&1 || (echo '[Handler] 安装 Go 工具链...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends golang-go)".to_string());
             for gc in go_cmds {
                 steps.push(format!(
-                    "echo '[Handler] 执行: {gc}'; GOPATH=/usr/local GOBIN=/usr/local/bin {gc} || FAIL=1"
+                    "echo '[Handler] 执行: {gc}'; if GOPATH=/usr/local GOBIN=/usr/local/bin {gc}; then OK_COUNT=$((OK_COUNT + 1)); else echo '[Handler][WARN] Go 工具安装失败: {gc}'; ERR_COUNT=$((ERR_COUNT + 1)); fi"
                 ));
             }
         }
         if !pip_pkgs.is_empty() {
             let pkg_list = pip_pkgs.join(" ");
-            steps.push("python3 -m pip --version >/dev/null 2>&1 || (echo '[Handler] 安装 python3-pip...'; apt-get update -qq && apt-get install -y --no-install-recommends python3-pip python3-dev libgmp-dev libmpfr-dev libmpc-dev)".to_string());
+            steps.push("python3 -m pip --version >/dev/null 2>&1 || (echo '[Handler] 安装 python3-pip...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends python3-pip python3-dev libgmp-dev libmpfr-dev libmpc-dev)".to_string());
             steps.push(format!(
                 "echo '[Handler] 正在安装 Python 安全库: {pkg_list}'; \
-                 python3 -m pip install --break-system-packages --upgrade {pkg_list} || {{ for p in {pkg_list}; do python3 -m pip install --break-system-packages \"$p\" || FAIL=1; done; }}"
+                 if python3 -m pip install --break-system-packages --upgrade {pkg_list}; then \
+                   OK_COUNT=$((OK_COUNT + 1)); \
+                 else \
+                   for p in {pkg_list}; do \
+                     if python3 -m pip install --break-system-packages \"$p\"; then \
+                       OK_COUNT=$((OK_COUNT + 1)); \
+                     else \
+                       echo \"[Handler][WARN] Python 包 $p 安装失败\"; \
+                       ERR_COUNT=$((ERR_COUNT + 1)); \
+                     fi; \
+                   done; \
+                 fi"
             ));
         }
         if !gem_pkgs.is_empty() {
             let pkg_list = gem_pkgs.join(" ");
-            steps.push("command -v gem >/dev/null 2>&1 || (echo '[Handler] 安装 Ruby 与编译工具...'; apt-get update -qq && apt-get install -y --no-install-recommends ruby ruby-dev build-essential)".to_string());
+            steps.push("command -v gem >/dev/null 2>&1 || (echo '[Handler] 安装 Ruby 与编译工具...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends ruby ruby-dev build-essential)".to_string());
             steps.push(format!(
                 "echo '[Handler] 正在安装 Ruby 安全工具: {pkg_list}'; \
-                 gem install --no-document {pkg_list} || FAIL=1"
+                 if gem install --no-document {pkg_list}; then OK_COUNT=$((OK_COUNT + 1)); else ERR_COUNT=$((ERR_COUNT + 1)); fi"
             ));
         }
-        steps.push("exit $FAIL".to_string());
+        steps.push("echo \"[Handler] 安装汇总: 成功=$OK_COUNT, 跳过/失败=$ERR_COUNT\"; if [ \"$OK_COUNT\" -gt 0 ]; then exit 0; else exit 1; fi".to_string());
 
         let script = steps.join("\n");
         self.emit_app_event(
@@ -883,12 +1124,14 @@ impl DesktopState {
     }
 
     async fn stream_wsl_or_bash_install(&self, target_id: &str, script: &str) -> (bool, String) {
-        let distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
-        let target_distro = if distro.trim().is_empty() {
-            "kali-linux".to_string()
-        } else {
-            distro.trim().to_string()
-        };
+        let target_distro = self.resolve_active_wsl_distro().unwrap_or_else(|| {
+            let distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
+            if distro.trim().is_empty() {
+                "kali-linux".to_string()
+            } else {
+                distro.trim().to_string()
+            }
+        });
         let lf_script = format!("{}\n", script.replace("\r\n", "\n"));
         if cfg!(windows) {
             self.stream_install_command_with_stdin(

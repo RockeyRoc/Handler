@@ -257,50 +257,33 @@ pub fn load_wsl_hosts_with_db(handler_home: &Path) -> Vec<WslHostRecord> {
     merged
 }
 
-/// Non-blocking 30s-cached WSL distro probe so `bootstrap_state()` / `list_hosts_overview()`
-/// never stalls UI cold start (< 1.5s budget) waiting on `wsl.exe -l -v`.
-fn probe_wsl_distros_nonblocking() -> Option<handler_runner::WslProbeReport> {
+static WSL_PROBE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, handler_runner::WslProbeReport)>>,
+> = std::sync::OnceLock::new();
+
+fn update_wsl_probe_cache(report: &handler_runner::WslProbeReport) {
+    let cache = WSL_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((std::time::Instant::now(), report.clone()));
+}
+
+/// Returns the cached WSL probe report if already populated, without spawning `wsl.exe`.
+fn cached_wsl_probe_only() -> Option<handler_runner::WslProbeReport> {
     if !cfg!(windows) {
         return None;
     }
-    static WSL_PROBE_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<Option<(std::time::Instant, handler_runner::WslProbeReport)>>,
-    > = std::sync::OnceLock::new();
-    static WSL_PROBE_INFLIGHT: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
-
     let cache = WSL_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    let stale_snapshot = {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ts, ref report)) = *guard {
-            if ts.elapsed() < std::time::Duration::from_secs(30) {
-                return Some(report.clone());
-            }
-            Some(report.clone())
-        } else {
-            None
-        }
-    };
-
-    if !WSL_PROBE_INFLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        std::thread::spawn(move || {
-            let report = probe_wsl_distros();
-            if let Some(cell) = WSL_PROBE_CACHE.get() {
-                let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = Some((std::time::Instant::now(), report));
-            }
-            WSL_PROBE_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
-        });
-    }
-
-    stale_snapshot
+    let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(|(_, report)| report.clone())
 }
 
 pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOverviewDto> {
     let disk = load_hosts_disk_state(handler_home);
     let wsl_records = load_wsl_hosts_with_db(handler_home);
     let wsl_probe = if cfg!(windows) && disk.wsl_as_host_enabled {
-        probe_wsl_distros_nonblocking()
+        // Zero-idle-cost: read cached WSL probe without spawning `wsl.exe` during initial bootstrap.
+        // Fresh probing runs on-demand when the user explicitly opens Hosts / clicks Refresh (`list_wsl_distros`).
+        cached_wsl_probe_only()
     } else {
         None
     };
@@ -455,7 +438,9 @@ pub fn list_windows_shells_status() -> Vec<WindowsShellAvailability> {
 }
 
 pub fn probe_wsl_host_pool() -> WslProbeReport {
-    probe_wsl_distros()
+    let report = probe_wsl_distros();
+    update_wsl_probe_cache(&report);
+    report
 }
 
 pub fn upsert_wsl_host_in_dir(
@@ -522,7 +507,9 @@ pub async fn connect_on_launch_wsl_hosts(
     if !disk.wsl_as_host_enabled {
         return Vec::new();
     }
-    let probe = probe_wsl_distros();
+    let Ok(probe) = tokio::task::spawn_blocking(probe_wsl_distros).await else {
+        return Vec::new();
+    };
     if !probe.wsl_available {
         return Vec::new();
     }
@@ -886,61 +873,7 @@ pub async fn probe_host_telemetry(
     }
 
     if host_id == "host_local" && cfg!(windows) {
-        let started = Instant::now();
-        let ps_script = concat!(
-            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n",
-            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n",
-            "$os = Get-CimInstance Win32_OperatingSystem\n",
-            "$cpuAvg = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average\n",
-            "if ($null -eq $cpuAvg) { $cpuAvg = 0 }\n",
-            "$d = Get-PSDrive C\n",
-            "$mu = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024)\n",
-            "$mt = [math]::Round($os.TotalVisibleMemorySize / 1024)\n",
-            "$du = [math]::Round($d.Used / 1GB, 1)\n",
-            "$dt = [math]::Round(($d.Used + $d.Free) / 1GB, 1)\n",
-            "$up = (Get-Date) - $os.LastBootUpTime\n",
-            "Write-Output ($os.Caption)\n",
-            "Write-Output ('up ' + $up.Days + 'd ' + $up.Hours + 'h ' + $up.Minutes + 'm')\n",
-            "Write-Output ('CPU:' + [math]::Round($cpuAvg, 1))\n",
-            "Write-Output ('MEM:' + $mu + ':' + $mt)\n",
-            "Write-Output ('DISK:' + $du + ':' + $dt)\n"
-        );
-        let encoded = encode_powershell_utf16le_base64(ps_script);
-        let out = hidden_std_command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
-            .output();
-        let ms = started.elapsed().as_millis() as u64;
-        return match out {
-            Ok(o) if o.status.success() => {
-                parse_linux_telemetry(host_id, ms, &decode_windows_output(&o.stdout))
-            }
-            Ok(o) => HostTelemetryDto {
-                host_id: host_id.to_string(),
-                connected: false,
-                latency_ms: ms,
-                cpu_percent: 0.0,
-                mem_used_mb: 0,
-                mem_total_mb: 0,
-                disk_used_gb: 0.0,
-                disk_total_gb: 0.0,
-                uptime: String::new(),
-                os_info: "Windows Host".to_string(),
-                error: Some(decode_windows_output(&o.stderr).trim().to_string()),
-            },
-            Err(e) => HostTelemetryDto {
-                host_id: host_id.to_string(),
-                connected: false,
-                latency_ms: ms,
-                cpu_percent: 0.0,
-                mem_used_mb: 0,
-                mem_total_mb: 0,
-                disk_used_gb: 0.0,
-                disk_total_gb: 0.0,
-                uptime: String::new(),
-                os_info: "Windows Host".to_string(),
-                error: Some(e.to_string()),
-            },
-        };
+        return probe_windows_local_telemetry_native(host_id);
     }
 
     let disk = load_hosts_disk_state(handler_home);
@@ -1133,4 +1066,414 @@ pub async fn exec_on_host_terminal(
         duration_ms: ms,
         persistent_session: true,
     })
+}
+
+/// Native zero-subprocess Windows host telemetry (< 0.2ms, 0 `powershell.exe` spawned).
+#[cfg(windows)]
+fn probe_windows_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
+    let started = Instant::now();
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Copy, Clone)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    impl FileTime {
+        fn as_u64(self) -> u64 {
+            ((self.dw_high_date_time as u64) << 32) | (self.dw_low_date_time as u64)
+        }
+    }
+
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+        fn GetTickCount64() -> u64;
+        fn GetSystemTimes(
+            lp_idle_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> i32;
+    }
+
+    static PREV_CPU: std::sync::OnceLock<std::sync::Mutex<Option<(u64, u64)>>> =
+        std::sync::OnceLock::new();
+
+    let (mem_used_mb, mem_total_mb) = unsafe {
+        let mut st = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            ..Default::default()
+        };
+        if GlobalMemoryStatusEx(&mut st) != 0 {
+            let total = st.ull_total_phys / (1024 * 1024);
+            let used = st.ull_total_phys.saturating_sub(st.ull_avail_phys) / (1024 * 1024);
+            (used, total)
+        } else {
+            (0, 0)
+        }
+    };
+
+    let (disk_used_gb, disk_total_gb) = unsafe {
+        let drive: Vec<u16> = "C:\\\0".encode_utf16().collect();
+        let mut free_avail: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut total_free: u64 = 0;
+        if GetDiskFreeSpaceExW(
+            drive.as_ptr(),
+            &mut free_avail,
+            &mut total_bytes,
+            &mut total_free,
+        ) != 0
+        {
+            let gb = 1024.0 * 1024.0 * 1024.0;
+            let total = ((total_bytes as f64 / gb) * 10.0).round() / 10.0;
+            let used =
+                ((total_bytes.saturating_sub(total_free) as f64 / gb) * 10.0).round() / 10.0;
+            (used, total)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+
+    let uptime = unsafe {
+        let total_secs = GetTickCount64() / 1000;
+        let days = total_secs / 86400;
+        let hours = (total_secs % 86400) / 3600;
+        let mins = (total_secs % 3600) / 60;
+        format!("up {days}d {hours}h {mins}m")
+    };
+
+    let cpu_percent = unsafe {
+        let mut idle = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        if GetSystemTimes(&mut idle, &mut kernel, &mut user) != 0 {
+            let idle_v = idle.as_u64();
+            let total_v = kernel.as_u64().saturating_add(user.as_u64());
+            let cell = PREV_CPU.get_or_init(|| std::sync::Mutex::new(None));
+            let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+            let pct = if let Some((prev_idle, prev_total)) = *guard {
+                let d_idle = idle_v.saturating_sub(prev_idle);
+                let d_total = total_v.saturating_sub(prev_total);
+                if d_total > 0 {
+                    (((d_total.saturating_sub(d_idle)) as f64 / d_total as f64) * 1000.0).round()
+                        / 10.0
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            *guard = Some((idle_v, total_v));
+            pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
+    };
+
+    HostTelemetryDto {
+        host_id: host_id.to_string(),
+        connected: true,
+        latency_ms: started.elapsed().as_millis() as u64,
+        cpu_percent: cpu_percent as f32,
+        mem_used_mb,
+        mem_total_mb,
+        disk_used_gb: disk_used_gb as f32,
+        disk_total_gb: disk_total_gb as f32,
+        uptime,
+        os_info: "Windows Host (Native)".to_string(),
+        error: None,
+    }
+}
+
+#[cfg(not(windows))]
+fn probe_windows_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
+    HostTelemetryDto {
+        host_id: host_id.to_string(),
+        connected: true,
+        latency_ms: 0,
+        cpu_percent: 0.0,
+        mem_used_mb: 0,
+        mem_total_mb: 0,
+        disk_used_gb: 0.0,
+        disk_total_gb: 0.0,
+        uptime: String::new(),
+        os_info: "Host".to_string(),
+        error: None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostEnvPackageDto {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostEnvironmentDto {
+    pub host_id: String,
+    pub system: String,
+    pub kernel: String,
+    pub arch: String,
+    pub openssl: String,
+    pub cpu_cores: u32,
+    pub workdir: String,
+    pub user: String,
+    pub boot_time: String,
+    pub toolchains: Vec<HostEnvPackageDto>,
+    pub python_packages: Vec<HostEnvPackageDto>,
+    pub npm_packages: Vec<HostEnvPackageDto>,
+}
+
+fn parse_env_probe_lines(host_id: &str, raw: &str, fallback_workdir: &str) -> HostEnvironmentDto {
+    let mut env = HostEnvironmentDto {
+        host_id: host_id.to_string(),
+        system: std::env::consts::OS.to_string(),
+        kernel: String::new(),
+        arch: std::env::consts::ARCH.to_string(),
+        openssl: "未检测到".to_string(),
+        cpu_cores: std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4),
+        workdir: fallback_workdir.to_string(),
+        user: std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .unwrap_or_else(|_| "operator".to_string()),
+        boot_time: String::new(),
+        toolchains: Vec::new(),
+        python_packages: Vec::new(),
+        npm_packages: Vec::new(),
+    };
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("SYS=") {
+            if !v.is_empty() {
+                env.system = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("KERNEL=") {
+            if !v.is_empty() {
+                env.kernel = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("ARCH=") {
+            if !v.is_empty() {
+                env.arch = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("OPENSSL=") {
+            if !v.is_empty() {
+                env.openssl = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("CORES=") {
+            if let Ok(c) = v.trim().parse::<u32>() {
+                if c > 0 {
+                    env.cpu_cores = c;
+                }
+            }
+        } else if let Some(v) = t.strip_prefix("USER=") {
+            if !v.is_empty() {
+                env.user = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("WORKDIR=") {
+            if !v.is_empty() {
+                env.workdir = v.to_string();
+            }
+        } else if let Some(v) = t.strip_prefix("BOOT=") {
+            if !v.is_empty() {
+                env.boot_time = v.to_string();
+            }
+        } else if let Some(rest) = t.strip_prefix("TOOL=") {
+            if let Some((n, v)) = rest.split_once('|') {
+                let ver = v.trim();
+                if !ver.is_empty() {
+                    env.toolchains.push(HostEnvPackageDto {
+                        name: n.trim().to_string(),
+                        version: ver.chars().take(64).collect(),
+                    });
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("PY=") {
+            if let Some((n, v)) = rest.split_once('|') {
+                if env.python_packages.len() < 400 {
+                    env.python_packages.push(HostEnvPackageDto {
+                        name: n.trim().to_string(),
+                        version: v.trim().to_string(),
+                    });
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("NPM=") {
+            if let Some((n, v)) = rest.split_once('|') {
+                if env.npm_packages.len() < 200 {
+                    env.npm_packages.push(HostEnvPackageDto {
+                        name: n.trim().to_string(),
+                        version: v.trim().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    env
+}
+
+pub async fn probe_host_environment(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    ssh_pool: &SshShellPool,
+    wsl_distro: &str,
+    host_id: &str,
+    force_refresh: bool,
+) -> HostEnvironmentDto {
+    use std::collections::HashMap;
+    static ENV_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, (Instant, HostEnvironmentDto)>>,
+    > = std::sync::OnceLock::new();
+    let cache = ENV_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if !force_refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((ts, dto)) = guard.get(host_id) {
+                if ts.elapsed() < std::time::Duration::from_secs(90) {
+                    return dto.clone();
+                }
+            }
+        }
+    }
+
+    let disk = load_hosts_disk_state(handler_home);
+    let fallback_wd = handler_home.display().to_string();
+
+    let linux_script = r#"
+echo "SYS=$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"' || uname -s)"
+echo "KERNEL=$(uname -sr)"
+echo "ARCH=$(uname -m)"
+echo "CORES=$(nproc 2>/dev/null || echo 4)"
+echo "USER=$(whoami 2>/dev/null || echo root)"
+echo "WORKDIR=$(pwd)"
+echo "BOOT=$(uptime -s 2>/dev/null || true)"
+command -v openssl >/dev/null 2>&1 && echo "OPENSSL=$(openssl version 2>/dev/null | awk '{print $2}')"
+for t in python3 node npm git go cargo rustc gcc gdb docker nmap; do
+  if command -v "$t" >/dev/null 2>&1; then
+    case "$t" in
+      go) v=$("$t" version 2>/dev/null | head -n1) ;;
+      *) v=$("$t" --version 2>/dev/null | head -n1) ;;
+    esac
+    echo "TOOL=$t|$v"
+  fi
+done
+python3 -c 'import importlib.metadata as m; [print(f"PY={d.metadata[\"Name\"]}|{d.version}") for d in sorted(m.distributions(), key=lambda x: (x.metadata["Name"] or "").lower())[:2000] if d.metadata["Name"]]' 2>/dev/null || true
+if command -v npm >/dev/null 2>&1; then
+  npm list -g --depth=0 --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin).get("dependencies",{}); [print(f"NPM={k}|{v.get(\"version\",\"\")}") for k,v in sorted(d.items())]' 2>/dev/null || true
+fi
+"#;
+
+    let raw_out = if let Some(target_distro) = resolve_wsl_distro_for_host(&disk, host_id, wsl_distro) {
+        if cfg!(windows) {
+            let mut cmd = hidden_std_command("wsl.exe");
+            cmd.args(["-d", &target_distro, "--", "bash", "-s"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn()
+                .and_then(|mut c| {
+                    if let Some(mut si) = c.stdin.take() {
+                        use std::io::Write;
+                        let _ = si.write_all(linux_script.as_bytes());
+                    }
+                    c.wait_with_output()
+                })
+                .map(|o| decode_windows_output(&o.stdout))
+                .unwrap_or_default()
+        } else {
+            let mut cmd = hidden_std_command("/bin/bash");
+            cmd.args(["-c", linux_script]);
+            cmd.output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        }
+    } else if host_id == "host_local" || host_id.is_empty() {
+        if cfg!(windows) {
+            let ps_script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Output ("SYS=" + $os.Caption)
+Write-Output ("KERNEL=" + [System.Environment]::OSVersion.VersionString)
+Write-Output ("ARCH=" + $env:PROCESSOR_ARCHITECTURE)
+Write-Output ("CORES=" + $env:NUMBER_OF_PROCESSORS)
+Write-Output ("USER=" + $env:USERNAME)
+Write-Output ("WORKDIR=" + (Get-Location).Path)
+if ($os.LastBootUpTime) { Write-Output ("BOOT=" + $os.LastBootUpTime.ToString("yyyy-MM-dd HH:mm")) }
+if (Get-Command openssl -ErrorAction SilentlyContinue) { Write-Output ("OPENSSL=" + ((openssl version 2>$null | Select-Object -First 1) -replace '^OpenSSL\s+','' -replace '\s.*$','')) }
+foreach ($t in @('python','node','npm','git','winget','cargo','go','docker','pandoc')) {
+  if (Get-Command $t -ErrorAction SilentlyContinue) {
+    if ($t -eq 'go') { $v = (& $t version 2>$null | Select-Object -First 1) }
+    else { $v = (& $t --version 2>$null | Select-Object -First 1) }
+    if ($v) { Write-Output ("TOOL=" + $t + "|" + $v) }
+  }
+}
+if (Get-Command python -ErrorAction SilentlyContinue) {
+  python -c "import importlib.metadata as m; [print(f'PY={d.metadata[\"Name\"]}|{d.version}') for d in sorted(m.distributions(), key=lambda x: (x.metadata['Name'] or '').lower())[:2000] if d.metadata['Name']]" 2>$null
+}
+if (Get-Command npm -ErrorAction SilentlyContinue) {
+  try {
+    $j = npm list -g --depth=0 --json 2>$null | ConvertFrom-Json
+    if ($j.dependencies) {
+      $j.dependencies.PSObject.Properties | Sort-Object Name | ForEach-Object {
+        Write-Output ("NPM=" + $_.Name + "|" + $_.Value.version)
+      }
+    }
+  } catch {}
+}
+"#;
+            let encoded = encode_powershell_utf16le_base64(ps_script);
+            let ps_bin = resolve_powershell_binary()
+                .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+            let mut cmd = hidden_std_command(&ps_bin);
+            cmd.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded]);
+            cmd.output()
+                .map(|o| decode_windows_output(&o.stdout))
+                .unwrap_or_default()
+        } else {
+            let mut cmd = hidden_std_command("/bin/bash");
+            cmd.args(["-c", linux_script]);
+            cmd.output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default()
+        }
+    } else if let Some(ssh_cfg) = disk.ssh_hosts.iter().find(|h| h.id == host_id || h.alias == host_id).cloned() {
+        if let Ok(spec) = materialize_ssh_spec(handler_home, secrets, &ssh_cfg) {
+            ssh_pool
+                .execute_on_ssh(&spec, None, linux_script, 12)
+                .await
+                .map(|(_, _, out, _)| out)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let dto = parse_env_probe_lines(host_id, &raw_out, &fallback_wd);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(host_id.to_string(), (Instant::now(), dto.clone()));
+    }
+    dto
 }

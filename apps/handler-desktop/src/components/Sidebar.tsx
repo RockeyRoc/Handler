@@ -51,6 +51,8 @@ interface SidebarProps {
   teamStatus: TeamRoomStatus;
   surface: AppSurface;
   onSelectSurface: (surface: AppSurface) => void;
+  onExitHostsMode?: () => void;
+  hostPoolSidebarNode?: React.ReactNode;
   onNewStandaloneTask: () => void;
   onOpenGlobalSearch: () => void;
   workspaces: WorkspaceSummaryDto[];
@@ -96,7 +98,7 @@ interface SidebarProps {
   runtimeMode: RunMode;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   collapsed,
   width = 260,
   isResizing = false,
@@ -108,6 +110,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   teamStatus,
   surface,
   onSelectSurface,
+  onExitHostsMode,
+  hostPoolSidebarNode,
   onNewStandaloneTask,
   onOpenGlobalSearch,
   workspaces,
@@ -525,9 +529,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Projects & Tasks Tree (ClawsGO Root vs Project Drill-Down) */}
+      {/* Projects & Tasks Tree (OR Host Pool Sidebar when in 主机 surface — Figure 11 & 12) */}
       <div className="flex-1 overflow-y-auto space-y-3 pt-1 pr-0.5">
-        {(() => {
+        {surface === "hosts" && hostPoolSidebarNode ? (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => (onExitHostsMode ? onExitHostsMode() : onSelectSurface("welcome"))}
+              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>返回</span>
+            </button>
+            {hostPoolSidebarNode}
+          </div>
+        ) : (() => {
           const drilledWs = drilledProjectPath
             ? projectWorkspaces.find((w) => w.path === drilledProjectPath) ?? null
             : null;
@@ -1324,4 +1340,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});

@@ -73,10 +73,18 @@ export const AssetTreeSidebar: React.FC<AssetTreeSidebarProps> = ({
     return map;
   }, [nodes]);
 
-  const renderTree = (parentKey: string, depth: number): React.ReactNode => {
+  const renderTree = (
+    parentKey: string,
+    depth: number,
+    visited: Set<string> = new Set(),
+  ): React.ReactNode => {
+    if (depth > 16) return null;
     const items = childrenMap.get(parentKey) ?? [];
     return items.map((item) => {
       const { node, vulns, highestSeverity, suspectedHoneypot, businessTier } = item;
+      if (visited.has(node.id)) return null;
+      const nextVisited = new Set(visited);
+      nextVisited.add(node.id);
       const kids = childrenMap.get(node.id) ?? [];
       const expanded = expandedIds[node.id] ?? depth < 2;
       const selected = node.id === selectedNodeId;
@@ -182,7 +190,7 @@ export const AssetTreeSidebar: React.FC<AssetTreeSidebarProps> = ({
               )}
             </div>
           </div>
-          {kids.length > 0 && expanded && renderTree(node.id, depth + 1)}
+          {kids.length > 0 && expanded && renderTree(node.id, depth + 1, nextVisited)}
         </div>
       );
     });

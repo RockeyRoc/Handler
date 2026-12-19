@@ -40,7 +40,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "handler",
     version,
-    about = "Handler v0.3 — Immersive Autonomous Security & Collaboration Engine"
+    about = "Handler v0.6.9 — Autonomous Offensive Security Engine (Unified CLI & Desktop Runtime)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -287,6 +287,49 @@ enum Commands {
     Orchestration {
         #[command(subcommand)]
         command: orchestration_cmd::OrchestrationCommand,
+    },
+
+    /// Launch or focus Handler Desktop sharing the same ~/.handler state, workspaces & SQLite graphs (Codex-style).
+    #[command(alias = "open")]
+    Desktop {
+        /// Optional workspace path to open/focus in Handler Desktop.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+
+    /// List shared CLI & Desktop sessions across ~/.handler/workspaces (Codex-style unified history).
+    #[command(alias = "ls")]
+    Sessions {
+        /// Optional specific workspace path (defaults to scanning all workspaces under ~/.handler/workspaces).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Maximum number of recent sessions to display.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// Resume any existing CLI or Desktop run by Run ID, sharing SQLite graph state & Desktop Gateway live.
+    Resume {
+        /// Run ID to resume (auto-resolved across ~/.handler/workspaces if --workspace is omitted).
+        run_id: String,
+        /// Optional workspace path override.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Optional follow-up goal/instruction appended when resuming.
+        #[arg(long)]
+        goal: Option<String>,
+        /// Path to global handler.toml configuration (defaults to ~/.handler/handler.toml if present).
+        #[arg(long, default_value = "handler.toml")]
+        config: PathBuf,
+        /// Agent group key in handler.toml.
+        #[arg(long, default_value = "offline_solo")]
+        group: String,
+        /// Execution mode (`fast` | `solo` | `master-worker` | `swarm`).
+        #[arg(long, value_enum, default_value_t = ExecutionModeArg::Solo)]
+        mode: ExecutionModeArg,
     },
 }
 
@@ -1007,6 +1050,20 @@ async fn async_main() -> anyhow::Result<()> {
         },
         Commands::Status(args) => orchestration_cmd::cmd_status(args),
         Commands::Orchestration { command } => orchestration_cmd::cmd_orchestration(command),
+        Commands::Desktop { workspace } => cmd_desktop(workspace).await,
+        Commands::Sessions {
+            workspace,
+            limit,
+            json,
+        } => cmd_sessions(workspace, limit, json).await,
+        Commands::Resume {
+            run_id,
+            workspace,
+            goal,
+            config,
+            group,
+            mode,
+        } => cmd_resume(&run_id, workspace, goal, config, group, mode).await,
     }
 }
 
@@ -1392,7 +1449,12 @@ async fn cmd_run(
         Some(Arc::clone(&secret_store)),
     )?);
 
-    if execution_mode == ExecutionMode::MasterWorker {
+    let group_has_cli_agent = cfg
+        .agent_groups
+        .get(&group)
+        .map(|g| g.members.iter().any(|m| m.kind == "cli_agent"))
+        .unwrap_or(false);
+    if execution_mode == ExecutionMode::MasterWorker && group_has_cli_agent {
         let adapters = build_adapters_from_config(&cfg, Some(Arc::clone(&gw_state)))?;
         let judge: Arc<dyn JudgeEngine> = if !cfg.judge.chain.is_empty() {
             Arc::new(build_composite_judge_router(&cfg, &gw_state, &prompts_dir)?)
@@ -1494,7 +1556,7 @@ async fn cmd_run(
             skill_dirs.push(dir);
         }
     }
-    let skills = SkillRegistry::scan_dirs(&skill_dirs)?;
+    let skills = SkillRegistry::scan_dirs_deduped(&skill_dirs)?;
 
     let backend = select_backend(&cfg.shell)?;
     let working_dir = config_path
@@ -2565,4 +2627,239 @@ async fn cmd_mcp_proxy(url: &str, agent: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn default_handler_home() -> PathBuf {
+    expand_tilde("~/.handler")
+}
+
+async fn probe_desktop_gateway() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(600))
+        .build()
+        .ok()?;
+    for port in 6520..=6525 {
+        let url = format!("http://127.0.0.1:{port}/health");
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                return Some(format!("http://127.0.0.1:{port}"));
+            }
+        }
+    }
+    None
+}
+
+fn locate_desktop_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(if cfg!(windows) {
+                "Handler.exe"
+            } else {
+                "handler-desktop"
+            });
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local_app).join("Handler").join("Handler.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+async fn cmd_desktop(workspace: Option<PathBuf>) -> anyhow::Result<()> {
+    let home = default_handler_home();
+    let gw = probe_desktop_gateway().await;
+    let bin = locate_desktop_binary()
+        .ok_or_else(|| anyhow::anyhow!("未找到 Handler Desktop 可执行文件（请先运行 scripts/install_local.ps1 安装）"))?;
+
+    if let Some(ws) = workspace.as_ref() {
+        let _ = fs::create_dir_all(&home);
+        let _ = fs::write(
+            home.join("cli_handoff_workspace.txt"),
+            ws.display().to_string(),
+        );
+    }
+
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _ = cmd.spawn().with_context(|| format!("启动 {} 失败", bin.display()))?;
+
+    println!("Handler Desktop 已启动：{}", bin.display());
+    println!("共享状态目录：{}", home.display());
+    println!(
+        "本地共享网关：{}",
+        gw.unwrap_or_else(|| "启动中 (默认 http://127.0.0.1:6520)".to_string())
+    );
+    Ok(())
+}
+
+fn discover_workspace_dirs(explicit: Option<PathBuf>) -> Vec<PathBuf> {
+    if let Some(ws) = explicit {
+        return vec![ws];
+    }
+    let root = default_handler_home().join("workspaces");
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(&root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() && (p.join("graph").join("handler.db").is_file() || p.join(".handler").join("graph").join("handler.db").is_file()) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+fn open_workspace_store_readonly(ws_dir: &PathBuf) -> Option<GraphStore> {
+    let v2 = ws_dir.join(".handler").join("graph").join("handler.db");
+    let v1 = ws_dir.join("graph").join("handler.db");
+    let db = if v2.is_file() { v2 } else if v1.is_file() { v1 } else { return None };
+    GraphStore::open_readonly(&db).ok()
+}
+
+async fn cmd_sessions(workspace: Option<PathBuf>, limit: usize, as_json: bool) -> anyhow::Result<()> {
+    let gw = probe_desktop_gateway().await;
+    let ws_dirs = discover_workspace_dirs(workspace);
+    let mut rows: Vec<(String, PathBuf, RunRecord)> = Vec::new();
+
+    for ws_dir in ws_dirs {
+        let slug = ws_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("workspace")
+            .to_string();
+        if let Some(store) = open_workspace_store_readonly(&ws_dir) {
+            if let Ok(runs) = store.list_runs() {
+                for r in runs {
+                    rows.push((slug.clone(), ws_dir.clone(), r));
+                }
+            }
+        }
+    }
+
+    rows.sort_by(|a, b| b.2.created_at.cmp(&a.2.created_at));
+    rows.truncate(limit.max(1));
+
+    if as_json {
+        let payload = serde_json::json!({
+            "desktop_gateway": gw,
+            "handler_home": default_handler_home().display().to_string(),
+            "sessions": rows.iter().map(|(slug, ws, r)| serde_json::json!({
+                "workspace_slug": slug,
+                "workspace_path": ws.display().to_string(),
+                "run_id": r.id,
+                "status": format!("{:?}", r.status),
+                "target": r.target,
+                "goal": r.goal,
+                "created_at": r.created_at,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+
+    println!(
+        "Handler v0.6.9 共享会话（CLI ↔ Desktop 实时互通） | Desktop 网关: {}",
+        gw.as_deref().unwrap_or("未运行（独立 CLI 模式）")
+    );
+    if rows.is_empty() {
+        println!("暂无共享会话。可使用 `handler init <project>` 或打开 Handler Desktop 新建任务。");
+        return Ok(());
+    }
+    println!("{:<18} {:<16} {:<10} {}", "RUN_ID", "WORKSPACE", "STATUS", "GOAL / TARGET");
+    println!("{}", "-".repeat(78));
+    for (slug, _ws, r) in &rows {
+        let summary = if !r.goal.trim().is_empty() {
+            r.goal.trim()
+        } else {
+            r.target.trim()
+        };
+        let short_sum: String = summary.chars().take(48).collect();
+        println!(
+            "{:<18} {:<16} {:<10} {}",
+            &r.id.chars().take(16).collect::<String>(),
+            &slug.chars().take(15).collect::<String>(),
+            format!("{:?}", r.status),
+            short_sum
+        );
+    }
+    println!("\n恢复会话：handler-cli resume <RUN_ID>  |  打开桌面端：handler-cli desktop");
+    Ok(())
+}
+
+async fn cmd_resume(
+    run_id: &str,
+    workspace: Option<PathBuf>,
+    goal_override: Option<String>,
+    config: PathBuf,
+    group: String,
+    mode: ExecutionModeArg,
+) -> anyhow::Result<()> {
+    let ws_dirs = discover_workspace_dirs(workspace);
+    let mut matched: Option<(PathBuf, RunRecord)> = None;
+    for ws_dir in ws_dirs {
+        if let Some(store) = open_workspace_store_readonly(&ws_dir) {
+            if let Ok(runs) = store.list_runs() {
+                if let Some(found) = runs
+                    .into_iter()
+                    .find(|r| r.id == run_id || r.id.starts_with(run_id))
+                {
+                    matched = Some((ws_dir, found));
+                    break;
+                }
+            }
+        }
+    }
+
+    let (ws_path, run) = matched.ok_or_else(|| {
+        anyhow::anyhow!("未在 ~/.handler/workspaces 中找到会话 `{run_id}`（可先执行 `handler-cli sessions` 查看）")
+    })?;
+
+    let effective_cfg = if config.is_file() {
+        config
+    } else {
+        let home_cfg = default_handler_home().join("handler.toml");
+        if home_cfg.is_file() {
+            home_cfg
+        } else {
+            config
+        }
+    };
+    let effective_goal = goal_override.unwrap_or_else(|| run.goal.clone());
+    println!(
+        "正在恢复共享会话 {}（工作区：{}）...",
+        run.id,
+        ws_path.display()
+    );
+    cmd_run(
+        ws_path,
+        run.target,
+        effective_goal,
+        effective_cfg,
+        group,
+        0,
+        mode.into(),
+        EffortArg::High.into(),
+        None,
+        None,
+        TierArg::Tier1.into(),
+        12,
+        PathBuf::from("prompts"),
+        PathBuf::from("skills"),
+        Some(run.id),
+        true,
+        false,
+        true,
+        None,
+        false,
+    )
+    .await
 }

@@ -24,6 +24,8 @@ export interface InteractivePtyTerminalProps {
   dockerWorkdirRel?: string | null;
   dockerShell?: string | null;
   title?: string;
+  hideHeader?: boolean;
+  bgColor?: string;
   onStatusToast?: (msg: string) => void;
 }
 
@@ -75,6 +77,8 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
   dockerWorkdirRel,
   dockerShell,
   title,
+  hideHeader = false,
+  bgColor = "#111113",
   onStatusToast,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -102,7 +106,7 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
       fontFamily:
         "'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace",
       theme: {
-        background: "#111113",
+        background: bgColor,
         foreground: "#e4e4e7",
         cursor: "#38bdf8",
         selectionBackground: "rgba(56, 189, 248, 0.25)",
@@ -115,7 +119,7 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
         cyan: "#22d3ee",
         white: "#e4e4e7",
       },
-      scrollback: 3000,
+      scrollback: 1500,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -143,18 +147,22 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
       setExited(false);
       setDockerGuide(null);
       try {
-        unlistenOut = await subscribeHostPtyOutput((ev) => {
+        const uo = await subscribeHostPtyOutput((ev) => {
           if (disposed || ev.host_id !== sessionKey) return;
           const bytes = decodeBase64ToBytes(ev.data_b64);
           if (bytes.length > 0) {
             term.write(bytes);
           }
         });
-        unlistenExit = await subscribeHostPtyExit((ev) => {
+        if (disposed) uo();
+        else unlistenOut = uo;
+        const ue = await subscribeHostPtyExit((ev) => {
           if (disposed || ev.host_id !== sessionKey) return;
           setExited(true);
           term.writeln(`\r\n\x1b[33m[${ev.message}]\x1b[0m`);
         });
+        if (disposed) ue();
+        else unlistenExit = ue;
 
         const cols = Math.max(40, term.cols || 100);
         const rows = Math.max(12, term.rows || 28);
@@ -272,55 +280,60 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
   };
 
   return (
-    <div className="h-full w-full flex flex-col bg-[#111113] min-h-0 relative">
-      <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              connecting
-                ? "bg-amber-400 animate-pulse"
-                : exited
-                  ? "bg-rose-400"
-                  : "bg-emerald-400"
-            }`}
-          />
-          <span className="text-[11px] font-mono text-zinc-200 truncate">
-            {shellLabel}
-          </span>
-          {cwd && mode === "workspace" && (
+    <div
+      style={{ backgroundColor: bgColor }}
+      className="h-full w-full flex flex-col min-h-0 relative"
+    >
+      {!hideHeader && (
+        <div className="px-3 py-1.5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <span
-              className="text-[10px] font-mono text-zinc-500 truncate hidden sm:inline"
-              title={cwd}
-            >
-              {cwd}
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                connecting
+                  ? "bg-amber-400 animate-pulse"
+                  : exited
+                    ? "bg-rose-400"
+                    : "bg-emerald-400"
+              }`}
+            />
+            <span className="text-[11px] font-mono text-zinc-200 truncate">
+              {shellLabel}
             </span>
-          )}
+            {cwd && mode === "workspace" && (
+              <span
+                className="text-[10px] font-mono text-zinc-500 truncate hidden sm:inline"
+                title={cwd}
+              >
+                {cwd}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => termRef.current?.clear()}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/5 hover:bg-white/10 text-[10px] text-zinc-300 transition"
+              title="清屏"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>清屏</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleRestart()}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/5 hover:bg-white/10 text-[10px] text-zinc-300 transition"
+              title="重启终端"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>重启</span>
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => termRef.current?.clear()}
-            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/5 hover:bg-white/10 text-[10px] text-zinc-300 transition"
-            title="清屏"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>清屏</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleRestart()}
-            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/5 hover:bg-white/10 text-[10px] text-zinc-300 transition"
-            title="重启终端"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>重启</span>
-          </button>
-        </div>
-      </div>
+      )}
       <div
         ref={containerRef}
         onClick={() => termRef.current?.focus()}
-        className="flex-1 min-h-0 w-full px-2 py-1.5 overflow-hidden"
+        className={`flex-1 min-h-0 w-full ${hideHeader ? "px-3 py-1" : "px-2 py-1.5"} overflow-hidden`}
       />
       {dockerGuide && (
         <div className="absolute inset-x-0 bottom-0 top-9 bg-[#111113]/95 backdrop-blur-sm flex items-center justify-center p-6 z-20">

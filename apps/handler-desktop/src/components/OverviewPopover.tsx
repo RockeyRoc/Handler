@@ -21,6 +21,7 @@ interface OverviewPopoverProps {
   subagentCount: number;
   backgroundTaskCount: number;
   onOpenDrawerTab: (tab: DrawerTab) => void;
+  onOpenTerminal?: () => void;
   onOpenPlugins: () => void;
   onOpenSubagents: () => void;
   onOpenBackgroundTasks: () => void;
@@ -35,6 +36,7 @@ export const OverviewPopover: React.FC<OverviewPopoverProps> = ({
   subagentCount,
   backgroundTaskCount,
   onOpenDrawerTab,
+  onOpenTerminal,
   onOpenPlugins,
   onOpenSubagents,
   onOpenBackgroundTasks,
@@ -188,7 +190,11 @@ export const OverviewPopover: React.FC<OverviewPopoverProps> = ({
           <button
             type="button"
             onClick={() => {
-              onOpenDrawerTab("terminal");
+              if (onOpenTerminal) {
+                onOpenTerminal();
+              } else {
+                onOpenDrawerTab("terminal");
+              }
               onClose();
             }}
             className="w-full flex items-center justify-between px-3 py-1.5 rounded-full text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"

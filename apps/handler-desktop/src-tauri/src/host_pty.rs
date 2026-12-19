@@ -1,8 +1,16 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 use base64::Engine;
 use handler_core::WindowsShellKind;
@@ -46,6 +54,7 @@ struct HostPtySession {
     child: StdMutex<Box<dyn Child + Send + Sync>>,
     alive: Arc<AtomicBool>,
     scrollback: Arc<StdMutex<Vec<u8>>>,
+    last_activity_secs: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -177,6 +186,7 @@ impl HostPtyManager {
 
         let alive = Arc::new(AtomicBool::new(true));
         let scrollback = Arc::new(StdMutex::new(Vec::with_capacity(8192)));
+        let last_activity_secs = Arc::new(AtomicU64::new(now_epoch_secs()));
 
         let session = Arc::new(HostPtySession {
             shell_label: shell_label.clone(),
@@ -185,6 +195,7 @@ impl HostPtyManager {
             child: StdMutex::new(child),
             alive: Arc::clone(&alive),
             scrollback: Arc::clone(&scrollback),
+            last_activity_secs: Arc::clone(&last_activity_secs),
         });
 
         {
@@ -209,6 +220,7 @@ impl HostPtyManager {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
+                            last_activity_secs.store(now_epoch_secs(), Ordering::Relaxed);
                             let chunk = &buf[..n];
                             {
                                 let mut sb = scrollback.lock().unwrap_or_else(|e| e.into_inner());
@@ -251,6 +263,9 @@ impl HostPtyManager {
         .ok_or_else(|| anyhow::anyhow!("主机 `{host_id}` 暂无活动终端会话"))?;
 
         let mut writer = session.writer.lock().unwrap_or_else(|e| e.into_inner());
+        session
+            .last_activity_secs
+            .store(now_epoch_secs(), Ordering::Relaxed);
         writer.write_all(data.as_bytes())?;
         writer.flush()?;
         Ok(())
@@ -262,6 +277,9 @@ impl HostPtyManager {
             map.get(host_id).cloned()
         };
         if let Some(session) = session {
+            session
+                .last_activity_secs
+                .store(now_epoch_secs(), Ordering::Relaxed);
             let master = session.master.lock().unwrap_or_else(|e| e.into_inner());
             let _ = master.resize(PtySize {
                 rows: rows.max(12),
@@ -285,6 +303,61 @@ impl HostPtyManager {
             }
         }
         Ok(())
+    }
+
+    /// Terminates all active PTY sessions (ConPTY / PowerShell / WSL / SSH / Docker exec).
+    pub fn close_all(&self) -> usize {
+        let drained: Vec<Arc<HostPtySession>> = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain().map(|(_, s)| s).collect()
+        };
+        let count = drained.len();
+        for session in drained {
+            session.alive.store(false, Ordering::SeqCst);
+            if let Ok(mut child) = session.child.try_lock() {
+                let _ = child.kill();
+            }
+        }
+        count
+    }
+
+    /// Reclaims idle PTY sessions that have had no read/write activity for `max_idle_secs`.
+    pub fn evict_idle(&self, max_idle_secs: u64) -> usize {
+        let now = now_epoch_secs();
+        let stale: Vec<Arc<HostPtySession>> = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let stale_keys: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| {
+                    !s.alive.load(Ordering::Relaxed)
+                        || now.saturating_sub(s.last_activity_secs.load(Ordering::Relaxed))
+                            >= max_idle_secs
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            stale_keys
+                .into_iter()
+                .filter_map(|k| map.remove(&k))
+                .collect()
+        };
+        let evicted = stale.len();
+        for session in stale {
+            session.alive.store(false, Ordering::SeqCst);
+            if let Ok(mut child) = session.child.try_lock() {
+                let _ = child.kill();
+            }
+        }
+        evicted
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+impl Drop for HostPtyManager {
+    fn drop(&mut self) {
+        let _ = self.close_all();
     }
 }
 
@@ -335,9 +408,17 @@ fn build_pty_command(
         return Ok(("Linux Bash PTY".to_string(), cmd));
     }
 
-    if host_id == "host_local" || host_id.is_empty() {
+    let explicit_win_shell = match host_id {
+        "shell:power_shell" => Some(WindowsShellKind::PowerShell),
+        "shell:cmd" => Some(WindowsShellKind::Cmd),
+        "shell:git_bash" => Some(WindowsShellKind::GitBash),
+        _ => None,
+    };
+
+    if explicit_win_shell.is_some() || host_id == "host_local" || host_id.is_empty() {
+        let chosen_shell = explicit_win_shell.unwrap_or(disk.windows_shell);
         if cfg!(windows) {
-            match disk.windows_shell {
+            match chosen_shell {
                 WindowsShellKind::PowerShell => {
                     let bin = resolve_powershell_binary()
                         .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));

@@ -213,6 +213,27 @@ export interface GraphEdge {
   created_at: string;
 }
 
+export interface CanvasExtractedDatum {
+  label: string;
+  value: string;
+  note?: string;
+}
+
+export interface CanvasNodeMeta {
+  kind?: "entity" | "data" | "analysis" | "group" | "finding" | "capability" | string;
+  original_name?: string;
+  semantic_name?: string;
+  address?: string;
+  raw_pseudocode?: string;
+  cleaned_code?: string;
+  raw_asm?: string;
+  extracted_data?: CanvasExtractedDatum[];
+  edge_labels?: Record<string, string>;
+  group_id?: string;
+  member_ids?: string[];
+  collapsed_default?: boolean;
+}
+
 export interface ResearchGraph {
   run: RunRecord;
   nodes: GraphNode[];
@@ -633,6 +654,26 @@ export interface HostOverviewDto {
   connect_on_launch?: boolean;
   is_running?: boolean;
   enabled?: boolean;
+}
+
+export interface HostEnvPackageDto {
+  name: string;
+  version: string;
+}
+
+export interface HostEnvDetailsDto {
+  host_id: string;
+  system: string;
+  kernel: string;
+  arch: string;
+  openssl: string;
+  cpu_cores: number;
+  workdir: string;
+  user: string;
+  boot_time: string;
+  toolchains: HostEnvPackageDto[];
+  python_packages: HostEnvPackageDto[];
+  npm_packages: HostEnvPackageDto[];
 }
 
 export interface HostTelemetryDto {
@@ -1231,6 +1272,118 @@ export interface HackerProxyEntryDto {
   cookie_preview?: string | null;
   auth_preview?: string | null;
   forwarded_via: string;
+  request_headers?: string[];
+}
+
+export interface BrowserExtensionRecord {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  builtin: boolean;
+  removable: boolean;
+  enabled: boolean;
+  pinned: boolean;
+  shortcut: string;
+  path?: string | null;
+}
+
+export interface BrowserSitePermissionRule {
+  pattern: string;
+  browse: "ask" | "allow" | "deny" | string;
+  download: "ask" | "allow" | "deny" | string;
+  upload: "ask" | "allow" | "deny" | string;
+}
+
+export interface HackerBrowserConfigDto {
+  proxy_mode: "builtin" | "burp" | "yakit" | "custom" | "direct" | "system" | string;
+  custom_proxy_url: string;
+  upstream_proxy_url: string;
+  profile_mode: "project" | "shared" | string;
+  agent_control_enabled: boolean;
+  external_link_target: "builtin" | "system" | string;
+  local_link_target: "builtin" | "system" | string;
+  search_engine: "bing" | "google" | "baidu" | "duckduckgo" | string;
+  show_full_url: boolean;
+  annotate_screenshot_mode: "always" | "manual" | "never" | string;
+  ask_download_location: boolean;
+  agent_history_access: "ask" | "allow" | "deny" | string;
+  default_allow_web_tools: boolean;
+  site_permissions: BrowserSitePermissionRule[];
+  full_cdp_enabled: boolean;
+  auto_fit_zoom?: boolean;
+  extensions?: BrowserExtensionRecord[];
+}
+
+export interface BrowserHistoryEntryDto {
+  id: string;
+  url: string;
+  title: string;
+  visited_at: string;
+}
+
+export interface BrowserDownloadEntryDto {
+  id: string;
+  url: string;
+  filename: string;
+  path: string;
+  status: string;
+  started_at: string;
+}
+
+export interface BrowserScreenshotResultDto {
+  path: string;
+  data_url: string;
+  bytes: number;
+}
+
+export interface ExternalBrowserProfileDto {
+  id: string;
+  browser_id: string;
+  browser_name: string;
+  profile_dir: string;
+  profile_name: string;
+  user_data_dir: string;
+  has_cookies: boolean;
+  has_history: boolean;
+  has_bookmarks: boolean;
+  has_logins: boolean;
+  has_extensions: boolean;
+}
+
+export interface BrowserImportRequestDto {
+  browser_id: string;
+  profile_dir: string;
+  user_data_dir: string;
+  import_cookies: boolean;
+  import_history: boolean;
+  import_bookmarks: boolean;
+  import_passwords: boolean;
+  import_extensions: boolean;
+}
+
+export interface BrowserImportResultDto {
+  ok: boolean;
+  imported_history: number;
+  imported_bookmarks: number;
+  imported_cookies: number;
+  imported_extensions: number;
+  imported_passwords: number;
+  warnings: string[];
+  message: string;
+}
+
+export interface ClearBrowsingDataRequestDto {
+  cookies: boolean;
+  cache: boolean;
+  history: boolean;
+  downloads: boolean;
+}
+
+export interface HackerBrowserTabDto {
+  id: string;
+  title: string;
+  url: string;
 }
 
 export interface HackerBrowserStateDto {
@@ -1244,9 +1397,19 @@ export interface HackerBrowserStateDto {
   upstream_proxy_url: string;
   profile_dir: string;
   proxy_log_count: number;
+  profile_mode?: "project" | "shared" | string;
+  active_project_slug?: string | null;
+  browser_binary?: string | null;
+  cdp_port?: number | null;
+  start_page_url?: string | null;
+  tabs?: HackerBrowserTabDto[];
+  scope_targets?: string[];
+  zoom_factor?: number;
+  device_preset?: "desktop" | "iphone" | "ipad" | "android" | string;
+  settings?: HackerBrowserConfigDto;
 }
 export type ArsenalTab = "skill" | "tools" | "mcp" | "docker" | "agent";
-export type SettingsTab = "general" | "theme" | "models" | "about";
+export type SettingsTab = "general" | "theme" | "models" | "browser" | "about";
 
 export interface ActivityLogEntry {
   id: string;

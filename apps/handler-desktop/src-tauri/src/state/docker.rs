@@ -770,21 +770,10 @@ impl DesktopState {
 
     pub fn skills_install_builtin(&self, slug: &str) -> anyhow::Result<SkillListItemDto> {
         let norm = normalize_skill_slug(slug);
-        let matching_files: Vec<(&str, &str)> = super::builtin_skills_data::BUILTIN_SKILL_FILES
-            .iter()
-            .filter(|(s, _, _)| *s == norm)
-            .map(|(_, rel, body)| (*rel, *body))
-            .collect();
-        if !matching_files.is_empty() {
-            let target_dir = self.handler_home().join("skills").join("builtin").join(&norm);
-            fs::create_dir_all(&target_dir)?;
-            for (rel, body) in matching_files {
-                let dest = target_dir.join(rel);
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&dest, body)?;
-            }
+        let skills_root = self.handler_home().join("skills");
+        let written = super::ensure_builtin_skill_bundle(&skills_root, &norm)?;
+        if written > 0 || skills_root.join("builtin").join(&norm).is_dir() {
+            let target_dir = skills_root.join("builtin").join(&norm);
             let audit = audit_skill_directory(&norm, &target_dir);
             if let Ok(store) = GraphStore::open(&self.orchestration_db_path()) {
                 let _ = store.set_skill_enabled_state(&norm, "builtin", true);

@@ -70,7 +70,7 @@ if ($ResetConfig -or -not (Test-Path $TargetCfg)) {
     Copy-Item -Force (Join-Path $RepoRoot "handler.toml") $TargetCfg
 }
 
-foreach ($sub in @("prompts", "weapons")) {
+foreach ($sub in @("prompts", "weapons", "kb")) {
     $src = Join-Path $RepoRoot $sub
     $dst = Join-Path $InstallDir $sub
     if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
@@ -116,4 +116,4 @@ if (-not $SkipShortcuts) {
     Write-Host "[5/5] Skipping shortcut creation (-SkipShortcuts set)."
 }
 
-Write-Host "Standalone Handler v0.6.8 installed cleanly at: $InstallDir"
+Write-Host "Standalone Handler v0.6.9 installed cleanly at: $InstallDir"

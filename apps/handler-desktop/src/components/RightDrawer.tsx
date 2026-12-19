@@ -24,7 +24,6 @@ import {
   Layers,
   Minimize2,
   RefreshCw,
-  Terminal,
   X,
 } from "lucide-react";
 import {
@@ -55,15 +54,24 @@ import {
   type BackgroundTaskItem,
 } from "./BackgroundTasksDrawer";
 import { AgentBrandIcon } from "./BrandIcons";
-import { HackerBrowserPane } from "./HackerBrowserPane";
-import { InteractivePtyTerminal } from "./InteractivePtyTerminal";
-import { ResearchGraphView } from "./ResearchGraphView";
 import { SubagentsDockedPanel } from "./SubagentDrawer";
+
+const HackerBrowserPane = React.lazy(() =>
+  import("./HackerBrowserPane").then((m) => ({ default: m.HackerBrowserPane })),
+);
+const InteractivePtyTerminal = React.lazy(() =>
+  import("./InteractivePtyTerminal").then((m) => ({ default: m.InteractivePtyTerminal })),
+);
+const ResearchGraphView = React.lazy(() =>
+  import("./ResearchGraphView").then((m) => ({ default: m.ResearchGraphView })),
+);
 
 interface RightDrawerProps {
   open: boolean;
   width?: number;
   isResizing?: boolean;
+  overlayBlocked?: boolean;
+  onOpenBrowserSettings?: () => void;
   drawerRef?: React.RefObject<HTMLElement | null>;
   activeTab: DrawerTab;
   onSelectTab: (tab: DrawerTab) => void;
@@ -391,6 +399,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   open,
   width = 360,
   isResizing = false,
+  overlayBlocked = false,
+  onOpenBrowserSettings,
   drawerRef,
   activeTab,
   onSelectTab,
@@ -454,12 +464,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     setLoadingDirs({});
   }, [workspacePath, showHiddenFiles]);
 
-  // Ensure native embedded Hacker Browser WebView hides immediately when drawer closes or switches tab
+  // Hide embedded child WebView immediately when drawer closes, switches away from browser, or modal opens
   React.useEffect(() => {
-    if (!open || activeTab !== "browser") {
+    if (!open || activeTab !== "browser" || overlayBlocked) {
       void hackerBrowserHide().catch(() => {});
     }
-  }, [open, activeTab]);
+  }, [open, activeTab, overlayBlocked]);
 
   const effectiveShowHidden =
     showHiddenFiles !== undefined ? showHiddenFiles : localShowHidden;
@@ -863,7 +873,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     { id: "overview", label: "总览", icon: <Activity className="w-3.5 h-3.5" /> },
     { id: "files", label: "文件", icon: <FolderOpen className="w-3.5 h-3.5" /> },
     { id: "graph", label: "攻击图", icon: <GitBranch className="w-3.5 h-3.5" /> },
-    { id: "terminal", label: "终端", icon: <Terminal className="w-3.5 h-3.5" /> },
     { id: "browser", label: "浏览器", icon: <Globe className="w-3.5 h-3.5" /> },
     {
       id: "subagents",
@@ -1153,18 +1162,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const ptySessionKey = `conv:${graph?.run.id || workspacePath || "default"}`;
 
-  if (!open) return null;
-
   return (
-    <aside
-      ref={drawerRef}
-      style={{ width: `${width}px` }}
-      className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 ${
-        isResizing ? "will-change-[width] pointer-events-none select-none transition-none" : ""
-      }`}
-    >
-      {/* Inner surface follows exact width with zero Framer Motion snap-back */}
-      <div className="w-full h-full flex flex-col overflow-hidden min-w-0">
+    <AnimatePresence initial={false}>
+      {open && (
+        <motion.aside
+          key="right-drawer-animated"
+          ref={drawerRef as React.Ref<HTMLElement>}
+          initial={{ width: 0, opacity: 0 }}
+          animate={{ width, opacity: 1 }}
+          exit={{ width: 0, opacity: 0 }}
+          transition={
+            isResizing
+              ? { duration: 0 }
+              : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
+          }
+          className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 will-change-[width,opacity] ${
+            isResizing ? "pointer-events-none select-none transition-none" : ""
+          }`}
+        >
+          {/* Fixed inner width prevents text wrapping jitter during smooth horizontal glide */}
+          <div style={{ width: `${width}px` }} className="h-full flex flex-col overflow-hidden min-w-0">
           {/* Drawer Tab Header (ClawsGO unified capsule dock, adaptive dark & light theme) */}
           <div className="h-11 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0">
             <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--bg-pill-dock)]">
@@ -1209,6 +1226,13 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
           {/* Tab Content (smooth subtle view entrance on drawer tab switch) */}
           <div key={activeTab} className="animate-view-enter flex-1 min-h-0 min-w-0 overflow-hidden">
+            <React.Suspense
+              fallback={
+                <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)]">
+                  正在加载面板...
+                </div>
+              }
+            >
             {activeTab === "overview" && (
               <div className="h-full overflow-y-auto overflow-x-hidden p-3.5 space-y-2.5 text-xs min-w-0 max-w-full break-words">
                 {/* 1. 步骤 (Antigravity Step-by-Step Plan Mode) */}
@@ -2187,7 +2211,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               <HackerBrowserPane
                 visible={open && activeTab === "browser"}
                 isResizing={isResizing}
+                overlayBlocked={overlayBlocked}
                 workspacePath={workspacePath}
+                onOpenBrowserSettings={onOpenBrowserSettings}
                 onStatusToast={onStatusToast}
               />
             )}
@@ -2211,8 +2237,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 onStatusToast={onStatusToast}
               />
             )}
+            </React.Suspense>
           </div>
           </div>
-    </aside>
+        </motion.aside>
+      )}
+    </AnimatePresence>
   );
 });

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import {
   Import,
@@ -152,7 +153,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
 
     void (async () => {
       try {
-        unlistenGraph = await listen<{ project_id?: string }>(
+        const ug = await listen<{ project_id?: string }>(
           "handler://asset-graph-updated",
           (ev) => {
             if (disposed) return;
@@ -161,7 +162,9 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             }
           },
         );
-        unlistenAlert = await listen<{ layer?: string; workspace_path?: string }>(
+        if (disposed) ug();
+        else unlistenGraph = ug;
+        const ua = await listen<{ layer?: string; workspace_path?: string }>(
           "handler://security-alert",
           (ev) => {
             if (disposed) return;
@@ -173,6 +176,8 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             }
           },
         );
+        if (disposed) ua();
+        else unlistenAlert = ua;
       } catch {
         // non-Tauri browser preview
       }
@@ -596,8 +601,8 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
 
   const summary = data?.summary;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4">
+  const modalContent = (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4">
       <div className="w-full max-w-[1600px] h-[92vh] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden animate-modal-in">
         {/* Top Toolbar */}
         <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 flex items-center justify-between gap-3 shrink-0">
@@ -975,4 +980,9 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
       />
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

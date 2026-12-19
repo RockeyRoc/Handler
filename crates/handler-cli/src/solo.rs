@@ -24,7 +24,9 @@ use crate::report::write_all_reports;
 
 fn flag_regex() -> &'static Regex {
     static FLAG_RE: OnceLock<Regex> = OnceLock::new();
-    FLAG_RE.get_or_init(|| Regex::new(r"(?i)\b(?:flag|ctf)\{[A-Za-z0-9_\-!@#$%^&*+=.?]+\}").unwrap())
+    FLAG_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:flag|ctf|tsec|tsecbench)\{[A-Za-z0-9_\-!@#$%^&*+=.?:/]+\}").unwrap()
+    })
 }
 
 /// Runtime options controlling a full Handler v0.1 solo autonomous run.
@@ -470,15 +472,18 @@ impl<C: LlmClient + Clone + 'static, J: JudgeEngine + 'static> SoloEngine<C, J> 
                     }
                 };
 
+                // Scan every real command/tool evidence immediately so valid flags are surfaced even if Judge is ambiguous
+                for mat in flag_regex().find_iter(&full_text) {
+                    let flag = mat.as_str().to_string();
+                    if !found_flags.contains(&flag) {
+                        println!("CAPTURED_FLAG: {flag}");
+                        found_flags.push(flag);
+                    }
+                }
+
                 match &verdict {
                     Verdict::Confirmed { .. } => {
                         confirmed_count += 1;
-                        for mat in flag_regex().find_iter(&full_text) {
-                            let flag = mat.as_str().to_string();
-                            if !found_flags.contains(&flag) {
-                                found_flags.push(flag);
-                            }
-                        }
                     }
                     Verdict::NeedsVerify { .. } => needs_verify_count += 1,
                     Verdict::Rejected { .. } => rejected_count += 1,

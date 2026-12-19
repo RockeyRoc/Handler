@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Box,
@@ -14,20 +14,18 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import {
-  installKaliToolPack,
-  installSecurityTool,
-  listKaliToolPacks,
-  subscribeToolInstallProgress,
-} from "../api/bridge";
+import { listKaliToolPacks } from "../api/bridge";
 import type {
   KaliToolPackDto,
   SecurityToolStatus,
-  ToolInstallProgressEvent,
   WeaponScriptDto,
 } from "../types/handler";
+import type { ActiveToolInstallState } from "./BottomTerminalPanel";
 import { ToolBrandIcon } from "./BrandIcons";
 import { CapsuleSelect } from "./CapsuleSelect";
+
+// Module-level cache so re-opening Arsenal -> Tools renders instantly (<4ms) with zero flash
+let cachedKaliPacks: KaliToolPackDto[] = [];
 
 const TOOL_CATEGORY_META: { id: string; label: string }[] = [
   { id: "all", label: "全部" },
@@ -44,6 +42,10 @@ interface ToolsStorePanelProps {
   toolsList: SecurityToolStatus[];
   weaponsScripts: WeaponScriptDto[];
   probingTools: boolean;
+  activeInstall: ActiveToolInstallState | null;
+  onStartToolInstall: (tool: SecurityToolStatus, channel?: "auto" | "docker_slot") => Promise<void>;
+  onStartPackInstall: (pack: KaliToolPackDto, selectedIds: string[]) => Promise<void>;
+  onOpenBottomTerminal: () => void;
   onRefreshTools: () => Promise<void>;
   onToolsUpdated: (tools: SecurityToolStatus[]) => void;
   onOpenAddToolModal: () => void;
@@ -51,12 +53,132 @@ interface ToolsStorePanelProps {
   onStatusToast: (msg: string) => void;
 }
 
+const ToolStoreCard = React.memo<{
+  tool: SecurityToolStatus;
+  wslAvailable: boolean;
+  isInstalling: boolean;
+  installPercent?: number;
+  installLine?: string;
+  onInsertPrompt: (text: string) => void;
+  onInstall: (tool: SecurityToolStatus, channel: "auto" | "docker_slot") => void;
+}>(({ tool, wslAvailable, isInstalling, installPercent, installLine, onInsertPrompt, onInstall }) => (
+  <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex flex-col justify-between gap-3 transition">
+    <div className="space-y-2 min-w-0">
+      <div className="flex items-center gap-3">
+        <ToolBrandIcon id={tool.id} binary={tool.binary} size={32} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
+              {tool.name}
+            </div>
+            <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0">
+              {tool.exec_env}
+            </span>
+          </div>
+          <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+            {tool.version || tool.binary}
+          </div>
+        </div>
+      </div>
+      <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+        {tool.description}
+      </p>
+    </div>
+
+    {isInstalling && (
+      <div className="space-y-1">
+        <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+          <div
+            className="h-full bg-sky-400 transition-all duration-300"
+            style={{ width: `${Math.max(12, installPercent ?? 12)}%` }}
+          />
+        </div>
+        {installLine && (
+          <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+            {installLine}
+          </div>
+        )}
+      </div>
+    )}
+
+    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.045]">
+      <span
+        className={`inline-flex items-center gap-1.5 text-[11px] ${
+          tool.installed ? "text-emerald-300" : "text-[var(--text-muted)]"
+        }`}
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full ${
+            tool.installed ? "bg-emerald-400" : "bg-zinc-500"
+          }`}
+        />
+        <span>{tool.installed ? "已就绪" : "未安装"}</span>
+      </span>
+
+      {tool.installed ? (
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            title={`在终端/对话中快速调用 ${tool.binary}`}
+            onClick={() =>
+              onInsertPrompt(`在终端执行 \`${tool.binary} --help\` 并检查版本 `)
+            }
+            className="p-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+          >
+            <Terminal className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onInsertPrompt(`使用 ${tool.binary}: \`${tool.safe_args_template}\` `)
+            }
+            className="px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
+          >
+            使用
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5">
+          {!wslAvailable && (
+            <button
+              type="button"
+              disabled={isInstalling}
+              onClick={() => onInstall(tool, "docker_slot")}
+              title="绑定至 Docker 容器槽位作为替代执行通道"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+            >
+              <Box className="w-3 h-3" />
+              <span>容器槽位</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={isInstalling}
+            onClick={() => onInstall(tool, "auto")}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--bg-popover)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-fg)] border border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-primary)] disabled:opacity-50 transition"
+          >
+            {isInstalling ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Download className="w-3 h-3" />
+            )}
+            <span>{isInstalling ? "安装中" : "安装"}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  </div>
+));
+
 export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
   toolsList,
   weaponsScripts,
   probingTools,
+  activeInstall,
+  onStartToolInstall,
+  onStartPackInstall,
+  onOpenBottomTerminal,
   onRefreshTools,
-  onToolsUpdated,
   onOpenAddToolModal,
   onInsertPrompt,
   onStatusToast,
@@ -64,50 +186,33 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
   const [toolCatFilter, setToolCatFilter] = useState<string>("all");
   const [toolKindFilter, setToolKindFilter] = useState<"all" | "ready" | "missing">("all");
   const [toolQuery, setToolQuery] = useState<string>("");
-  const [packs, setPacks] = useState<KaliToolPackDto[]>([]);
+  const deferredQuery = useDeferredValue(toolQuery);
+  const [packs, setPacks] = useState<KaliToolPackDto[]>(() => cachedKaliPacks);
   const [activePackId, setActivePackId] = useState<string | null>(null);
-  const activePackIdRef = useRef<string | null>(null);
   const [checkedPackItems, setCheckedPackItems] = useState<Record<string, boolean>>({});
-  const [installingId, setInstallingId] = useState<string | null>(null);
-  const [progressMap, setProgressMap] = useState<Record<string, ToolInstallProgressEvent>>({});
-  const [packLogLines, setPackLogLines] = useState<string[]>([]);
 
   const activePackModal = useMemo(
     () => (activePackId ? packs.find((p) => p.id === activePackId) ?? null : null),
     [packs, activePackId],
   );
 
-  useEffect(() => {
-    activePackIdRef.current = activePackId;
-  }, [activePackId]);
-
-  const reloadPacks = async () => {
-    try {
-      const p = await listKaliToolPacks();
-      setPacks(p);
-    } catch {
-      // ignore in browser preview mode
-    }
-  };
+  const installedSig = useMemo(
+    () => `${toolsList.length}:${toolsList.filter((t) => t.installed).length}`,
+    [toolsList],
+  );
 
   useEffect(() => {
-    void reloadPacks();
-  }, [toolsList]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | null = null;
-    void subscribeToolInstallProgress((ev) => {
-      setProgressMap((prev) => ({ ...prev, [ev.target_id]: ev }));
-      if (activePackIdRef.current && ev.target_id === activePackIdRef.current && ev.line) {
-        setPackLogLines((prev) => [...prev.slice(-80), ev.line]);
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    let alive = true;
+    void listKaliToolPacks()
+      .then((p) => {
+        cachedKaliPacks = p;
+        if (alive) setPacks(p);
+      })
+      .catch(() => {});
     return () => {
-      if (unlisten) unlisten();
+      alive = false;
     };
-  }, []);
+  }, [installedSig]);
 
   const wslAvailable = packs[0]?.wsl_available ?? true;
 
@@ -120,7 +225,7 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
   }, [toolsList]);
 
   const groupedTools = useMemo(() => {
-    const q = toolQuery.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const filtered = toolsList.filter((t) => {
       if (toolCatFilter !== "all" && t.category !== toolCatFilter) return false;
       if (toolKindFilter === "ready" && !t.installed) return false;
@@ -141,37 +246,25 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
       }
     }
     return groups;
-  }, [toolsList, toolCatFilter, toolKindFilter, toolQuery]);
+  }, [toolsList, toolCatFilter, toolKindFilter, deferredQuery]);
 
   const openPackDialog = (pack: KaliToolPackDto) => {
     setActivePackId(pack.id);
-    setPackLogLines([]);
     const nextChecked: Record<string, boolean> = {};
     for (const it of pack.items) {
       nextChecked[it.id] = !it.installed;
     }
-    // If all already installed, select all for upgrade/reinstall convenience
     if (Object.values(nextChecked).every((v) => !v)) {
       for (const it of pack.items) nextChecked[it.id] = true;
     }
     setCheckedPackItems(nextChecked);
   };
 
-  const handleInstallSingleTool = async (
+  const handleInstallSingleTool = (
     tool: SecurityToolStatus,
-    channel?: "auto" | "docker_slot",
+    channel: "auto" | "docker_slot" = "auto",
   ) => {
-    setInstallingId(tool.id);
-    try {
-      const res = await installSecurityTool(tool.id, channel ?? "auto");
-      onToolsUpdated(res.refreshed_tools);
-      await reloadPacks();
-      onStatusToast(res.message);
-    } catch (err) {
-      onStatusToast(`安装 ${tool.name} 失败: ${String(err)}`);
-    } finally {
-      setInstallingId(null);
-    }
+    void onStartToolInstall(tool, channel);
   };
 
   const handleInstallPack = async () => {
@@ -183,22 +276,16 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
       onStatusToast("请至少勾选一个待安装工具");
       return;
     }
-    setInstallingId(activePackModal.id);
-    setPackLogLines([`准备安装「${activePackModal.name}」（共 ${selectedIds.length} 项）...`]);
-    try {
-      const res = await installKaliToolPack(activePackModal.id, selectedIds);
-      onToolsUpdated(res.refreshed_tools);
-      await reloadPacks();
-      onStatusToast(res.message);
-      if (res.log_tail) {
-        setPackLogLines(res.log_tail.split("\n").slice(-40));
-      }
-    } catch (err) {
-      onStatusToast(`套装安装失败: ${String(err)}`);
-    } finally {
-      setInstallingId(null);
-    }
+    const pack = activePackModal;
+    setActivePackId(null);
+    await onStartPackInstall(pack, selectedIds);
   };
+
+  const installingId = activeInstall?.running ? activeInstall.targetId : null;
+  const activePackLogs =
+    activePackModal && activeInstall && activeInstall.targetId === activePackModal.id
+      ? activeInstall.lines
+      : [];
 
   return (
     <div className="flex flex-col md:flex-row gap-5 items-start">
@@ -269,6 +356,15 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
                 { value: "missing", label: "仅显示未安装" },
               ]}
             />
+            <button
+              type="button"
+              onClick={onOpenBottomTerminal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)]"
+              title="打开底部交互终端与安装进度面板"
+            >
+              <Terminal className="w-3.5 h-3.5 text-sky-400" />
+              <span>终端</span>
+            </button>
             <button
               type="button"
               disabled={probingTools}
@@ -384,115 +480,21 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {grp.items.map((tool) => {
                   const isInstalling = installingId === tool.id;
-                  const prog = progressMap[tool.id];
                   return (
-                    <div
+                    <ToolStoreCard
                       key={tool.id}
-                      className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] flex flex-col justify-between gap-3 transition"
-                    >
-                      <div className="space-y-2 min-w-0">
-                        <div className="flex items-center gap-3">
-                          <ToolBrandIcon id={tool.binary || tool.id} size={32} />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                                {tool.name}
-                              </div>
-                              <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[9px] font-mono text-[var(--text-muted)] shrink-0">
-                                {tool.exec_env}
-                              </span>
-                            </div>
-                            <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
-                              {tool.version || tool.binary}
-                            </div>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
-                          {tool.description}
-                        </p>
-                      </div>
-
-                      {isInstalling && prog && (
-                        <div className="space-y-1">
-                          <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
-                            <div
-                              className="h-full bg-sky-400 transition-all duration-300"
-                              style={{ width: `${Math.max(12, prog.percent)}%` }}
-                            />
-                          </div>
-                          <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                            {prog.line}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.045]">
-                        <span
-                          className={`inline-flex items-center gap-1.5 text-[11px] ${
-                            tool.installed ? "text-emerald-300" : "text-[var(--text-muted)]"
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              tool.installed ? "bg-emerald-400" : "bg-zinc-500"
-                            }`}
-                          />
-                          <span>{tool.installed ? "已就绪" : "未安装"}</span>
-                        </span>
-
-                        {tool.installed ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              title={`在终端/对话中快速调用 ${tool.binary}`}
-                              onClick={() =>
-                                onInsertPrompt(`在终端执行 \`${tool.binary} --help\` 并检查版本 `)
-                              }
-                              className="p-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
-                            >
-                              <Terminal className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onInsertPrompt(`使用 ${tool.binary}: \`${tool.safe_args_template}\` `)
-                              }
-                              className="px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] transition"
-                            >
-                              使用
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5">
-                            {!wslAvailable && (
-                              <button
-                                type="button"
-                                disabled={isInstalling}
-                                onClick={() => void handleInstallSingleTool(tool, "docker_slot")}
-                                title="绑定至 Docker 容器槽位作为替代执行通道"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
-                              >
-                                <Box className="w-3 h-3" />
-                                <span>容器槽位</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={isInstalling}
-                              onClick={() => void handleInstallSingleTool(tool, "auto")}
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--bg-popover)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-fg)] border border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-primary)] disabled:opacity-50 transition"
-                            >
-                              {isInstalling ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Download className="w-3 h-3" />
-                              )}
-                              <span>{isInstalling ? "安装中" : "安装"}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                      tool={tool}
+                      wslAvailable={wslAvailable}
+                      isInstalling={isInstalling}
+                      installPercent={isInstalling ? activeInstall?.percent : undefined}
+                      installLine={
+                        isInstalling
+                          ? activeInstall?.lines[activeInstall.lines.length - 1]
+                          : undefined
+                      }
+                      onInsertPrompt={onInsertPrompt}
+                      onInstall={handleInstallSingleTool}
+                    />
                   );
                 })}
               </div>
@@ -616,9 +618,9 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
                   })}
                 </div>
 
-                {packLogLines.length > 0 && (
+                {activePackLogs.length > 0 && (
                   <pre className="p-3 rounded-xl bg-[#111113] border border-[var(--border-subtle)] font-mono text-[10px] text-zinc-300 max-h-40 overflow-y-auto whitespace-pre-wrap">
-                    {packLogLines.join("\n")}
+                    {activePackLogs.join("\n")}
                   </pre>
                 )}
               </div>

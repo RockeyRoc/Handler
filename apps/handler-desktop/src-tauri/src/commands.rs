@@ -68,30 +68,48 @@ pub async fn create_workspace(
     default_host: Option<String>,
     project_mode: Option<String>,
 ) -> Result<WorkspaceSummaryDto, String> {
-    state
-        .create_workspace_with_options(&slug, display_name, source_dir, default_host, project_mode)
-        .map_err(err_str)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .create_workspace_with_options(
+                &slug,
+                display_name,
+                source_dir,
+                default_host,
+                project_mode,
+            )
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn rename_workspace(
+pub async fn rename_workspace(
     state: State<'_, DesktopState>,
     workspace_path: String,
     display_name: String,
 ) -> Result<WorkspaceSummaryDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<WorkspaceSummaryDto, String> {
     state
         .rename_workspace(&PathBuf::from(workspace_path), &display_name)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn update_workspace_basics(
+pub async fn update_workspace_basics(
     state: State<'_, DesktopState>,
     workspace_path: String,
     display_name: Option<String>,
     default_host: Option<String>,
     project_mode: Option<String>,
 ) -> Result<WorkspaceSummaryDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<WorkspaceSummaryDto, String> {
     state
         .update_workspace_basics(
             &PathBuf::from(workspace_path),
@@ -100,17 +118,25 @@ pub fn update_workspace_basics(
             project_mode,
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn set_workspace_hidden(
+pub async fn set_workspace_hidden(
     state: State<'_, DesktopState>,
     workspace_path: String,
     hidden: bool,
 ) -> Result<Vec<WorkspaceSummaryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<WorkspaceSummaryDto>, String> {
     state
         .set_workspace_hidden(&PathBuf::from(workspace_path), hidden)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -197,57 +223,82 @@ pub async fn list_runs(
 }
 
 #[tauri::command]
-pub fn reorder_workspaces(
+pub async fn reorder_workspaces(
     state: State<'_, DesktopState>,
     ordered_paths: Vec<String>,
 ) -> Result<Vec<WorkspaceSummaryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<WorkspaceSummaryDto>, String> {
     state.reorder_workspaces(ordered_paths).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn rename_run(
+pub async fn rename_run(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
     title: String,
 ) -> Result<Vec<RunRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<RunRecord>, String> {
     state
         .rename_run(&PathBuf::from(workspace_path), &run_id, &title)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn set_run_pinned(
+pub async fn set_run_pinned(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
     pinned: bool,
 ) -> Result<Vec<RunRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<RunRecord>, String> {
     state
         .set_run_pinned(&PathBuf::from(workspace_path), &run_id, pinned)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn delete_run(
+pub async fn delete_run(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<Vec<RunRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<RunRecord>, String> {
     state
         .delete_run(&PathBuf::from(workspace_path), &run_id)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn reorder_runs(
+pub async fn reorder_runs(
     state: State<'_, DesktopState>,
     workspace_path: String,
     ordered_ids: Vec<String>,
 ) -> Result<Vec<RunRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<RunRecord>, String> {
     state
         .reorder_runs(&PathBuf::from(workspace_path), ordered_ids)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -278,60 +329,90 @@ pub async fn read_evidence_file(
 }
 
 #[tauri::command]
-pub fn toggle_runtime_mode(
+pub async fn toggle_runtime_mode(
     app: AppHandle,
     state: State<'_, DesktopState>,
     mode: RunMode,
 ) -> Result<GatewayStatusDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GatewayStatusDto, String> {
     let status = state.set_runtime_mode(mode);
     let _ = app.emit("handler://mode-changed", mode);
     Ok(status)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn toggle_egress_lock(
+pub async fn toggle_egress_lock(
     state: State<'_, DesktopState>,
     locked: bool,
 ) -> Result<GatewayStatusDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GatewayStatusDto, String> {
     Ok(state.set_egress_lock(locked))
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn toggle_privacy_masking(
+pub async fn toggle_privacy_masking(
     state: State<'_, DesktopState>,
     enabled: bool,
 ) -> Result<GatewayStatusDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GatewayStatusDto, String> {
     Ok(state.set_privacy_masking(enabled))
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn preview_privacy_masking(
+pub async fn preview_privacy_masking(
     state: State<'_, DesktopState>,
     text: String,
 ) -> Result<PrivacyPreviewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<PrivacyPreviewDto, String> {
     Ok(state.preview_privacy_masking(&text))
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn toggle_judge_chain_entry(
+pub async fn toggle_judge_chain_entry(
     state: State<'_, DesktopState>,
     name: String,
     enabled: bool,
 ) -> Result<Vec<JudgeChainItemDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<JudgeChainItemDto>, String> {
     state
         .set_judge_chain_enabled(&name, enabled)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn update_group_strategy(
+pub async fn update_group_strategy(
     state: State<'_, DesktopState>,
     group_name: String,
     strategy: String,
 ) -> Result<Vec<GroupTelemetry>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<GroupTelemetry>, String> {
     state
         .set_group_strategy(&group_name, &strategy)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -343,27 +424,39 @@ pub async fn run_preflight(
 }
 
 #[tauri::command]
-pub fn list_skills(
+pub async fn list_skills(
     state: State<'_, DesktopState>,
     offline_only: bool,
 ) -> Result<Vec<SkillIndexEntry>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<SkillIndexEntry>, String> {
     state.list_skills(offline_only).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn show_skill(
+pub async fn show_skill(
     state: State<'_, DesktopState>,
     name: String,
 ) -> Result<LoadedSkill, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<LoadedSkill, String> {
     state.show_skill(&name).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn override_node_verdict(
+pub async fn override_node_verdict(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: OverrideVerdictRequest,
 ) -> Result<GraphNode, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GraphNode, String> {
     let (tx, mut rx) = tokio::sync::broadcast::channel(16);
     let updated = state
         .override_node_verdict(&request, Some(&tx))
@@ -372,14 +465,19 @@ pub fn override_node_verdict(
         let _ = app.emit("handler://graph-event", ev);
     }
     Ok(updated)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn branch_hypothesis_from_node(
+pub async fn branch_hypothesis_from_node(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: BranchHypothesisRequest,
 ) -> Result<BranchHypothesisResponse, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<BranchHypothesisResponse, String> {
     let (tx, mut rx) = tokio::sync::broadcast::channel(16);
     let created = state
         .branch_hypothesis(&request, Some(&tx))
@@ -388,6 +486,9 @@ pub fn branch_hypothesis_from_node(
         let _ = app.emit("handler://graph-event", ev);
     }
     Ok(created)
+})
+        .await
+        .map_err(err_str)?
 }
 
 fn flush_coalesced_swarm_events(app: &AppHandle, pending: &Arc<StdMutex<Vec<SwarmEvent>>>) {
@@ -480,10 +581,9 @@ fn flush_coalesced_task_stream_events(
     }
 }
 
-#[tauri::command]
-pub async fn launch_task(
+pub async fn dispatch_task_with_app(
     app: AppHandle,
-    state: State<'_, DesktopState>,
+    state: DesktopState,
     request: LaunchTaskRequest,
 ) -> Result<LaunchTaskResultDto, String> {
     let app_g = app.clone();
@@ -568,6 +668,15 @@ pub async fn launch_task(
 }
 
 #[tauri::command]
+pub async fn launch_task(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    request: LaunchTaskRequest,
+) -> Result<LaunchTaskResultDto, String> {
+    dispatch_task_with_app(app, state.inner().clone(), request).await
+}
+
+#[tauri::command]
 pub async fn cancel_active_task(
     state: State<'_, DesktopState>,
     run_id: Option<String>,
@@ -576,12 +685,14 @@ pub async fn cancel_active_task(
 }
 
 #[tauri::command]
-pub fn distill_run_to_brain(
+pub async fn distill_run_to_brain(
     app: AppHandle,
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<DistillRunResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<DistillRunResultDto, String> {
     let (tx, mut rx) = tokio::sync::broadcast::channel(32);
     let res = state
         .distill_run(&PathBuf::from(workspace_path), &run_id, Some(&tx))
@@ -590,29 +701,42 @@ pub fn distill_run_to_brain(
         let _ = app.emit("handler://graph-event", ev);
     }
     Ok(res)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn search_brain_experiences(
+pub async fn search_brain_experiences(
     state: State<'_, DesktopState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<RecalledExperience>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<RecalledExperience>, String> {
     state
         .search_brain(&query, limit.unwrap_or(20))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn export_experience_to_skill(
+pub async fn export_experience_to_skill(
     state: State<'_, DesktopState>,
     card_id: String,
     skill_name: Option<String>,
     overwrite: Option<bool>,
 ) -> Result<ExportedSkillResult, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ExportedSkillResult, String> {
     state
         .export_brain_card_to_skill(&card_id, skill_name, overwrite.unwrap_or(false))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.3 Window Controls ----
@@ -642,11 +766,13 @@ pub fn window_close(window: WebviewWindow) -> Result<(), String> {
 // ---- v0.3 Gatyusha Graph & Capability Commands ----
 
 #[tauri::command]
-pub fn revise_node_verdict(
+pub async fn revise_node_verdict(
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: ReviseNodeRequest,
 ) -> Result<ReviseNodeResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ReviseNodeResultDto, String> {
     let (tx, mut rx) = tokio::sync::broadcast::channel(32);
     let res = state
         .revise_node_verdict(&request, Some(&tx))
@@ -655,18 +781,26 @@ pub fn revise_node_verdict(
         let _ = app.emit("handler://graph-event", ev);
     }
     Ok(res)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn mark_node_stale(
+pub async fn mark_node_stale(
     state: State<'_, DesktopState>,
     workspace_path: String,
     node_id: String,
     reason: String,
 ) -> Result<GraphNode, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GraphNode, String> {
     state
         .mark_node_stale(&PathBuf::from(workspace_path), &node_id, &reason)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -685,14 +819,19 @@ pub async fn get_capability_checkpoint(
 }
 
 #[tauri::command]
-pub fn list_missing_skills(
+pub async fn list_missing_skills(
     state: State<'_, DesktopState>,
     workspace_path: Option<String>,
 ) -> Result<Vec<MissingSkillRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<MissingSkillRecord>, String> {
     let path_buf = workspace_path.map(PathBuf::from);
     state
         .list_missing_skills(path_buf.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.3 Workspace Files & Project Meta ----
@@ -743,66 +882,96 @@ pub async fn get_project_meta(
 }
 
 #[tauri::command]
-pub fn save_project_meta(
+pub async fn save_project_meta(
     state: State<'_, DesktopState>,
     workspace_path: String,
     meta: ProjectMetaDto,
 ) -> Result<ProjectMetaDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ProjectMetaDto, String> {
     state
         .save_project_meta(&PathBuf::from(workspace_path), meta)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.3 Brain Retract / Restore & External Agents ----
 
 #[tauri::command]
-pub fn list_brain_cards(
+pub async fn list_brain_cards(
     state: State<'_, DesktopState>,
     include_retracted: Option<bool>,
     limit: Option<usize>,
 ) -> Result<Vec<ExperienceCard>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ExperienceCard>, String> {
     state
         .list_brain_cards(include_retracted.unwrap_or(true), limit.unwrap_or(50))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn retract_brain_experience(
+pub async fn retract_brain_experience(
     state: State<'_, DesktopState>,
     card_id: String,
     reason: String,
 ) -> Result<ExperienceCard, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ExperienceCard, String> {
     state
         .retract_brain_experience(&card_id, &reason)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn restore_brain_experience(
+pub async fn restore_brain_experience(
     state: State<'_, DesktopState>,
     card_id: String,
 ) -> Result<ExperienceCard, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ExperienceCard, String> {
     state.restore_brain_experience(&card_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn toggle_external_agent(
+pub async fn toggle_external_agent(
     state: State<'_, DesktopState>,
     agent_id: String,
     enabled: bool,
-) -> Vec<ExternalAgentStatusDto> {
+) -> Result<Vec<ExternalAgentStatusDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<ExternalAgentStatusDto> {
     state.toggle_external_agent(&agent_id, enabled)
+})
+        .await
+        .map_err(err_str)
 }
 
 // ---- v0.3 Control Plane Settings & Secret Vault ----
 
 #[tauri::command]
-pub fn save_secret_key(
+pub async fn save_secret_key(
     state: State<'_, DesktopState>,
     name: String,
     value: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state.save_secret_key(&name, &value).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -814,24 +983,34 @@ pub async fn probe_gateway_port(
 }
 
 #[tauri::command]
-pub fn update_general_settings(
+pub async fn update_general_settings(
     state: State<'_, DesktopState>,
     settings: GeneralSettingsDto,
 ) -> Result<GeneralSettingsDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<GeneralSettingsDto, String> {
     state.update_general_settings(settings).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.3 LAN Team Collaboration ----
 
 #[tauri::command]
-pub fn host_team_room(
+pub async fn host_team_room(
     state: State<'_, DesktopState>,
     workspace_path: String,
     host_name: String,
 ) -> Result<RoomHostInfo, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<RoomHostInfo, String> {
     state
         .host_team_room(&PathBuf::from(workspace_path), &host_name)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -900,31 +1079,46 @@ pub async fn fetch_team_artifact(
 // ---- v0.3 Workspace File Upload, Model Provider Manager & JEV Config ----
 
 #[tauri::command]
-pub fn upload_workspace_file(
+pub async fn upload_workspace_file(
     state: State<'_, DesktopState>,
     workspace_path: String,
     file_name: String,
     content_base64: String,
 ) -> Result<WorkspaceFileDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<WorkspaceFileDto, String> {
     state
         .upload_workspace_file(&PathBuf::from(workspace_path), &file_name, &content_base64)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn upsert_provider(
+pub async fn upsert_provider(
     state: State<'_, DesktopState>,
     request: UpsertProviderRequest,
 ) -> Result<Vec<ProviderSummaryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ProviderSummaryDto>, String> {
     state.upsert_provider(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn delete_provider(
+pub async fn delete_provider(
     state: State<'_, DesktopState>,
     provider_id: String,
 ) -> Result<Vec<ProviderSummaryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ProviderSummaryDto>, String> {
     state.delete_provider(&provider_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -936,37 +1130,57 @@ pub async fn fetch_provider_models(
 }
 
 #[tauri::command]
-pub fn update_jev_config(
+pub async fn update_jev_config(
     state: State<'_, DesktopState>,
     request: UpdateJevConfigRequest,
 ) -> Result<JevConfigDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<JevConfigDto, String> {
     state.update_jev_config(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.4 Phase 14-16 Tauri Commands ----
 
 #[tauri::command]
-pub fn upsert_judge_entry(
+pub async fn upsert_judge_entry(
     state: State<'_, DesktopState>,
     request: UpsertJudgeEntryRequest,
 ) -> Result<Vec<JudgeChainItemDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<JudgeChainItemDto>, String> {
     state.upsert_judge_entry(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn delete_judge_entry(
+pub async fn delete_judge_entry(
     state: State<'_, DesktopState>,
     name: String,
 ) -> Result<Vec<JudgeChainItemDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<JudgeChainItemDto>, String> {
     state.delete_judge_entry(&name).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn reorder_judge_chain(
+pub async fn reorder_judge_chain(
     state: State<'_, DesktopState>,
     ordered_names: Vec<String>,
 ) -> Result<Vec<JudgeChainItemDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<JudgeChainItemDto>, String> {
     state.reorder_judge_chain(ordered_names).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -978,29 +1192,41 @@ pub async fn test_judge_entry(
 }
 
 #[tauri::command]
-pub fn configure_agent_gateway(
+pub async fn configure_agent_gateway(
     state: State<'_, DesktopState>,
     request: ConfigureAgentGatewayRequest,
 ) -> Result<Vec<ExternalAgentStatusDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ExternalAgentStatusDto>, String> {
     state.configure_agent_gateway(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn upsert_custom_external_agent(
+pub async fn upsert_custom_external_agent(
     state: State<'_, DesktopState>,
     request: UpsertCustomExternalAgentRequest,
 ) -> Result<Vec<ExternalAgentStatusDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ExternalAgentStatusDto>, String> {
     state.upsert_custom_external_agent(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn search_skills_fts(
+pub async fn search_skills_fts(
     state: State<'_, DesktopState>,
     query: String,
     category: Option<String>,
     offline_only: Option<bool>,
     limit: Option<usize>,
 ) -> Result<SkillSearchResult, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillSearchResult, String> {
     state
         .search_skills_fts(
             &query,
@@ -1009,27 +1235,45 @@ pub fn search_skills_fts(
             limit.unwrap_or(80),
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn get_skill_library_state(state: State<'_, DesktopState>) -> SkillLibraryState {
+pub async fn get_skill_library_state(state: State<'_, DesktopState>) -> Result<SkillLibraryState, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> SkillLibraryState {
     state.get_skill_library_state()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn update_skill_library_config(
+pub async fn update_skill_library_config(
     state: State<'_, DesktopState>,
     request: UpdateSkillLibraryConfigRequest,
 ) -> Result<SkillSyncReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillSyncReport, String> {
     state.update_skill_library_config(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn create_custom_skill(
+pub async fn create_custom_skill(
     state: State<'_, DesktopState>,
     request: CreateCustomSkillRequest,
 ) -> Result<IndexedSkillRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<IndexedSkillRecord, String> {
     state.create_custom_skill(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1050,41 +1294,61 @@ pub fn cancel_skill_import(state: State<'_, DesktopState>) -> bool {
 }
 
 #[tauri::command]
-pub fn update_session_model_state(
+pub async fn update_session_model_state(
     state: State<'_, DesktopState>,
     request: UpdateSessionModelStateRequest,
 ) -> Result<RunRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<RunRecord, String> {
     state.update_session_model_state(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn set_default_jev_guard_mode(
+pub async fn set_default_jev_guard_mode(
     state: State<'_, DesktopState>,
     mode: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state.set_default_jev_guard_mode(&mode).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn get_run_observability(
+pub async fn get_run_observability(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<RunObservabilityDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<RunObservabilityDto, String> {
     state
         .get_run_observability(&PathBuf::from(workspace_path), &run_id)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn sync_cyberstrike_pack(
+pub async fn sync_cyberstrike_pack(
     state: State<'_, DesktopState>,
     source_dir: String,
     link_into_library: Option<bool>,
 ) -> Result<SyncPackSummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SyncPackSummary, String> {
     state
         .sync_cyberstrike_pack(&source_dir, link_into_library.unwrap_or(false))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1121,29 +1385,41 @@ pub async fn probe_mcp_server(
 }
 
 #[tauri::command]
-pub fn upsert_mcp_server(
+pub async fn upsert_mcp_server(
     state: State<'_, DesktopState>,
     server: McpServerConfig,
 ) -> Result<Vec<McpServerConfig>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<McpServerConfig>, String> {
     state.upsert_mcp_server(server).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn delete_mcp_server(
+pub async fn delete_mcp_server(
     state: State<'_, DesktopState>,
     name: String,
 ) -> Result<Vec<McpServerConfig>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<McpServerConfig>, String> {
     state.delete_mcp_server(&name).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn propose_skill_opt(
+pub async fn propose_skill_opt(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: Option<String>,
     skill_name: String,
     skill_md_path: Option<String>,
 ) -> Result<SkillOptProposal, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillOptProposal, String> {
     state
         .propose_skill_opt(
             &PathBuf::from(workspace_path),
@@ -1152,34 +1428,52 @@ pub fn propose_skill_opt(
             skill_md_path.as_deref(),
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_skill_opt_proposals(
+pub async fn list_skill_opt_proposals(
     state: State<'_, DesktopState>,
     status: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<SkillOptProposal>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<SkillOptProposal>, String> {
     state
         .list_skill_opt_proposals(status.as_deref(), limit.unwrap_or(50))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn approve_skill_opt(
+pub async fn approve_skill_opt(
     state: State<'_, DesktopState>,
     proposal_id: String,
 ) -> Result<SkillOptProposal, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillOptProposal, String> {
     state.approve_skill_opt(&proposal_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn reject_skill_opt(
+pub async fn reject_skill_opt(
     state: State<'_, DesktopState>,
     proposal_id: String,
     reason: String,
 ) -> Result<SkillOptProposal, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillOptProposal, String> {
     state.reject_skill_opt(&proposal_id, &reason).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1191,14 +1485,19 @@ pub async fn search_online_skills(
 }
 
 #[tauri::command]
-pub fn upload_skill_archive(
+pub async fn upload_skill_archive(
     state: State<'_, DesktopState>,
     file_name: String,
     content_base64: String,
 ) -> Result<SyncPackSummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SyncPackSummary, String> {
     state
         .upload_skill_archive(&file_name, &content_base64)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1259,43 +1558,68 @@ pub async fn compact_run_context(
 }
 
 #[tauri::command]
-pub fn export_run_writeup(
+pub async fn export_run_writeup(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
 ) -> Result<ExportWriteupDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ExportWriteupDto, String> {
     state
         .export_run_writeup(&PathBuf::from(workspace_path), &run_id)
+        .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn upsert_routing_group(
+    state: State<'_, DesktopState>,
+    request: UpsertRoutingGroupRequest,
+) -> Result<Vec<GroupTelemetry>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<GroupTelemetry>, String> {
+    state.upsert_routing_group(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn delete_routing_group(
+    state: State<'_, DesktopState>,
+    group_name: String,
+) -> Result<Vec<GroupTelemetry>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<GroupTelemetry>, String> {
+    state.delete_routing_group(&group_name).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn list_secret_assets(state: State<'_, DesktopState>) -> Result<Vec<SecretAssetDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<SecretAssetDto> {
+    state.list_secret_assets()
+})
+        .await
         .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn upsert_routing_group(
-    state: State<'_, DesktopState>,
-    request: UpsertRoutingGroupRequest,
-) -> Result<Vec<GroupTelemetry>, String> {
-    state.upsert_routing_group(request).map_err(err_str)
-}
-
-#[tauri::command]
-pub fn delete_routing_group(
-    state: State<'_, DesktopState>,
-    group_name: String,
-) -> Result<Vec<GroupTelemetry>, String> {
-    state.delete_routing_group(&group_name).map_err(err_str)
-}
-
-#[tauri::command]
-pub fn list_secret_assets(state: State<'_, DesktopState>) -> Vec<SecretAssetDto> {
-    state.list_secret_assets()
-}
-
-#[tauri::command]
-pub fn delete_secret_key(
+pub async fn delete_secret_key(
     state: State<'_, DesktopState>,
     name: String,
 ) -> Result<Vec<SecretAssetDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<SecretAssetDto>, String> {
     state.delete_secret_key(&name).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1304,24 +1628,39 @@ pub fn get_privacy_config(state: State<'_, DesktopState>) -> PrivacyConfigDto {
 }
 
 #[tauri::command]
-pub fn update_privacy_config(
+pub async fn update_privacy_config(
     state: State<'_, DesktopState>,
     config: PrivacyConfigDto,
 ) -> Result<PrivacyConfigDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<PrivacyConfigDto, String> {
     state.update_privacy_config(config).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn get_about_info(state: State<'_, DesktopState>) -> AboutInfoDto {
+pub async fn get_about_info(state: State<'_, DesktopState>) -> Result<AboutInfoDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> AboutInfoDto {
     state.get_about_info()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn update_updater_settings(
+pub async fn update_updater_settings(
     state: State<'_, DesktopState>,
     settings: UpdaterSettingsDto,
 ) -> Result<UpdaterSettingsDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<UpdaterSettingsDto, String> {
     state.update_updater_settings(settings).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1356,24 +1695,39 @@ pub async fn open_external_url(state: State<'_, DesktopState>, url: String) -> R
 }
 
 #[tauri::command]
-pub fn disconnect_agent_gateway(
+pub async fn disconnect_agent_gateway(
     state: State<'_, DesktopState>,
     agent_id: String,
 ) -> Result<Vec<ExternalAgentStatusDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<ExternalAgentStatusDto>, String> {
     state.disconnect_agent_gateway(&agent_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_hosts(state: State<'_, DesktopState>) -> Vec<crate::hosts::HostOverviewDto> {
+pub async fn list_hosts(state: State<'_, DesktopState>) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<crate::hosts::HostOverviewDto> {
     state.list_hosts()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn upsert_ssh_host(
+pub async fn upsert_ssh_host(
     state: State<'_, DesktopState>,
     request: crate::hosts::UpsertSshHostRequest,
 ) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
     state.upsert_ssh_host(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1385,11 +1739,16 @@ pub async fn delete_ssh_host(
 }
 
 #[tauri::command]
-pub fn set_default_host(
+pub async fn set_default_host(
     state: State<'_, DesktopState>,
     host_id: String,
 ) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
     state.set_default_host(&host_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1398,6 +1757,17 @@ pub async fn get_host_telemetry(
     host_id: String,
 ) -> Result<crate::hosts::HostTelemetryDto, String> {
     Ok(state.get_host_telemetry(&host_id).await)
+}
+
+#[tauri::command]
+pub async fn get_host_environment(
+    state: State<'_, DesktopState>,
+    host_id: String,
+    force_refresh: Option<bool>,
+) -> Result<crate::hosts::HostEnvironmentDto, String> {
+    Ok(state
+        .get_host_environment(&host_id, force_refresh.unwrap_or(false))
+        .await)
 }
 
 #[tauri::command]
@@ -1413,13 +1783,15 @@ pub async fn exec_host_terminal_command(
 }
 
 #[tauri::command]
-pub fn open_host_pty_session(
+pub async fn open_host_pty_session(
     app: AppHandle,
     state: State<'_, DesktopState>,
     host_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
     let app_out = app.clone();
     let app_exit = app;
     state
@@ -1435,40 +1807,63 @@ pub fn open_host_pty_session(
             },
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn write_host_pty(
+pub async fn write_host_pty(
     state: State<'_, DesktopState>,
     host_id: String,
     data: String,
 ) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
     state.write_host_pty(&host_id, &data).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn resize_host_pty(
+pub async fn resize_host_pty(
     state: State<'_, DesktopState>,
     host_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
     state.resize_host_pty(&host_id, cols, rows).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn close_host_pty_session(
+pub async fn close_host_pty_session(
     state: State<'_, DesktopState>,
     host_id: String,
 ) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
     state.close_host_pty_session(&host_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn detect_windows_shells(
+pub async fn detect_windows_shells(
     state: State<'_, DesktopState>,
-) -> Vec<handler_runner::WindowsShellAvailability> {
+) -> Result<Vec<handler_runner::WindowsShellAvailability>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<handler_runner::WindowsShellAvailability> {
     state.detect_windows_shells()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -1477,32 +1872,52 @@ pub fn get_host_pool_config(state: State<'_, DesktopState>) -> crate::state::Hos
 }
 
 #[tauri::command]
-pub fn set_windows_shell(
+pub async fn set_windows_shell(
     state: State<'_, DesktopState>,
     shell: String,
 ) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
     state.set_windows_shell(&shell).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn set_wsl_as_host_enabled(
+pub async fn set_wsl_as_host_enabled(
     state: State<'_, DesktopState>,
     enabled: bool,
 ) -> Result<crate::state::HostPoolConfigDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HostPoolConfigDto, String> {
     state.set_wsl_as_host_enabled(enabled).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_wsl_distros(state: State<'_, DesktopState>) -> handler_runner::WslProbeReport {
+pub async fn list_wsl_distros(state: State<'_, DesktopState>) -> Result<handler_runner::WslProbeReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> handler_runner::WslProbeReport {
     state.list_wsl_distros()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn upsert_wsl_host(
+pub async fn upsert_wsl_host(
     state: State<'_, DesktopState>,
     request: crate::hosts::UpsertWslHostRequest,
 ) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
     state.upsert_wsl_host(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1522,57 +1937,82 @@ pub async fn start_wsl_host(
 }
 
 #[tauri::command]
-pub fn kb_get_state(state: State<'_, DesktopState>) -> Result<handler_mcp::KbStateDto, String> {
+pub async fn kb_get_state(state: State<'_, DesktopState>) -> Result<handler_mcp::KbStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbStateDto, String> {
     state.kb_get_state().map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_set_root(
+pub async fn kb_set_root(
     state: State<'_, DesktopState>,
     root_path: String,
 ) -> Result<handler_mcp::KbRebuildReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbRebuildReport, String> {
     state.kb_set_root(&root_path).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_list_entries(
+pub async fn kb_list_entries(
     state: State<'_, DesktopState>,
     category: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_mcp::KbEntrySummary>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_mcp::KbEntrySummary>, String> {
     state
         .kb_list_entries(category.as_deref(), tag.as_deref(), limit.unwrap_or(150))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_search(
+pub async fn kb_search(
     state: State<'_, DesktopState>,
     query: String,
     category: Option<String>,
     tags: Option<Vec<String>>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_mcp::KbSearchHit>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_mcp::KbSearchHit>, String> {
     state
         .kb_search(&query, category.as_deref(), tags.as_deref(), limit.unwrap_or(20))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_read(
+pub async fn kb_read(
     state: State<'_, DesktopState>,
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<handler_mcp::KbReadResult, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbReadResult, String> {
     state
         .kb_read(&path, offset.unwrap_or(0), limit.unwrap_or(24_000))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_create(
+pub async fn kb_create(
     state: State<'_, DesktopState>,
     category: String,
     title: String,
@@ -1580,54 +2020,79 @@ pub fn kb_create(
     content: String,
     subpath: Option<String>,
 ) -> Result<handler_mcp::KbEntrySummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbEntrySummary, String> {
     state
         .kb_create(&category, &title, &tags, &content, subpath.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_update(
+pub async fn kb_update(
     state: State<'_, DesktopState>,
     path: String,
     content: Option<String>,
     tags: Option<Vec<String>>,
 ) -> Result<handler_mcp::KbEntrySummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbEntrySummary, String> {
     state
         .kb_update(&path, content.as_deref(), tags.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_delete(
+pub async fn kb_delete(
     state: State<'_, DesktopState>,
     path: String,
     soft_delete: Option<bool>,
 ) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
     state
         .kb_delete(&path, soft_delete.unwrap_or(true))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_rebuild_index(
+pub async fn kb_rebuild_index(
     state: State<'_, DesktopState>,
     rebuild_offline_html: Option<bool>,
 ) -> Result<handler_mcp::KbRebuildReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::KbRebuildReport, String> {
     state
         .kb_rebuild_index(rebuild_offline_html.unwrap_or(false))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn memory_list(
+pub async fn memory_list(
     state: State<'_, DesktopState>,
     scope: Option<String>,
     project_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_brain::SharedMemoryRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_brain::SharedMemoryRecord>, String> {
     state
         .memory_list(scope.as_deref(), project_id.as_deref(), limit.unwrap_or(50))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1652,93 +2117,143 @@ pub async fn memory_search(
 }
 
 #[tauri::command]
-pub fn memory_read(
+pub async fn memory_read(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<handler_brain::MemoryReadStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_brain::MemoryReadStatus, String> {
     state.memory_read(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn memory_write(
+pub async fn memory_write(
     state: State<'_, DesktopState>,
     request: crate::state::SharedMemoryWriteDto,
 ) -> Result<handler_brain::SharedMemoryRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_brain::SharedMemoryRecord, String> {
     state.memory_write(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn memory_delete(
+pub async fn memory_delete(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state.memory_delete(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn memory_link(
+pub async fn memory_link(
     state: State<'_, DesktopState>,
     from_slug: String,
     to_slug: String,
 ) -> Result<Vec<String>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
     state.memory_link(&from_slug, &to_slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn memory_get_embedding_config(
+pub async fn memory_get_embedding_config(
     state: State<'_, DesktopState>,
-) -> handler_brain::EmbeddingConfig {
-    state.memory_get_embedding_config()
-}
-
-#[tauri::command]
-pub fn memory_update_embedding_config(
-    state: State<'_, DesktopState>,
-    config: handler_brain::EmbeddingConfig,
 ) -> Result<handler_brain::EmbeddingConfig, String> {
-    state.memory_update_embedding_config(config).map_err(err_str)
-}
-
-#[tauri::command]
-pub fn read_project_instructions(
-    state: State<'_, DesktopState>,
-    workspace_path: String,
-) -> Result<crate::state::ProjectInstructionsDto, String> {
-    state
-        .read_project_instructions(&workspace_path)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> handler_brain::EmbeddingConfig {
+    state.memory_get_embedding_config()
+})
+        .await
         .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn write_project_instructions(
+pub async fn memory_update_embedding_config(
+    state: State<'_, DesktopState>,
+    config: handler_brain::EmbeddingConfig,
+) -> Result<handler_brain::EmbeddingConfig, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_brain::EmbeddingConfig, String> {
+    state.memory_update_embedding_config(config).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn read_project_instructions(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<crate::state::ProjectInstructionsDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::ProjectInstructionsDto, String> {
+    state
+        .read_project_instructions(&workspace_path)
+        .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn write_project_instructions(
     state: State<'_, DesktopState>,
     workspace_path: String,
     content: String,
 ) -> Result<crate::state::ProjectInstructionsDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::ProjectInstructionsDto, String> {
     state
         .write_project_instructions(&workspace_path, &content)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn answer_permission(
+pub async fn answer_permission(
     state: State<'_, DesktopState>,
     request_id: String,
     decision: crate::state::PermissionDecisionKind,
 ) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
     state
         .answer_permission(&request_id, decision)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_orchestration_runs(
+pub async fn list_orchestration_runs(
     state: State<'_, DesktopState>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_core::OrchestrationRun>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_core::OrchestrationRun>, String> {
     state
         .list_orchestration_runs(limit.unwrap_or(50))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1818,18 +2333,28 @@ pub async fn read_attachment_data_url(
 }
 
 #[tauri::command]
-pub fn resolve_decision_gate(
+pub async fn resolve_decision_gate(
     state: State<'_, DesktopState>,
     request: crate::state::ResolveGateRequest,
 ) -> Result<handler_core::OrchestrationGate, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_core::OrchestrationGate, String> {
     state.resolve_decision_gate(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_builtin_skill_catalog(
+pub async fn list_builtin_skill_catalog(
     state: State<'_, DesktopState>,
-) -> Vec<crate::state::BuiltinSkillCatalogItem> {
+) -> Result<Vec<crate::state::BuiltinSkillCatalogItem>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<crate::state::BuiltinSkillCatalogItem> {
     state.list_builtin_skill_catalog()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -1842,7 +2367,7 @@ pub fn signal_frontend_ready(window: WebviewWindow) -> Result<(), String> {
 // ---- Scoped PTY (Conversation Workspace Terminal + Docker Container Terminal) ----
 
 #[tauri::command]
-pub fn open_scoped_pty_session(
+pub async fn open_scoped_pty_session(
     app: AppHandle,
     state: State<'_, DesktopState>,
     session_key: String,
@@ -1851,6 +2376,8 @@ pub fn open_scoped_pty_session(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
     let wsl_distro = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.shell.wsl_distro.clone()
@@ -1882,15 +2409,20 @@ pub fn open_scoped_pty_session(
             },
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn read_workspace_file(
+pub async fn read_workspace_file(
     state: State<'_, DesktopState>,
     workspace_path: String,
     rel_path: String,
     max_bytes: Option<usize>,
 ) -> Result<EvidencePreviewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<EvidencePreviewDto, String> {
     state
         .read_workspace_file(
             &PathBuf::from(workspace_path),
@@ -1898,6 +2430,9 @@ pub fn read_workspace_file(
             max_bytes.unwrap_or(131_072),
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- Skills Center v2 Commands ----
@@ -1928,53 +2463,83 @@ pub fn skills_list(
 }
 
 #[tauri::command]
-pub fn skills_get_detail(
+pub async fn skills_get_detail(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<crate::state::SkillDetailDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SkillDetailDto, String> {
     state.skills_get_detail(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn skills_read_file(
+pub async fn skills_read_file(
     state: State<'_, DesktopState>,
     slug: String,
     rel_path: String,
 ) -> Result<crate::state::SkillFileContentDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SkillFileContentDto, String> {
     state.skills_read_file(&slug, &rel_path).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn skills_install(
+pub async fn skills_install(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<crate::state::SkillListItemDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SkillListItemDto, String> {
     state.skills_install_builtin(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn skills_set_enabled(
+pub async fn skills_set_enabled(
     state: State<'_, DesktopState>,
     slug: String,
     enabled: bool,
 ) -> Result<crate::state::SkillListItemDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SkillListItemDto, String> {
     state.skills_set_enabled(&slug, enabled).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn skills_uninstall(
+pub async fn skills_uninstall(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state.skills_uninstall(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn skills_audit_one(
+pub async fn skills_audit_one(
     state: State<'_, DesktopState>,
     slug: String,
 ) -> Result<crate::state::SkillSecurityAuditDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SkillSecurityAuditDto, String> {
     state.skills_audit_one(&slug).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -1999,10 +2564,15 @@ pub async fn skills_sh_install(
 }
 
 #[tauri::command]
-pub fn list_kali_tool_packs(
+pub async fn list_kali_tool_packs(
     state: State<'_, DesktopState>,
-) -> Vec<crate::state::KaliToolPackDto> {
+) -> Result<Vec<crate::state::KaliToolPackDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Vec<crate::state::KaliToolPackDto> {
     state.list_kali_tool_packs()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -2030,41 +2600,61 @@ pub async fn install_kali_tool_pack(
 }
 
 #[tauri::command]
-pub fn mcp_bus_get_state(
+pub async fn mcp_bus_get_state(
     state: State<'_, DesktopState>,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state.mcp_bus_get_state().map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn mcp_router_toggle(
+pub async fn mcp_router_toggle(
     state: State<'_, DesktopState>,
     enabled: bool,
     mode: Option<String>,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state
         .mcp_router_toggle(enabled, mode.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn mcp_library_toggle(
+pub async fn mcp_library_toggle(
     state: State<'_, DesktopState>,
     id: String,
     enabled: bool,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state.mcp_library_toggle(&id, enabled).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn mcp_library_set_agents(
+pub async fn mcp_library_set_agents(
     state: State<'_, DesktopState>,
     id: String,
     allowed_agents: Vec<String>,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state
         .mcp_library_set_agents(&id, allowed_agents)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2076,19 +2666,29 @@ pub async fn mcp_library_probe(
 }
 
 #[tauri::command]
-pub fn mcp_library_delete(
+pub async fn mcp_library_delete(
     state: State<'_, DesktopState>,
     id: String,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state.mcp_library_delete(&id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn mcp_library_update(
+pub async fn mcp_library_update(
     state: State<'_, DesktopState>,
     req: crate::state::McpLibraryUpdateRequest,
 ) -> Result<crate::state::McpBusStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpBusStateDto, String> {
     state.mcp_library_update(req).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2105,11 +2705,16 @@ pub async fn mcp_library_switch_docker(
 }
 
 #[tauri::command]
-pub fn mcp_preflight_discover(
+pub async fn mcp_preflight_discover(
     state: State<'_, DesktopState>,
     id: String,
 ) -> Result<crate::state::McpPreflightCheckDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::McpPreflightCheckDto, String> {
     state.mcp_preflight_discover(&id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2121,12 +2726,14 @@ pub async fn mcp_install_discover(
 }
 
 #[tauri::command]
-pub fn skills_trigger_opt(
+pub async fn skills_trigger_opt(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: Option<String>,
     slug: String,
 ) -> Result<handler_brain::SkillOptProposal, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_brain::SkillOptProposal, String> {
     let detail = state.skills_get_detail(&slug).map_err(err_str)?;
     state
         .propose_skill_opt(
@@ -2136,31 +2743,49 @@ pub fn skills_trigger_opt(
             Some(&detail.item.skill_md_path),
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- Docker Workbench Commands ----
 
 #[tauri::command]
-pub fn docker_get_overview(
+pub async fn docker_get_overview(
     state: State<'_, DesktopState>,
 ) -> Result<handler_mcp::DockerOverviewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_mcp::DockerOverviewDto, String> {
     state.docker_get_overview().map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn docker_set_work_root(
+pub async fn docker_set_work_root(
     state: State<'_, DesktopState>,
     new_root: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state.docker_set_work_root(&new_root).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn docker_upsert_slot(
+pub async fn docker_upsert_slot(
     state: State<'_, DesktopState>,
     request: crate::state::DockerUpsertSlotRequest,
 ) -> Result<Vec<handler_store::DockerToolSlotRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_store::DockerToolSlotRecord>, String> {
     state.docker_upsert_slot(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2231,7 +2856,7 @@ pub async fn docker_session_stop(
 }
 
 #[tauri::command]
-pub fn docker_open_pty(
+pub async fn docker_open_pty(
     app: AppHandle,
     state: State<'_, DesktopState>,
     session_key: String,
@@ -2242,6 +2867,8 @@ pub fn docker_open_pty(
     cols: Option<u16>,
     rows: Option<u16>,
 ) -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::host_pty::HostPtyOpenResultDto, String> {
     let target_shell = shell
         .as_deref()
         .map(str::trim)
@@ -2332,6 +2959,9 @@ pub fn docker_open_pty(
             },
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2356,26 +2986,36 @@ pub async fn docker_remove_image(
 // ---- KB v2 & CVE MCP Settings Commands ----
 
 #[tauri::command]
-pub fn kb_get_tree(
+pub async fn kb_get_tree(
     state: State<'_, DesktopState>,
     rel_dir: Option<String>,
     depth: Option<usize>,
 ) -> Result<Vec<handler_mcp::KbTreeNode>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_mcp::KbTreeNode>, String> {
     state
         .kb_get_tree(rel_dir.as_deref(), depth.unwrap_or(4))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_paste_image(
+pub async fn kb_paste_image(
     state: State<'_, DesktopState>,
     doc_rel_path: String,
     ext: Option<String>,
     content_base64: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state
         .kb_paste_image(&doc_rel_path, ext.as_deref().unwrap_or("png"), &content_base64)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2384,76 +3024,111 @@ pub fn cve_get_settings(state: State<'_, DesktopState>) -> crate::state::CveSett
 }
 
 #[tauri::command]
-pub fn cve_set_settings(
+pub async fn cve_set_settings(
     state: State<'_, DesktopState>,
     request: crate::state::UpdateCveSettingsRequest,
 ) -> Result<crate::state::CveSettingsDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::CveSettingsDto, String> {
     state.cve_set_settings(request).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn write_workspace_file(
+pub async fn write_workspace_file(
     state: State<'_, DesktopState>,
     workspace_path: String,
     rel_path: String,
     content: String,
 ) -> Result<WorkspaceFileDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<WorkspaceFileDto, String> {
     state
         .write_workspace_file(&PathBuf::from(workspace_path), &rel_path, &content)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn create_workspace_entry(
+pub async fn create_workspace_entry(
     state: State<'_, DesktopState>,
     workspace_path: String,
     rel_path: String,
     is_dir: bool,
 ) -> Result<WorkspaceFileDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<WorkspaceFileDto, String> {
     state
         .create_workspace_entry(&PathBuf::from(workspace_path), &rel_path, is_dir)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn read_about_file(
+pub async fn read_about_file(
     state: State<'_, DesktopState>,
     kind: String,
 ) -> Result<(String, String), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(String, String), String> {
     state.read_about_file(&kind).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn save_about_file(
+pub async fn save_about_file(
     state: State<'_, DesktopState>,
     kind: String,
     content: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state.save_about_file(&kind, &content).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn update_about_paths(
+pub async fn update_about_paths(
     state: State<'_, DesktopState>,
     config_dir: Option<String>,
     config_path: Option<String>,
     log_file_path: Option<String>,
 ) -> Result<AboutInfoDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<AboutInfoDto, String> {
     state
         .update_about_paths(config_dir, config_path, log_file_path)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_run_background_tasks(
+pub async fn list_run_background_tasks(
     state: State<'_, DesktopState>,
     run_id: String,
 ) -> Result<Vec<crate::state::BackgroundTaskDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::state::BackgroundTaskDto>, String> {
     Ok(state.list_run_background_tasks(&run_id))
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn start_run_background_task(
+pub async fn start_run_background_task(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
@@ -2462,6 +3137,8 @@ pub fn start_run_background_task(
     command: String,
     timeout_secs: Option<u64>,
 ) -> Result<crate::state::BackgroundTaskDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::BackgroundTaskDto, String> {
     let ws = handler_core::Workspace::open(&PathBuf::from(&workspace_path)).map_err(err_str)?;
     state
         .spawn_background_shell_task(
@@ -2473,132 +3150,195 @@ pub fn start_run_background_task(
             timeout_secs,
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn get_background_task_output(
+pub async fn get_background_task_output(
     state: State<'_, DesktopState>,
     task_id: String,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state.get_background_task_output(&task_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn cancel_background_task(
+pub async fn cancel_background_task(
     state: State<'_, DesktopState>,
     task_id: String,
 ) -> Result<(), String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
     state.cancel_background_task(&task_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn inject_run_user_message(
+pub async fn inject_run_user_message(
     state: State<'_, DesktopState>,
     workspace_path: String,
     run_id: String,
     content: String,
 ) -> Result<crate::state::InjectedUserMessageDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::InjectedUserMessageDto, String> {
     state
         .inject_run_user_message(&PathBuf::from(&workspace_path), &run_id, &content)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn list_pending_user_injections(
+pub async fn list_pending_user_injections(
     state: State<'_, DesktopState>,
     run_id: String,
 ) -> Result<Vec<crate::state::InjectedUserMessageDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::state::InjectedUserMessageDto>, String> {
     Ok(state.list_pending_user_injections(&run_id))
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.6.7 Master Asset Graph, Composer Attachments & KB Self-Evolution Commands ----
 
 #[tauri::command]
-pub fn asset_graph_get(
+pub async fn asset_graph_get(
     state: State<'_, DesktopState>,
     workspace_path: String,
 ) -> Result<crate::state::AssetGraphViewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::AssetGraphViewDto, String> {
     state
         .asset_graph_get(&PathBuf::from(workspace_path))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_graph_summary(
+pub async fn asset_graph_summary(
     state: State<'_, DesktopState>,
     workspace_path: String,
 ) -> Result<handler_core::AssetGraphSummary, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_core::AssetGraphSummary, String> {
     state
         .asset_graph_summary(&PathBuf::from(workspace_path))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_node_upsert(
+pub async fn asset_node_upsert(
     state: State<'_, DesktopState>,
     workspace_path: String,
     request: crate::state::UpsertAssetNodeRequest,
 ) -> Result<handler_core::AssetNodeRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_core::AssetNodeRecord, String> {
     state
         .asset_node_upsert(&PathBuf::from(workspace_path), request)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_node_update_manual(
+pub async fn asset_node_update_manual(
     state: State<'_, DesktopState>,
     workspace_path: String,
     request: crate::state::ManualUpdateAssetNodeRequest,
 ) -> Result<handler_core::AssetNodeRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_core::AssetNodeRecord, String> {
     state
         .asset_node_update_manual(&PathBuf::from(workspace_path), request)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_node_delete(
+pub async fn asset_node_delete(
     state: State<'_, DesktopState>,
     workspace_path: String,
     asset_id: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state
         .asset_node_delete(&PathBuf::from(workspace_path), &asset_id)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_anchor_override_severity(
+pub async fn asset_anchor_override_severity(
     state: State<'_, DesktopState>,
     workspace_path: String,
     anchor_id: String,
     severity: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state
         .asset_anchor_override_severity(&PathBuf::from(workspace_path), &anchor_id, &severity)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn asset_import_batch(
+pub async fn asset_import_batch(
     state: State<'_, DesktopState>,
     workspace_path: String,
     format: String,
     content: String,
 ) -> Result<crate::state::AssetImportResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::AssetImportResultDto, String> {
     state
         .asset_import_batch(&PathBuf::from(workspace_path), &format, &content)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn traffic_read_pair(
+pub async fn traffic_read_pair(
     state: State<'_, DesktopState>,
     workspace_path: String,
     traffic_id: String,
 ) -> Result<crate::state::TrafficPairDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::TrafficPairDto, String> {
     state
         .traffic_read_pair(&PathBuf::from(workspace_path), &traffic_id)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2608,14 +3348,19 @@ pub async fn upload_composer_attachment(
     file_name: String,
     content_base64: String,
 ) -> Result<handler_core::ChatAttachmentItem, String> {
-    let ws = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    state
-        .upload_composer_attachment(ws.as_deref(), &file_name, &content_base64)
-        .map_err(err_str)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let ws = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        state
+            .upload_composer_attachment(ws.as_deref(), &file_name, &content_base64)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2624,42 +3369,59 @@ pub async fn stage_local_attachment_paths(
     workspace_path: Option<String>,
     source_paths: Vec<String>,
 ) -> Result<Vec<handler_core::ChatAttachmentItem>, String> {
-    let ws = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    state
-        .stage_local_attachment_paths(ws.as_deref(), source_paths)
-        .map_err(err_str)
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let ws = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        state
+            .stage_local_attachment_paths(ws.as_deref(), source_paths)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_evolution_list_proposals(
+pub async fn kb_evolution_list_proposals(
     state: State<'_, DesktopState>,
     status_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_store::KbEvolutionProposalRecord>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_store::KbEvolutionProposalRecord>, String> {
     state
         .kb_evolution_list_proposals(status_filter.as_deref(), limit.unwrap_or(50))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_evolution_stage_proposal(
+pub async fn kb_evolution_stage_proposal(
     state: State<'_, DesktopState>,
     input: crate::state::StageKbEvolutionInput,
 ) -> Result<handler_store::KbEvolutionProposalRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_store::KbEvolutionProposalRecord, String> {
     state.kb_evolution_stage_proposal(input).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_evolution_approve(
+pub async fn kb_evolution_approve(
     state: State<'_, DesktopState>,
     proposal_id: String,
     edited_content: Option<String>,
     workspace_path: Option<String>,
 ) -> Result<handler_brain::KbApplyResult, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<handler_brain::KbApplyResult, String> {
     let ws = workspace_path
         .as_deref()
         .map(str::trim)
@@ -2668,35 +3430,53 @@ pub fn kb_evolution_approve(
     state
         .kb_evolution_approve(&proposal_id, edited_content.as_deref(), ws.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_evolution_reject(
+pub async fn kb_evolution_reject(
     state: State<'_, DesktopState>,
     proposal_id: String,
     reason: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state
         .kb_evolution_reject(&proposal_id, &reason)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn kb_evolution_rollback(
+pub async fn kb_evolution_rollback(
     state: State<'_, DesktopState>,
     proposal_id: String,
 ) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<bool, String> {
     state.kb_evolution_rollback(&proposal_id).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn evolution_get_skillopt_telemetry(
+pub async fn evolution_get_skillopt_telemetry(
     state: State<'_, DesktopState>,
     limit: Option<usize>,
 ) -> Result<Vec<handler_brain::SkillOptTelemetrySummary>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<handler_brain::SkillOptTelemetrySummary>, String> {
     state
         .evolution_get_skillopt_telemetry(limit.unwrap_or(100))
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 // ---- v0.6.8 Asset Graph Extensions, Scoring Policy, Unified Slash Commands, Memory CRUD & Layout ----
@@ -2830,15 +3610,20 @@ pub async fn save_project_policy(
 }
 
 #[tauri::command]
-pub fn set_prompt_profile(
+pub async fn set_prompt_profile(
     state: State<'_, DesktopState>,
     workspace_path: String,
     profile: String,
     run_id: Option<String>,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state
         .set_prompt_profile(Path::new(&workspace_path), &profile, run_id.as_deref())
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2876,12 +3661,14 @@ pub async fn execute_slash_command(
 }
 
 #[tauri::command]
-pub fn mount_session_mcp(
+pub async fn mount_session_mcp(
     state: State<'_, DesktopState>,
     run_id: String,
     server_name: String,
     workspace_path: Option<String>,
 ) -> Result<crate::state::SessionMcpMountResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::SessionMcpMountResultDto, String> {
     state
         .mount_session_mcp(
             &run_id,
@@ -2889,6 +3676,9 @@ pub fn mount_session_mcp(
             workspace_path.as_deref().map(Path::new),
         )
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -2938,14 +3728,19 @@ pub async fn get_project_layout_status(
 // ---- Embedded Hacker Browser (Persistent Proxy + WebView2 Cookie Manager) ----
 
 #[tauri::command]
-pub fn hacker_browser_get_state(
+pub async fn hacker_browser_get_state(
     state: State<'_, DesktopState>,
-) -> crate::state::HackerBrowserStateDto {
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> crate::state::HackerBrowserStateDto {
     state.hacker_browser_state()
+})
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
-pub fn hacker_browser_open_or_sync(
+pub async fn hacker_browser_open_or_sync(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     url: Option<String>,
@@ -2955,69 +3750,104 @@ pub fn hacker_browser_open_or_sync(
     height: f64,
     visible: bool,
 ) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserStateDto, String> {
     state
         .hacker_browser_open_or_sync(&app, url, x, y, width, height, visible)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_hide(
+pub async fn hacker_browser_hide(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserStateDto, String> {
     state.hacker_browser_hide(&app).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_navigate(
+pub async fn hacker_browser_navigate(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     url: String,
 ) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserStateDto, String> {
     state.hacker_browser_navigate(&app, &url).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_action(
+pub async fn hacker_browser_action(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     action: String,
 ) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserStateDto, String> {
     state.hacker_browser_action(&app, &action).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_set_proxy(
+pub async fn hacker_browser_set_proxy(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     proxy_mode: String,
     custom_proxy_url: Option<String>,
     upstream_proxy_url: Option<String>,
 ) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserStateDto, String> {
     state
         .hacker_browser_set_proxy(&app, &proxy_mode, custom_proxy_url, upstream_proxy_url)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_get_cookies(
+pub async fn hacker_browser_get_cookies(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     url: Option<String>,
 ) -> Result<crate::state::HackerBrowserCookiesResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::HackerBrowserCookiesResultDto, String> {
     state.hacker_browser_get_cookies(&app, url).map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
-pub fn hacker_browser_sync_cookies_to_workspace(
+pub async fn hacker_browser_sync_cookies_to_workspace(
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     workspace_path: String,
     url: Option<String>,
 ) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
     state
         .hacker_browser_sync_cookies_to_workspace(&app, Path::new(&workspace_path), url)
         .map_err(err_str)
+})
+        .await
+        .map_err(err_str)?
 }
 
 #[tauri::command]
@@ -3032,4 +3862,340 @@ pub fn hacker_browser_get_proxy_log(
 pub fn hacker_browser_clear_proxy_log(state: State<'_, DesktopState>) -> bool {
     state.hacker_browser_clear_proxy_log();
     true
+}
+
+#[tauri::command]
+pub async fn hacker_browser_set_zoom(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    scale_factor: f64,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_set_zoom(&app, scale_factor).map_err(err_str))
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_find_in_page(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    query: String,
+    forward: Option<bool>,
+) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_find_in_page(&app, &query, forward.unwrap_or(true))
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_set_device_mode(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    preset: String,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.hacker_browser_set_device_mode(&app, &preset).map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_capture_screenshot(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    workspace_path: Option<String>,
+) -> Result<crate::state::BrowserScreenshotResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_capture_screenshot(&app, workspace_path)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_clear_browsing_data(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: crate::state::ClearBrowsingDataRequestDto,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_clear_browsing_data(&app, request)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_get_settings(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::HackerBrowserConfig, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_get_settings())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_update_settings(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    settings: crate::state::HackerBrowserConfig,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_update_settings(&app, settings)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_list_history(
+    state: State<'_, DesktopState>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::state::BrowserHistoryEntryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_list_history(limit.unwrap_or(150)))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_delete_history_item(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<Vec<crate::state::BrowserHistoryEntryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_delete_history_item(&id))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_clear_history(state: State<'_, DesktopState>) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.hacker_browser_clear_history();
+        true
+    })
+    .await
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_list_downloads(
+    state: State<'_, DesktopState>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::state::BrowserDownloadEntryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_list_downloads(limit.unwrap_or(100)))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_clear_downloads(state: State<'_, DesktopState>) -> Result<bool, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.hacker_browser_clear_downloads();
+        true
+    })
+    .await
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_detect_external_profiles(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<crate::state::ExternalBrowserProfileDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_detect_external_profiles())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_import_browser_data(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: crate::state::BrowserImportRequestDto,
+) -> Result<crate::state::BrowserImportResultDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_import_browser_data(&app, request)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_import_cookies_raw(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    raw_text: String,
+    target_url: Option<String>,
+) -> Result<usize, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_import_cookies_raw(&app, &raw_text, target_url)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_cdp_call(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    method: String,
+    params_json: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_cdp_call(&app, &method, params_json)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_delete_download_item(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<Vec<crate::state::BrowserDownloadEntryDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_delete_download_item(&id))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn hacker_browser_add_extension(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    dir_path: String,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_add_extension(&app, &dir_path)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_remove_extension(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_remove_extension(&app, &id)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_update_extension(
+    state: State<'_, DesktopState>,
+    id: String,
+    enabled: Option<bool>,
+    pinned: Option<bool>,
+    shortcut: Option<String>,
+) -> Result<crate::state::HackerBrowserStateDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_update_extension(&id, enabled, pinned, shortcut)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_devtools_eval(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    expression: String,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_devtools_eval(&app, &expression)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_devtools_snapshot(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_devtools_snapshot(&app)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_quick_frame(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.hacker_browser_quick_frame(&app).map_err(err_str))
+        .await
+        .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn hacker_browser_devtools_cdp(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    method: String,
+    params_json: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .hacker_browser_devtools_cdp(&app, &method, params_json)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
 }

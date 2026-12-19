@@ -283,7 +283,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     let unlistenMemory: (() => void) | undefined;
     void (async () => {
       try {
-        unlistenAssets = await listen<{ project_id?: string }>(
+        const ua = await listen<{ project_id?: string }>(
           "handler://asset-graph-updated",
           (ev) => {
             if (disposed) return;
@@ -292,7 +292,9 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             }
           },
         );
-        unlistenMemory = await listen<{ project_id?: string }>(
+        if (disposed) ua();
+        else unlistenAssets = ua;
+        const um = await listen<{ project_id?: string }>(
           "handler://memory-updated",
           (ev) => {
             if (disposed) return;
@@ -301,6 +303,8 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             }
           },
         );
+        if (disposed) um();
+        else unlistenMemory = um;
       } catch {
         // non-Tauri preview
       }
@@ -1055,7 +1059,15 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
         onSave={handleSaveMemoryModal}
       />
       {assetGraphModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 backdrop-blur-xs">
+              <div className="px-4 py-2.5 rounded-full bg-[var(--bg-popover)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] shadow-2xl">
+                正在加载全局态势图工作台...
+              </div>
+            </div>
+          }
+        >
           <AssetGraphModal
             open={assetGraphModalOpen}
             workspace={workspace}

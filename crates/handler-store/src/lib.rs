@@ -16,7 +16,8 @@ pub use events::GraphEvent;
 pub use export::{export_json, export_mermaid, write_exports};
 pub use orchestration::ResolveGateInput;
 pub use store::{
-    ArchivedJevVerdictRecord, GraphStore, MissingSkillRecord, PersistedLaneOutcomeRecord,
+    ArchivedJevVerdictRecord, GraphStore, GraphStorePool, MissingSkillRecord,
+    PersistedLaneOutcomeRecord,
 };
 pub use v064_registry::{
     default_builtin_mcp_servers_v2, McpCallLogRecord, McpCallStatsRecord, McpServerV2Record,

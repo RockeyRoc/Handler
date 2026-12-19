@@ -1,5 +1,30 @@
 # Changelog
 
+## [v0.6.9] - 2026-12-19
+
+### 100x Responsiveness Architecture, Built-in Lightweight Chromium & `:6521` OmegaProxy/DevTools, AV False-Positive Zeroing, 24 RE/PWN Skills (`4nubisr00t/Handler`), Bottom Docked Terminal, 4-Tab Host Workspace & CTF Task Isolation / Control API
+- **100x Performance, Zero-Orphan Exit & Minimal-RAM Overhaul (`win_job.rs`, `lib.rs`, `commands.rs`, `App.tsx`, `AssetGraphModal.tsx`, `ResearchGraphView.tsx`)**:
+  - Attached Handler and child processes to a Win32 Job Object (`KILL_ON_JOB_CLOSE`) with an out-of-band exit watchdog (`spawn_exit_watchdog`) so closing the app never hangs and leaves zero orphan PowerShell/WSL/MCP/OpenConsole processes.
+  - Added `30ms` IPC event coalescing for `WorkerOutput` / `ThoughtDelta` / `ContentDelta`, async debounced window-bounds persistence, `React.lazy` route/modal loading, zero-idle polling (HostsView 3s telemetry active only on `概览`), and `AnimatePresence` unmounting of closed panels.
+  - Fixed Global Asset Graph & Research Flowchart freezes and dark-themed `<MiniMap>` (`#16171a`) to remove blinding white boxes.
+- **Built-in Lightweight Chromium Browser, `:6521` OmegaProxy & Chromium-Parity DevTools (`hacker_browser.rs`, `HackerBrowserPane.tsx`, `BrowserDevToolsDock.tsx`, `BrowserDownloadsView.tsx`, `BrowserImportModal.tsx`, `BrowserSettingsPanel.tsx`)**:
+  - Migrated embedded browser to an isolated WebView2 `data_directory` (eliminating `0x8007139F` and zero Edge profile leakage) with Win32 Z-order promotion (`promote_embedded_child_webview_zorder`) and `hacker_browser_quick_frame`, resolving fullscreen/popover blackouts, capsule white borders, and aspect distortion.
+  - Shipped minimalist `handler://newtab`, multi-tab browsing, URL/search bar, download manager, Cookie/History import modal, Chromium-style Extensions toolbar (pinning + custom shortcuts), and built-in non-removable **OmegaProxy** defaulting to `127.0.0.1:6521` (buggy `auto_switch` removed; 0ms switch across direct/system/6521/8080/8083).
+  - Implemented 9-tab bottom-docked Chromium-parity DevTools (`元素`, `控制台`, `源代码`, `网络`, `抓包流量`, `性能`, `内存`, `应用`, `安全`) with `F12` & pop-out support, guarded by a dual-end `full_cdp_enabled` permission switch under `设置 → 集成 → 浏览器`.
+- **Windows Defender False-Positive Root-Cause Elimination (`build.rs`, `hacker_browser.rs`)**:
+  - Removed external Chrome/Edge DPAPI/`os_crypt` credential-DB scraping and raw `.py` embedding in `build.rs`; verified deployed Release `Handler.exe` (`33.18 MB`) via `MpCmdRun.exe -Scan -ScanType 3` with `found no threats`.
+- **Collaborator `4nubisr00t/Handler` RE/PWN Fusion & Arsenal Overhaul (`skills/builtin/{pwn-*,re-*}`, `kb/`, `scripts/setup_re_*`, `tools.rs`, `tools_store.rs`, `BrandIcons.tsx`)**:
+  - Merged 24 RE/PWN builtin skills (12 `pwn-*` + 12 `re-*`), `kb/` entries, and RE toolchain setup scripts.
+  - Added full Kali + Handler arsenal tool discovery with 85+ official online brand logos, 60s/120s backend caching, startup auto-sync (`handler://security-tools-updated`), and resilient Kali pack 1-click installation (`apt-get update || true` + `--fix-missing` + per-package fallback) streaming live progress into the bottom terminal.
+- **VSCode-Style Bottom Docked Terminal, Unified TitleBar & Smooth Animations (`BottomTerminalPanel.tsx`, `InteractivePtyTerminal.tsx`, `TitleBar.tsx`, `TaskWorkbenchView.tsx`, `host_pty.rs`, `index.css`)**:
+  - Moved Terminal from `RightDrawer` into a two-row bottom docked panel (`终端` & `Agent 输出流` + up to 8 PTY session tabs) toggled by a unified 3-button `18×18` TitleBar icon bar with direction chevron.
+  - Defaulted `+` to WSL (`kali-linux`) when `WSL 作为主机` is enabled, moved the `∨` shell selector to an unclipped `PortalPopover`, added `220ms` `cubic-bezier(0.22, 1, 0.36, 1)` glide animations, fixed TitleBar double-click fullscreen bubbling on fast RightDrawer clicks, and removed harsh white focus rings.
+- **Complete 4-Tab Host Workspace (`HostsView.tsx`, `HostPoolSidebarSection.tsx`, `Sidebar.tsx`, `hosts.rs`)**:
+  - Added dedicated host sidebar (`← 返回` + full `执行主机池`) and 4-tab `这台主机` workspace (`概览` live sparklines, `环境` 90s-cached OS/Toolchains/full 2-column Python up to 2,000 & npm packages, `终端` full-height PTY, `设置` host/permission/WSL management).
+- **CTF Per-Task Folder Isolation, Loopback Control API (`:6522`), CLI Parity & TSecBench Runner (`workspace.rs`, `agent.rs`, `control_api.rs`, `handler-cli`, `scripts/tsecbench_runner.py`, `scripts/run_tsecbench.ps1`)**:
+  - Auto-isolated each `ProjectMode::Ctf` task into its own top-level folder (`ws.task_work_dir(run_id)` + `artifacts/`) while keeping `ProjectMode::Src` shared.
+  - Added loopback-only Desktop Control API (`127.0.0.1:6522`) with real-time UI sync, aligned CLI/Desktop config & `master-worker` routing (`scan_dirs_deduped`, `native_llm`, live `CAPTURED_FLAG`), and shipped a 3-concurrency TSecBench runner with Desktop/CLI auto-fallback.
+
 ## [v0.6.8] - 2026-12-17
 
 ### First-Principles High-SNR Harness, Connected Papers Asset Graph, SRC Policy PDF JEV Grading, Embedded Hacker Browser, TscanPlus Arsenal & Full Stability Polish

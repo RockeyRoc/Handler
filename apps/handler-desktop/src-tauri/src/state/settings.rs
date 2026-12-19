@@ -435,6 +435,23 @@ impl DesktopState {
         .await
     }
 
+    pub async fn get_host_environment(
+        &self,
+        host_id: &str,
+        force_refresh: bool,
+    ) -> crate::hosts::HostEnvironmentDto {
+        let distro = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.wsl_distro.clone();
+        crate::hosts::probe_host_environment(
+            &self.handler_home(),
+            self.gateway.secrets.as_ref(),
+            &self.ssh_pool,
+            &distro,
+            host_id,
+            force_refresh,
+        )
+        .await
+    }
+
     pub async fn exec_host_terminal_command(
         &self,
         host_id: &str,

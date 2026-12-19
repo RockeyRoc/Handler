@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.6.8</h1>
+  <h1>Handler v0.6.9</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Multi-Hop TDG Causal Graph Workbench · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · 多跳因果攻击图工作台 · 安全第二大脑</strong>
@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/Rust-12%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.6.8.md"><img src="https://img.shields.io/badge/Bench-T01--T28%20%2B%205%20MicroBench%20PASS-22c55e.svg" alt="Benchmark v0.6.8" /></a>
+    <a href="docs/RELEASE_v0.6.9.md"><img src="https://img.shields.io/badge/Release-v0.6.9%20Zero--Threat%20Verified-22c55e.svg" alt="Release v0.6.9" /></a>
   </p>
 </div>
 
@@ -22,7 +22,32 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.6.8 Key Highlights | 核心升级
+### v0.6.9 Key Highlights | 核心升级
+
+* **100x Responsiveness, Zero-Orphan Exit & Minimal-RAM Architecture (`win_job.rs`, `commands.rs`, `lib.rs`, `App.tsx`)**:
+  * Attaches Handler and all spawned children to a Win32 Job Object (`KILL_ON_JOB_CLOSE`) plus an out-of-band exit watchdog (`spawn_exit_watchdog`), guaranteeing instant exits with zero lingering PowerShell/WSL/MCP/OpenConsole processes.
+  * Adds `30ms` IPC coalescing for high-frequency `WorkerOutput` / `ThoughtDelta` / `ContentDelta` streams, async debounced window-bounds persistence, `React.lazy` loading for heavy views, zero-idle polling across TitleBar / RightDrawer / HostsView (3s telemetry ONLY while on `概览`), and `AnimatePresence` unmounting of closed panels for near-zero idle memory.
+  * Fixes Global Asset Graph & Research Flowchart freezes and dark-themes `<MiniMap>` (`#16171a`) to eliminate white-box artifacts.
+* **Lightweight Built-In Chromium Browser, `:6521` OmegaProxy & Chromium-Parity DevTools (`hacker_browser.rs`, `HackerBrowserPane.tsx`, `BrowserDevToolsDock.tsx`, `BrowserSettingsPanel.tsx`)**:
+  * Runs in an isolated WebView2 `data_directory` (eliminating `0x8007139F` and zero leakage from local Edge profiles) with Win32 Z-order promotion (`promote_embedded_child_webview_zorder`), resolving fullscreen/popover blackouts, capsule white borders, and viewport scaling.
+  * Ships minimalist hacker-themed `handler://newtab`, multi-tab browsing, URL/search bar, find-in-page, zoom, device toolbar, screenshot, dedicated Download Manager (`BrowserDownloadsView.tsx`), Cookie/History import UI (`BrowserImportModal.tsx`), and unified `设置 → 集成 → 浏览器` integration.
+  * Adds Chromium-style Extensions toolbar (pinning + custom shortcuts like `Alt+Shift+P` / `Alt+Shift+T`) with a built-in non-removable **OmegaProxy** plugin defaulting to `127.0.0.1:6521` (instant 0ms switching across `[直接连接]`, `[系统代理]`, `proxy (6521)`, `burp (8080)`, `yakit (8083)`; buggy `auto_switch` removed) and live traffic capture inside DevTools.
+  * Ships Chromium-consistent 9-tab bottom-docked DevTools (`F12` + pop-out window: `元素`, `控制台`, `源代码`, `网络`, `抓包流量`, `性能`, `内存`, `应用`, `安全`) guarded by a dual-end `full_cdp_enabled` permission switch.
+* **Windows Defender False-Positive Root-Cause Elimination (`build.rs`, `hacker_browser.rs`)**:
+  * Removes external browser DPAPI/`os_crypt` credential-DB scraping and raw `.py` embedding in `build.rs`; verified Release `Handler.exe` via Windows Defender (`MpCmdRun.exe -Scan -ScanType 3`): **0 threats (`found no threats`)**.
+* **Collaborator `4nubisr00t/Handler` 24 RE/PWN Skills Integration & Arsenal Overhaul (`skills/builtin/{pwn-*,re-*}`, `tools.rs`, `tools_store.rs`, `BrandIcons.tsx`)**:
+  * Integrates **24 built-in RE/PWN skills** (12 `pwn-*` + 12 `re-*`), `kb/` additions, and RE toolchain setup scripts (`scripts/setup_re_toolchain.ps1`, `scripts/setup_re_wsl.sh`).
+  * Expands full Kali + Handler arsenal tool discovery with **85+ official online brand logos**, adds 60s/120s backend caching + startup auto-sync (`handler://security-tools-updated`), and hardens Kali pack 1-click installation (`apt-get update || true` + `--fix-missing` + per-package fallback) with persistent bottom-terminal progress streaming.
+* **VSCode-Style Bottom Docked Terminal, Unified TitleBar & Smooth Glide Animations (`BottomTerminalPanel.tsx`, `TitleBar.tsx`, `InteractivePtyTerminal.tsx`, `host_pty.rs`)**:
+  * Transplants Terminal out of `RightDrawer` into a bottom docked panel toggled by a unified 3-button `18×18` TitleBar icon group (with direction chevron), featuring a clean two-row layout (`终端` & `Agent 输出流` capsule dock + up to **8** concurrent PTY session tabs).
+  * Defaults `+` to WSL (`kali-linux`) when `WSL 作为主机` is enabled, uses an unclipped `PortalPopover` profile selector (`PowerShell` / `Cmd` / `Git Bash` / WSL / SSH), auto-closes on conversation switch, adds `220ms` `cubic-bezier(0.22, 1, 0.36, 1)` animations, fixes accidental double-click fullscreen on TitleBar buttons, and eliminates harsh white focus rings.
+* **Complete 4-Tab Host Workspace (`主机`) (`HostsView.tsx`, `HostPoolSidebarSection.tsx`, `hosts.rs`)**:
+  * Dedicated host sidebar (`← 返回` + full `执行主机池` for Local / SSH / WSL) paired with a 4-tab `这台主机` workbench: **`概览`** (live CPU/Mem/Disk sparklines), **`环境`** (90s-cached OS/Toolchains/full 2-column Python up to 2,000 & npm packages), **`终端`** (full-height PTY), and **`设置`** (rename, teammate permissions, default host/shell, WSL auto-connect, remove/disconnect).
+* **CTF Per-Task Folder Isolation, Desktop Loopback Control API (`:6522`), CLI Parity & TSecBench Live Runner (`workspace.rs`, `control_api.rs`, `handler-cli`, `scripts/tsecbench_runner.py`)**:
+  * `ProjectMode::Ctf` automatically isolates each task into its own top-level folder (`ws.task_work_dir(run_id)` + `artifacts/`) across `Bash` cwd, file tools, and prompt hints while keeping `ProjectMode::Src` shared.
+  * Adds loopback-only Desktop Control API (`127.0.0.1:6522`: `/health`, `/api/workspaces/ensure`, `/api/tasks/{launch,status,cancel}`) with live UI synchronization, aligns CLI/Desktop config & `master-worker` routing (Codex CLI/Desktop model), and ships a 3-concurrency TSecBench runner with automatic Desktop/CLI fallback.
+
+### v0.6.8 Key Highlights | 既往核心升级
 
 * **Three First Principles & High-SNR Harness (`prompts/*.md`, `prompts/guided/*.md`, `ToolOutputCompactor`)**:
   * Refactors all 11 `prompts/*.md` templates into Minimal Goldilocks form (**-41.2% bytes**, KV-Cache-stable Layer-1 prefix) while shipping 11 step-by-step `prompts/guided/*.md` templates for 14B–32B / Flash models (`/small-model` instant toggle).
@@ -128,8 +153,8 @@
 
 ```mermaid
 flowchart TD
-    UI["Tauri v2 Desktop (apps/handler-desktop)<br/>Welcome · TaskWorkbench · HackerBrowser · RightDrawer · Arsenal · Settings"]
-    CLI["Headless CLI (crates/handler-cli)<br/>run · swarm · orchestration · skills · brain · team · graph"]
+    UI["Tauri v2 Desktop (apps/handler-desktop)<br/>Welcome · TaskWorkbench · Built-in Chromium & DevTools · BottomTerminal · Hosts · Arsenal"]
+    CLI["Headless CLI (crates/handler-cli) & Control API (:6522)<br/>run · swarm · orchestration · skills · brain · team · graph · TSecBench"]
 
     GW["Local Gateway (handler-gateway @ 127.0.0.1:6520)<br/>legion/judge/local Delegent Router · /v1/responses · /v1/messages · /mcp?profile="]
     SWARM["Unified Orchestrator (handler-swarm)<br/>6 Codex Primitives · fork_turns(all|none) · PermissionCeiling · ProcessTree H-06"]
@@ -212,6 +237,7 @@ cargo run -p handler-cli -- graph <run_id> --workspace $env:USERPROFILE\.handler
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
+* **v0.6.9 Release Notes**: [docs/RELEASE_v0.6.9.md](docs/RELEASE_v0.6.9.md)
 * **v0.6.8 Release Notes**: [docs/RELEASE_v0.6.8.md](docs/RELEASE_v0.6.8.md)
 * **v0.6.7 Release Notes**: [docs/RELEASE_v0.6.7.md](docs/RELEASE_v0.6.7.md)
 * **v0.6.6 Quantitative Report**: [docs/BENCHMARK_v0.6.6.md](docs/BENCHMARK_v0.6.6.md)

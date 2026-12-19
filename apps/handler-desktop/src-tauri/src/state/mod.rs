@@ -85,7 +85,15 @@ pub struct BackgroundTaskEntry {
     pub cancel: CancellationToken,
 }
 
+pub struct PersistentMcpEntry {
+    pub fingerprint: String,
+    pub hub: Arc<McpHub>,
+}
+
 /// Shared Tauri v2 desktop state directly backed by Handler's Rust core crates.
+/// All mutable fields are `Arc`-wrapped so cloning is O(1) and every async `spawn_blocking`
+/// Tauri command shares live consistent state with zero deep-copy overhead.
+#[derive(Clone)]
 pub struct DesktopState {
     pub config_path: PathBuf,
     pub prompts_dir: PathBuf,
@@ -93,18 +101,18 @@ pub struct DesktopState {
     pub brain_db_path: PathBuf,
     pub user_skills_dir: PathBuf,
     pub skills_index_path: PathBuf,
-    pub config: StdMutex<GlobalConfig>,
+    pub config: Arc<StdMutex<GlobalConfig>>,
     pub gateway: Arc<GatewayState>,
     pub gateway_listen: Arc<StdMutex<String>>,
     pub gateway_running: Arc<AtomicBool>,
     pub peer_client: Arc<Mutex<Option<Arc<CollabPeerClient>>>>,
-    pub disabled_external_agents: StdMutex<HashSet<String>>,
-    pub general_settings: StdMutex<GeneralSettingsDto>,
-    pub active_cancels: StdMutex<HashMap<String, CancellationToken>>,
+    pub disabled_external_agents: Arc<StdMutex<HashSet<String>>>,
+    pub general_settings: Arc<StdMutex<GeneralSettingsDto>>,
+    pub active_cancels: Arc<StdMutex<HashMap<String, CancellationToken>>>,
     pub cached_security_tools: Arc<StdMutex<Vec<SecurityToolStatus>>>,
-    pub custom_tools: StdMutex<Vec<SecurityToolSpec>>,
-    pub agent_gateway_bindings: StdMutex<BTreeMap<String, AgentGatewayBindingDisk>>,
-    pub custom_external_agents: StdMutex<Vec<CustomExternalAgentSpec>>,
+    pub custom_tools: Arc<StdMutex<Vec<SecurityToolSpec>>>,
+    pub agent_gateway_bindings: Arc<StdMutex<BTreeMap<String, AgentGatewayBindingDisk>>>,
+    pub custom_external_agents: Arc<StdMutex<Vec<CustomExternalAgentSpec>>>,
     pub cached_agent_versions: Arc<StdMutex<BTreeMap<String, String>>>,
     pub shell_pool: Arc<PersistentShellPool>,
     pub ssh_pool: Arc<SshShellPool>,
@@ -132,6 +140,10 @@ pub struct DesktopState {
     pub session_mounted_mcps: Arc<StdMutex<HashMap<String, Vec<String>>>>,
     pub honeypot_detectors: Arc<StdMutex<HashMap<String, handler_core::TarpitHoneypotDetector>>>,
     pub hacker_browser: Arc<HackerBrowserRuntime>,
+    pub db_pool: Arc<handler_store::GraphStorePool>,
+    pub mirror_dirty: Arc<StdMutex<HashSet<PathBuf>>>,
+    pub shutdown_started: Arc<AtomicBool>,
+    pub persistent_mcp_hubs: Arc<Mutex<HashMap<String, PersistentMcpEntry>>>,
 }
 
 
@@ -146,31 +158,74 @@ pub mod builtin_skills_data {
     include!(concat!(env!("OUT_DIR"), "/builtin_skills.rs"));
 }
 
-/// Materializes all files (`SKILL.md`, `scripts/`, `references/`, `examples/`) for a single built-in skill.
+fn find_deployed_builtin_skill_source(slug: &str) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("skills").join("builtin").join(slug));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("skills").join("builtin").join(slug));
+    }
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+fn copy_skill_aux_dir(src: &Path, dst: &Path) -> usize {
+    let mut copied = 0usize;
+    let Ok(rd) = fs::read_dir(src) else {
+        return 0;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "__pycache__" {
+            continue;
+        }
+        let sp = ent.path();
+        let dp = dst.join(&name);
+        if sp.is_dir() {
+            let _ = fs::create_dir_all(&dp);
+            copied += copy_skill_aux_dir(&sp, &dp);
+        } else if sp.is_file() && !dp.is_file() {
+            if let Some(parent) = dp.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::copy(&sp, &dp).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    copied
+}
+
+/// Materializes `SKILL.md` (and copies any auxiliary files from the deployed `skills/builtin/` folder)
+/// for a single built-in skill without embedding scripts inside `Handler.exe`.
 pub fn ensure_builtin_skill_bundle(skills_root: &Path, slug: &str) -> anyhow::Result<usize> {
     let norm = handler_core::normalize_skill_slug(slug);
     let builtin_dir = skills_root.join("builtin");
     let mut written = 0usize;
-    for (s, rel_path, body) in builtin_skills_data::BUILTIN_SKILL_FILES {
+    for (s, body) in builtin_skills_data::BUILTIN_SKILLS {
         if handler_core::normalize_skill_slug(s) != norm {
             continue;
         }
-        let target = builtin_dir.join(s).join(rel_path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let sdir = builtin_dir.join(s);
+        let target = sdir.join("SKILL.md");
+        fs::create_dir_all(&sdir)?;
         let should_write = if !target.is_file() {
             true
-        } else if *rel_path == "SKILL.md" {
+        } else {
             fs::read_to_string(&target)
                 .map(|raw| raw.contains("version: \"0.6.0\"") && raw.contains("## Execution Workflow"))
                 .unwrap_or(false)
-        } else {
-            false
         };
         if should_write {
             fs::write(&target, body)?;
             written += 1;
+        }
+        if let Some(src_dir) = find_deployed_builtin_skill_source(s) {
+            if src_dir != sdir {
+                written += copy_skill_aux_dir(&src_dir, &sdir);
+            }
         }
     }
     Ok(written)
@@ -178,13 +233,12 @@ pub fn ensure_builtin_skill_bundle(skills_root: &Path, slug: &str) -> anyhow::Re
 
 /// Fast cold-start bootstrap for built-in curated skills:
 /// - Honors `skill_registry_state.uninstalled_builtin = 1` (never resurrects uninstalled skills).
-/// - Uses a `.bundle_v064` marker for O(1) warm restarts.
-/// - Synchronously materializes `SKILL.md` + `registry.json` (<30ms) and writes auxiliary
-///   `scripts/`, `references/`, `examples/` asynchronously in background so Windows AV scans
-///   of `.py` files never stall UI cold start (<1.5s budget).
+/// - Uses a `.md_v069_re12_pwn12` marker for O(1) warm restarts.
+/// - Only writes Markdown metadata (`SKILL.md` + `registry.json`); auxiliary scripts stay cleanly
+///   in the deployed `skills/builtin/` directory beside `Handler.exe` (zero binary dropper behavior).
 pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usize> {
     let builtin_dir = skills_root.join("builtin");
-    let md_stamp = builtin_dir.join(".md_v064");
+    let md_stamp = builtin_dir.join(".md_v069_re12_pwn12");
     if md_stamp.is_file() {
         return Ok(0);
     }
@@ -246,41 +300,12 @@ pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usiz
     let reg_path = skills_root.join("registry.json");
     let refresh_reg = !reg_path.is_file()
         || fs::read_to_string(&reg_path)
-            .map(|r| !r.contains("\"version\": \"0.6.4\""))
+            .map(|r| !r.contains("\"version\": \"0.6.9\""))
             .unwrap_or(true);
     if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
-    let _ = fs::write(&md_stamp, b"0.6.4");
-
-    // Materialize scripts/, references/, examples/ off the critical cold-start path
-    // (short defer avoids NTFS / Windows Defender contention with initial SkillRegistry scan).
-    let bg_root = skills_root.to_path_buf();
-    let bg_blacklist = uninstalled_blacklist;
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1600));
-        if !bg_root.is_dir() {
-            return;
-        }
-        let bdir = bg_root.join("builtin");
-        for (slug, rel_path, body) in builtin_skills_data::BUILTIN_SKILL_FILES {
-            if *rel_path == "SKILL.md" {
-                continue;
-            }
-            let norm = handler_core::normalize_skill_slug(slug);
-            if bg_blacklist.contains(&norm) {
-                continue;
-            }
-            let target = bdir.join(slug).join(rel_path);
-            if !target.is_file() {
-                if let Some(parent) = target.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::write(&target, body);
-            }
-        }
-        let _ = fs::write(bdir.join(".bundle_v064"), b"0.6.4");
-    });
+    let _ = fs::write(&md_stamp, b"0.6.9");
 
     Ok(written)
 }
@@ -454,7 +479,7 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.6.8")
+                    !existing.contains("v0.6.9")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -620,18 +645,18 @@ impl DesktopState {
             brain_db_path,
             user_skills_dir,
             skills_index_path,
-            config: StdMutex::new(cfg),
+            config: Arc::new(StdMutex::new(cfg)),
             gateway,
             gateway_listen: Arc::new(StdMutex::new(initial_listen)),
             gateway_running: Arc::new(AtomicBool::new(false)),
             peer_client: Arc::new(Mutex::new(None)),
-            disabled_external_agents: StdMutex::new(disabled),
-            general_settings: StdMutex::new(general_settings),
-            active_cancels: StdMutex::new(HashMap::new()),
+            disabled_external_agents: Arc::new(StdMutex::new(disabled)),
+            general_settings: Arc::new(StdMutex::new(general_settings)),
+            active_cancels: Arc::new(StdMutex::new(HashMap::new())),
             cached_security_tools: Arc::new(StdMutex::new(initial_tools)),
-            custom_tools: StdMutex::new(persisted_arsenal.custom_tools),
-            agent_gateway_bindings: StdMutex::new(persisted_arsenal.bindings),
-            custom_external_agents: StdMutex::new(persisted_arsenal.custom_agents),
+            custom_tools: Arc::new(StdMutex::new(persisted_arsenal.custom_tools)),
+            agent_gateway_bindings: Arc::new(StdMutex::new(persisted_arsenal.bindings)),
+            custom_external_agents: Arc::new(StdMutex::new(persisted_arsenal.custom_agents)),
             cached_agent_versions: Arc::new(StdMutex::new(BTreeMap::new())),
             shell_pool: Arc::new(PersistentShellPool::new()),
             ssh_pool: Arc::new(SshShellPool::new()),
@@ -650,10 +675,10 @@ impl DesktopState {
             skill_import_cancel: Arc::new(StdMutex::new(None)),
             session_jev_guard_modes: Arc::new(StdMutex::new(HashMap::new())),
             shared_http: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(8))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .tcp_keepalive(std::time::Duration::from_secs(30))
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
                 .pool_max_idle_per_host(16)
-                .timeout(std::time::Duration::from_secs(180))
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             run_background_tasks: Arc::new(StdMutex::new(HashMap::new())),
@@ -665,6 +690,10 @@ impl DesktopState {
             session_mounted_mcps: Arc::new(StdMutex::new(HashMap::new())),
             honeypot_detectors: Arc::new(StdMutex::new(HashMap::new())),
             hacker_browser: Arc::new(HackerBrowserRuntime::new(&handler_home_dir())),
+            db_pool: Arc::new(handler_store::GraphStorePool::default()),
+            mirror_dirty: Arc::new(StdMutex::new(HashSet::new())),
+            shutdown_started: Arc::new(AtomicBool::new(false)),
+            persistent_mcp_hubs: Arc::new(Mutex::new(HashMap::new())),
         };
         state.init_mcp_router_on_gateway();
         Ok(state)
@@ -710,59 +739,45 @@ impl DesktopState {
     }
 
     pub fn clone_lightweight_for_swarm(&self) -> Self {
-        Self {
-            config_path: self.config_path.clone(),
-            prompts_dir: self.prompts_dir.clone(),
-            skills_dir: self.skills_dir.clone(),
-            brain_db_path: self.brain_db_path.clone(),
-            user_skills_dir: self.user_skills_dir.clone(),
-            skills_index_path: self.skills_index_path.clone(),
-            config: StdMutex::new(self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-            gateway: Arc::clone(&self.gateway),
-            gateway_listen: Arc::clone(&self.gateway_listen),
-            gateway_running: Arc::clone(&self.gateway_running),
-            peer_client: Arc::clone(&self.peer_client),
-            disabled_external_agents: StdMutex::new(
-                self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            ),
-            general_settings: StdMutex::new(self.general_settings.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-            active_cancels: StdMutex::new(HashMap::new()),
-            cached_security_tools: Arc::clone(&self.cached_security_tools),
-            custom_tools: StdMutex::new(self.custom_tools.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-            agent_gateway_bindings: StdMutex::new(
-                self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            ),
-            custom_external_agents: StdMutex::new(
-                self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            ),
-            cached_agent_versions: Arc::clone(&self.cached_agent_versions),
-            shell_pool: Arc::clone(&self.shell_pool),
-            ssh_pool: Arc::clone(&self.ssh_pool),
-            host_pty: Arc::clone(&self.host_pty),
-            user_home_dir: self.user_home_dir.clone(),
-            kb_engine: Arc::clone(&self.kb_engine),
-            docker_engine: Arc::clone(&self.docker_engine),
-            cve_server: Arc::clone(&self.cve_server),
-            cyberchef_server: Arc::clone(&self.cyberchef_server),
-            kali_server: Arc::clone(&self.kali_server),
-            shared_memory: Arc::clone(&self.shared_memory),
-            pending_permissions: Arc::clone(&self.pending_permissions),
-            session_allowed_tools: Arc::clone(&self.session_allowed_tools),
-            app_handle: Arc::clone(&self.app_handle),
-            cached_standalone_runs: Arc::clone(&self.cached_standalone_runs),
-            skill_import_cancel: Arc::clone(&self.skill_import_cancel),
-            session_jev_guard_modes: Arc::clone(&self.session_jev_guard_modes),
-            shared_http: self.shared_http.clone(),
-            run_background_tasks: Arc::clone(&self.run_background_tasks),
-            pending_user_injections: Arc::clone(&self.pending_user_injections),
-            live_compact_requests: Arc::clone(&self.live_compact_requests),
-            live_context_usage: Arc::clone(&self.live_context_usage),
-            active_subagent_dispatches: Arc::clone(&self.active_subagent_dispatches),
-            session_prompt_profiles: Arc::clone(&self.session_prompt_profiles),
-            session_mounted_mcps: Arc::clone(&self.session_mounted_mcps),
-            honeypot_detectors: Arc::clone(&self.honeypot_detectors),
-            hacker_browser: Arc::clone(&self.hacker_browser),
+        self.clone()
+    }
+
+    /// Graceful, idempotent shutdown coordinator: cancels active runs & background tasks,
+    /// kills all ConPTY / persistent shell / SSH / managed browser child processes, and
+    /// flushes SQLite WAL checkpoints. Safe to call from CloseRequested, ExitRequested, or tray quit.
+    pub fn shutdown(&self) {
+        if self.shutdown_started.swap(true, Ordering::SeqCst) {
+            return;
         }
+        // 1. Cancel all active agent runs
+        if let Ok(mut cancels) = self.active_cancels.try_lock() {
+            for (_, tok) in cancels.drain() {
+                tok.cancel();
+            }
+        }
+        // 2. Cancel all background shell tasks
+        if let Ok(mut bg) = self.run_background_tasks.try_lock() {
+            for (_, tasks) in bg.drain() {
+                for entry in tasks {
+                    entry.cancel.cancel();
+                }
+            }
+        }
+        // 3. Cancel any in-flight skill import
+        if let Ok(mut imp) = self.skill_import_cancel.try_lock() {
+            if let Some(tok) = imp.take() {
+                tok.cancel();
+            }
+        }
+        // 4. Close all interactive PTY sessions (OpenConsole.exe / PowerShell / WSL / Docker exec)
+        let _ = self.host_pty.close_all();
+        // 5. Close persistent WSL & SSH shell pools
+        self.shell_pool.try_close_all();
+        self.ssh_pool.try_close_all();
+        // 6. Close managed browser / local proxy resources
+        self.hacker_browser.shutdown();
+        // 7. Checkpoint pooled SQLite WAL handles
+        self.db_pool.checkpoint_and_clear();
     }
 
     pub fn mark_subagent_dispatch_active(&self, dispatch_id: &str) {
@@ -1223,7 +1238,7 @@ impl DesktopState {
             .unwrap_or(cfg_clone.runtime.default_timeout_secs.max(300))
             .clamp(15, 1800);
 
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let started = std::time::Instant::now();
             let _ = fs::write(&log_path, format!("$ {cmd_owned}\n"));
             let mut req_cfg = cfg_clone.shell.clone();
@@ -1314,7 +1329,7 @@ impl DesktopState {
             let stderr_buf = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
             let out_task = child.stdout.take().map(|mut p| {
                 let buf = std::sync::Arc::clone(&stdout_buf);
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     use tokio::io::AsyncReadExt;
                     let mut tmp = [0u8; 4096];
                     while let Ok(n) = p.read(&mut tmp).await {
@@ -1330,7 +1345,7 @@ impl DesktopState {
             });
             let err_task = child.stderr.take().map(|mut p| {
                 let buf = std::sync::Arc::clone(&stderr_buf);
-                tokio::spawn(async move {
+                tauri::async_runtime::spawn(async move {
                     use tokio::io::AsyncReadExt;
                     let mut tmp = [0u8; 4096];
                     while let Ok(n) = p.read(&mut tmp).await {
@@ -1494,7 +1509,8 @@ impl DesktopState {
 
     pub fn set_app_handle(&self, app: tauri::AppHandle) {
         *lock_or_recover(&self.app_handle) = Some(app);
-        self.start_hacker_browser_proxy();
+        // Zero-idle-cost: do NOT eagerly bind hacker browser proxy at boot;
+        // it starts on-demand when the user launches the browser or configures proxy.
     }
 
     pub fn emit_app_event<S: serde::Serialize + Clone>(&self, event: &str, payload: S) {
@@ -1504,68 +1520,25 @@ impl DesktopState {
         }
     }
 
-    /// Background lazy warmup (< 1.5s cold start guarantee): probes WSL2/Host penetration tools
-    /// & external CLI versions asynchronously and notifies frontend via `handler://arsenal-updated`.
-    pub fn spawn_background_warmup(&self, app: Option<tauri::AppHandle>) {
-        let shell_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.clone();
-        let custom_tools = self.custom_tools.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let weapons_dir = if self.skills_dir.is_dir() {
-            Some(self.skills_dir.clone())
-        } else {
-            None
-        };
-        let cached_tools = Arc::clone(&self.cached_security_tools);
-        let cached_versions = Arc::clone(&self.cached_agent_versions);
-        let handler_home_for_wsl = self.handler_home();
-        let shell_pool_for_wsl = Arc::clone(&self.shell_pool);
-        let _skills_dirs = self.collect_skill_dirs();
-        let _index_path = self.skills_index_path.clone();
-
+    /// Zero-idle-cost background maintenance:
+    /// - Does NOT cold-start WSL2, PowerShell, Docker, or 8 external CLIs at boot.
+    /// - Periodically reclaims idle interactive PTY sessions (>15 min idle) so
+    ///   `OpenConsole.exe` + `powershell.exe` never leak RAM indefinitely.
+    pub fn spawn_background_warmup(&self, _app: Option<tauri::AppHandle>) {
+        let host_pty = Arc::clone(&self.host_pty);
+        let shutdown_flag = Arc::clone(&self.shutdown_started);
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-
-            // Connect-on-launch: only attach to ALREADY Running WSL distros, never cold-start stopped ones.
-            let _ = crate::hosts::connect_on_launch_wsl_hosts(
-                &handler_home_for_wsl,
-                &shell_pool_for_wsl,
-            )
-            .await;
-
-            if let Ok(probed) = ToolRegistry::probe_all(
-                &shell_cfg,
-                weapons_dir.as_deref(),
-                &custom_tools,
-            )
-            .await
-            {
-                let mut guard = cached_tools.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = probed;
-            }
-
-            let mut versions = BTreeMap::new();
-            for (id, bin) in [
-                ("claude", "claude"),
-                ("codex", "codex"),
-                ("opencode", "opencode"),
-                ("gemini", "gemini"),
-                ("cursor", "cursor"),
-                ("vscode", "code"),
-                ("openclaw", "openclaw"),
-                ("grok", "grok"),
-            ] {
-                if binary_in_path(bin) {
-                    if let Some(ver) = probe_binary_version_fast(bin).await {
-                        versions.insert(id.to_string(), ver);
-                    }
+            let mut ticker = tokio::time::interval(Duration::from_secs(300));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                if shutdown_flag.load(Ordering::Relaxed) {
+                    break;
                 }
-            }
-            if !versions.is_empty() {
-                let mut guard = cached_versions.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = versions;
-            }
-
-            if let Some(handle) = app {
-                let _ = handle.emit("handler://arsenal-updated", serde_json::json!({ "ready": true }));
+                let evicted = host_pty.evict_idle(15 * 60);
+                if evicted > 0 {
+                    tracing::info!(evicted, "Reclaimed idle PTY sessions");
+                }
             }
         });
     }
@@ -1773,27 +1746,36 @@ impl DesktopState {
     }
 
     pub fn list_standalone_runs(&self, workspaces: &[WorkspaceSummaryDto]) -> Vec<StandaloneRunItemDto> {
-        let mut out = Vec::new();
-        let mut seen_ws_keys: HashSet<String> = HashSet::new();
-        let mut seen_run_ids: HashSet<String> = HashSet::new();
-        let mut cache = lock_or_recover(&self.cached_standalone_runs);
-
+        // Perform all FS / SQLite reads WITHOUT holding `cached_standalone_runs` lock.
+        let mut loaded_by_key: Vec<(String, String, Option<Vec<RunRecord>>)> = Vec::new();
         for ws_summary in workspaces.iter().filter(|w| w.is_standalone) {
             let key = ws_summary.path.to_ascii_lowercase();
-            seen_ws_keys.insert(key.clone());
             let path = PathBuf::from(&ws_summary.path);
             let loaded = Workspace::open(&path)
                 .ok()
-                .and_then(|ws| GraphStore::open(&ws.graph_db_path()).ok())
+                .and_then(|ws| GraphStore::open_readonly(&ws.graph_db_path()).ok())
                 .and_then(|store| store.list_runs().ok());
+            loaded_by_key.push((key, ws_summary.path.clone(), loaded));
+        }
 
+        let mut out = Vec::new();
+        let mut seen_ws_keys: HashSet<String> = HashSet::new();
+        let mut seen_run_ids: HashSet<String> = HashSet::new();
+        let active_run_ids: HashSet<String> = lock_or_recover(&self.active_cancels)
+            .keys()
+            .cloned()
+            .collect();
+        let mut cache = lock_or_recover(&self.cached_standalone_runs);
+
+        for (key, ws_path, loaded) in loaded_by_key {
+            seen_ws_keys.insert(key.clone());
             match loaded {
                 Some(runs) => {
                     let items: Vec<StandaloneRunItemDto> = runs
                         .into_iter()
                         .map(|r| StandaloneRunItemDto {
                             run: r,
-                            workspace_path: ws_summary.path.clone(),
+                            workspace_path: ws_path.clone(),
                         })
                         .collect();
                     if items.is_empty() {
@@ -1821,10 +1803,6 @@ impl DesktopState {
         }
 
         // Keep any cached standalone workspace whose run is actively running or whose WSL mount momentarily blinked
-        let active_run_ids: HashSet<String> = lock_or_recover(&self.active_cancels)
-            .keys()
-            .cloned()
-            .collect();
         for (key, cached_items) in cache.iter() {
             if seen_ws_keys.contains(key) {
                 continue;
@@ -3436,6 +3414,11 @@ impl DesktopState {
         })
     }
 
+    pub fn is_run_active(&self, run_id: &str) -> bool {
+        let guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains_key(run_id)
+    }
+
     pub async fn cancel_active_task(&self, run_id: Option<&str>) -> bool {
         let guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(target_id) = run_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -3731,7 +3714,7 @@ impl DesktopState {
     pub fn get_project_meta(&self, workspace_path: &Path) -> anyhow::Result<ProjectMetaDto> {
         let ws = Workspace::open(workspace_path)?;
         let layout_ver = if ws.layout() == handler_core::WorkspaceLayout::MinimalV068 {
-            "v0.6.8"
+            "v0.6.9"
         } else {
             "v0.6.7"
         };

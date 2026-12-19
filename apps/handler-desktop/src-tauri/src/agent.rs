@@ -34,9 +34,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent_modes::{
     auto_extract_capabilities_and_findings, build_desktop_judge_router,
-    build_workspace_artifact_index, detect_flag_candidate, execute_master_worker_delegation,
-    execute_observer_audit, execute_swarm_legion, extract_concise_evidence_summary,
-    is_operational_task, list_available_external_cli_agents, looks_like_premature_stop,
+    build_workspace_artifact_index, detect_flag_candidate, ensure_evidence_file,
+    execute_master_worker_delegation, execute_observer_audit, execute_swarm_legion,
+    extract_concise_evidence_summary, is_non_evidence_meta_tool, is_operational_task,
+    list_available_external_cli_agents, looks_like_premature_stop,
     master_worker_extra_tools_for_state, phase_display, record_script_tracking,
     run_jev_finding_validation, swarm_extra_tools_for_state,
 };
@@ -50,7 +51,7 @@ pub struct ResolvedLlmTarget {
     pub api_key: String,
     pub model: String,
     pub is_local: bool,
-    pub max_output_tokens: usize,
+    pub max_output_tokens: Option<usize>,
     /// Canonical Handler routing group name ONLY when the target was resolved from a Handler
     /// routing group (`auto/<group>` or `req.group_name` fallback). Always `None` when the user
     /// explicitly selected a direct `<provider>/<model>`.
@@ -185,7 +186,7 @@ fn resolve_provider_target_optional(
     cfg: &GlobalConfig,
     provider_id: &str,
     model: &str,
-    max_output_tokens: usize,
+    max_output_tokens: Option<usize>,
     route_group: Option<String>,
 ) -> Option<ResolvedLlmTarget> {
     let provider = cfg.providers.get(provider_id)?;
@@ -221,7 +222,7 @@ fn resolve_provider_target_optional(
         api_key,
         model: model.to_string(),
         is_local,
-        max_output_tokens: max_output_tokens.clamp(1024, 32768),
+        max_output_tokens: max_output_tokens.filter(|&n| n > 0),
         route_group,
     })
 }
@@ -287,7 +288,7 @@ pub fn resolve_soldier_llm_target(
         cfg,
         &soldier.provider,
         &soldier.model,
-        soldier.max_output_tokens.max(1024),
+        None,
         Some(canonical_name.to_string()),
     )
     .unwrap_or_else(|| fallback.clone())
@@ -307,7 +308,7 @@ pub fn resolve_subagent_llm_target(
     cfg: &GlobalConfig,
     main_target: &ResolvedLlmTarget,
     selected_subagent: Option<&str>,
-    effort: ReasoningEffort,
+    _effort: ReasoningEffort,
 ) -> ResolvedLlmTarget {
     let pref = selected_subagent.map(str::trim).unwrap_or("");
     if !pref.is_empty() && !pref.eq_ignore_ascii_case("follow") && pref != "worker-llm" {
@@ -325,7 +326,7 @@ pub fn resolve_subagent_llm_target(
                         cfg,
                         &member.provider,
                         &member.model,
-                        member.max_output_tokens,
+                        None,
                         Some(canonical_name.to_string()),
                     ) {
                         return resolved;
@@ -341,7 +342,7 @@ pub fn resolve_subagent_llm_target(
                         cfg,
                         &prov_id,
                         clean_model,
-                        effort.max_output_tokens(),
+                        None,
                         None,
                     ) {
                         return resolved;
@@ -357,13 +358,12 @@ pub fn resolve_llm_target(
     state: &DesktopState,
     cfg: &GlobalConfig,
     req: &LaunchTaskRequest,
-    effort: ReasoningEffort,
+    _effort: ReasoningEffort,
 ) -> Result<ResolvedLlmTarget, String> {
     let label = req.model_label.as_deref().map(str::trim).unwrap_or("");
 
     let mut chosen_provider_id = String::new();
     let mut chosen_model = String::new();
-    let mut member_max_out: Option<usize> = None;
     let mut resolved_route_group: Option<String> = None;
 
     if let Some(group_name) = label.strip_prefix("auto/") {
@@ -373,7 +373,6 @@ pub fn resolve_llm_target(
             {
                 chosen_provider_id = member.provider.clone();
                 chosen_model = member.model.clone();
-                member_max_out = Some(member.max_output_tokens);
                 resolved_route_group = Some(canonical_name.to_string());
             }
         }
@@ -397,7 +396,6 @@ pub fn resolve_llm_target(
             {
                 chosen_provider_id = member.provider.clone();
                 chosen_model = member.model.clone();
-                member_max_out = Some(member.max_output_tokens);
                 resolved_route_group = Some(canonical_name.to_string());
             }
         }
@@ -459,16 +457,13 @@ pub fn resolve_llm_target(
         }
     };
 
-    let base_max_out = member_max_out.unwrap_or_else(|| effort.max_output_tokens());
-    let max_output_tokens = base_max_out.clamp(1024, 32768);
-
     Ok(ResolvedLlmTarget {
         provider_id: chosen_provider_id,
         base_url: provider.base_url.trim_end_matches('/').to_string(),
         api_key,
         model: chosen_model,
         is_local,
-        max_output_tokens,
+        max_output_tokens: None,
         route_group: resolved_route_group,
     })
 }
@@ -828,6 +823,64 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "canvas_upsert_node",
+                "description": "Create or update a free-form reasoning node on the shared Research Graph canvas (supports local call graphs, dual symbol names, dual-track pseudocode/cleaned/asm code, and extracted data).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "node_id": { "type": "string", "description": "Optional existing node_id to update in place." },
+                        "title": { "type": "string", "description": "Short readable card headline." },
+                        "summary": { "type": "string", "description": "Concise human-readable takeaway or observation." },
+                        "kind": { "type": "string", "enum": ["entity", "data", "analysis", "group", "finding", "capability"] },
+                        "parent_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional parent node IDs to connect from." },
+                        "edge_label": { "type": "string", "description": "Semantic edge label (e.g. 'calls', 'extracts', 'decrypts', 'leads_to', 'verifies', 'refutes')." },
+                        "group_id": { "type": "string", "description": "Optional macro group node ID this node belongs to." },
+                        "original_name": { "type": "string", "description": "Original symbol name (e.g. sub_4015A0)." },
+                        "semantic_name": { "type": "string", "description": "Human-meaningful semantic name (e.g. rc4_crypt)." },
+                        "address": { "type": "string", "description": "Address or location anchor (e.g. 0x4015a0)." },
+                        "raw_pseudocode": { "type": "string", "description": "Verbatim decompiler pseudocode for verification." },
+                        "cleaned_code": { "type": "string", "description": "Annotated/cleaned readable code for fast human review." },
+                        "raw_asm": { "type": "string", "description": "Relevant disassembly snippet when needed." },
+                        "extracted_data": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": { "type": "string" },
+                                    "value": { "type": "string" },
+                                    "note": { "type": "string" }
+                                },
+                                "required": ["label", "value"]
+                            }
+                        },
+                        "evidence_path": { "type": "string", "description": "Optional workspace evidence artifact path." }
+                    },
+                    "required": ["title", "summary"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "canvas_group_nodes",
+                "description": "Converge a cluster of related canvas nodes (e.g. local call subgraph + extracted constants) into one collapsible macro group node.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "group_id": { "type": "string", "description": "Optional existing group node_id to update." },
+                        "title": { "type": "string", "description": "Macro group headline." },
+                        "summary": { "type": "string", "description": "Plain-language summary of what this logical cluster does." },
+                        "member_ids": { "type": "array", "items": { "type": "string" }, "description": "Child node IDs to fold into this macro group." },
+                        "parent_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional upstream parent node IDs for the macro group." },
+                        "collapsed_default": { "type": "boolean", "description": "Whether to show collapsed by default (default true)." }
+                    },
+                    "required": ["title", "summary", "member_ids"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "Read",
                 "description": "Read a file inside the workspace or host path with line numbers (preferred over shell cat/head/tail).",
                 "parameters": {
@@ -867,14 +920,17 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "file_path": { "type": "string" },
+                        "file_path": {
+                            "type": "string",
+                            "description": "Path to the target file to edit (relative to workspace or absolute)."
+                        },
                         "path": { "type": "string" },
                         "old_string": { "type": "string" },
                         "new_string": { "type": "string" },
                         "replace_all": { "type": "boolean" },
                         "description": { "type": "string" }
                     },
-                    "required": ["old_string", "new_string"]
+                    "required": ["file_path", "old_string", "new_string"]
                 }
             }
         }),
@@ -945,7 +1001,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "Skill",
-                "description": "Load the full SKILL.md methodology & scripts of an installed or builtin Handler skill on demand.",
+                "description": "Load the full SKILL.md methodology, tool recipes, & scripts of an installed Handler skill by its exact slug from the Installed Skills Catalog in the system prompt.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -959,7 +1015,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "kb_search",
-                "description": "Search the built-in Rust Knowledge Base (FTS5 + cybersecurity synonyms).",
+                "description": "Search the built-in Rust Knowledge Base (FTS5 + cybersecurity synonyms). Prefer short keywords and optionally filter by category (e.g. '01-Web', '02-Pwn', '03-Reverse', '07-Mobile').",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1386,8 +1442,99 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
     ]
 }
 
+pub(crate) fn build_compact_skill_catalog_summary(state: &DesktopState) -> String {
+    use std::collections::{BTreeMap, HashSet};
+
+    let hidden_slugs = state.load_hidden_skill_slugs();
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut seen_slugs: HashSet<String> = HashSet::new();
+
+    for item in state.list_builtin_skill_catalog() {
+        if !item.installed || !item.enabled {
+            continue;
+        }
+        let norm = handler_core::normalize_skill_slug(&item.slug);
+        if hidden_slugs.contains(&norm) || !seen_slugs.insert(norm) {
+            continue;
+        }
+        grouped.entry(item.category).or_default().push(item.slug);
+    }
+
+    if let Ok(entries) = fs::read_dir(&state.user_skills_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.join("SKILL.md").is_file() {
+                continue;
+            }
+            if let Some(slug) = path.file_name().and_then(|n| n.to_str()) {
+                let norm = handler_core::normalize_skill_slug(slug);
+                if hidden_slugs.contains(&norm) || !seen_slugs.insert(norm) {
+                    continue;
+                }
+                grouped
+                    .entry("user-custom".to_string())
+                    .or_default()
+                    .push(slug.to_string());
+            }
+        }
+    }
+
+    if grouped.is_empty() {
+        return String::new();
+    }
+
+    let priority = [
+        "binary-re",
+        "binary-pwn",
+        "web-api",
+        "mobile-iot",
+        "code-audit",
+        "crypto-web3",
+        "forensics-ir",
+        "cloud-native",
+        "internal-ad",
+        "ai-security",
+        "src-bounty",
+        "meta-orchestration",
+        "ctf",
+        "red-blue",
+        "general-dev",
+        "user-custom",
+    ];
+
+    let mut lines = Vec::new();
+    for cat in priority {
+        if let Some(mut slugs) = grouped.remove(cat) {
+            if slugs.is_empty() {
+                continue;
+            }
+            slugs.sort();
+            let joined = slugs
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("- **{cat}** ({}): {joined}", slugs.len()));
+        }
+    }
+    for (cat, mut slugs) in grouped {
+        if slugs.is_empty() {
+            continue;
+        }
+        slugs.sort();
+        let joined = slugs
+            .iter()
+            .map(|s| format!("`{s}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("- **{cat}** ({}): {joined}", slugs.len()));
+    }
+
+    lines.join("\n")
+}
+
 #[allow(clippy::too_many_arguments)]
-fn build_agent_system_prompt(
+pub(crate) fn build_agent_system_prompt(
     state: &DesktopState,
     ws: &Workspace,
     host_env: &str,
@@ -1422,7 +1569,8 @@ fn build_agent_system_prompt(
         }
     };
 
-    let ws_display = ws.root().display().to_string();
+    let active_work_dir = ws.task_work_dir(&core_state.run_id);
+    let ws_display = active_work_dir.display().to_string();
     let wsl_path_hint = if cfg!(windows) {
         win_to_wsl_path(&ws_display).unwrap_or_else(|_| ws_display.clone())
     } else {
@@ -1604,7 +1752,7 @@ fn build_agent_system_prompt(
                   - **Docker**: {} | **Kali CLI**: [{}]\n\
                   - **Subagent Roster**: {}\n\
                   - **Tool Leverage**: Always call specialized MCPs BEFORE raw shell: `cyberchef_*` (decode/JWT), `cve_search_latest`/`cve_enrich` (immediately on any version banner), `osint_*`/`tscanplus-mcp`/`pd-recon-mcp`/`cyberspace-map-mcp`/`kali_web_fingerprint`/`kali_dir_fuzz` (recon/SRC), `kali_http_raw_replay`/`kali_sqli_three_gate`/`kali_jwt_cookie_audit`/`burp-mcp`/`caido-mcp`/`yakit-mcp` + built-in `hacker_browser_get_cookies`/`hacker_browser_navigate`/`hacker_browser_traffic` (web/auth cookies/proxy), `semgrep_scan`/`trivy-mcp`/`cloud-audit-mcp`/`aig_audit`/`kali_binary_triage`/`ghidra-mcp` (code/cloud/AI/RE), `memory_search`/`kb_search` (recall). For any enabled MCP not directly top-level, call `mcp_discover_tools` -> `mcp_call_server` with exact schema JSON args. Batch >3 HTTP/payload probes into ONE `scratch/` Python script; run >20s scans via `start_background_task`. Mount `Skill` playbooks strictly on demand.\n\
-               7. **Intel Sync & Grounded Hygiene**: Immediately log every discovered domain/URL/API/tech/service with `report_asset` to sync the Master Asset Graph; actively connect findings into attack chains; check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence (bare HTTP 200 is not proof).\n{}",
+               7. **Intel Sync & Grounded Hygiene**: Immediately log every discovered domain/URL/API/tech/service with `report_asset` to sync the Master Asset Graph; actively connect findings into attack chains; check L2 Capabilities Backpack & Workspace Index before re-reading files; call `report_capability`/`report_finding` once per verified item with real `artifacts/` evidence (bare HTTP 200 is not proof).\n{}{}",
             if mcp_inventory_summary.is_empty() {
                 "builtin MCPs".to_string()
             } else {
@@ -1613,7 +1761,17 @@ fn build_agent_system_prompt(
             docker_summary,
             ready_tools_summary.join(", "),
             installed_cli_summary,
-            mode_orchestration_rule
+            mode_orchestration_rule,
+            {
+                let skill_catalog_summary = build_compact_skill_catalog_summary(state);
+                if skill_catalog_summary.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n### Installed Skills Catalog (call `Skill(slug)` on demand)\n{skill_catalog_summary}\n"
+                    )
+                }
+            }
         ));
     } else {
         prompt.push_str(
@@ -1706,17 +1864,90 @@ fn shell_command_modifies_governance_file(cmd: &str) -> Option<&'static str> {
     None
 }
 
+pub(crate) fn is_path_inside_workspace(target: &Path, ws_root: &Path) -> bool {
+    fn lexically_normalize(p: &Path) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for comp in p.components() {
+            match comp {
+                Component::Prefix(_) | Component::RootDir => out.push(comp.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    let can_pop = matches!(out.components().next_back(), Some(Component::Normal(_)));
+                    if can_pop {
+                        out.pop();
+                    }
+                }
+                Component::Normal(s) => out.push(s),
+            }
+        }
+        out
+    }
+
+    let norm_target = lexically_normalize(target);
+    let norm_root = lexically_normalize(ws_root);
+
+    if cfg!(windows) {
+        let canonical_win = |p: &Path| -> String {
+            let s = p.to_string_lossy().replace('/', "\\");
+            let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+            let trimmed = s.trim_end_matches('\\');
+            if trimmed.ends_with(':') {
+                format!("{trimmed}\\").to_ascii_lowercase()
+            } else {
+                trimmed.to_ascii_lowercase()
+            }
+        };
+        let t = canonical_win(&norm_target);
+        let r = canonical_win(&norm_root);
+        if r.is_empty() {
+            return false;
+        }
+        if t == r {
+            return true;
+        }
+        let prefix = if r.ends_with('\\') {
+            r
+        } else {
+            format!("{r}\\")
+        };
+        t.starts_with(&prefix)
+    } else {
+        norm_target.starts_with(&norm_root)
+    }
+}
+
 fn resolve_workspace_file_path(
     ws: &Workspace,
     raw: &str,
     wsl_distro: &str,
 ) -> PathBuf {
+    resolve_task_file_path(ws, "", raw, wsl_distro, false)
+}
+
+fn resolve_task_file_path(
+    ws: &Workspace,
+    run_id: &str,
+    raw: &str,
+    wsl_distro: &str,
+    for_write: bool,
+) -> PathBuf {
+    let base = if run_id.trim().is_empty() {
+        ws.root().to_path_buf()
+    } else {
+        ws.task_work_dir(run_id)
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "." {
-        return ws.root().to_path_buf();
+        return base;
     }
     if let Some(rel) = trimmed.strip_prefix("./") {
-        return ws.root().join(rel);
+        let in_task = base.join(rel);
+        if for_write || in_task.exists() || base == ws.root() {
+            return in_task;
+        }
+        let in_root = ws.root().join(rel);
+        return if in_root.exists() { in_root } else { in_task };
     }
     if trimmed.starts_with('/') {
         return resolve_host_path_for_os(trimmed, wsl_distro);
@@ -1725,17 +1956,25 @@ fn resolve_workspace_file_path(
     if p.is_absolute() {
         p
     } else {
-        let in_ws = ws.root().join(&p);
-        if in_ws.exists() {
-            in_ws
-        } else if let Some(ref src) = ws.config().source_dir {
-            let src_path = resolve_host_path_for_os(src, wsl_distro).join(&p);
-            if src_path.exists() {
-                return src_path;
-            }
-            in_ws
+        let in_task = base.join(&p);
+        if for_write {
+            return in_task;
+        }
+        if in_task.exists() {
+            in_task
         } else {
-            in_ws
+            let in_ws = ws.root().join(&p);
+            if in_ws.exists() {
+                in_ws
+            } else if let Some(ref src) = ws.config().source_dir {
+                let src_path = resolve_host_path_for_os(src, wsl_distro).join(&p);
+                if src_path.exists() {
+                    return src_path;
+                }
+                in_task
+            } else {
+                in_task
+            }
         }
     }
 }
@@ -2084,6 +2323,63 @@ fn resolve_dynamic_mcp_alias(name: &str, state: &DesktopState) -> Option<(String
         return Some((raw_srv.trim().to_string(), raw_tool.trim().to_string()));
     }
     None
+}
+
+fn cap_canvas_blob(raw: &str, max_bytes: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n...(truncated)", &trimmed[..end])
+}
+
+fn merge_canvas_meta_json(existing_meta_json: Option<&str>, patch: serde_json::Map<String, Value>) -> String {
+    let mut root_obj = existing_meta_json
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut canvas_obj = root_obj
+        .get("canvas_meta")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    for (k, v) in patch {
+        if k == "edge_labels" {
+            if let Some(new_labels) = v.as_object() {
+                let mut merged_labels = canvas_obj
+                    .get("edge_labels")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                for (ek, ev) in new_labels {
+                    merged_labels.insert(ek.clone(), ev.clone());
+                }
+                canvas_obj.insert("edge_labels".to_string(), Value::Object(merged_labels));
+                continue;
+            }
+        }
+        canvas_obj.insert(k, v);
+    }
+
+    root_obj.insert("canvas_meta".to_string(), Value::Object(canvas_obj));
+    serde_json::to_string(&Value::Object(root_obj)).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn map_canvas_edge_relation(label: &str) -> handler_core::EdgeRelation {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "verifies" | "confirms" | "verified_by" => handler_core::EdgeRelation::Verifies,
+        "unlocks" => handler_core::EdgeRelation::Unlocks,
+        "extracts" | "produces" | "outputs" => handler_core::EdgeRelation::Produces,
+        "tests" | "probes" => handler_core::EdgeRelation::Tests,
+        "requires" | "depends_on" => handler_core::EdgeRelation::Requires,
+        "branches_to" | "refutes" | "pivots" => handler_core::EdgeRelation::BranchesTo,
+        _ => handler_core::EdgeRelation::Derives,
+    }
 }
 
 fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
@@ -2546,7 +2842,11 @@ pub(crate) async fn execute_agent_tool(
 
             let handler_home = state.handler_home();
             let disk = crate::hosts::load_hosts_disk_state(&handler_home);
-            let work_dir = ws.root().to_path_buf();
+            // In CTF mode, each task gets its own dedicated folder under the project root;
+            // in SRC/Pentest/Audit mode, tasks share ws.root().
+            let work_dir = ws
+                .ensure_task_work_dir(run_id)
+                .unwrap_or_else(|_| ws.task_work_dir(run_id));
             // ExecutionRequest::artifacts_dir expects the workspace `artifacts/` root because
             // spill_if_needed already appends `<run_id>/`.
             let art_dir = ws.artifacts_dir();
@@ -2761,7 +3061,8 @@ pub(crate) async fn execute_agent_tool(
                 .or_else(|| args.get("path"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let mut target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let mut target_path =
+                resolve_task_file_path(ws, run_id, raw_path, &cfg.shell.wsl_distro, false);
             let mut fallback_note = String::new();
             if !target_path.is_file() {
                 if let Some((alt_path, alt_rel)) = find_workspace_file_fallback(ws, run_id, raw_path) {
@@ -2769,7 +3070,16 @@ pub(crate) async fn execute_agent_tool(
                     fallback_note = format!(" · 自动定位自 `{alt_rel}`");
                 }
             }
-            let rich_doc = crate::doc_reader::try_extract_rich_document(&target_path, &cfg.shell.wsl_distro);
+            let rich_doc = {
+                let tp = target_path.clone();
+                let wd = cfg.shell.wsl_distro.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::doc_reader::try_extract_rich_document(&tp, &wd)
+                })
+                .await
+                .ok()
+                .flatten()
+            };
             let read_result: std::io::Result<(String, Option<String>, bool)> = if let Some(doc) = rich_doc {
                 Ok((doc.text, Some(doc.format_label), false))
             } else {
@@ -2883,7 +3193,8 @@ pub(crate) async fn execute_agent_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-            let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let target_path =
+                resolve_task_file_path(ws, run_id, raw_path, &cfg.shell.wsl_distro, true);
             if let Some(gov_file) = is_protected_project_governance_file(ws, &target_path) {
                 let msg = format!(
                     "拒绝修改项目全局配置文件 `{gov_file}`：`scope.md` / `policy.json` / `AGENTS.md` / `project_meta.json` 为用户维护的全局授权与计划基线，严禁在单次任务中覆写或追加「本轮任务目标」。请将本轮任务笔记或计划写入 `scratch/` 或 `reports/`。"
@@ -2902,7 +3213,7 @@ pub(crate) async fn execute_agent_tool(
                 };
                 return (msg, item);
             }
-            if !target_path.starts_with(ws.root()) {
+            if !is_path_inside_workspace(&target_path, ws.root()) {
                 if let Err(denied) = state
                     .request_tool_permission(
                         run_id,
@@ -2972,12 +3283,32 @@ pub(crate) async fn execute_agent_tool(
             let raw_path = args
                 .get("file_path")
                 .or_else(|| args.get("path"))
+                .or_else(|| args.get("target_file"))
+                .or_else(|| args.get("filename"))
                 .and_then(Value::as_str)
-                .unwrap_or("");
+                .unwrap_or("")
+                .trim();
+            if raw_path.is_empty() {
+                let msg = "Edit failed: missing required parameter 'file_path'".to_string();
+                let item = StepStreamItem {
+                    id: call.id.clone(),
+                    kind: "write_file".to_string(),
+                    title: "精确编辑失败: 缺少 file_path".to_string(),
+                    detail: msg.clone(),
+                    status: Some("error".to_string()),
+                    output_preview: Some(msg.clone()),
+                    exit_code: Some(1),
+                    verdict_status: None,
+                    evidence_path: None,
+                    elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                };
+                return (msg, item);
+            }
             let old_s = args.get("old_string").and_then(Value::as_str).unwrap_or("");
             let new_s = args.get("new_string").and_then(Value::as_str).unwrap_or("");
             let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
-            let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let target_path =
+                resolve_task_file_path(ws, run_id, raw_path, &cfg.shell.wsl_distro, true);
             if let Some(gov_file) = is_protected_project_governance_file(ws, &target_path) {
                 let msg = format!(
                     "拒绝编辑项目全局配置文件 `{gov_file}`：`scope.md` / `policy.json` / `AGENTS.md` / `project_meta.json` 为用户维护的全局授权与计划基线，严禁在单次任务中覆写或追加「本轮任务目标」。请将本轮任务笔记或计划写入 `scratch/` 或 `reports/`。"
@@ -2995,6 +3326,32 @@ pub(crate) async fn execute_agent_tool(
                     elapsed_ms: Some(started.elapsed().as_millis() as u64),
                 };
                 return (msg, item);
+            }
+            if !is_path_inside_workspace(&target_path, ws.root()) {
+                if let Err(denied) = state
+                    .request_tool_permission(
+                        run_id,
+                        &call.name,
+                        "write_outside_ws",
+                        &target_path.display().to_string(),
+                        "编辑工作区目录之外的文件需要人工确认",
+                    )
+                    .await
+                {
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "guard".to_string(),
+                        title: format!("拒绝编辑越界文件: {raw_path}"),
+                        detail: denied.clone(),
+                        status: Some("blocked".to_string()),
+                        output_preview: Some(denied.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                    };
+                    return (denied, item);
+                }
             }
             match fs::read_to_string(&target_path) {
                 Ok(text) => {
@@ -3075,8 +3432,8 @@ pub(crate) async fn execute_agent_tool(
             let base = args
                 .get("path")
                 .and_then(Value::as_str)
-                .map(|p| resolve_workspace_file_path(ws, p, &cfg.shell.wsl_distro))
-                .unwrap_or_else(|| ws.root().to_path_buf());
+                .map(|p| resolve_task_file_path(ws, run_id, p, &cfg.shell.wsl_distro, false))
+                .unwrap_or_else(|| ws.task_work_dir(run_id));
             let matches = run_glob_search(&base, pattern, 200);
             let out = if matches.is_empty() {
                 "(无匹配文件)".to_string()
@@ -3106,8 +3463,8 @@ pub(crate) async fn execute_agent_tool(
             let base = args
                 .get("path")
                 .and_then(Value::as_str)
-                .map(|p| resolve_workspace_file_path(ws, p, &cfg.shell.wsl_distro))
-                .unwrap_or_else(|| ws.root().to_path_buf());
+                .map(|p| resolve_task_file_path(ws, run_id, p, &cfg.shell.wsl_distro, false))
+                .unwrap_or_else(|| ws.task_work_dir(run_id));
             let matches = run_grep_search(&base, pattern, case_insensitive, 100);
             let out = if matches.is_empty() {
                 "(无匹配行)".to_string()
@@ -3219,21 +3576,64 @@ pub(crate) async fn execute_agent_tool(
                     };
                     (body, item)
                 }
-                None => (
-                    format!("Skill `{slug}` not found in builtin or user skills."),
-                    StepStreamItem {
-                        id: call.id.clone(),
-                        kind: "knowledge".to_string(),
-                        title: format!("技能未找到: {slug}"),
-                        detail: "not found".to_string(),
-                        status: Some("error".to_string()),
-                        output_preview: None,
-                        exit_code: Some(1),
-                        verdict_status: None,
-                        evidence_path: None,
-                        elapsed_ms: Some(started.elapsed().as_millis() as u64),
-                    },
-                ),
+                None => {
+                    let query_low = slug.to_ascii_lowercase();
+                    let catalog = state.list_builtin_skill_catalog();
+                    let mut suggestions: Vec<String> = Vec::new();
+                    let push_matches = |needle: &str, out: &mut Vec<String>| {
+                        if needle.is_empty() {
+                            return;
+                        }
+                        for item in &catalog {
+                            if !item.installed || !item.enabled {
+                                continue;
+                            }
+                            let hit = item.slug.to_ascii_lowercase().contains(needle)
+                                || item.category.to_ascii_lowercase().contains(needle)
+                                || item
+                                    .triggers
+                                    .iter()
+                                    .any(|t| t.to_ascii_lowercase().contains(needle));
+                            if hit && !out.contains(&item.slug) {
+                                out.push(item.slug.clone());
+                                if out.len() >= 6 {
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    push_matches(&query_low, &mut suggestions);
+                    if suggestions.is_empty() {
+                        for tok in query_low.split(|c: char| c == '-' || c == '_' || c.is_whitespace()) {
+                            if tok.len() >= 2 && suggestions.len() < 6 {
+                                push_matches(tok, &mut suggestions);
+                            }
+                        }
+                    }
+                    let msg = if suggestions.is_empty() {
+                        format!("Skill `{slug}` not found in builtin or user skills.")
+                    } else {
+                        format!(
+                            "Skill `{slug}` not found in builtin or user skills. Did you mean: {}",
+                            suggestions.join(", ")
+                        )
+                    };
+                    (
+                        msg,
+                        StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "knowledge".to_string(),
+                            title: format!("技能未找到: {slug}"),
+                            detail: "not found".to_string(),
+                            status: Some("error".to_string()),
+                            output_preview: None,
+                            exit_code: Some(1),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+                        },
+                    )
+                }
             }
         }
         "kb_list_tree" => {
@@ -4186,7 +4586,8 @@ pub(crate) async fn execute_agent_tool(
         }
         "list_dir" => {
             let raw_path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            let target_path = resolve_workspace_file_path(ws, raw_path, &cfg.shell.wsl_distro);
+            let target_path =
+                resolve_task_file_path(ws, run_id, raw_path, &cfg.shell.wsl_distro, false);
             match fs::read_dir(&target_path) {
                 Ok(entries) => {
                     let mut names = Vec::new();
@@ -4422,54 +4823,25 @@ pub(crate) async fn execute_agent_tool(
                                 (out_txt, item)
                             } else {
                                 let wd = state.config_path.parent().filter(|p| !p.as_os_str().is_empty());
-                                match handler_mcp::McpHub::connect_from_configs(
-                                    std::slice::from_ref(&scfg),
-                                    cfg.runtime.mode,
-                                    mcp_timeout,
-                                    wd,
-                                )
-                                .await
+                                let art_dir = ws.artifacts_dir();
+                                let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
+                                match state
+                                    .call_persistent_mcp_tool(
+                                        &scfg,
+                                        cfg.runtime.mode,
+                                        mcp_timeout,
+                                        wd,
+                                        action,
+                                        tool_name,
+                                        tool_args,
+                                        run_id,
+                                        &call.id,
+                                        &art_dir,
+                                        handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES,
+                                    )
+                                    .await
                                 {
-                                    Ok(hub) => {
-                                        let (is_err, out_txt) = if action == "list_tools" {
-                                            let filter_low = tool_name.to_ascii_lowercase();
-                                            let list: Vec<_> = hub
-                                                .list_tools()
-                                                .into_iter()
-                                                .filter(|t| {
-                                                    filter_low.is_empty()
-                                                        || t.tool_name.to_ascii_lowercase().contains(&filter_low)
-                                                })
-                                                .take(if filter_low.is_empty() { 40 } else { 15 })
-                                                .map(|t| {
-                                                    json!({
-                                                        "name": t.tool_name,
-                                                        "description": t.description,
-                                                        "input_schema": t.input_schema
-                                                    })
-                                                })
-                                                .collect();
-                                            (false, serde_json::to_string_pretty(&list).unwrap_or_default())
-                                        } else {
-                                            let qualified = format!("{}:{tool_name}", scfg.name);
-                                            let art_dir = ws.artifacts_dir();
-                                            let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
-                                            match hub
-                                                .call_tool(
-                                                    &qualified,
-                                                    tool_args,
-                                                    run_id,
-                                                    &call.id,
-                                                    &art_dir,
-                                                    handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES,
-                                                )
-                                                .await
-                                            {
-                                                Ok(out) => (out.is_error, out.inline_text),
-                                                Err(e) => (true, format!("MCP call failed: {e}")),
-                                            }
-                                        };
-                                        let _ = hub.shutdown_all().await;
+                                    Ok((is_err, out_txt)) => {
                                         let elapsed = started.elapsed().as_millis() as i64;
                                         if let Ok(gs) = GraphStore::open(&state.orchestration_db_path()) {
                                             let _ = gs.record_mcp_call_log(
@@ -4501,11 +4873,11 @@ pub(crate) async fn execute_agent_tool(
                                         (out_txt, item)
                                     }
                                     Err(e) => {
-                                        let err_s = format!("MCP server `{server_name}` connect failed: {e}");
+                                        let err_s = format!("MCP server `{server_name}` call failed: {e}");
                                         let item = StepStreamItem {
                                             id: call.id.clone(),
                                             kind: format!("mcp:{server_name}"),
-                                            title: format!("MCP[{server_name}] 连接失败"),
+                                            title: format!("MCP[{server_name}] 调用失败"),
                                             detail: err_s.clone(),
                                             status: Some("error".to_string()),
                                             output_preview: Some(err_s.clone()),
@@ -4551,42 +4923,25 @@ pub(crate) async fn execute_agent_tool(
                     offline_safe: true,
                 };
                 let wd = state.config_path.parent().filter(|p| !p.as_os_str().is_empty());
-                match handler_mcp::McpHub::connect_from_configs(
-                    std::slice::from_ref(&scfg),
-                    cfg.runtime.mode,
-                    r.startup_timeout_secs.clamp(15, 120) as u64,
-                    wd,
-                )
-                .await
+                let art_dir = ws.artifacts_dir();
+                let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
+                match state
+                    .call_persistent_mcp_tool(
+                        &scfg,
+                        cfg.runtime.mode,
+                        r.startup_timeout_secs.clamp(15, 120) as u64,
+                        wd,
+                        action,
+                        tool_name,
+                        tool_args,
+                        run_id,
+                        &call.id,
+                        &art_dir,
+                        handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES,
+                    )
+                    .await
                 {
-                    Ok(hub) => {
-                        let (is_err, out_txt) = if action == "list_tools" {
-                            let list: Vec<_> = hub
-                                .list_tools()
-                                .into_iter()
-                                .map(|t| json!({"name": t.tool_name, "description": t.description}))
-                                .collect();
-                            (false, serde_json::to_string_pretty(&list).unwrap_or_default())
-                        } else {
-                            let qualified = format!("{}:{tool_name}", scfg.name);
-                            let art_dir = ws.artifacts_dir();
-                            let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
-                            match hub
-                                .call_tool(
-                                    &qualified,
-                                    tool_args,
-                                    run_id,
-                                    &call.id,
-                                    &art_dir,
-                                    handler_mcp::GLOBAL_MCP_CAPTURE_GUARD_BYTES,
-                                )
-                                .await
-                            {
-                                Ok(out) => (out.is_error, out.inline_text),
-                                Err(e) => (true, format!("MCP call failed: {e}")),
-                            }
-                        };
-                        let _ = hub.shutdown_all().await;
+                    Ok((is_err, out_txt)) => {
                         let item = StepStreamItem {
                             id: call.id.clone(),
                             kind: format!("mcp:{server_name}"),
@@ -4602,11 +4957,11 @@ pub(crate) async fn execute_agent_tool(
                         (out_txt, item)
                     }
                     Err(e) => {
-                        let err_s = format!("MCP server `{server_name}` connect failed: {e}");
+                        let err_s = format!("MCP server `{server_name}` call failed: {e}");
                         let item = StepStreamItem {
                             id: call.id.clone(),
                             kind: format!("mcp:{server_name}"),
-                            title: format!("MCP[{server_name}] 连接失败"),
+                            title: format!("MCP[{server_name}] 调用失败"),
                             detail: err_s.clone(),
                             status: Some("error".to_string()),
                             output_preview: Some(err_s.clone()),
@@ -5191,6 +5546,7 @@ pub(crate) struct StreamTurnOutput {
     pub(crate) thinking: String,
     pub(crate) tool_calls: Vec<ParsedToolCall>,
     pub(crate) usage: Option<LlmTokenUsage>,
+    pub(crate) finish_reason: Option<String>,
 }
 
 fn parse_usage_from_value(val: &Value) -> Option<LlmTokenUsage> {
@@ -5223,6 +5579,63 @@ fn parse_usage_from_value(val: &Value) -> Option<LlmTokenUsage> {
     })
 }
 
+pub(crate) fn build_chat_completions_payload(
+    target: &ResolvedLlmTarget,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+) -> Value {
+    let mut payload_val = json!({
+        "model": target.model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "max_tokens": target.max_output_tokens,
+    });
+    if let Some(limit) = target.max_output_tokens.filter(|&n| n > 0) {
+        payload_val["max_tokens"] = json!(limit);
+    }
+    if let Some(t) = tools {
+        if !t.is_empty() {
+            payload_val["tools"] = Value::Array(t.to_vec());
+            payload_val["tool_choice"] = Value::String("auto".to_string());
+        }
+    }
+    payload_val
+}
+
+pub(crate) fn is_transient_stream_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    if low.contains("http 400")
+        || low.contains("http 401")
+        || low.contains("http 403")
+        || low.contains("http 404")
+        || low.contains("http 422")
+    {
+        return false;
+    }
+    [
+        "读取响应流失败",
+        "响应流空闲超时",
+        "请求头超时",
+        "无法连接到",
+        "error decoding response body",
+        "unexpected eof",
+        "connection reset",
+        "broken pipe",
+        "timed out",
+        "http 429",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "http 520",
+        "http 522",
+        "http 524",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
 pub(crate) async fn call_openai_compat_stream<FT>(
     http: &reqwest::Client,
     target: &ResolvedLlmTarget,
@@ -5237,89 +5650,189 @@ pub(crate) async fn call_openai_compat_stream<FT>(
 where
     FT: FnMut(TaskStreamEvent) + Send,
 {
-    let mut payload_val = json!({
-        "model": target.model,
-        "messages": messages,
-        "stream": true,
-        "stream_options": { "include_usage": true },
-        "max_tokens": target.max_output_tokens,
-    });
-    if let Some(t) = tools {
-        if !t.is_empty() {
-            payload_val["tools"] = Value::Array(t.to_vec());
-            payload_val["tool_choice"] = Value::String("auto".to_string());
+    const MAX_TRANSIENT_RETRIES: usize = 3;
+    const BACKOFF_SECS: [u64; 3] = [2, 5, 10];
+
+    for retry in 0..=MAX_TRANSIENT_RETRIES {
+        match call_openai_compat_stream_once(
+            http,
+            target,
+            messages,
+            tools,
+            masker_opt.clone(),
+            run_id,
+            task_started,
+            cancel,
+            on_stream_event,
+        )
+        .await
+        {
+            Ok(out) => return Ok(out),
+            Err(err)
+                if retry < MAX_TRANSIENT_RETRIES
+                    && is_transient_stream_error(&err)
+                    && !cancel.is_cancelled() =>
+            {
+                let delay_secs = BACKOFF_SECS[retry];
+                on_stream_event(TaskStreamEvent::narration(
+                    run_id,
+                    format!(
+                        "⚠️ 上游连接/流短暂中断（{}），{}s 后自动重试（{}/{}）...",
+                        truncate_preview(&err, 80),
+                        delay_secs,
+                        retry + 1,
+                        MAX_TRANSIENT_RETRIES
+                    ),
+                ));
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        return Ok(StreamTurnOutput {
+                            content: String::new(),
+                            thinking: String::new(),
+                            tool_calls: Vec::new(),
+                            usage: None,
+                            finish_reason: None,
+                        });
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+                }
+            }
+            Err(err) => return Err(err),
         }
     }
 
-    let mut mask_session = masker_opt.as_ref().map(|m| m.new_session());
-    if let Some(ref mut sess) = mask_session {
-        sess.mask_json_value(&mut payload_val);
-    }
+    Err("上游流式调用重试耗尽".to_string())
+}
 
+async fn call_openai_compat_stream_once<FT>(
+    http: &reqwest::Client,
+    target: &ResolvedLlmTarget,
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    masker_opt: Option<handler_gateway::PrivacyMasker>,
+    run_id: &str,
+    task_started: Instant,
+    cancel: &CancellationToken,
+    on_stream_event: &mut FT,
+) -> Result<StreamTurnOutput, String>
+where
+    FT: FnMut(TaskStreamEvent) + Send,
+{
     let url = format!("{}/chat/completions", target.base_url);
-    let send_once = |body: &Value| {
-        let mut req = http.post(&url).json(body);
+    let mut mask_session = None;
+    let mut resp_opt = None;
+
+    for attempt in 0..2 {
+        let mut payload_val = build_chat_completions_payload(target, messages, tools);
+        if attempt == 1 {
+            payload_val["max_tokens"] = json!(16384);
+        }
+
+        let mut sess_opt = masker_opt.as_ref().map(|m| m.new_session());
+        if let Some(ref mut sess) = sess_opt {
+            sess.mask_json_value(&mut payload_val);
+        }
+
+        let mut req = http.post(&url).json(&payload_val);
         if !target.api_key.trim().is_empty() && target.api_key.trim() != "local-no-key" {
             req = req.bearer_auth(target.api_key.trim());
         }
-        req.send()
-    };
-
-    let mut resp = tokio::select! {
-        _ = cancel.cancelled() => {
-            return Ok(StreamTurnOutput {
-                content: String::new(),
-                thinking: String::new(),
-                tool_calls: Vec::new(),
-                usage: None,
-            });
+        if target.base_url.to_ascii_lowercase().contains("opencode.ai") {
+            let sid = if run_id.trim().is_empty() {
+                "handler-opencode-session"
+            } else {
+                run_id.trim()
+            };
+            req = req.header("x-opencode-session", sid);
         }
-        res = send_once(&payload_val) => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
-    };
 
-    let mut status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let low_body = body.to_ascii_lowercase();
-        let mut retry_needed = false;
-        // Transparent fallback #1: OpenAI-compat relays that reject `stream_options`.
-        if matches!(status.as_u16(), 400 | 422) && low_body.contains("stream_options") {
-            if let Some(obj) = payload_val.as_object_mut() {
-                obj.remove("stream_options");
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => {
+                return Ok(StreamTurnOutput {
+                    content: String::new(),
+                    thinking: String::new(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                            finish_reason: None,
+                });
+            }
+            res = tokio::time::timeout(Duration::from_secs(180), req.send()) => match res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => return Err(format!("无法连接到 {} ({url})：{e}", target.provider_id)),
+                Err(_) => return Err("请求头超时（180s 无响应）".to_string()),
+            },
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = tokio::time::timeout(Duration::from_secs(30), resp.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let low_body = body.to_ascii_lowercase();
+            if attempt == 0
+                && status == reqwest::StatusCode::BAD_REQUEST
+                && target.max_output_tokens.is_none()
+                && low_body.contains("max_tokens")
+            {
+                continue;
+            }
+            let mut retry_needed = false;
+            if matches!(status.as_u16(), 400 | 422) && low_body.contains("stream_options") {
+                if let Some(obj) = payload_val.as_object_mut() {
+                    obj.remove("stream_options");
+                    retry_needed = true;
+                }
+            }
+            if matches!(status.as_u16(), 400 | 422)
+                && (low_body.contains("image")
+                    || low_body.contains("vision")
+                    || low_body.contains("multimodal")
+                    || low_body.contains("content"))
+                && flatten_multimodal_images_in_payload(&mut payload_val)
+            {
                 retry_needed = true;
             }
-        }
-        // Transparent fallback #2: text-only models that reject multimodal `image_url` content arrays.
-        if matches!(status.as_u16(), 400 | 422)
-            && (low_body.contains("image")
-                || low_body.contains("vision")
-                || low_body.contains("multimodal")
-                || low_body.contains("content"))
-            && flatten_multimodal_images_in_payload(&mut payload_val)
-        {
-            retry_needed = true;
-        }
-        if retry_needed {
-            resp = tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Ok(StreamTurnOutput {
-                        content: String::new(),
-                        thinking: String::new(),
-                        tool_calls: Vec::new(),
-                        usage: None,
-                    });
+            if retry_needed {
+                let mut req2 = http.post(&url).json(&payload_val);
+                if !target.api_key.trim().is_empty() && target.api_key.trim() != "local-no-key" {
+                    req2 = req2.bearer_auth(target.api_key.trim());
                 }
-                res = send_once(&payload_val) => res.map_err(|e| format!("无法连接到 {} ({url})：{e}", target.provider_id))?,
-            };
-            status = resp.status();
-            if !status.is_success() {
-                let retry_body = resp.text().await.unwrap_or_default();
-                return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, retry_body));
+                let resp2 = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        return Ok(StreamTurnOutput {
+                            content: String::new(),
+                            thinking: String::new(),
+                            tool_calls: Vec::new(),
+                            usage: None,
+                            finish_reason: None,
+                        });
+                    }
+                    res = tokio::time::timeout(Duration::from_secs(180), req2.send()) => match res {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(e)) => return Err(format!("无法连接到 {} ({url})：{e}", target.provider_id)),
+                        Err(_) => return Err("请求头超时（180s 无响应）".to_string()),
+                    },
+                };
+                if resp2.status().is_success() {
+                    mask_session = sess_opt;
+                    resp_opt = Some(resp2);
+                    break;
+                }
+                let status2 = resp2.status();
+                let retry_body = resp2.text().await.unwrap_or_default();
+                return Err(format!("HTTP {} from {}: {}", status2.as_u16(), url, retry_body));
             }
-        } else {
             return Err(format!("HTTP {} from {}: {}", status.as_u16(), url, body));
         }
+
+        mask_session = sess_opt;
+        resp_opt = Some(resp);
+        break;
     }
+
+    let resp = resp_opt.ok_or_else(|| format!("无法从 {} ({url}) 获取有效响应", target.provider_id))?;
 
     let content_type = resp
         .headers()
@@ -5329,7 +5842,10 @@ where
         .to_ascii_lowercase();
 
     if !content_type.contains("event-stream") {
-        let raw_body = resp.text().await.map_err(|e| e.to_string())?;
+        let raw_body = tokio::time::timeout(Duration::from_secs(180), resp.text())
+            .await
+            .map_err(|_| "响应流空闲超时（180s 无响应体）".to_string())?
+            .map_err(|e| format!("读取响应流失败: {e}"))?;
         if let Ok(parsed) = serde_json::from_str::<Value>(&raw_body) {
             return Ok(parse_non_stream_response(
                 &parsed,
@@ -5355,6 +5871,7 @@ where
     let mut think_splitter = IncrementalThinkSplitter::default();
     let mut tool_acc: Vec<(String, String, String)> = Vec::new();
     let mut captured_usage: Option<LlmTokenUsage> = None;
+    let mut finish_reason: Option<String> = None;
     let mut resp = resp;
     let chunk_idle_timeout = Duration::from_secs(90);
 
@@ -5389,6 +5906,7 @@ where
                 &mut full_content,
                 &mut tool_acc,
                 &mut captured_usage,
+                &mut finish_reason,
                 run_id,
                 task_started,
                 on_stream_event,
@@ -5405,6 +5923,7 @@ where
             &mut full_content,
             &mut tool_acc,
             &mut captured_usage,
+            &mut finish_reason,
             run_id,
             task_started,
             on_stream_event,
@@ -5444,6 +5963,7 @@ where
         thinking: full_thinking,
         tool_calls: calls,
         usage: captured_usage,
+        finish_reason,
     })
 }
 
@@ -5456,6 +5976,7 @@ fn process_sse_line<FT>(
     full_content: &mut String,
     tool_acc: &mut Vec<(String, String, String)>,
     captured_usage: &mut Option<LlmTokenUsage>,
+    finish_reason: &mut Option<String>,
     run_id: &str,
     task_started: Instant,
     on_stream_event: &mut FT,
@@ -5484,6 +6005,11 @@ fn process_sse_line<FT>(
     let Some(choice) = val.get("choices").and_then(Value::as_array).and_then(|a| a.first()) else {
         return;
     };
+    if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+        if !fr.trim().is_empty() {
+            *finish_reason = Some(fr.trim().to_string());
+        }
+    }
     let delta = choice.get("delta").unwrap_or(&Value::Null);
 
     if let Some(reason_chunk) = delta
@@ -5554,7 +6080,7 @@ fn process_sse_line<FT>(
     }
 }
 
-fn parse_sse_text_buffer<FT>(
+pub(crate) fn parse_sse_text_buffer<FT>(
     raw: &str,
     mask_session: Option<&handler_gateway::MaskingSession>,
     run_id: &str,
@@ -5569,6 +6095,7 @@ where
     let mut full_content = String::new();
     let mut tool_acc = Vec::new();
     let mut captured_usage: Option<LlmTokenUsage> = None;
+    let mut finish_reason = None;
     for line in raw.lines() {
         process_sse_line(
             line,
@@ -5578,6 +6105,7 @@ where
             &mut full_content,
             &mut tool_acc,
             &mut captured_usage,
+            &mut finish_reason,
             run_id,
             task_started,
             on_stream_event,
@@ -5614,10 +6142,11 @@ where
         thinking: full_thinking,
         tool_calls: calls,
         usage: captured_usage,
+        finish_reason,
     }
 }
 
-fn parse_non_stream_response<FT>(
+pub(crate) fn parse_non_stream_response<FT>(
     parsed: &Value,
     mask_session: Option<&handler_gateway::MaskingSession>,
     run_id: &str,
@@ -5627,10 +6156,17 @@ fn parse_non_stream_response<FT>(
 where
     FT: FnMut(TaskStreamEvent) + Send,
 {
-    let msg = parsed
+    let choice = parsed
         .get("choices")
         .and_then(Value::as_array)
-        .and_then(|a| a.first())
+        .and_then(|a| a.first());
+    let finish_reason = choice
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let msg = choice
         .and_then(|c| c.get("message"))
         .unwrap_or(&Value::Null);
 
@@ -5709,6 +6245,7 @@ where
         thinking,
         tool_calls: calls,
         usage: parse_usage_from_value(parsed),
+        finish_reason,
     }
 }
 
@@ -5872,6 +6409,9 @@ where
             is_local: target.is_local,
         }));
 
+    // Ensure CTF per-task folder exists immediately so the user sees it live in Desktop file tree
+    let _ = ws.ensure_task_work_dir(run_id);
+
     // v0.6.8 Target-Bar -> Goal Auto-Activation & `/goal` bidirectional sync + PromptProfile + Progressive MCPs
     let slash_goal_text: Option<String> = trimmed_prompt
         .strip_prefix("/goal")
@@ -6026,7 +6566,8 @@ where
     }
 
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(cfg.runtime.default_timeout_secs.max(300)))
+        .connect_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()?;
 
     let all_runtime_tools = build_runtime_tools_schema_for_session(state, &mounted_mcps);
@@ -6062,6 +6603,8 @@ where
                             | "hacker_browser_traffic"
                             | "report_capability"
                             | "report_finding"
+                            | "canvas_upsert_node"
+                            | "canvas_group_nodes"
                             | "mcp_discover_tools"
                             | "mcp_call_server"
                             | "cve_lookup"
@@ -6107,6 +6650,7 @@ where
     // Unbounded autonomous execution for Solo / MasterWorker / Swarm (no artificial 40-turn cap!).
     // Context window safety is enforced via real live compaction; only `Fast` mode stays single-shot.
     let single_shot_only = exec_mode == ExecutionMode::Fast;
+    let max_iters: usize = if single_shot_only { 1 } else { usize::MAX };
     let _effort_hint = effort;
 
     let mut combined_thinking = String::new();
@@ -6129,6 +6673,7 @@ where
     };
     let mut group_idx = 0usize;
     let mut nudge_count = 0usize;
+    let mut length_nudges = 0usize;
     let mut stall_count = 0usize;
     let mut last_probe_sig = String::new();
     let mut swarm_legion_ran = false;
@@ -6145,6 +6690,15 @@ where
     };
     let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen_graph_stages.insert(core_state.phase.clone());
+    let mut captured_flags: std::collections::HashSet<String> = core_state
+        .confirmed_anchors
+        .iter()
+        .filter_map(|a| {
+            a.title
+                .strip_prefix("Flag: ")
+                .map(|s| s.trim().to_ascii_lowercase())
+        })
+        .collect();
     let mut wp_step_index = {
         let g = store.lock().await;
         g.next_execution_step_seq(run_id).unwrap_or(1).max(1) as usize
@@ -6223,7 +6777,7 @@ where
                 any_asset_seeded = true;
             }
             if any_asset_seeded {
-                state.refresh_asset_mirrors(ws, &g);
+                state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
             }
         }
     }
@@ -6269,6 +6823,7 @@ where
                 .collect()
         })
         .unwrap_or_default();
+    let mut budget_warned = false;
 
     let mut iter: usize = 0;
     loop {
@@ -6803,6 +7358,43 @@ where
                 continue;
             }
 
+            // Max-Tokens Truncation Recovery Guard: NEVER silently accept a half-written monologue truncated by max_tokens!
+            if use_tools
+                && calls.is_empty()
+                && turn_res.finish_reason.as_deref() == Some("length")
+                && iter + 1 < max_iters
+                && !cancel.is_cancelled()
+                && length_nudges < 3
+            {
+                length_nudges += 1;
+                let source_text = if candidate_content.trim().is_empty() {
+                    &turn_res.thinking
+                } else {
+                    &candidate_content
+                };
+                let char_len = source_text.chars().count();
+                let compact_tail: String = if char_len > 1000 {
+                    source_text.chars().skip(char_len - 1000).collect()
+                } else {
+                    source_text.clone()
+                };
+                on_stream_event(TaskStreamEvent::narration(
+                    run_id,
+                    format!(
+                        "输出触发 max_tokens 截断（第 {length_nudges} 次自动续推）：收束推理并转入工具实证..."
+                    ),
+                ));
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": format!("...[truncated prior draft]\n{compact_tail}"),
+                }));
+                messages.push(json!({
+                    "role": "user",
+                    "content": "你上一轮输出因触及 max_tokens 被截断（finish_reason=length），且未调用任何工具。请停止冗长的脑内推演，立即调用工具直接读取目标关键依赖/二进制源码或运行短脚本实测验证假设！",
+                }));
+                continue;
+            }
+
             // Anti-Premature-Stop Guard (CyberStrike autonomous loop):
             // Only nudge for scripts newly created in THIS turn (never stale prior-turn scripts)
             // and at most ONCE per script batch so the guard never nags 4 times in a row.
@@ -6870,26 +7462,126 @@ where
 
             // JEV Trigger ③: Completion check if flag was detected in final answer
             if let Some(flag_found) = detect_flag_candidate(&candidate_content) {
-                let art_dir = ws.run_artifacts_dir(run_id);
-                let _ = fs::create_dir_all(&art_dir);
-                let flag_ev = art_dir.join("captured_flag.txt");
-                let _ = fs::write(&flag_ev, &flag_found);
-                let _ = run_jev_finding_validation(
-                    state,
-                    ws,
-                    store,
-                    run_id,
-                    &milestone_id,
-                    &cfg,
-                    &format!("Captured target flag: {flag_found}"),
-                    "agent_final_verification",
-                    &candidate_content,
-                    &flag_ev.display().to_string(),
-                )
-                .await;
+                let flag_norm = flag_found.trim().to_ascii_lowercase();
+                if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
+                    let art_dir = ws.run_artifacts_dir(run_id);
+                    let _ = fs::create_dir_all(&art_dir);
+                    let flag_ev = art_dir.join("captured_flag.txt");
+                    let _ = fs::write(&flag_ev, &flag_found);
+                    if let Some(Verdict::Confirmed { .. }) = run_jev_finding_validation(
+                        state,
+                        ws,
+                        store,
+                        run_id,
+                        &milestone_id,
+                        &cfg,
+                        &format!("Captured target flag: {flag_found}"),
+                        "agent_final_verification",
+                        &candidate_content,
+                        &flag_ev.display().to_string(),
+                    )
+                    .await
+                    {
+                        captured_flags.insert(flag_norm);
+                    }
+                }
             }
 
             final_content = candidate_content;
+            break;
+        }
+
+        if iter + 1 >= max_iters {
+            let candidate_content = if cleaned_content.is_empty() {
+                turn_res.content.clone()
+            } else {
+                cleaned_content.clone()
+            };
+            if cancel.is_cancelled() {
+                final_content = candidate_content;
+                break;
+            }
+            on_stream_event(TaskStreamEvent::narration(
+                run_id,
+                format!("达到最大推理步数上限（{max_iters} 轮），正在汇总已验证成果并生成完整报告..."),
+            ));
+            if !candidate_content.trim().is_empty() {
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": candidate_content,
+                }));
+            }
+            messages.push(json!({
+                "role": "user",
+                "content": "已达到本轮最大工具调用步数上限，请停止调用工具，立即基于前述真实工具输出与已生成的脚本/工件，输出完整、结构化的最终报告（明确给出已还原的漏洞链或逆向算法、精确 Flag、复现脚本路径、核心证据路径及剩余待验证点）。",
+            }));
+            let synthesized = match call_openai_compat_stream(
+                &http,
+                &target,
+                &messages,
+                None,
+                masker_opt,
+                run_id,
+                task_started,
+                cancel,
+                on_stream_event,
+            )
+            .await
+            {
+                Ok(wrap_out) => {
+                    if !wrap_out.thinking.trim().is_empty() {
+                        if !combined_thinking.is_empty() {
+                            combined_thinking.push('\n');
+                        }
+                        combined_thinking.push_str(&wrap_out.thinking);
+                        timeline_entries.push(json!({
+                            "kind": "thought",
+                            "text": wrap_out.thinking,
+                            "elapsed_ms": task_started.elapsed().as_millis() as u64,
+                        }));
+                    }
+                    let (_, cleaned_wrap) = extract_xml_tool_calls(&wrap_out.content);
+                    let chosen = if cleaned_wrap.trim().is_empty() {
+                        wrap_out.content
+                    } else {
+                        cleaned_wrap
+                    };
+                    if chosen.trim().is_empty() {
+                        candidate_content
+                    } else {
+                        chosen
+                    }
+                }
+                Err(_) => candidate_content,
+            };
+
+            if let Some(flag_found) = detect_flag_candidate(&synthesized) {
+                let flag_norm = flag_found.trim().to_ascii_lowercase();
+                if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
+                    let art_dir = ws.run_artifacts_dir(run_id);
+                    let _ = fs::create_dir_all(&art_dir);
+                    let flag_ev = art_dir.join("captured_flag.txt");
+                    let _ = fs::write(&flag_ev, &flag_found);
+                    if let Some(Verdict::Confirmed { .. }) = run_jev_finding_validation(
+                        state,
+                        ws,
+                        store,
+                        run_id,
+                        &milestone_id,
+                        &cfg,
+                        &format!("Captured target flag: {flag_found}"),
+                        "agent_final_verification",
+                        &synthesized,
+                        &flag_ev.display().to_string(),
+                    )
+                    .await
+                    {
+                        captured_flags.insert(flag_norm);
+                    }
+                }
+            }
+
+            final_content = synthesized;
             break;
         }
 
@@ -7882,7 +8574,7 @@ where
                                     }
                                 }
                                 if !saved_labels.is_empty() {
-                                    state.refresh_asset_mirrors(ws, &g);
+                                    state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
                                 }
                             }
                             let summary_out = format!(
@@ -7914,6 +8606,409 @@ where
                             };
                             (summary_out, item)
                         }
+                    }
+                    "canvas_upsert_node" => {
+                        let node_id_opt = args_val
+                            .get("node_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        let title_raw = args_val
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("分析节点")
+                            .trim();
+                        let summary_raw = args_val
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        let kind_raw = args_val
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("analysis")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let edge_label_opt = args_val
+                            .get("edge_label")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        let mut parent_ids: Vec<String> = args_val
+                            .get("parent_ids")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+
+                        let mut patch = serde_json::Map::new();
+                        patch.insert("kind".to_string(), json!(kind_raw));
+                        for key in ["group_id", "original_name", "semantic_name", "address"] {
+                            if let Some(val) = args_val
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                patch.insert(key.to_string(), json!(val));
+                            }
+                        }
+                        for code_key in ["raw_pseudocode", "cleaned_code", "raw_asm"] {
+                            if let Some(val) = args_val
+                                .get(code_key)
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                patch.insert(code_key.to_string(), json!(cap_canvas_blob(val, 24 * 1024)));
+                            }
+                        }
+                        if let Some(data_arr) = args_val.get("extracted_data").and_then(Value::as_array) {
+                            let cleaned: Vec<Value> = data_arr
+                                .iter()
+                                .filter_map(|it| {
+                                    let lbl = it.get("label").and_then(Value::as_str)?.trim();
+                                    let val = it.get("value").and_then(Value::as_str)?.trim();
+                                    if lbl.is_empty() && val.is_empty() {
+                                        return None;
+                                    }
+                                    let mut obj = json!({ "label": lbl, "value": val });
+                                    if let Some(note) = it.get("note").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                                        obj["note"] = json!(note);
+                                    }
+                                    Some(obj)
+                                })
+                                .collect();
+                            if !cleaned.is_empty() {
+                                patch.insert("extracted_data".to_string(), Value::Array(cleaned));
+                            }
+                        }
+
+                        let ev_path = args_val
+                            .get("evidence_path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|p| {
+                                resolve_workspace_file_path(ws, p, &cfg.shell.wsl_distro)
+                                    .display()
+                                    .to_string()
+                            });
+
+                        let ntype = match kind_raw.as_str() {
+                            "entity" | "surface" => NodeType::Surface,
+                            "data" | "evidence" => NodeType::Evidence,
+                            "group" | "macro" => NodeType::MicroTask,
+                            "finding" => NodeType::Finding,
+                            "capability" => NodeType::Capability,
+                            _ => NodeType::Hypothesis,
+                        };
+                        let rel = edge_label_opt
+                            .as_deref()
+                            .map(map_canvas_edge_relation)
+                            .unwrap_or(handler_core::EdgeRelation::Derives);
+
+                        let title_clean = truncate_preview(title_raw, 96);
+                        let summary_clean = truncate_preview(summary_raw, 600);
+
+                        let final_id = {
+                            let g = store.lock().await;
+                            if let Some(ref existing_id) = node_id_opt {
+                                if let Ok(existing) = g.get_node(existing_id) {
+                                    if let Some(ref lbl) = edge_label_opt {
+                                        let mut emap = serde_json::Map::new();
+                                        let targets = if parent_ids.is_empty() {
+                                            existing.parent_node_ids.clone()
+                                        } else {
+                                            parent_ids.clone()
+                                        };
+                                        for pid in targets {
+                                            emap.insert(pid, json!(lbl));
+                                        }
+                                        if !emap.is_empty() {
+                                            patch.insert("edge_labels".to_string(), Value::Object(emap));
+                                        }
+                                    }
+                                    let merged_meta = merge_canvas_meta_json(
+                                        existing.metadata_json.as_deref(),
+                                        patch,
+                                    );
+                                    let mut merged_parents = existing.parent_node_ids.clone();
+                                    let mut newly_added_parents = Vec::new();
+                                    for pid in parent_ids {
+                                        if pid != *existing_id && !merged_parents.contains(&pid) {
+                                            merged_parents.push(pid.clone());
+                                            newly_added_parents.push(pid);
+                                        }
+                                    }
+                                    let _ = g.update_node_content(
+                                        existing_id,
+                                        Some(&title_clean),
+                                        Some(&summary_clean),
+                                        Some(&merged_meta),
+                                        Some(&merged_parents),
+                                    );
+                                    for pid in newly_added_parents {
+                                        let _ = g.insert_edge(&GraphEdge::new(run_id, &pid, existing_id, rel));
+                                    }
+                                    existing_id.clone()
+                                } else {
+                                    if parent_ids.is_empty() {
+                                        parent_ids.push(if milestone_id.is_empty() {
+                                            root_milestone_id.clone()
+                                        } else {
+                                            milestone_id.clone()
+                                        });
+                                    }
+                                    if let Some(ref lbl) = edge_label_opt {
+                                        let mut emap = serde_json::Map::new();
+                                        for pid in &parent_ids {
+                                            emap.insert(pid.clone(), json!(lbl));
+                                        }
+                                        patch.insert("edge_labels".to_string(), Value::Object(emap));
+                                    }
+                                    let merged_meta = merge_canvas_meta_json(None, patch);
+                                    let mut node = GraphNode::new(run_id, ntype, title_clean.clone(), summary_clean.clone())
+                                        .with_id(existing_id.clone())
+                                        .with_parent_nodes(parent_ids.clone());
+                                    node.metadata_json = Some(merged_meta);
+                                    if let Some(ref ep) = ev_path {
+                                        node = node.with_evidence_path(ep.clone());
+                                    }
+                                    let _ = g.insert_node(&node);
+                                    for pid in &parent_ids {
+                                        let _ = g.insert_edge(&GraphEdge::new(run_id, pid, existing_id, rel));
+                                    }
+                                    existing_id.clone()
+                                }
+                            } else {
+                                if parent_ids.is_empty() {
+                                    parent_ids.push(if milestone_id.is_empty() {
+                                        root_milestone_id.clone()
+                                    } else {
+                                        milestone_id.clone()
+                                    });
+                                }
+                                if let Some(ref lbl) = edge_label_opt {
+                                    let mut emap = serde_json::Map::new();
+                                    for pid in &parent_ids {
+                                        emap.insert(pid.clone(), json!(lbl));
+                                    }
+                                    patch.insert("edge_labels".to_string(), Value::Object(emap));
+                                }
+                                let merged_meta = merge_canvas_meta_json(None, patch);
+                                let mut node = GraphNode::new(run_id, ntype, title_clean.clone(), summary_clean.clone())
+                                    .with_parent_nodes(parent_ids.clone());
+                                node.metadata_json = Some(merged_meta);
+                                if let Some(ref ep) = ev_path {
+                                    node = node.with_evidence_path(ep.clone());
+                                }
+                                let new_id = node.id.clone();
+                                let _ = g.insert_node(&node);
+                                for pid in &parent_ids {
+                                    let _ = g.insert_edge(&GraphEdge::new(run_id, pid, &new_id, rel));
+                                }
+                                new_id
+                            }
+                        };
+
+                        prev_milestone_id = Some(milestone_id.clone());
+                        milestone_id = final_id.clone();
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "plan".to_string(),
+                            title: format!("[画布/{kind_raw}] {}", truncate_preview(&title_clean, 56)),
+                            detail: truncate_preview(&summary_clean, 140),
+                            status: Some("done".to_string()),
+                            output_preview: Some(summary_clean.clone()),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: ev_path,
+                            elapsed_ms: Some(1),
+                        };
+                        (format!("Canvas node `{final_id}` saved."), item)
+                    }
+                    "canvas_group_nodes" => {
+                        let group_id_opt = args_val
+                            .get("group_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string);
+                        let title_clean = truncate_preview(
+                            args_val.get("title").and_then(Value::as_str).unwrap_or("逻辑大节点"),
+                            96,
+                        );
+                        let summary_clean = truncate_preview(
+                            args_val.get("summary").and_then(Value::as_str).unwrap_or(""),
+                            600,
+                        );
+                        let member_ids: Vec<String> = args_val
+                            .get("member_ids")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let mut parent_ids: Vec<String> = args_val
+                            .get("parent_ids")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let collapsed_default = args_val
+                            .get("collapsed_default")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+
+                        let (group_id, linked_count) = {
+                            let g = store.lock().await;
+                            let member_set: std::collections::HashSet<String> =
+                                member_ids.iter().cloned().collect();
+                            if parent_ids.is_empty() {
+                                for mid in &member_ids {
+                                    if let Ok(mnode) = g.get_node(mid) {
+                                        for pid in &mnode.parent_node_ids {
+                                            if !member_set.contains(pid) && !parent_ids.contains(pid) {
+                                                parent_ids.push(pid.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                                if parent_ids.is_empty() {
+                                    parent_ids.push(root_milestone_id.clone());
+                                }
+                            }
+
+                            let mut group_patch = serde_json::Map::new();
+                            group_patch.insert("kind".to_string(), json!("group"));
+                            group_patch.insert("member_ids".to_string(), json!(member_ids));
+                            group_patch.insert("collapsed_default".to_string(), json!(collapsed_default));
+
+                            let gid = if let Some(ref existing_gid) = group_id_opt {
+                                if let Ok(existing) = g.get_node(existing_gid) {
+                                    let merged_meta = merge_canvas_meta_json(
+                                        existing.metadata_json.as_deref(),
+                                        group_patch,
+                                    );
+                                    let _ = g.update_node_content(
+                                        existing_gid,
+                                        Some(&title_clean),
+                                        Some(&summary_clean),
+                                        Some(&merged_meta),
+                                        Some(&parent_ids),
+                                    );
+                                    existing_gid.clone()
+                                } else {
+                                    let merged_meta = merge_canvas_meta_json(None, group_patch);
+                                    let mut node = GraphNode::new(
+                                        run_id,
+                                        NodeType::MicroTask,
+                                        title_clean.clone(),
+                                        summary_clean.clone(),
+                                    )
+                                    .with_id(existing_gid.clone())
+                                    .with_parent_nodes(parent_ids.clone());
+                                    node.metadata_json = Some(merged_meta);
+                                    let _ = g.insert_node(&node);
+                                    for pid in &parent_ids {
+                                        let _ = g.insert_edge(&GraphEdge::new(
+                                            run_id,
+                                            pid,
+                                            existing_gid,
+                                            handler_core::EdgeRelation::Derives,
+                                        ));
+                                    }
+                                    existing_gid.clone()
+                                }
+                            } else {
+                                let merged_meta = merge_canvas_meta_json(None, group_patch);
+                                let mut node = GraphNode::new(
+                                    run_id,
+                                    NodeType::MicroTask,
+                                    title_clean.clone(),
+                                    summary_clean.clone(),
+                                )
+                                .with_parent_nodes(parent_ids.clone());
+                                node.metadata_json = Some(merged_meta);
+                                let new_gid = node.id.clone();
+                                let _ = g.insert_node(&node);
+                                for pid in &parent_ids {
+                                    let _ = g.insert_edge(&GraphEdge::new(
+                                        run_id,
+                                        pid,
+                                        &new_gid,
+                                        handler_core::EdgeRelation::Derives,
+                                    ));
+                                }
+                                new_gid
+                            };
+
+                            let mut count = 0usize;
+                            for mid in &member_ids {
+                                if mid == &gid {
+                                    continue;
+                                }
+                                if let Ok(mnode) = g.get_node(mid) {
+                                    let mut mpatch = serde_json::Map::new();
+                                    mpatch.insert("group_id".to_string(), json!(gid.clone()));
+                                    let merged_member_meta = merge_canvas_meta_json(
+                                        mnode.metadata_json.as_deref(),
+                                        mpatch,
+                                    );
+                                    if g.update_node_content(
+                                        mid,
+                                        None,
+                                        None,
+                                        Some(&merged_member_meta),
+                                        None,
+                                    )
+                                    .is_ok()
+                                    {
+                                        count += 1;
+                                    }
+                                }
+                            }
+                            (gid, count)
+                        };
+
+                        prev_milestone_id = Some(milestone_id.clone());
+                        milestone_id = group_id.clone();
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "plan".to_string(),
+                            title: format!("[画布/大节点] {}", truncate_preview(&title_clean, 56)),
+                            detail: format!("已收敛 {linked_count} 个子节点 · {}", truncate_preview(&summary_clean, 100)),
+                            status: Some("done".to_string()),
+                            output_preview: Some(summary_clean.clone()),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(1),
+                        };
+                        (
+                            format!("Converged {linked_count} nodes into macro group node `{group_id}`."),
+                            item,
+                        )
                     }
                     "report_capability" => {
                         let kind_str = args_val.get("kind").and_then(Value::as_str).unwrap_or("endpoint");
@@ -8178,7 +9273,7 @@ where
                                                     cap_node.evidence_sha256.as_deref(),
                                                 );
                                             }
-                                            state.refresh_asset_mirrors(ws, &g);
+                                            state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
                                         }
                                     }
                                 }
@@ -8414,7 +9509,7 @@ where
                                                 f_node.evidence_sha256.as_deref(),
                                             );
                                         }
-                                        state.refresh_asset_mirrors(ws, &g);
+                                        state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
                                     }
                                 }
                             }
@@ -8661,10 +9756,7 @@ where
                 }
 
                 // Track-A ALWAYS-ON Dual-Channel Auto-Extraction (runs in ALL modes including Turbo!)
-                if !matches!(
-                    call.name.as_str(),
-                    "record_wp_step" | "report_capability" | "report_finding" | "update_core_state"
-                ) {
+                if !is_non_evidence_meta_tool(&call.name) {
                     let tool_label = args_val
                         .get("command")
                         .and_then(Value::as_str)
@@ -8806,57 +9898,68 @@ where
                     }
                 }
 
-                // JEV Trigger ①: Flag / confirmed finding check in real tool output
-                if let Some(flag_hit) = detect_flag_candidate(&tool_output) {
-                    if let Some(evp) = step_item.evidence_path.as_deref() {
-                        if let Some(v) = run_jev_finding_validation(
-                            state,
-                            ws,
-                            store,
-                            run_id,
-                            &milestone_id,
-                            &cfg,
-                            &format!("Tool output matched flag {flag_hit}"),
-                            args_val.get("command").and_then(Value::as_str).unwrap_or(&call.name),
-                            &tool_output,
-                            evp,
-                        )
-                        .await
-                        {
-                            if matches!(v, Verdict::Confirmed { .. }) {
-                                wp_step_index += 1;
-                                steps_in_milestone = 0;
-                                core_state.phase = "jev_validation".to_string();
-                                let mut flag_node = GraphNode::new(
-                                    run_id,
-                                    NodeType::Capability,
-                                    format!("#{wp_step_index} [Flag 捕获] {flag_hit}"),
-                                    format!("已通过 HardGate/JEV 验证：{}", truncate_preview(&step_item.title, 120)),
-                                )
-                                .with_evidence_path(evp);
-                                flag_node.verdict_status = Some(handler_core::VerdictStatus::Confirmed);
-                                let fid = flag_node.id.clone();
-                                {
-                                    let g = store.lock().await;
-                                    if g.insert_node(&flag_node).is_ok() {
-                                        let _ = g.insert_edge(&GraphEdge::new(
-                                            run_id,
-                                            &milestone_id,
-                                            &fid,
-                                            handler_core::EdgeRelation::Produces,
-                                        ));
-                                        prev_milestone_id = Some(milestone_id.clone());
-                                        milestone_id = fid;
+                // JEV Trigger ①: Flag / confirmed finding check in real tool output (deduplicated per normalized flag)
+                if !is_non_evidence_meta_tool(&call.name) {
+                    if let Some(flag_hit) = detect_flag_candidate(&tool_output) {
+                        let flag_norm = flag_hit.trim().to_ascii_lowercase();
+                        if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
+                            let evp_owned = ensure_evidence_file(
+                                ws,
+                                run_id,
+                                step_item.evidence_path.as_deref(),
+                                "flag_capture",
+                                &tool_output,
+                            );
+                            if let Some(v) = run_jev_finding_validation(
+                                state,
+                                ws,
+                                store,
+                                run_id,
+                                &milestone_id,
+                                &cfg,
+                                &format!("Tool output matched flag {flag_hit}"),
+                                args_val.get("command").and_then(Value::as_str).unwrap_or(&call.name),
+                                &tool_output,
+                                &evp_owned,
+                            )
+                            .await
+                            {
+                                if matches!(v, Verdict::Confirmed { .. }) {
+                                    captured_flags.insert(flag_norm);
+                                    wp_step_index += 1;
+                                    steps_in_milestone = 0;
+                                    core_state.phase = "jev_validation".to_string();
+                                    let mut flag_node = GraphNode::new(
+                                        run_id,
+                                        NodeType::Capability,
+                                        format!("#{wp_step_index} [Flag 捕获] {flag_hit}"),
+                                        format!("已通过 HardGate/JEV 验证：{}", truncate_preview(&step_item.title, 120)),
+                                    )
+                                    .with_evidence_path(&evp_owned);
+                                    flag_node.verdict_status = Some(handler_core::VerdictStatus::Confirmed);
+                                    let fid = flag_node.id.clone();
+                                    {
+                                        let g = store.lock().await;
+                                        if g.insert_node(&flag_node).is_ok() {
+                                            let _ = g.insert_edge(&GraphEdge::new(
+                                                run_id,
+                                                &milestone_id,
+                                                &fid,
+                                                handler_core::EdgeRelation::Produces,
+                                            ));
+                                            prev_milestone_id = Some(milestone_id.clone());
+                                            milestone_id = fid;
+                                        }
+                                        let _ = g.upsert_core_state_block(&core_state);
                                     }
-                                    let _ = g.upsert_core_state_block(&core_state);
+                                    core_state.confirmed_anchors.push(StateAnchor {
+                                        node_id: milestone_id.clone(),
+                                        title: format!("Flag: {flag_hit}"),
+                                        summary: truncate_preview(&step_item.title, 100),
+                                        evidence_path: Some(evp_owned),
+                                    });
+                                    let _ = store.lock().await.upsert_core_state_block(&core_state);
                                 }
-                                core_state.confirmed_anchors.push(StateAnchor {
-                                    node_id: milestone_id.clone(),
-                                    title: format!("Flag: {flag_hit}"),
-                                    summary: truncate_preview(&step_item.title, 100),
-                                    evidence_path: Some(evp.to_string()),
-                                });
-                                let _ = store.lock().await.upsert_core_state_block(&core_state);
                             }
                         }
                     }
@@ -9026,7 +10129,7 @@ where
                                             true,
                                             Some(&hp_reason),
                                         );
-                                        state.refresh_asset_mirrors(ws, &g);
+                                        state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
                                     }
                                     aid
                                 };
@@ -9304,6 +10407,13 @@ where
             let g = store.lock().await;
             let _ = g.upsert_chat_message(&ckpt_msg);
             let _ = g.upsert_core_state_block(&core_state);
+        }
+        if use_tools && !budget_warned && max_iters >= 4 && iter + 2 == max_iters {
+            budget_warned = true;
+            messages.push(json!({
+                "role": "user",
+                "content": "[步数预算提醒] 仅剩最后 2 轮工具调用额度。请优先完成核心验真、用画布节点沉淀关键调用链/原语链，不要开启新的长耗时支线。",
+            }));
         }
         iter += 1;
     }
@@ -10283,7 +11393,7 @@ fn persist_conversation_memory_and_assets(
     }
 
     if !ws.config().is_standalone {
-        state.refresh_asset_mirrors(ws, g);
+        state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
     }
 }
 

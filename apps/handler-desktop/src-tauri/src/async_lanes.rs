@@ -170,7 +170,73 @@ impl OrchestratorEventSink for TauriEventSink {
     }
 
     fn on_stream_event(&self, event: TaskStreamEvent) {
-        self.state.emit_app_event("handler://task-stream", event);
+        // Coalesce high-frequency Swarm subagent delta chunks (35ms window) so WebView2 IPC
+        // never suffers per-token flood storms across concurrent subagents.
+        static SWARM_COALESCE: std::sync::OnceLock<
+            StdMutex<Vec<TaskStreamEvent>>,
+        > = std::sync::OnceLock::new();
+        static SWARM_FLUSH_SCHEDULED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+
+        let is_delta = matches!(
+            event,
+            TaskStreamEvent::ThoughtDelta { .. } | TaskStreamEvent::ContentDelta { .. }
+        );
+        if !is_delta {
+            self.state.emit_app_event("handler://task-stream", event);
+            return;
+        }
+
+        let buf = SWARM_COALESCE.get_or_init(|| StdMutex::new(Vec::new()));
+        {
+            let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+            match (&mut guard.last_mut(), event) {
+                (
+                    Some(TaskStreamEvent::ThoughtDelta {
+                        run_id: prev_rid,
+                        text: prev_txt,
+                        elapsed_ms: prev_ms,
+                        ..
+                    }),
+                    TaskStreamEvent::ThoughtDelta {
+                        run_id,
+                        text,
+                        elapsed_ms,
+                        ..
+                    },
+                ) if *prev_rid == run_id => {
+                    prev_txt.push_str(&text);
+                    *prev_ms = (*prev_ms).max(elapsed_ms);
+                }
+                (
+                    Some(TaskStreamEvent::ContentDelta {
+                        run_id: prev_rid,
+                        text: prev_txt,
+                        ..
+                    }),
+                    TaskStreamEvent::ContentDelta { run_id, text, .. },
+                ) if *prev_rid == run_id => {
+                    prev_txt.push_str(&text);
+                }
+                (_, ev) => guard.push(ev),
+            }
+        }
+
+        if !SWARM_FLUSH_SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let st = self.state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+                SWARM_FLUSH_SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
+                let drained: Vec<TaskStreamEvent> = {
+                    let b = SWARM_COALESCE.get_or_init(|| StdMutex::new(Vec::new()));
+                    let mut g = b.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut *g)
+                };
+                for ev in drained {
+                    st.emit_app_event("handler://task-stream", ev);
+                }
+            });
+        }
     }
 }
 

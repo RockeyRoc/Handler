@@ -9,6 +9,7 @@ import {
   Cloud,
   Cpu,
   Edit3,
+  Globe,
   Info,
   KeyRound,
   Laptop,
@@ -55,6 +56,7 @@ import {
   upsertRoutingGroup,
 } from "../api/bridge";
 import { AboutView } from "./AboutView";
+import { BrowserSettingsPanel } from "./BrowserSettingsPanel";
 import { CapsuleSelect } from "./CapsuleSelect";
 import { CapsuleSwitch } from "./CapsuleSwitch";
 import type {
@@ -84,6 +86,7 @@ import type {
 
 interface SettingsViewProps {
   bootstrap: DesktopBootstrapState;
+  initialTab?: SettingsTab;
   onRefreshBootstrap: () => Promise<void>;
   onThemeChange: (theme: ThemeMode, density: "comfortable" | "compact") => void;
   onSelectComposerModel?: (label: string, group?: string) => void;
@@ -139,13 +142,19 @@ const PROVIDER_PRESETS = [
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   bootstrap,
+  initialTab,
   onRefreshBootstrap,
   onThemeChange,
   onSelectComposerModel,
   updateDownloadProgress = null,
   onStatusToast,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
   const [modelSubTab, setModelSubTab] = useState<"providers" | "jev" | "routing">(
     "providers",
   );
@@ -1095,15 +1104,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: "about", label: "关于", icon: <Info className="w-4 h-4" /> },
   ];
 
+  const integrationNavItems: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
+    { id: "browser", label: "浏览器", icon: <Globe className="w-4 h-4" /> },
+  ];
+
   return (
     <div className="h-full overflow-y-auto px-6 py-6">
       <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6">
-        {/* Left 3-item Capsule Navigation */}
+        {/* Left Navigation (设置 + 集成) */}
         <div className="md:col-span-3 space-y-1.5">
           <div className="px-3 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
             设置
           </div>
           {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`w-full flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-medium transition ${
+                tab === item.id
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/50"
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+
+          <div className="px-3 pt-4 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+            集成
+          </div>
+          {integrationNavItems.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -2902,6 +2934,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {tab === "browser" && (
+            <BrowserSettingsPanel onStatusToast={onStatusToast} />
           )}
 
           {tab === "about" && (

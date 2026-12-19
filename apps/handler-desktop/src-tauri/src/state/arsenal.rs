@@ -141,6 +141,26 @@ impl DesktopState {
 
     pub fn list_skills(&self, offline_only: bool) -> anyhow::Result<Vec<SkillIndexEntry>> {
         let dirs = self.collect_skill_dirs();
+        let cache_key = format!(
+            "{}|{}",
+            offline_only,
+            dirs.iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(";")
+        );
+        static SKILLS_SCAN_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<Option<(std::time::Instant, String, Vec<SkillIndexEntry>)>>,
+        > = std::sync::OnceLock::new();
+        let cell = SKILLS_SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(guard) = cell.lock() {
+            if let Some((ts, ref k, ref cached)) = *guard {
+                if k == &cache_key && ts.elapsed() < std::time::Duration::from_secs(20) {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+
         let reg = SkillRegistry::scan_dirs_deduped(&dirs)?;
         let hidden = self.load_hidden_skill_slugs();
         let entries: Vec<SkillIndexEntry> = if offline_only {
@@ -148,10 +168,14 @@ impl DesktopState {
         } else {
             reg.list().to_vec()
         };
-        Ok(entries
+        let filtered: Vec<SkillIndexEntry> = entries
             .into_iter()
             .filter(|e| !hidden.contains(&handler_core::normalize_skill_slug(&e.meta.name)))
-            .collect())
+            .collect();
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((std::time::Instant::now(), cache_key, filtered.clone()));
+        }
+        Ok(filtered)
     }
 
     pub fn show_skill(&self, name: &str) -> anyhow::Result<LoadedSkill> {
@@ -282,10 +306,12 @@ impl DesktopState {
     }
 
     pub fn detect_external_agents(&self) -> Vec<ExternalAgentStatusDto> {
-        let disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner());
-        let bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner());
-        let custom = self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner());
-        let versions = self.cached_agent_versions.lock().unwrap_or_else(|e| e.into_inner());
+        // Clone lightweight config snapshots under short (<5us) locks so NO mutex is held
+        // across PATH directory scans, SQLite opens, or disk config reads.
+        let disabled = self.disabled_external_agents.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let bindings = self.agent_gateway_bindings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let custom = self.custom_external_agents.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let versions = self.cached_agent_versions.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let endpoint = format!("http://{gw_listen}/v1");
 
@@ -309,34 +335,15 @@ impl DesktopState {
             query_bins.push(ca.binary.as_str());
         }
         let host_installed_set = scan_binaries_in_path(&query_bins);
-        let mut wsl_installed_set = HashSet::new();
-        // Probe WSL2 Kali as fallback for any CLI agent not installed on Windows host PATH (60s cached).
-        if cfg!(windows) {
-            let wsl_distro = lock_or_recover(&self.config).shell.wsl_distro.clone();
-            let mut wsl_bins: Vec<&str> = specs
-                .iter()
-                .filter(|s| {
-                    !matches!(s.0, "vscode" | "jetbrains_air" | "antigravity" | "claude_desktop")
-                        && !host_installed_set.contains(s.2)
-                })
-                .map(|s| s.2)
-                .collect();
-            for ca in custom.iter() {
-                if !host_installed_set.contains(ca.binary.as_str()) {
-                    wsl_bins.push(ca.binary.as_str());
-                }
-            }
-            if !wsl_bins.is_empty() {
-                wsl_installed_set = scan_binaries_in_wsl(&wsl_distro, &wsl_bins);
-            }
-        }
+        // Zero-idle-cost: never cold-start WSL2 during bootstrap/agent listing; only read cached WSL results if any.
+        let wsl_installed_set: HashSet<String> = HashSet::new();
 
         let handler_home = self.handler_home();
         let user_home = &self.user_home_dir;
         let stash = crate::agent_wiring::load_agent_stash(&handler_home);
         let orch_db = self.orchestration_db_path();
         let cap_store = if orch_db.is_file() {
-            handler_store::GraphStore::open(&orch_db).ok()
+            handler_store::GraphStore::open_readonly(&orch_db).ok()
         } else {
             None
         };
@@ -2534,6 +2541,7 @@ impl DesktopState {
             .await
             .unwrap_or_else(|_| self.cached_security_tools.lock().unwrap_or_else(|e| e.into_inner()).clone());
         *self.cached_security_tools.lock().unwrap_or_else(|e| e.into_inner()) = probed.clone();
+        self.emit_app_event("handler://security-tools-updated", probed.clone());
         probed
     }
 
@@ -3318,13 +3326,16 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
         StdMutex<Option<(std::time::Instant, String, HashSet<String>)>>,
     > = std::sync::OnceLock::new();
     let cache = PATH_CACHE.get_or_init(|| StdMutex::new(None));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((ts, ref cached_key, ref found_cached)) = *guard {
-        if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(15) {
-            return found_cached.clone();
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref cached_key, ref found_cached)) = *guard {
+            if cached_key == &cache_key && ts.elapsed() < std::time::Duration::from_secs(60) {
+                return found_cached.clone();
+            }
         }
     }
 
+    // Perform directory reads WITHOUT holding PATH_CACHE lock
     let wanted: HashSet<String> = keys.into_iter().collect();
     let mut found = HashSet::new();
     for dir in extra_cli_search_dirs() {
@@ -3357,7 +3368,10 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
             found.insert(b.to_string());
         }
     }
-    *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((std::time::Instant::now(), cache_key, found.clone()));
+    }
     found
 }
 

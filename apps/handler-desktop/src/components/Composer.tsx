@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
@@ -79,6 +79,7 @@ import type {
 
 interface ComposerProps {
   prompt: string;
+  promptSyncVersion?: number;
   onPromptChange: (val: string) => void;
   target: string;
   onTargetChange: (val: string) => void;
@@ -225,9 +226,10 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-export const Composer: React.FC<ComposerProps> = ({
-  prompt,
-  onPromptChange,
+export const Composer: React.FC<ComposerProps> = React.memo(({
+  prompt: externalPrompt,
+  promptSyncVersion = 0,
+  onPromptChange: onExternalPromptChange,
   target,
   onTargetChange,
   goal,
@@ -288,6 +290,19 @@ export const Composer: React.FC<ComposerProps> = ({
   btwBanner = null,
   onDismissBtwBanner,
 }) => {
+  // Keep typing state local so keystrokes NEVER re-render root App.tsx / chat timeline!
+  const [prompt, setLocalPrompt] = useState(externalPrompt);
+  useEffect(() => {
+    setLocalPrompt(externalPrompt);
+  }, [externalPrompt, promptSyncVersion]);
+  const onPromptChange = useCallback(
+    (val: string) => {
+      setLocalPrompt(val);
+      onExternalPromptChange(val);
+    },
+    [onExternalPromptChange],
+  );
+
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
@@ -2217,4 +2232,4 @@ export const Composer: React.FC<ComposerProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,6 +1,7 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 
 use chrono::Utc;
 use handler_core::{
@@ -12,13 +13,108 @@ use handler_core::{
     SessionCapabilityRecord, SessionMessageRecord, SessionModelState, StepKind, Verdict,
     VerdictStatus, VerificationState,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::error::{StoreError, StoreResult};
 use crate::events::GraphEvent;
 use crate::schema::INIT_SQL;
+
+/// Current SQLite schema version gate (`PRAGMA user_version`) to avoid re-running
+/// 509 lines of `INIT_SQL` and 9 migration functions on every `GraphStore::open()`.
+const CURRENT_SCHEMA_VERSION: i64 = 68;
+
+/// Process-local cache of DB paths already verified at `CURRENT_SCHEMA_VERSION` in WAL mode.
+fn migrated_db_paths() -> &'static StdMutex<HashSet<PathBuf>> {
+    static CACHE: OnceLock<StdMutex<HashSet<PathBuf>>> = OnceLock::new();
+    CACHE.get_or_init(|| StdMutex::new(HashSet::new()))
+}
+
+/// Persistent per-workspace SQLite connection pool (WAL writer + LRU eviction + shutdown checkpoint).
+/// Eliminates repeated OS file opens, WAL re-negotiation, and schema checks on hot desktop IPC paths.
+pub struct GraphStorePool {
+    max_entries: usize,
+    entries: StdMutex<HashMap<PathBuf, Arc<StdMutex<GraphStore>>>>,
+    lru: StdMutex<VecDeque<PathBuf>>,
+}
+
+impl GraphStorePool {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(4),
+            entries: StdMutex::new(HashMap::new()),
+            lru: StdMutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn get_or_open(&self, db_path: &Path) -> StoreResult<Arc<StdMutex<GraphStore>>> {
+        let key = db_path.to_path_buf();
+        let file_exists_nonempty = fs::metadata(&key).map(|m| m.len() > 0).unwrap_or(false);
+        if file_exists_nonempty {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(handle) = entries.get(&key) {
+                return Ok(Arc::clone(handle));
+            }
+        }
+        let store = GraphStore::open(&key)?;
+        let handle = Arc::new(StdMutex::new(store));
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = entries.get(&key) {
+                if file_exists_nonempty {
+                    return Ok(Arc::clone(existing));
+                }
+            }
+            entries.insert(key.clone(), Arc::clone(&handle));
+            lru.retain(|p| p != &key);
+            lru.push_back(key);
+            while entries.len() > self.max_entries {
+                if let Some(oldest) = lru.pop_front() {
+                    entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        Ok(handle)
+    }
+
+    pub fn invalidate(&self, db_path: &Path) {
+        let key = db_path.to_path_buf();
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries.remove(&key);
+        }
+        {
+            let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+            lru.retain(|p| p != &key);
+        }
+        GraphStore::invalidate_schema_cache(db_path);
+    }
+
+    /// Flushes WAL checkpoints across all pooled connections (call during graceful shutdown).
+    pub fn checkpoint_and_clear(&self) {
+        let handles: Vec<Arc<StdMutex<GraphStore>>> = {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+            lru.clear();
+            entries.drain().map(|(_, v)| v).collect()
+        };
+        for h in handles {
+            if let Ok(store) = h.try_lock() {
+                store.checkpoint_passive();
+            }
+        }
+    }
+}
+
+impl Default for GraphStorePool {
+    fn default() -> Self {
+        Self::new(32)
+    }
+}
 
 /// Persisted record of a Skill name requested by an Agent but missing from `SkillRegistry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,17 +169,78 @@ pub struct GraphStore {
 
 impl GraphStore {
     /// Opens (or initializes) a workspace SQLite database at `db_path`.
+    /// Uses `PRAGMA user_version` + in-process path cache so `INIT_SQL` and the
+    /// 9 schema migrations run at most once per database instead of every open.
     pub fn open(db_path: &Path) -> StoreResult<Self> {
-        if let Some(parent) = db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|source| StoreError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+        let file_ready = fs::metadata(db_path).map(|m| m.len() > 0).unwrap_or(false);
+        let already_migrated = file_ready
+            && migrated_db_paths()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(db_path);
+
+        if !file_ready {
+            if let Some(parent) = db_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+                        path: parent.to_path_buf(),
+                        source,
+                    })?;
+                }
             }
         }
+
         let conn = Connection::open(db_path)?;
-        Self::configure_and_init(conn)
+        if already_migrated {
+            Self::configure_fast_pragmas(&conn)?;
+            return Ok(Self {
+                conn,
+                event_tx: None,
+            });
+        }
+
+        let store = Self::configure_and_init(conn)?;
+        migrated_db_paths()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(db_path.to_path_buf());
+        Ok(store)
+    }
+
+    /// Opens an already-initialized workspace SQLite database in read-only WAL mode
+    /// (zero write locks, zero DDL overhead). Falls back to `open()` if DB is absent/unmigrated.
+    pub fn open_readonly(db_path: &Path) -> StoreResult<Self> {
+        let file_ready = fs::metadata(db_path).map(|m| m.len() > 0).unwrap_or(false);
+        let already_migrated = file_ready
+            && migrated_db_paths()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(db_path);
+        if !already_migrated {
+            return Self::open(db_path);
+        }
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Self::configure_fast_pragmas(&conn)?;
+        Ok(Self {
+            conn,
+            event_tx: None,
+        })
+    }
+
+    /// Removes `db_path` from the in-process schema cache (e.g., before deleting a workspace DB).
+    pub fn invalidate_schema_cache(db_path: &Path) {
+        migrated_db_paths()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(db_path);
+    }
+
+    /// Runs a non-blocking passive WAL checkpoint (best-effort on graceful shutdown).
+    pub fn checkpoint_passive(&self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
     }
 
     /// Opens an isolated in-memory SQLite database for tests.
@@ -92,21 +249,35 @@ impl GraphStore {
         Self::configure_and_init(conn)
     }
 
+    fn configure_fast_pragmas(conn: &Connection) -> StoreResult<()> {
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(4));
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 4000;\nPRAGMA foreign_keys = ON;\nPRAGMA synchronous = NORMAL;\nPRAGMA mmap_size = 67108864;\nPRAGMA cache_size = -16000;\nPRAGMA temp_store = MEMORY;\n",
+        )?;
+        Ok(())
+    }
+
     fn configure_and_init(conn: Connection) -> StoreResult<Self> {
         let _ = conn.busy_timeout(std::time::Duration::from_secs(4));
         conn.execute_batch(
-            "PRAGMA busy_timeout = 4000;\nPRAGMA foreign_keys = ON;\nPRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;\nPRAGMA mmap_size = 0;\nPRAGMA temp_store = MEMORY;\n",
+            "PRAGMA busy_timeout = 4000;\nPRAGMA foreign_keys = ON;\nPRAGMA journal_mode = WAL;\nPRAGMA synchronous = NORMAL;\nPRAGMA mmap_size = 67108864;\nPRAGMA cache_size = -16000;\nPRAGMA temp_store = MEMORY;\n",
         )?;
-        conn.execute_batch(INIT_SQL)?;
-        migrate_v03_schema(&conn)?;
-        migrate_v04_runs_schema(&conn)?;
-        migrate_v05_compaction_schema(&conn)?;
-        migrate_v05_chat_messages_schema(&conn)?;
-        migrate_v051_memory_schema(&conn)?;
-        migrate_v061_schema(&conn)?;
-        migrate_v065_schema(&conn)?;
-        migrate_v067_schema(&conn)?;
-        migrate_v068_schema(&conn)?;
+        let current_ver: i64 = conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .unwrap_or(0);
+        if current_ver < CURRENT_SCHEMA_VERSION {
+            conn.execute_batch(INIT_SQL)?;
+            migrate_v03_schema(&conn)?;
+            migrate_v04_runs_schema(&conn)?;
+            migrate_v05_compaction_schema(&conn)?;
+            migrate_v05_chat_messages_schema(&conn)?;
+            migrate_v051_memory_schema(&conn)?;
+            migrate_v061_schema(&conn)?;
+            migrate_v065_schema(&conn)?;
+            migrate_v067_schema(&conn)?;
+            migrate_v068_schema(&conn)?;
+            let _ = conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"));
+        }
         Ok(Self {
             conn,
             event_tx: None,
@@ -256,37 +427,63 @@ impl GraphStore {
         if exists.is_none() {
             return Err(StoreError::RunNotFound(run_id.to_string()));
         }
-        self.conn
-            .execute("DELETE FROM execution_steps WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM session_capabilities WHERE session_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM agent_messages WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM core_state_blocks WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM session_messages WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM chat_messages WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM compaction_anchors WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM graph_edges WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM graph_nodes WHERE run_id = ?1", params![run_id])?;
-        self.conn
-            .execute("DELETE FROM runs WHERE id = ?1", params![run_id])?;
-        Ok(())
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res: StoreResult<()> = (|| {
+            self.conn
+                .execute("DELETE FROM execution_steps WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM session_capabilities WHERE session_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM agent_messages WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM core_state_blocks WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM session_messages WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM chat_messages WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM compaction_anchors WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM graph_edges WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM graph_nodes WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM runs WHERE id = ?1", params![run_id])?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
     }
 
     pub fn reorder_runs(&self, ordered_ids: &[String]) -> StoreResult<()> {
-        for (idx, run_id) in ordered_ids.iter().enumerate() {
-            self.conn.execute(
-                "UPDATE runs SET sort_order = ?1 WHERE id = ?2",
-                params![idx as i64, run_id],
-            )?;
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res: StoreResult<()> = (|| {
+            let mut stmt = self
+                .conn
+                .prepare("UPDATE runs SET sort_order = ?1 WHERE id = ?2")?;
+            for (idx, run_id) in ordered_ids.iter().enumerate() {
+                stmt.execute(params![idx as i64, run_id])?;
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
         }
-        Ok(())
     }
 
     pub fn update_run_status(&self, run_id: &str, status: RunStatus) -> StoreResult<()> {
@@ -349,6 +546,49 @@ impl GraphStore {
             )
             .optional()?
             .ok_or_else(|| StoreError::NodeNotFound(node_id.to_string()))
+    }
+
+    /// Updates mutable canvas fields (`title`, `summary`, `metadata_json`, `parent_node_ids`)
+    /// on an existing `GraphNode` without touching verdict or revision state.
+    pub fn update_node_content(
+        &self,
+        node_id: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+        metadata_json: Option<&str>,
+        parent_node_ids: Option<&[String]>,
+    ) -> StoreResult<GraphNode> {
+        let mut updated = self.get_node(node_id)?;
+        if let Some(t) = title {
+            updated.title = t.to_string();
+        }
+        if let Some(s) = summary {
+            updated.summary = s.to_string();
+        }
+        if let Some(m) = metadata_json {
+            updated.metadata_json = Some(m.to_string());
+        }
+        if let Some(parents) = parent_node_ids {
+            updated.parent_node_ids = parents.to_vec();
+        }
+        validate_node_invariants(&updated)?;
+        let parent_json = serde_json::to_string(&updated.parent_node_ids)?;
+        self.conn.execute(
+            "UPDATE graph_nodes
+             SET title = ?1, summary = ?2, metadata_json = ?3, parent_node_ids_json = ?4
+             WHERE id = ?5",
+            params![
+                updated.title,
+                updated.summary,
+                updated.metadata_json,
+                parent_json,
+                node_id
+            ],
+        )?;
+        self.emit(GraphEvent::NodeInserted {
+            node: updated.clone(),
+        });
+        Ok(updated)
     }
 
     /// Updates a node's verdict after validating the verdict and enforcing `evidence_path` for `Confirmed`.

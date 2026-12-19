@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Minus,
-  PanelRightClose,
-  PanelRightOpen,
+  Network,
   Square,
   Users,
   X,
@@ -35,10 +34,15 @@ interface TitleBarProps {
   onCloseTab: (tabId: string) => void;
   rightDrawerOpen: boolean;
   onToggleRightDrawer: () => void;
+  bottomTerminalOpen: boolean;
+  onToggleBottomTerminal: () => void;
+  hasActiveInstall?: boolean;
   onOpenDrawerTab?: (tab: DrawerTab) => void;
   onOpenPlugins?: () => void;
   onOpenSubagents?: () => void;
   onOpenBackgroundTasks?: () => void;
+  onOpenAssetGraph?: () => void;
+  canOpenAssetGraph?: boolean;
   onStatusToast?: (msg: string) => void;
   teamStatus: TeamRoomStatus;
   gatewayListen: string;
@@ -46,17 +50,22 @@ interface TitleBarProps {
   updateDownloadProgress?: { version: string; percent: number } | null;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({
+export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   openTabs,
   activeTabId,
   currentSubagentCount,
   currentBackgroundTaskCount,
   rightDrawerOpen,
   onToggleRightDrawer,
+  bottomTerminalOpen,
+  onToggleBottomTerminal,
+  hasActiveInstall = false,
   onOpenDrawerTab,
   onOpenPlugins,
   onOpenSubagents,
   onOpenBackgroundTasks,
+  onOpenAssetGraph,
+  canOpenAssetGraph,
   onStatusToast,
   teamStatus,
   gatewayListen,
@@ -89,8 +98,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   useEffect(() => {
     refreshOverviewCounts();
-    const timer = window.setInterval(refreshOverviewCounts, 8000);
-    return () => window.clearInterval(timer);
+    // Zero-idle polling: only refresh on activeRunId change or when user opens the Overview popover.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunId]);
 
@@ -112,7 +120,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
-      onDoubleClick={handleMaximize}
+      onDoubleClick={(e) => {
+        const el = e.target as HTMLElement | null;
+        if (el?.closest(".app-no-drag, button, a, input, select, textarea")) return;
+        void handleMaximize();
+      }}
       className="app-drag-region h-9 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-rail)]"
     >
       {/* Left: Brand only — task tabs live in the Center Column header (ClawsGO layout) */}
@@ -123,13 +135,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             Handler
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)]">
-            v0.6.8
+            v0.6.9
           </span>
         </div>
       </div>
 
       {/* Right: Update Progress Pill + Team Pill + Overview Icon + Drawer Toggle + Native Window Buttons */}
-      <div className="app-no-drag flex items-center gap-1.5 shrink-0">
+      <div
+        onDoubleClick={(e) => e.stopPropagation()}
+        className="app-no-drag flex items-center gap-1.5 shrink-0"
+      >
         {updateDownloadProgress && (
           <span
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-500/35 text-[11px] font-mono text-sky-300"
@@ -160,6 +175,19 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           )}
         </button>
 
+        {/* Global Situation Map One-Click Trigger (accessible from any screen) */}
+        {onOpenAssetGraph && canOpenAssetGraph && (
+          <button
+            type="button"
+            onClick={onOpenAssetGraph}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition"
+            title="打开当前项目的全局态势图工作台"
+          >
+            <Network className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">态势图</span>
+          </button>
+        )}
+
         {/* Minimalist Antigravity Overview Icon (Rounded Square with 3 Horizontal Lines) right next to Drawer Toggle */}
         <div ref={overviewWrapRef} className="relative flex items-center">
           <button
@@ -171,7 +199,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             }}
             className={`relative p-1.5 rounded-full transition ${
               overviewOpen
-                ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-strong)]"
+                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
             }`}
             title="Overview：审核 / Files / Terminal / Plugins / 后台任务"
@@ -210,6 +238,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 : 0
             }
             onOpenDrawerTab={(t) => onOpenDrawerTab?.(t)}
+            onOpenTerminal={() => {
+              if (!bottomTerminalOpen) onToggleBottomTerminal();
+            }}
             onOpenPlugins={() => onOpenPlugins?.()}
             onOpenSubagents={() => onOpenSubagents?.()}
             onOpenBackgroundTasks={() => onOpenBackgroundTasks?.()}
@@ -218,6 +249,40 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           />
         </div>
 
+        {/* Bottom Docked Terminal Toggle (Figure 1 & 2: unified 18x18 rounded-rect with up/down chevron) */}
+        <button
+          type="button"
+          onClick={onToggleBottomTerminal}
+          className={`relative p-1.5 rounded-full transition ${
+            bottomTerminalOpen
+              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+          }`}
+          title={bottomTerminalOpen ? "收起底部终端面板" : "展开底部终端面板"}
+        >
+          <svg
+            viewBox="0 0 18 18"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="w-4 h-4"
+          >
+            <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
+            <line x1="2.4" y1="11.4" x2="15.6" y2="11.4" />
+            {bottomTerminalOpen ? (
+              <polyline points="7.1,6.1 9,8 10.9,6.1" />
+            ) : (
+              <polyline points="7.1,7.9 9,6 10.9,7.9" />
+            )}
+          </svg>
+          {hasActiveInstall && (
+            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+          )}
+        </button>
+
+        {/* Right Drawer Toggle (unified 18x18 rounded-rect stroke style matching Figure 1) */}
         <button
           type="button"
           onClick={onToggleRightDrawer}
@@ -228,11 +293,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           }`}
           title={rightDrawerOpen ? "收起右侧工作抽屉" : "展开右侧工作抽屉"}
         >
-          {rightDrawerOpen ? (
-            <PanelRightClose className="w-3.5 h-3.5" />
-          ) : (
-            <PanelRightOpen className="w-3.5 h-3.5" />
-          )}
+          <svg
+            viewBox="0 0 18 18"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="w-4 h-4"
+          >
+            <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
+            <line x1="11.4" y1="2.4" x2="11.4" y2="15.6" />
+            {rightDrawerOpen ? (
+              <polyline points="6.4,7.2 8.2,9 6.4,10.8" />
+            ) : (
+              <polyline points="8,7.2 6.2,9 8,10.8" />
+            )}
+          </svg>
         </button>
 
         <div className="h-3.5 w-[1px] bg-[var(--border-subtle)] mx-0.5" />
@@ -264,4 +341,4 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
     </header>
   );
-};
+});

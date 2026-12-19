@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
@@ -94,7 +94,10 @@ interface TaskWorkbenchViewProps {
   onRefreshFiles: () => Promise<void>;
   onOpenFolder?: (path: string) => void;
   onStatusToast: (msg: string) => void;
+  overlayBlocked?: boolean;
+  onOpenBrowserSettings?: () => void;
   composerElement: React.ReactNode;
+  bottomTerminalElement?: React.ReactNode;
 }
 
 function inferStepCategory(item?: StepStreamItem): {
@@ -355,7 +358,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   onRefreshFiles,
   onOpenFolder,
   onStatusToast,
+  overlayBlocked = false,
+  onOpenBrowserSettings,
   composerElement,
+  bottomTerminalElement,
 }) => {
   const nodes = graph?.nodes ?? [];
   const runId = propRunId ?? graph?.run.id ?? null;
@@ -380,21 +386,24 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   const [pendingPermissions, setPendingPermissions] = useState<PermissionRequestEvent[]>([]);
 
   useEffect(() => {
+    setPendingPermissions([]);
     let active = true;
     let unlisten: (() => void) | null = null;
     void subscribePermissionRequested((ev) => {
       if (!active) return;
+      if (runId && ev.run_id && ev.run_id !== runId) return;
       setPendingPermissions((prev) =>
         prev.some((p) => p.request_id === ev.request_id) ? prev : [...prev, ev],
       );
     }).then((fn) => {
-      unlisten = fn;
+      if (!active) fn();
+      else unlisten = fn;
     });
     return () => {
       active = false;
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [runId]);
 
   const handlePermissionDecision = async (
     requestId: string,
@@ -455,6 +464,13 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     );
   };
 
+  const loadedImagePathsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    loadedImagePathsRef.current.clear();
+    setImagePreviewMap({});
+  }, [workspacePath]);
+
   useEffect(() => {
     let disposed = false;
     const toLoad: string[] = [];
@@ -464,7 +480,13 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         const arr = JSON.parse(msg.attachments_json);
         if (Array.isArray(arr)) {
           for (const att of arr) {
-            if (att?.path && att?.name && isImageAttachment(att) && !imagePreviewMap[att.path]) {
+            if (
+              att?.path &&
+              att?.name &&
+              isImageAttachment(att) &&
+              !loadedImagePathsRef.current.has(att.path)
+            ) {
+              loadedImagePathsRef.current.add(att.path);
               toLoad.push(att.path);
             }
           }
@@ -474,28 +496,71 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
       }
     }
     if (toLoad.length === 0) return;
-    const unique = Array.from(new Set(toLoad));
-    for (const p of unique) {
+    for (const p of toLoad) {
       void readAttachmentDataUrl(workspacePath, p)
         .then((dataUrl) => {
           if (!disposed && dataUrl) {
-            setImagePreviewMap((prev) => (prev[p] ? prev : { ...prev, [p]: dataUrl }));
+            setImagePreviewMap((prev) => {
+              if (prev[p]) return prev;
+              const keys = Object.keys(prev);
+              // Cap cached base64 previews to 24 entries (LRU eviction) to keep WebView2 RAM lean
+              const next: Record<string, string> = {};
+              const start = Math.max(0, keys.length - 23);
+              for (let i = start; i < keys.length; i++) {
+                next[keys[i]] = prev[keys[i]];
+              }
+              next[p] = dataUrl;
+              return next;
+            });
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          loadedImagePathsRef.current.delete(p);
+        });
     }
     return () => {
       disposed = true;
     };
-  }, [chatMessages, workspacePath, imagePreviewMap]);
+  }, [chatMessages, workspacePath]);
+
+  const handleOpenWorkspaceFile = useCallback((rel: string) => {
+    setActiveEditorFile(rel);
+  }, []);
+
+  const handleFocusGraphNode = useCallback(
+    (nodeId: string) => {
+      setFocusedNodeId(nodeId);
+      onOpenDrawerTab("graph");
+    },
+    [onOpenDrawerTab],
+  );
+
+  // Memoize parsed timelines & markdown AST per persisted message so typing in Composer
+  // or streaming token #N never re-runs JSON.parse / regex markdown over earlier messages.
+  const messageRenderCache = useMemo(() => {
+    const map = new Map<
+      string,
+      { parsed: ReturnType<typeof parseMessageTimeline>; renderedMd: React.ReactNode }
+    >();
+    for (const msg of chatMessages) {
+      if (msg.role !== "user") {
+        map.set(msg.id, {
+          parsed: parseMessageTimeline(msg),
+          renderedMd: renderMarkdownBlocks(msg.content),
+        });
+      }
+    }
+    return map;
+  }, [chatMessages]);
 
   const computeMaxRightWidth = (cw: number, hasEditor: boolean) => {
     const safeCw = cw > 0 ? cw : 1280;
     if (hasEditor) {
       return Math.max(260, Math.min(480, Math.floor(safeCw * 0.36)));
     }
-    // Keep at least 320px for center chat pane, allow dragging right drawer wide (up to 1320px)
-    return Math.max(280, Math.min(1320, safeCw - 320));
+    // Always preserve at least 380px for center chat pane so RightDrawer never swallows/fullscreens the window
+    const cap = drawerTab === "browser" ? 880 : 680;
+    return Math.max(280, Math.min(cap, safeCw - 380));
   };
 
   const maxRightWidth = computeMaxRightWidth(containerWidth, Boolean(activeEditorFile));
@@ -1086,9 +1151,11 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
 
   return (
     <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden bg-[var(--bg-rail)]">
+      {/* Left/Center Column: Rounded Chat Card + Optional Seamless Bottom Terminal (matches ClawsGO Images 5 & 6 — RightDrawer stays full-height!) */}
+      <div className="flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-hidden">
       {/* Independent Center Panel (Theme-adaptive tonal contrast, ZERO harsh lines) */}
       <div
-        className={`flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)] overflow-hidden transition-[margin,border-radius] duration-200 ${
+        className={`flex-1 flex flex-col min-w-0 max-w-full min-h-0 my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)] overflow-hidden transition-[margin,border-radius] duration-200 ${
           resizingDrawer ? "pointer-events-none select-none" : ""
         }`}
       >
@@ -1350,7 +1417,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 );
               }
 
-              const parsed = parseMessageTimeline(msg);
+              const cachedMsg = messageRenderCache.get(msg.id);
+              const parsed = cachedMsg?.parsed ?? parseMessageTimeline(msg);
               const thinkOpen = Boolean(openThinkMap[msg.id]);
 
               return (
@@ -1401,7 +1469,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                   )}
 
                   <div className="px-1 space-y-2.5 min-w-0 max-w-full break-words">
-                    {renderMarkdownBlocks(msg.content)}
+                    {cachedMsg?.renderedMd ?? renderMarkdownBlocks(msg.content)}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
                       <span className="font-mono">
                         {msg.model_used || "Handler"}
@@ -1561,6 +1629,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           <div className="max-w-3xl mx-auto">{composerElement}</div>
         </div>
       </div>
+      {bottomTerminalElement}
+      </div>
 
       {/* ClawsGO-style Middle Floating File Editor Card (between Chat and Right Drawer, matching ProjectOverview) */}
       <AnimatePresence initial={false}>
@@ -1602,6 +1672,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         open={drawerOpen}
         width={effectiveDrawerWidth}
         isResizing={resizingDrawer}
+        overlayBlocked={overlayBlocked || Boolean(lightboxImage)}
+        onOpenBrowserSettings={onOpenBrowserSettings}
         drawerRef={rightDrawerRef}
         activeTab={drawerTab}
         onSelectTab={onSelectDrawerTab}
@@ -1610,7 +1682,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         selectedHostEnv={selectedHostEnv}
         workspaceFiles={workspaceFiles}
         activeFilePath={activeEditorFile}
-        onOpenWorkspaceFile={(rel) => setActiveEditorFile(rel)}
+        onOpenWorkspaceFile={handleOpenWorkspaceFile}
         graph={graph}
         taskStreamEvents={taskStreamEvents}
         logs={logs}
@@ -1628,10 +1700,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         sessionCapabilities={sessionCapabilities}
         executionSteps={executionSteps}
         focusedNodeId={focusedNodeId}
-        onFocusGraphNode={(nodeId) => {
-          setFocusedNodeId(nodeId);
-          onOpenDrawerTab("graph");
-        }}
+        onFocusGraphNode={handleFocusGraphNode}
         teamStatus={teamStatus}
         operatorName={operatorName}
         onRefreshGraph={onRefreshGraph}

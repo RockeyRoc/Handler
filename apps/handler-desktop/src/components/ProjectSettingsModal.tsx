@@ -218,7 +218,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   }, [workspace.path]);
 
   const loadMemories = useCallback(
-    async (q = memoryQuery) => {
+    async (q = "") => {
       try {
         if (q.trim()) {
           const hits = await memorySearch(q.trim(), null, null, workspace.slug, 60);
@@ -231,7 +231,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
         setMemories([]);
       }
     },
-    [memoryQuery, workspace.slug],
+    [workspace.slug],
   );
 
   const loadPolicyAndLayout = useCallback(async () => {
@@ -331,6 +331,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     loadPolicyAndLayout,
     openMemoryForEdit,
   ]);
+
+  useEffect(() => {
+    if (!open || tab !== "memory") return;
+    const timer = window.setTimeout(() => {
+      void loadMemories(memoryQuery);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [open, tab, memoryQuery, loadMemories]);
 
   useEffect(() => {
     if (open && tab === "docker") {

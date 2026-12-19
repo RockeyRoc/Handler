@@ -52,6 +52,35 @@ const SEVERITY_LEGEND: Array<{ key: SeverityFilterKey; label: string; dotVar: st
   { key: "low", label: "低危", dotVar: "var(--sev-low-text)" },
 ];
 
+const SEV_COLORS: Record<string, { fill: string; stroke: string; glow: string }> = {
+  critical: { fill: "#ef4444", stroke: "#fca5a5", glow: "rgba(239,68,68,0.28)" },
+  high: { fill: "#f97316", stroke: "#fdba74", glow: "rgba(249,115,22,0.26)" },
+  medium: { fill: "#eab308", stroke: "#fde047", glow: "rgba(234,179,8,0.22)" },
+  low: { fill: "#38bdf8", stroke: "#7dd3fc", glow: "rgba(56,189,248,0.22)" },
+};
+
+const TYPE_COLORS: Record<string, { fill: string; stroke: string }> = {
+  root_domain: { fill: "#6366f1", stroke: "#a5b4fc" },
+  subdomain: { fill: "#3b82f6", stroke: "#93c5fd" },
+  site: { fill: "#10b981", stroke: "#6ee7b7" },
+  service: { fill: "#14b8a6", stroke: "#5eead4" },
+  endpoint: { fill: "#64748b", stroke: "#cbd5e1" },
+  parameter: { fill: "#8b5cf6", stroke: "#c4b5fd" },
+  fingerprint: { fill: "#06b6d4", stroke: "#67e8f9" },
+  credential_ref: { fill: "#f43f5e", stroke: "#fda4af" },
+};
+
+function shortLabel(text: string, max = 22): string {
+  const clean = text.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+/**
+ * High-DPI Canvas 2D + Demand-Driven RAF Global Asset Situation Graph.
+ * - Zero SVG DOM nodes & zero `<feDropShadow>` software blur overhead
+ * - Stops RAF completely when settled (0.0% idle CPU)
+ * - Smooth 60fps pan/zoom/drag even with 2,000+ asset nodes
+ */
 export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
   nodes,
   forceNodes,
@@ -67,18 +96,15 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
   onLaunchWithTarget,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
-  const worldGroupRef = useRef<SVGGElement>(null);
-  const nodeGroupRefs = useRef<Map<string, SVGGElement>>(new Map());
-  const edgeLineRefs = useRef<Map<string, SVGLineElement>>(new Map());
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>("force");
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [dimUnrelated, setDimUnrelated] = useState<boolean>(true);
   const [zoomPct, setZoomPct] = useState<number>(100);
-  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
 
-  // Physics simulation & camera refs (mutated at 60fps with zero React re-renders)
+  // Refs read directly inside the Canvas render loop (zero React re-renders per frame)
+  const viewportRef = useRef<{ w: number; h: number }>({ w: 800, h: 600 });
   const simRef = useRef<ForceSimulation>(new ForceSimulation());
   const positionsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const layoutModeRef = useRef<GraphLayoutMode>("force");
@@ -96,7 +122,6 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
     duration: number;
   } | null>(null);
 
-  // Pointer interaction state ref
   const dragRef = useRef<{
     kind: "pan" | "node";
     nodeId?: string;
@@ -107,6 +132,10 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
     moved: boolean;
   } | null>(null);
 
+  const rafIdRef = useRef<number>(0);
+  const dirtyRef = useRef<boolean>(true);
+  const lastZoomReportRef = useRef<number>(0);
+
   const enrichedById = useMemo(() => {
     const m = new Map<string, EnrichedAssetNode>();
     for (const e of nodes) m.set(e.node.id, e);
@@ -114,249 +143,240 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
   }, [nodes]);
 
   const selectedEnriched = selectedNodeId ? enrichedById.get(selectedNodeId) ?? null : null;
-
-  // Compute 1-hop neighborhood around hovered or selected node
   const focalId = hoveredNodeId ?? (dimUnrelated ? selectedNodeId : null);
   const oneHopSet = useMemo(() => {
     if (!focalId) return null;
     return computeOneHopNeighborhood(focalId, forceEdges);
   }, [focalId, forceEdges]);
 
-  // Apply camera transform directly to SVG <g>
-  const applyCameraDom = useCallback(() => {
-    const g = worldGroupRef.current;
-    if (!g) return;
-    const { tx, ty, scale } = cameraRef.current;
-    g.setAttribute("transform", `translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale.toFixed(4)})`);
-  }, []);
+  // Keep latest render-state values in refs so the demand-driven painter stays stable
+  const renderStateRef = useRef({
+    nodes,
+    forceEdges,
+    enrichedById,
+    selectedNodeId,
+    hoveredNodeId,
+    oneHopSet,
+  });
+  renderStateRef.current = {
+    nodes,
+    forceEdges,
+    enrichedById,
+    selectedNodeId,
+    hoveredNodeId,
+    oneHopSet,
+  };
 
-  // Apply current node/edge coordinates directly to SVG DOM elements at 60fps
-  const applyGraphDom = useCallback(() => {
+  // Pure Canvas 2D painter (single pass, zero DOM mutations)
+  const paintCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const { w, h } = viewportRef.current;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const isLight =
+      typeof document !== "undefined" &&
+      document.documentElement.classList.contains("light");
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const { tx, ty, scale } = cameraRef.current;
+    ctx.translate(tx, ty);
+    ctx.scale(scale, scale);
+
+    const {
+      nodes: curNodes,
+      forceEdges: curEdges,
+      selectedNodeId: selId,
+      hoveredNodeId: hovId,
+      oneHopSet: hopSet,
+    } = renderStateRef.current;
     const pos = positionsRef.current;
-    pos.forEach((pt, id) => {
-      const el = nodeGroupRefs.current.get(id);
-      if (el) {
-        el.setAttribute("transform", `translate(${pt.x.toFixed(2)} ${pt.y.toFixed(2)})`);
-      }
-    });
-    for (const e of forceEdges) {
-      const line = edgeLineRefs.current.get(e.id);
-      if (!line) continue;
+
+    // Viewport world bounds for fast frustum culling
+    const padWorld = 80 / Math.max(scale, 0.2);
+    const viewMinX = -tx / scale - padWorld;
+    const viewMaxX = (w - tx) / scale + padWorld;
+    const viewMinY = -ty / scale - padWorld;
+    const viewMaxY = (h - ty) / scale + padWorld;
+
+    // 1. Draw Edges
+    ctx.lineCap = "round";
+    for (let i = 0; i < curEdges.length; i++) {
+      const e = curEdges[i];
       const a = pos.get(e.source);
       const b = pos.get(e.target);
       if (!a || !b) continue;
-      line.setAttribute("x1", a.x.toFixed(2));
-      line.setAttribute("y1", a.y.toFixed(2));
-      line.setAttribute("x2", b.x.toFixed(2));
-      line.setAttribute("y2", b.y.toFixed(2));
-    }
-  }, [forceEdges]);
+      if (
+        (a.x < viewMinX && b.x < viewMinX) ||
+        (a.x > viewMaxX && b.x > viewMaxX) ||
+        (a.y < viewMinY && b.y < viewMinY) ||
+        (a.y > viewMaxY && b.y > viewMaxY)
+      ) {
+        continue;
+      }
 
-  const animateCameraTo = useCallback((target: CameraState, duration = 320) => {
-    cameraAnimRef.current = {
-      start: { ...cameraRef.current },
-      target,
-      startTime: performance.now(),
-      duration,
-    };
+      const highlighted =
+        !hopSet || (hopSet.has(e.source) && hopSet.has(e.target));
+      ctx.globalAlpha = highlighted ? (e.kind === "cross_ref" ? 0.68 : 0.42) : 0.08;
+      ctx.strokeStyle =
+        e.kind === "cross_ref"
+          ? "#38bdf8"
+          : isLight
+            ? "#64748b"
+            : "#94a3b8";
+      ctx.lineWidth = (highlighted ? 1.35 : 0.85) / Math.max(scale, 0.6);
+      if (e.kind === "cross_ref") {
+        ctx.setLineDash([4 / scale, 3 / scale]);
+      } else {
+        ctx.setLineDash([]);
+      }
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 2. Draw Nodes
+    const showLabelsThreshold = curNodes.length > 300 ? 0.72 : 0.45;
+    const labelColor = isLight ? "#0f172a" : "#e2e8f0";
+    const subLabelColor = isLight ? "#475569" : "#94a3b8";
+
+    for (let i = 0; i < curNodes.length; i++) {
+      const item = curNodes[i];
+      const id = item.node.id;
+      const pt = pos.get(id);
+      if (!pt) continue;
+      if (pt.x < viewMinX || pt.x > viewMaxX || pt.y < viewMinY || pt.y > viewMaxY) {
+        continue;
+      }
+
+      const r = item.radius;
+      const isSelected = id === selId;
+      const isHovered = id === hovId;
+      const inFocus = !hopSet || hopSet.has(id);
+
+      const sevPalette = item.highestSeverity ? SEV_COLORS[item.highestSeverity] : null;
+      const typePalette = TYPE_COLORS[item.node.asset_type] ?? TYPE_COLORS.site;
+      const fill = sevPalette ? sevPalette.fill : typePalette.fill;
+      const stroke = isSelected
+        ? "#ffffff"
+        : sevPalette
+          ? sevPalette.stroke
+          : typePalette.stroke;
+
+      ctx.globalAlpha = inFocus ? 1 : 0.2;
+
+      // Lightweight halo ring (zero expensive Gaussian blur filter!)
+      if (sevPalette || isSelected || isHovered) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r + (isSelected ? 7 : 5), 0, Math.PI * 2);
+        ctx.fillStyle = sevPalette
+          ? sevPalette.glow
+          : isSelected
+            ? "rgba(255,255,255,0.2)"
+            : "rgba(148,163,184,0.18)";
+        ctx.fill();
+      }
+
+      // Suspected honeypot amber dashed outer ring
+      if (item.suspectedHoneypot) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([4, 3]);
+        ctx.arc(pt.x, pt.y, r + 5.5, 0, Math.PI * 2);
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Main node circle
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.lineWidth = isSelected ? 2.6 : isHovered ? 2.1 : 1.3;
+      ctx.strokeStyle = stroke;
+      ctx.stroke();
+
+      // Vulnerability count badge inside/top-right of node
+      if (item.vulns.length > 0 && r >= 10) {
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(r * 0.65)))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(item.vulns.length), pt.x, pt.y + 0.5);
+      }
+
+      // Manual override lock dot (top-right amber pip)
+      if (item.node.manual_override) {
+        ctx.beginPath();
+        ctx.arc(pt.x + r * 0.72, pt.y - r * 0.72, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = "#fbbf24";
+        ctx.fill();
+        ctx.strokeStyle = isLight ? "#ffffff" : "#090c11";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Node label (drawn when zoomed in, selected, hovered, or high-tier hub)
+      const shouldDrawLabel =
+        isSelected ||
+        isHovered ||
+        scale >= showLabelsThreshold ||
+        item.node.asset_type === "root_domain" ||
+        item.vulns.length > 0;
+      if (shouldDrawLabel) {
+        const fontSize = Math.max(9.5, Math.min(12.5, 11 / Math.sqrt(Math.max(scale, 0.5))));
+        ctx.font = `${isSelected || isHovered ? "600" : "500"} ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = isSelected || isHovered ? labelColor : subLabelColor;
+        ctx.fillText(shortLabel(item.node.display_name, isSelected ? 34 : 22), pt.x, pt.y + r + 5);
+      }
+    }
+
+    ctx.restore();
   }, []);
 
-  const fitToView = useCallback(
-    (animate = true) => {
-      const box = containerRef.current?.getBoundingClientRect();
-      const w = box?.width || viewportSize.w || 800;
-      const h = box?.height || viewportSize.h || 600;
-      const pos = positionsRef.current;
+  // Demand-driven RAF scheduler: runs ONLY when physics, animation, or dirty paint is active!
+  const requestDraw = useCallback(() => {
+    dirtyRef.current = true;
+    if (rafIdRef.current !== 0) return;
 
-      if (pos.size === 0) {
-        const next = { tx: w / 2, ty: h / 2, scale: 1 };
-        if (animate) animateCameraTo(next, 260);
-        else {
-          cameraRef.current = next;
-          applyCameraDom();
-          setZoomPct(100);
-        }
-        return;
-      }
-
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      pos.forEach((pt, id) => {
-        const r = (enrichedById.get(id)?.radius ?? 18) + 34;
-        if (pt.x - r < minX) minX = pt.x - r;
-        if (pt.x + r > maxX) maxX = pt.x + r;
-        if (pt.y - r < minY) minY = pt.y - r;
-        if (pt.y + r > maxY) maxY = pt.y + r;
-      });
-
-      const gw = Math.max(120, maxX - minX);
-      const gh = Math.max(120, maxY - minY);
-      const padX = 72;
-      const padY = 92;
-      const scale = Math.min(
-        1.45,
-        Math.max(0.28, Math.min((w - padX) / gw, (h - padY) / gh)),
-      );
-      const cx = (minX + maxX) / 2;
-      const cy = (minY + maxY) / 2;
-      const target: CameraState = {
-        tx: w / 2 - cx * scale,
-        ty: h / 2 - cy * scale - 14, // subtle offset above bottom dock
-        scale,
-      };
-      if (animate) {
-        animateCameraTo(target, 340);
-      } else {
-        cameraRef.current = target;
-        applyCameraDom();
-        setZoomPct(Math.round(scale * 100));
-      }
-    },
-    [animateCameraTo, applyCameraDom, enrichedById, viewportSize.h, viewportSize.w],
-  );
-
-  const centerOnNode = useCallback(
-    (nodeId: string) => {
-      const pt = positionsRef.current.get(nodeId);
-      const box = containerRef.current?.getBoundingClientRect();
-      if (!pt || !box) return;
-      const desiredScale = Math.min(1.6, Math.max(1.05, cameraRef.current.scale));
-      animateCameraTo(
-        {
-          tx: box.width / 2 - pt.x * desiredScale,
-          ty: box.height / 2 - pt.y * desiredScale - 12,
-          scale: desiredScale,
-        },
-        340,
-      );
-    },
-    [animateCameraTo],
-  );
-
-  // Track container resize cleanly (e.g. when sidebars drag-resize or collapse)
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect || rect.width < 10 || rect.height < 10) return;
-      setViewportSize((prev) => {
-        // Keep graph centered when container width changes during sidebar resize
-        const dx = (rect.width - prev.w) / 2;
-        const dy = (rect.height - prev.h) / 2;
-        if (prev.w > 0 && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
-          cameraRef.current = {
-            ...cameraRef.current,
-            tx: cameraRef.current.tx + dx,
-            ty: cameraRef.current.ty + dy,
-          };
-          applyCameraDom();
-        }
-        return { w: rect.width, h: rect.height };
-      });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [applyCameraDom]);
-
-  // Sync simulation graph whenever filtered nodes/edges change
-  const hasFittedInitialRef = useRef(false);
-  useEffect(() => {
-    const sim = simRef.current;
-    const prevCount = sim.nodes.length;
-    sim.setGraph(forceNodes, forceEdges, prevCount > 0);
-    if (prevCount === 0 || forceNodes.length !== prevCount) {
-      sim.warmup(prevCount === 0 ? 110 : 45);
-    }
-
-    if (layoutModeRef.current === "layered") {
-      const layered = computeLayeredPositions(forceNodes, forceEdges);
-      positionsRef.current = layered;
-    } else {
-      const nextPos = new Map<string, { x: number; y: number }>();
-      for (const n of sim.nodes) nextPos.set(n.id, { x: n.x, y: n.y });
-      positionsRef.current = nextPos;
-    }
-
-    applyGraphDom();
-
-    if (!hasFittedInitialRef.current && forceNodes.length > 0) {
-      hasFittedInitialRef.current = true;
-      fitToView(false);
-    }
-  }, [forceNodes, forceEdges, applyGraphDom, fitToView]);
-
-  // Switch between Force-Directed & Layered Topology with smooth tween
-  const handleSwitchLayoutMode = useCallback(
-    (nextMode: GraphLayoutMode) => {
-      if (nextMode === layoutModeRef.current) return;
-      layoutModeRef.current = nextMode;
-      setLayoutMode(nextMode);
-
-      const from = new Map<string, { x: number; y: number }>();
-      positionsRef.current.forEach((pt, id) => from.set(id, { ...pt }));
-
-      if (nextMode === "layered") {
-        const to = computeLayeredPositions(forceNodes, forceEdges);
-        layoutTweenRef.current = {
-          from,
-          to,
-          startTime: performance.now(),
-          duration: 380,
-        };
-      } else {
-        layoutTweenRef.current = null;
-        const sim = simRef.current;
-        for (const n of sim.nodes) {
-          const cur = from.get(n.id);
-          if (cur) {
-            n.x = cur.x;
-            n.y = cur.y;
-            n.vx = 0;
-            n.vy = 0;
-          }
-        }
-        sim.reheat(0.65);
-      }
-
-      setTimeout(() => fitToView(true), 120);
-    },
-    [forceEdges, forceNodes, fitToView],
-  );
-
-  // Trigger smooth center when user clicks a node in the left tree
-  useEffect(() => {
-    if (focusRequestSeq > 0 && focusTargetNodeId) {
-      setDimUnrelated(true);
-      centerOnNode(focusTargetNodeId);
-    }
-  }, [focusRequestSeq, focusTargetNodeId, centerOnNode]);
-
-  // Single 60fps RAF loop driving physics, layout tween, and camera easing
-  useEffect(() => {
-    let rafId = 0;
-    let lastZoomReport = 0;
-
-    const frame = (now: number) => {
-      let dirtyGraph = false;
+    const step = (now: number) => {
+      rafIdRef.current = 0;
+      let keepGoing = false;
 
       // 1. Camera interpolation
       const camAnim = cameraAnimRef.current;
       if (camAnim) {
         const rawT = Math.min(1, (now - camAnim.startTime) / camAnim.duration);
-        // Cubic ease-out
         const t = 1 - Math.pow(1 - rawT, 3);
         cameraRef.current = {
           tx: camAnim.start.tx + (camAnim.target.tx - camAnim.start.tx) * t,
           ty: camAnim.start.ty + (camAnim.target.ty - camAnim.start.ty) * t,
           scale: camAnim.start.scale + (camAnim.target.scale - camAnim.start.scale) * t,
         };
-        applyCameraDom();
+        dirtyRef.current = true;
         if (rawT >= 1) {
           cameraAnimRef.current = null;
           setZoomPct(Math.round(cameraRef.current.scale * 100));
+        } else {
+          keepGoing = true;
         }
       }
 
@@ -372,50 +392,276 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
             y: src.y + (dst.y - src.y) * t,
           });
         });
-        dirtyGraph = true;
+        dirtyRef.current = true;
         if (rawT >= 1) {
           layoutTweenRef.current = null;
+        } else {
+          keepGoing = true;
         }
       } else if (layoutModeRef.current === "force") {
         const sim = simRef.current;
         if (sim.isActive()) {
           sim.tick();
-          for (const n of sim.nodes) {
+          for (let i = 0; i < sim.nodes.length; i++) {
+            const n = sim.nodes[i];
             positionsRef.current.set(n.id, { x: n.x, y: n.y });
           }
-          dirtyGraph = true;
+          dirtyRef.current = true;
+          if (sim.isActive()) {
+            keepGoing = true;
+          }
         }
       }
 
-      if (dirtyGraph) {
-        applyGraphDom();
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        paintCanvas();
       }
 
-      if (now - lastZoomReport > 140) {
+      if (now - lastZoomReportRef.current > 140) {
         const pct = Math.round(cameraRef.current.scale * 100);
         setZoomPct((prev) => (prev === pct ? prev : pct));
-        lastZoomReport = now;
+        lastZoomReportRef.current = now;
       }
 
-      rafId = requestAnimationFrame(frame);
+      if (keepGoing) {
+        rafIdRef.current = requestAnimationFrame(step);
+      }
     };
 
-    rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
-  }, [applyCameraDom, applyGraphDom]);
+    rafIdRef.current = requestAnimationFrame(step);
+  }, [paintCanvas]);
 
-  // Wheel zoom centered at pointer
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = 0;
+      }
+    };
+  }, []);
+
+  const animateCameraTo = useCallback(
+    (target: CameraState, duration = 320) => {
+      cameraAnimRef.current = {
+        start: { ...cameraRef.current },
+        target,
+        startTime: performance.now(),
+        duration,
+      };
+      requestDraw();
+    },
+    [requestDraw],
+  );
+
+  const fitToView = useCallback(
+    (animate = true) => {
+      const box = containerRef.current?.getBoundingClientRect();
+      const w = box?.width || viewportRef.current.w || 800;
+      const h = box?.height || viewportRef.current.h || 600;
+      const pos = positionsRef.current;
+
+      if (pos.size === 0) {
+        const next = { tx: w / 2, ty: h / 2, scale: 1 };
+        if (animate) animateCameraTo(next, 260);
+        else {
+          cameraRef.current = next;
+          setZoomPct(100);
+          requestDraw();
+        }
+        return;
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      pos.forEach((pt, id) => {
+        const r = (renderStateRef.current.enrichedById.get(id)?.radius ?? 18) + 34;
+        if (pt.x - r < minX) minX = pt.x - r;
+        if (pt.x + r > maxX) maxX = pt.x + r;
+        if (pt.y - r < minY) minY = pt.y - r;
+        if (pt.y + r > maxY) maxY = pt.y + r;
+      });
+
+      const gw = Math.max(120, maxX - minX);
+      const gh = Math.max(120, maxY - minY);
+      const scale = Math.min(
+        1.45,
+        Math.max(0.24, Math.min((w - 72) / gw, (h - 92) / gh)),
+      );
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const target: CameraState = {
+        tx: w / 2 - cx * scale,
+        ty: h / 2 - cy * scale - 14,
+        scale,
+      };
+      if (animate) {
+        animateCameraTo(target, 320);
+      } else {
+        cameraRef.current = target;
+        setZoomPct(Math.round(scale * 100));
+        requestDraw();
+      }
+    },
+    [animateCameraTo, requestDraw],
+  );
+
+  const centerOnNode = useCallback(
+    (nodeId: string) => {
+      const pt = positionsRef.current.get(nodeId);
+      const box = containerRef.current?.getBoundingClientRect();
+      if (!pt || !box) return;
+      const desiredScale = Math.min(1.6, Math.max(1.05, cameraRef.current.scale));
+      animateCameraTo(
+        {
+          tx: box.width / 2 - pt.x * desiredScale,
+          ty: box.height / 2 - pt.y * desiredScale - 12,
+          scale: desiredScale,
+        },
+        320,
+      );
+    },
+    [animateCameraTo],
+  );
+
+  // Track container resize cleanly WITHOUT resetting or reheating physics simulation
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 10 || rect.height < 10) return;
+      const prev = viewportRef.current;
+      const dx = (rect.width - prev.w) / 2;
+      const dy = (rect.height - prev.h) / 2;
+      viewportRef.current = { w: rect.width, h: rect.height };
+      if (prev.w > 0 && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)) {
+        cameraRef.current = {
+          ...cameraRef.current,
+          tx: cameraRef.current.tx + dx,
+          ty: cameraRef.current.ty + dy,
+        };
+      }
+      requestDraw();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [requestDraw]);
+
+  // Sync simulation graph whenever filtered nodes/edges change (stable deps, no resize reheat!)
+  const hasFittedInitialRef = useRef(false);
+  useEffect(() => {
+    const sim = simRef.current;
+    const prevCount = sim.nodes.length;
+    sim.setGraph(forceNodes, forceEdges, prevCount > 0);
+    if (prevCount === 0 || forceNodes.length !== prevCount) {
+      // Time-budgeted (<14ms) initial warmup; remaining relaxation runs progressively in RAF
+      sim.warmup(prevCount === 0 ? 75 : 32, 14);
+    }
+
+    if (layoutModeRef.current === "layered") {
+      positionsRef.current = computeLayeredPositions(forceNodes, forceEdges);
+    } else {
+      const nextPos = new Map<string, { x: number; y: number }>();
+      for (const n of sim.nodes) nextPos.set(n.id, { x: n.x, y: n.y });
+      positionsRef.current = nextPos;
+    }
+
+    if (!hasFittedInitialRef.current && forceNodes.length > 0) {
+      hasFittedInitialRef.current = true;
+      fitToView(false);
+    } else {
+      requestDraw();
+    }
+  }, [forceNodes, forceEdges, fitToView, requestDraw]);
+
+  // Repaint on visual highlight changes (selection, hover, dim toggle)
+  useEffect(() => {
+    requestDraw();
+  }, [selectedNodeId, hoveredNodeId, dimUnrelated, oneHopSet, requestDraw]);
+
+  // Smooth center when user clicks a node in the left tree
+  useEffect(() => {
+    if (focusRequestSeq > 0 && focusTargetNodeId) {
+      setDimUnrelated(true);
+      centerOnNode(focusTargetNodeId);
+    }
+  }, [focusRequestSeq, focusTargetNodeId, centerOnNode]);
+
+  const handleSwitchLayoutMode = useCallback(
+    (nextMode: GraphLayoutMode) => {
+      if (nextMode === layoutModeRef.current) return;
+      layoutModeRef.current = nextMode;
+      setLayoutMode(nextMode);
+
+      const from = new Map<string, { x: number; y: number }>();
+      positionsRef.current.forEach((pt, id) => from.set(id, { ...pt }));
+
+      if (nextMode === "layered") {
+        const to = computeLayeredPositions(forceNodes, forceEdges);
+        layoutTweenRef.current = {
+          from,
+          to,
+          startTime: performance.now(),
+          duration: 360,
+        };
+      } else {
+        layoutTweenRef.current = null;
+        const sim = simRef.current;
+        for (const n of sim.nodes) {
+          const cur = from.get(n.id);
+          if (cur) {
+            n.x = cur.x;
+            n.y = cur.y;
+            n.vx = 0;
+            n.vy = 0;
+          }
+        }
+        sim.reheat(0.65);
+      }
+      requestDraw();
+      window.setTimeout(() => fitToView(true), 120);
+    },
+    [forceEdges, forceNodes, fitToView, requestDraw],
+  );
+
+  // Hit-test world coordinates against rendered nodes (reverse order = top-most first)
+  const hitTestNode = useCallback((clientX: number, clientY: number): string | null => {
+    const box = canvasRef.current?.getBoundingClientRect();
+    if (!box) return null;
+    const cam = cameraRef.current;
+    const wx = (clientX - box.left - cam.tx) / cam.scale;
+    const wy = (clientY - box.top - cam.ty) / cam.scale;
+    const list = renderStateRef.current.nodes;
+    const pos = positionsRef.current;
+    const hitPad = 4 / Math.max(cam.scale, 0.5);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const item = list[i];
+      const pt = pos.get(item.node.id);
+      if (!pt) continue;
+      const dx = wx - pt.x;
+      const dy = wy - pt.y;
+      const r = item.radius + hitPad;
+      if (dx * dx + dy * dy <= r * r) {
+        return item.node.id;
+      }
+    }
+    return null;
+  }, []);
+
   const handleWheel = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+    (e: React.WheelEvent<HTMLCanvasElement>) => {
       e.preventDefault();
       cameraAnimRef.current = null;
-      const box = svgRef.current?.getBoundingClientRect();
+      const box = canvasRef.current?.getBoundingClientRect();
       if (!box) return;
       const mx = e.clientX - box.left;
       const my = e.clientY - box.top;
       const cam = cameraRef.current;
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const nextScale = Math.min(3.2, Math.max(0.24, cam.scale * factor));
+      const nextScale = Math.min(3.2, Math.max(0.2, cam.scale * factor));
       const wx = (mx - cam.tx) / cam.scale;
       const wy = (my - cam.ty) / cam.scale;
       cameraRef.current = {
@@ -423,18 +669,19 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         ty: my - wy * nextScale,
         scale: nextScale,
       };
-      applyCameraDom();
+      setZoomPct(Math.round(nextScale * 100));
+      requestDraw();
     },
-    [applyCameraDom],
+    [requestDraw],
   );
 
   const handleZoomStep = useCallback(
-    (mult: number) => {
+    (factor: number) => {
       const box = containerRef.current?.getBoundingClientRect();
-      const cx = (box?.width ?? 800) / 2;
-      const cy = (box?.height ?? 600) / 2;
+      const cx = (box?.width || viewportRef.current.w) / 2;
+      const cy = (box?.height || viewportRef.current.h) / 2;
       const cam = cameraRef.current;
-      const nextScale = Math.min(3.2, Math.max(0.24, cam.scale * mult));
+      const nextScale = Math.min(3.2, Math.max(0.2, cam.scale * factor));
       const wx = (cx - cam.tx) / cam.scale;
       const wy = (cy - cam.ty) / cam.scale;
       animateCameraTo(
@@ -443,65 +690,56 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
           ty: cy - wy * nextScale,
           scale: nextScale,
         },
-        180,
+        200,
       );
     },
     [animateCameraTo],
   );
 
-  // Background pointer down -> pan
-  const handleSvgPointerDown = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
-    // Only start canvas pan when clicking background
-    const target = e.target as Element | null;
-    if (target?.closest("[data-asset-node]")) return;
-    cameraAnimRef.current = null;
-    dragRef.current = {
-      kind: "pan",
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      startTx: cameraRef.current.tx,
-      startTy: cameraRef.current.ty,
-      moved: false,
-    };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  }, []);
-
-  // Node pointer down -> drag node or click
-  const handleNodePointerDown = useCallback(
-    (nodeId: string, e: React.PointerEvent<SVGGElement>) => {
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
       if (e.button !== 0) return;
-      e.stopPropagation();
       cameraAnimRef.current = null;
-      layoutTweenRef.current = null;
-      dragRef.current = {
-        kind: "node",
-        nodeId,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        startTx: 0,
-        startTy: 0,
-        moved: false,
-      };
-      svgRef.current?.setPointerCapture(e.pointerId);
+      const hitId = hitTestNode(e.clientX, e.clientY);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (hitId) {
+        dragRef.current = {
+          kind: "node",
+          nodeId: hitId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startTx: cameraRef.current.tx,
+          startTy: cameraRef.current.ty,
+          moved: false,
+        };
+      } else {
+        dragRef.current = {
+          kind: "pan",
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startTx: cameraRef.current.tx,
+          startTy: cameraRef.current.ty,
+          moved: false,
+        };
+      }
     },
-    [],
+    [hitTestNode],
   );
 
-  const handleSvgPointerMove = useCallback(
-    (e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
       const drag = dragRef.current;
-      if (!drag) return;
+      if (!drag) {
+        const hit = hitTestNode(e.clientX, e.clientY);
+        setHoveredNodeId((prev) => (prev === hit ? prev : hit));
+        return;
+      }
+
       const dx = e.clientX - drag.startClientX;
       const dy = e.clientY - drag.startClientY;
-      if (!drag.moved && Math.hypot(dx, dy) > 4) {
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 3) {
         drag.moved = true;
-        if (drag.kind === "node" && drag.nodeId && layoutModeRef.current === "force") {
-          simRef.current.alphaTarget = 0.22;
-          simRef.current.reheat(0.3);
-        }
       }
-      if (!drag.moved) return;
 
       if (drag.kind === "pan") {
         cameraRef.current = {
@@ -509,9 +747,9 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
           tx: drag.startTx + dx,
           ty: drag.startTy + dy,
         };
-        applyCameraDom();
+        requestDraw();
       } else if (drag.kind === "node" && drag.nodeId) {
-        const box = svgRef.current?.getBoundingClientRect();
+        const box = canvasRef.current?.getBoundingClientRect();
         if (!box) return;
         const cam = cameraRef.current;
         const wx = (e.clientX - box.left - cam.tx) / cam.scale;
@@ -519,50 +757,49 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         positionsRef.current.set(drag.nodeId, { x: wx, y: wy });
         if (layoutModeRef.current === "force") {
           simRef.current.pinNode(drag.nodeId, wx, wy);
+          simRef.current.reheat(0.35);
         }
-        applyGraphDom();
+        requestDraw();
       }
     },
-    [applyCameraDom, applyGraphDom],
+    [hitTestNode, requestDraw],
   );
 
-  const handleSvgPointerUp = useCallback(
-    (e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerUp = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>) => {
       const drag = dragRef.current;
-      if (!drag) return;
       dragRef.current = null;
-      try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
       }
+      if (!drag) return;
 
       if (drag.kind === "node" && drag.nodeId) {
         if (layoutModeRef.current === "force") {
           simRef.current.unpinNode(drag.nodeId);
-          simRef.current.alphaTarget = 0;
         }
         if (!drag.moved) {
-          setDimUnrelated(true);
           onSelectNode(drag.nodeId);
+          setDimUnrelated(true);
+          centerOnNode(drag.nodeId);
         }
       } else if (drag.kind === "pan" && !drag.moved) {
-        // Clicking empty canvas restores full 100% opacity view cleanly
         setDimUnrelated(false);
       }
     },
-    [onSelectNode],
+    [centerOnNode, onSelectNode],
   );
 
-  const registerNodeRef = useCallback((id: string, el: SVGGElement | null) => {
-    if (el) nodeGroupRefs.current.set(id, el);
-    else nodeGroupRefs.current.delete(id);
-  }, []);
-
-  const registerEdgeRef = useCallback((id: string, el: SVGLineElement | null) => {
-    if (el) edgeLineRefs.current.set(id, el);
-    else edgeLineRefs.current.delete(id);
-  }, []);
+  const handleDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const hitId = hitTestNode(e.clientX, e.clientY);
+      if (hitId && onLaunchWithTarget) {
+        const item = renderStateRef.current.enrichedById.get(hitId);
+        if (item) onLaunchWithTarget(item.node.display_name);
+      }
+    },
+    [hitTestNode, onLaunchWithTarget],
+  );
 
   const hoveredItem = hoveredNodeId ? enrichedById.get(hoveredNodeId) ?? null : null;
 
@@ -635,7 +872,7 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         </span>
       </div>
 
-      {/* Empty State */}
+      {/* Empty State or High-DPI Canvas 2D Graph */}
       {nodes.length === 0 ? (
         <div className="relative z-10 h-full flex flex-col items-center justify-center text-xs text-[var(--text-muted)] gap-2.5 px-6 text-center">
           <div className="w-14 h-14 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-center">
@@ -649,207 +886,22 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
           </p>
         </div>
       ) : (
-        <svg
-          ref={svgRef}
-          className="w-full h-full cursor-grab active:cursor-grabbing touch-none"
+        <canvas
+          ref={canvasRef}
+          className={`w-full h-full touch-none block ${
+            hoveredNodeId ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
+          }`}
           onWheel={handleWheel}
-          onPointerDown={handleSvgPointerDown}
-          onPointerMove={handleSvgPointerMove}
-          onPointerUp={handleSvgPointerUp}
-          onPointerCancel={handleSvgPointerUp}
-        >
-          <defs>
-            <filter id="asset-node-glow" x="-40%" y="-40%" width="180%" height="180%">
-              <feDropShadow dx="0" dy="2" stdDeviation="4" floodColor="rgba(0,0,0,0.35)" />
-            </filter>
-          </defs>
-
-          <g ref={worldGroupRef}>
-            {/* Edges Layer */}
-            <g className="asset-edges-layer">
-              {forceEdges.map((edge) => {
-                const touchesFocal =
-                  !focalId || edge.source === focalId || edge.target === focalId;
-                const isCross = edge.kind === "cross_ref";
-                const ptA = positionsRef.current.get(edge.source);
-                const ptB = positionsRef.current.get(edge.target);
-
-                return (
-                  <line
-                    key={edge.id}
-                    ref={(el) => registerEdgeRef(edge.id, el)}
-                    x1={ptA?.x ?? 0}
-                    y1={ptA?.y ?? 0}
-                    x2={ptB?.x ?? 0}
-                    y2={ptB?.y ?? 0}
-                    stroke={
-                      isCross
-                        ? "var(--sev-low-text)"
-                        : touchesFocal && focalId
-                          ? "var(--text-secondary)"
-                          : "var(--border-strong)"
-                    }
-                    strokeWidth={touchesFocal && focalId ? (isCross ? 1.8 : 2) : isCross ? 1.3 : 1.4}
-                    strokeDasharray={isCross ? "5 4" : undefined}
-                    strokeLinecap="round"
-                    style={{
-                      opacity: focalId ? (touchesFocal ? 0.9 : 0.14) : isCross ? 0.65 : 0.55,
-                      transition: "opacity 180ms ease, stroke-width 180ms ease",
-                    }}
-                  />
-                );
-              })}
-            </g>
-
-            {/* Nodes Layer */}
-            <g className="asset-nodes-layer">
-              {nodes.map((item) => {
-                const { node, radius, highestSeverity, suspectedHoneypot, vulns, shortLabel } =
-                  item;
-                const isSelected = node.id === selectedNodeId;
-                const isHovered = node.id === hoveredNodeId;
-                const inNeighborhood = !oneHopSet || oneHopSet.has(node.id);
-                const sevStyle = highestSeverity ? SEVERITY_META[highestSeverity] : null;
-                const pt = positionsRef.current.get(node.id) ?? { x: 0, y: 0 };
-
-                const fillColor = sevStyle ? sevStyle.fillVar : "var(--bg-card)";
-                const ringColor = sevStyle
-                  ? sevStyle.borderVar
-                  : isSelected
-                    ? "var(--accent-primary)"
-                    : "var(--border-strong)";
-                const accentDotColor = sevStyle
-                  ? sevStyle.textVar
-                  : node.test_status === "tested"
-                    ? "#34d399"
-                    : node.test_status === "in_progress"
-                      ? "#38bdf8"
-                      : "var(--text-muted)";
-
-                return (
-                  <g
-                    key={node.id}
-                    data-asset-node={node.id}
-                    ref={(el) => registerNodeRef(node.id, el)}
-                    transform={`translate(${pt.x.toFixed(2)} ${pt.y.toFixed(2)})`}
-                    onPointerDown={(e) => handleNodePointerDown(node.id, e)}
-                    onPointerEnter={() => setHoveredNodeId(node.id)}
-                    onPointerLeave={() =>
-                      setHoveredNodeId((cur) => (cur === node.id ? null : cur))
-                    }
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      centerOnNode(node.id);
-                    }}
-                    className="cursor-pointer"
-                    style={{
-                      opacity: inNeighborhood ? 1 : 0.2,
-                      transition: "opacity 180ms ease",
-                    }}
-                  >
-                    {/* Selected / Hovered Outer Halo */}
-                    {(isSelected || isHovered) && (
-                      <circle
-                        r={radius + (isSelected ? 7 : 5)}
-                        fill="none"
-                        stroke={sevStyle ? sevStyle.textVar : "var(--accent-primary)"}
-                        strokeWidth={isSelected ? 2 : 1.25}
-                        opacity={isSelected ? 0.65 : 0.35}
-                      />
-                    )}
-
-                    {/* Suspected Honeypot Amber Dashed Warning Ring */}
-                    {suspectedHoneypot && (
-                      <circle
-                        r={radius + 4.5}
-                        fill="none"
-                        stroke="#f59e0b"
-                        strokeWidth={2}
-                        strokeDasharray="4 3"
-                      />
-                    )}
-
-                    {/* Main Node Disc (Connected Papers style) */}
-                    <circle
-                      r={radius}
-                      fill={fillColor}
-                      stroke={ringColor}
-                      strokeWidth={isSelected ? 2.5 : sevStyle ? 2 : 1.4}
-                      filter={isSelected || sevStyle ? "url(#asset-node-glow)" : undefined}
-                    />
-
-                    {/* Subtle inner core ring / status dot */}
-                    <circle
-                      r={Math.max(3.5, radius * 0.26)}
-                      fill={accentDotColor}
-                      opacity={sevStyle ? 0.92 : 0.72}
-                    />
-
-                    {/* Top-Right Micro Lock Icon when manual_override = 1 */}
-                    {node.manual_override && (
-                      <g transform={`translate(${(radius * 0.72).toFixed(1)} ${(-radius * 0.72).toFixed(1)})`}>
-                        <circle
-                          r={6.8}
-                          fill="var(--bg-popover)"
-                          stroke="#f59e0b"
-                          strokeWidth={1.3}
-                        />
-                        <path
-                          d="M-2.2 -0.2 V-1.7 A2.2 2.2 0 0 1 2.2 -1.7 V-0.2 M-3 0 H3 V3.4 H-3 Z"
-                          fill="none"
-                          stroke="#f59e0b"
-                          strokeWidth={1.15}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </g>
-                    )}
-
-                    {/* Bottom-Right Vuln Count Micro Pill */}
-                    {vulns.length > 0 && (
-                      <g transform={`translate(${(radius * 0.74).toFixed(1)} ${(radius * 0.74).toFixed(1)})`}>
-                        <circle
-                          r={7.5}
-                          fill="var(--bg-popover)"
-                          stroke={sevStyle ? sevStyle.textVar : "var(--border-strong)"}
-                          strokeWidth={1.4}
-                        />
-                        <text
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fontSize={8.5}
-                          fontWeight={700}
-                          fill={sevStyle ? sevStyle.textVar : "var(--text-primary)"}
-                          className="font-mono"
-                        >
-                          {vulns.length > 9 ? "9+" : vulns.length}
-                        </text>
-                      </g>
-                    )}
-
-                    {/* Node Label */}
-                    <text
-                      y={radius + 14}
-                      textAnchor="middle"
-                      fontSize={isSelected || radius >= 24 ? 11 : 10}
-                      fontWeight={isSelected ? 600 : 500}
-                      fill="var(--text-primary)"
-                      stroke="var(--bg-canvas)"
-                      strokeWidth={3.2}
-                      paintOrder="stroke"
-                      className="font-mono pointer-events-none"
-                    >
-                      {shortLabel}
-                    </text>
-                  </g>
-                );
-              })}
-            </g>
-          </g>
-        </svg>
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onPointerLeave={() => setHoveredNodeId(null)}
+          onDoubleClick={handleDoubleClick}
+        />
       )}
 
-      {/* Compact Hover Tooltip (top-right under legend) */}
+      {/* Compact Hover Tooltip */}
       {hoveredItem && (
         <div className="pointer-events-none absolute top-12 right-3.5 z-20 max-w-[270px] px-3 py-2 rounded-2xl bg-[var(--bg-popover)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl text-[11px] space-y-1">
           <div className="flex items-center gap-1.5">
@@ -881,7 +933,6 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
 
       {/* Floating Bottom Micro-Control Bar */}
       <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 max-w-[96%] flex items-center gap-1.5 flex-wrap justify-center px-2.5 py-1.5 rounded-full bg-[var(--bg-popover)]/92 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl">
-        {/* View Toggle: Force vs Layered */}
         <div className="inline-flex items-center p-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
           <button
             type="button"
@@ -911,7 +962,6 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
 
         <span className="h-4 w-[1px] bg-[var(--border-subtle)]" />
 
-        {/* Fit / Center + Zoom controls */}
         <div className="inline-flex items-center gap-0.5">
           <button
             type="button"
@@ -945,7 +995,6 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
 
         <span className="h-4 w-[1px] bg-[var(--border-subtle)]" />
 
-        {/* Severity Legend Filter */}
         <div className="inline-flex items-center gap-1">
           {SEVERITY_LEGEND.map((item) => {
             const active = activeSeverities.has(item.key);
@@ -971,7 +1020,6 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
           })}
         </div>
 
-        {/* Launch New Chat With Selected Target */}
         {selectedEnriched && onLaunchWithTarget && (
           <>
             <span className="h-4 w-[1px] bg-[var(--border-subtle)]" />

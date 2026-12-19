@@ -228,6 +228,19 @@ impl PersistentShellPool {
             truncated: spill.truncated,
         })
     }
+
+    /// Best-effort synchronous teardown of all persistent WSL/bash shells (for shutdown).
+    pub fn try_close_all(&self) {
+        if let Ok(mut guard) = self.shells.try_lock() {
+            for (_, shell) in guard.drain() {
+                if let Ok(mut inner) = shell.inner.try_lock() {
+                    if let Some(mut s) = inner.take() {
+                        let _ = s.child.start_kill();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Thread-safe pool of persistent SSH channels keyed by host ID.
@@ -248,6 +261,19 @@ impl SshShellPool {
         };
         if let Some(shell) = existing {
             shell.reset().await;
+        }
+    }
+
+    /// Best-effort synchronous teardown of all persistent SSH shells (for shutdown).
+    pub fn try_close_all(&self) {
+        if let Ok(mut guard) = self.shells.try_lock() {
+            for (_, shell) in guard.drain() {
+                if let Ok(mut inner) = shell.inner.try_lock() {
+                    if let Some(mut s) = inner.take() {
+                        let _ = s.child.start_kill();
+                    }
+                }
+            }
         }
     }
 

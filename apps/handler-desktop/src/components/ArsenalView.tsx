@@ -50,6 +50,7 @@ import type {
   ArsenalTab,
   ExternalAgentStatusDto,
   GroupTelemetry,
+  KaliToolPackDto,
   McpServerConfig,
   MissingSkillRecord,
   OnlineSkillCandidateDto,
@@ -64,6 +65,7 @@ import type {
   ToolCategory,
   WeaponScriptDto,
 } from "../types/handler";
+import type { ActiveToolInstallState } from "./BottomTerminalPanel";
 import { AgentBrandIcon } from "./BrandIcons";
 import { AddMcpServerModal } from "./AddMcpServerModal";
 import { CapsuleSelect } from "./CapsuleSelect";
@@ -89,6 +91,11 @@ interface ArsenalViewProps {
   gatewayListen: string;
   egressLocked: boolean;
   initialTab?: ArsenalTab;
+  activeInstall: ActiveToolInstallState | null;
+  onStartToolInstall: (tool: SecurityToolStatus, channel?: "auto" | "docker_slot") => Promise<void>;
+  onStartPackInstall: (pack: KaliToolPackDto, selectedIds: string[]) => Promise<void>;
+  onOpenBottomTerminal: () => void;
+  onUpdateSecurityTools: (tools: SecurityToolStatus[]) => void;
   onUpdateExternalAgents: (agents: ExternalAgentStatusDto[]) => void;
   onRefreshBootstrap: () => Promise<void>;
   onInsertPrompt: (text: string) => void;
@@ -122,6 +129,11 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   gatewayListen,
   egressLocked,
   initialTab,
+  activeInstall,
+  onStartToolInstall,
+  onStartPackInstall,
+  onOpenBottomTerminal,
+  onUpdateSecurityTools,
   onUpdateExternalAgents,
   onRefreshBootstrap,
   onInsertPrompt,
@@ -407,6 +419,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
     try {
       const list = await refreshSecurityTools();
       setToolsList(list);
+      onUpdateSecurityTools(list);
       const ready = list.filter((t) => t.installed).length;
       onStatusToast(`安全工具探测完成: ${ready}/${list.length} 已就绪`);
     } catch (e) {
@@ -431,6 +444,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
         is_custom: true,
       });
       setToolsList(list);
+      onUpdateSecurityTools(list);
       setShowAddToolModal(false);
       onStatusToast(`已注册自定义工具: ${customToolForm.binary.trim()}`);
     } catch (e) {
@@ -681,8 +695,15 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
             toolsList={toolsList}
             weaponsScripts={weaponsScripts}
             probingTools={probingTools}
+            activeInstall={activeInstall}
+            onStartToolInstall={onStartToolInstall}
+            onStartPackInstall={onStartPackInstall}
+            onOpenBottomTerminal={onOpenBottomTerminal}
             onRefreshTools={handleRefreshTools}
-            onToolsUpdated={setToolsList}
+            onToolsUpdated={(next) => {
+              setToolsList(next);
+              onUpdateSecurityTools(next);
+            }}
             onOpenAddToolModal={() => setShowAddToolModal(true)}
             onInsertPrompt={onInsertPrompt}
             onStatusToast={onStatusToast}
