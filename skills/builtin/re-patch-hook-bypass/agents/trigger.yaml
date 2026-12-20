@@ -1,0 +1,8 @@
+skill_id: re-patch-hook-bypass
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "bypass", "hook", "patch", "re", "不硬逆算法，用文件 Patch 改分支、内存 Patch 改运行态、Frida Hook 改参数/返回值、NativeF"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: pwn-heap-tcache-fastbin
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "fastbin", "heap", "pwn", "tcache", "小堆题的判据链条：chunk size→下标算死、key 字段在第几个 qword、2.32 起 fd 必须先 mang"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.7.0",
+  "skill_id": "pwn-vm-jit-interpreter",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 25031
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 481
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 20583
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 11491
+    },
+    {
+      "path": "scripts/helper.py",
+      "kind": "script",
+      "size_bytes": 62021
+    }
+  ]
+}

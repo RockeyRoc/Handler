@@ -785,6 +785,7 @@ impl DesktopState {
                 );
             }
         }
+        super::arsenal::invalidate_skills_scan_cache();
         self.skills_set_enabled(&norm, true)
     }
 
@@ -817,6 +818,7 @@ impl DesktopState {
         let mut disabled = self.load_disabled_skill_slugs();
         disabled.remove(&norm);
         let _ = self.save_disabled_skill_slugs(&disabled);
+        super::arsenal::invalidate_skills_scan_cache();
 
         if let Ok(store) = GraphStore::open(&self.orchestration_db_path()) {
             let _ = store.mark_skill_uninstalled(&norm, is_builtin);

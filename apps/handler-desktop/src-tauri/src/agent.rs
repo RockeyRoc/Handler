@@ -5589,7 +5589,6 @@ pub(crate) fn build_chat_completions_payload(
         "messages": messages,
         "stream": true,
         "stream_options": { "include_usage": true },
-        "max_tokens": target.max_output_tokens,
     });
     if let Some(limit) = target.max_output_tokens.filter(|&n| n > 0) {
         payload_val["max_tokens"] = json!(limit);

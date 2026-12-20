@@ -1,0 +1,8 @@
+skill_id: re-android-apk-jni
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "APK 先当 zip 分诊（dex 数 / abi / 壳指纹三路交叉），jadx 定位签名拼接点；签名落在 nativ", "android", "apk", "jni", "re"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

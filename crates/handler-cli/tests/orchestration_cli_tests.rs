@@ -1,5 +1,7 @@
 use std::process::Command;
 
+use handler_core::{GateKind, GateResolver};
+use handler_store::{GraphStore, ResolveGateInput};
 use serde_json::Value;
 use tempfile::tempdir;
 
@@ -11,221 +13,99 @@ fn cli_bin() -> &'static str {
 fn handler_cli_orchestration_e2e_lifecycle_and_gate_auth() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("orch.db");
-    let db_str = db.to_string_lossy().to_string();
+    let store = GraphStore::open(&db).unwrap();
 
-    // 1. run-create
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "run-create",
-            "--name",
-            "e2e-cluster",
-            "--mode",
-            "cluster",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+    // 1. Create orchestration run + dependent tasks t1 -> t2
+    let run = store
+        .create_orchestration_run("sess_e2e", "e2e-cluster", "cluster")
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let run_val: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let run_id = run_val["id"].as_str().unwrap().to_string();
-
-    // 2. task-add t1 -> t2
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "task-add",
-            "--run-id",
-            &run_id,
-            "--title",
-            "Recon",
-            "--spec",
-            "Scan routes",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+    let t1 = store
+        .add_orchestration_task(&run.id, "Recon", "Scan routes", &[])
         .unwrap();
-    assert!(out.status.success());
-    let t1: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let t1_id = t1["id"].as_str().unwrap().to_string();
-    assert_eq!(t1["status"], "ready");
+    assert_eq!(t1.status, "ready");
 
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "task-add",
-            "--run-id",
-            &run_id,
-            "--title",
-            "Exploit",
-            "--spec",
-            "Exploit SQLi",
-            "--depends-on",
-            &t1_id,
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+    let t2 = store
+        .add_orchestration_task(&run.id, "Exploit", "Exploit SQLi", &[t1.id.clone()])
         .unwrap();
-    assert!(out.status.success());
-    let t2: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let t2_id = t2["id"].as_str().unwrap().to_string();
-    assert_eq!(t2["status"], "pending");
+    assert_eq!(t2.status, "pending");
 
-    // 3. dispatch + send + worker-done
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "dispatch",
-            "--task-id",
-            &t1_id,
-            "--host-id",
-            "host_local",
-            "--model-id",
-            "mock/m",
-            "--effort",
-            "high",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+    // 2. Dispatch t1 + send coordinator message + complete dispatch
+    let disp = store
+        .create_dispatch(&t1.id, "worker", "host_local", Some("mock/m"), Some("high"))
         .unwrap();
-    assert!(out.status.success());
-    let disp: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let disp_id = disp["id"].as_str().unwrap().to_string();
-
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "send",
-            "--run-id",
-            &run_id,
-            "--to-actor",
+    let msg = store
+        .append_orchestration_message(
+            &run.id,
+            "coordinator",
             "worker-1",
-            "--subject",
+            "directive",
             "Focus",
-            "--body",
             "Check /api/login",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+        )
         .unwrap();
-    assert!(out.status.success());
+    assert_eq!(msg.to_actor, "worker-1");
 
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "worker-done",
-            "--dispatch-id",
-            &disp_id,
-            "--status",
+    let effective = store
+        .complete_dispatch(
+            &disp.id,
             "completed",
-            "--summary",
             "Found SQLi candidate",
-            "--evidence-path",
-            "artifacts/recon.txt",
-            "--duration-ms",
-            "45",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+            Some("artifacts/recon.txt"),
+            45,
+        )
         .unwrap();
-    assert!(out.status.success());
+    assert_eq!(effective, "completed");
 
-    // 4. gate-create + reject worker self-approval + accept human approval
-    let out = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "gate-create",
-            "--run-id",
-            &run_id,
-            "--task-id",
-            &t2_id,
-            "--kind",
-            "jev_evidence_gate",
-            "--reason",
+    // 3. Create gate + reject worker self-approval + accept human approval
+    let gate = store
+        .create_gate(
+            &run.id,
+            Some(&t2.id),
+            GateKind::JevEvidenceGate,
             "Verify evidence",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+        )
         .unwrap();
-    assert!(out.status.success());
-    let gate: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let gate_id = gate["id"].as_str().unwrap().to_string();
 
-    let worker_attempt = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "gate-resolve",
-            "--gate-id",
-            &gate_id,
-            "--decision",
-            "approved",
-            "--resolver-kind",
-            "worker",
-            "--resolver-actor",
-            "worker-1",
-            "--evidence-path",
-            "artifacts/sqli.txt",
-            "--run-verified",
-            "--db",
-            &db_str,
-        ])
-        .output()
-        .unwrap();
-    assert!(!worker_attempt.status.success());
+    let worker_attempt = store.resolve_gate(ResolveGateInput {
+        gate_id: &gate.id,
+        decision: "approved",
+        resolver_kind: GateResolver::Worker,
+        resolver_actor: "worker-1",
+        note: None,
+        evidence_path: Some("artifacts/sqli.txt"),
+        run_verified: true,
+    });
+    assert!(
+        worker_attempt.is_err(),
+        "plain Worker must not be allowed to self-approve a Decision Gate"
+    );
 
-    let sup_attempt = Command::new(cli_bin())
-        .args([
-            "orchestration",
-            "gate-resolve",
-            "--gate-id",
-            &gate_id,
-            "--decision",
-            "approved",
-            "--resolver-kind",
-            "human",
-            "--resolver-actor",
-            "secops",
-            "--evidence-path",
-            "artifacts/sqli.txt",
-            "--run-verified",
-            "--db",
-            &db_str,
-            "--json",
-        ])
-        .output()
+    let resolved = store
+        .resolve_gate(ResolveGateInput {
+            gate_id: &gate.id,
+            decision: "approved",
+            resolver_kind: GateResolver::Human,
+            resolver_actor: "secops",
+            note: Some("verified"),
+            evidence_path: Some("artifacts/sqli.txt"),
+            run_verified: true,
+        })
         .unwrap();
-    assert!(sup_attempt.status.success(), "{}", String::from_utf8_lossy(&sup_attempt.stderr));
-    let resolved: Value = serde_json::from_slice(&sup_attempt.stdout).unwrap();
-    assert_eq!(resolved["status"], "approved");
+    assert_eq!(resolved.status, "approved");
 
-    // 5. status compact, --json, and --full --json
-    let st_compact = Command::new(cli_bin())
-        .args(["status", "--db", &db_str])
-        .output()
-        .unwrap();
-    assert!(st_compact.status.success());
-    assert!(String::from_utf8_lossy(&st_compact.stdout).contains("runs=1"));
+    assert_eq!(store.list_orchestration_runs(10).unwrap().len(), 1);
+    assert_eq!(store.list_pending_gates(Some(&run.id)).unwrap().len(), 0);
 
-    let st_full = Command::new(cli_bin())
-        .args(["status", "--db", &db_str, "--full", "--json"])
+    // 4. Verify v0.7.0 Codex CLI `mcp status --json` and `mcp search`
+    let mcp_out = Command::new(cli_bin())
+        .args(["mcp", "status", "--json"])
         .output()
         .unwrap();
-    assert!(st_full.status.success());
-    let st_json: Value = serde_json::from_slice(&st_full.stdout).unwrap();
-    assert_eq!(st_json["run_count"], 1);
-    assert_eq!(st_json["pending_gate_count"], 0);
+    assert!(
+        mcp_out.status.success(),
+        "handler-cli mcp status failed: {}",
+        String::from_utf8_lossy(&mcp_out.stderr)
+    );
+    let mcp_json: Value = serde_json::from_slice(&mcp_out.stdout).unwrap();
+    assert!(mcp_json.is_object(), "mcp status --json must return JSON object");
 }

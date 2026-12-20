@@ -1,0 +1,8 @@
+skill_id: re-obfuscation-mba
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "mba", "obfuscation", "re", "先按指纹判出 OLLVM 平坦化 / BCF / 花指令 / MBA 四层，再用 state 常量还原真实块序、用 mb"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

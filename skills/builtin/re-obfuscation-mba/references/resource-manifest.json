@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.7.0",
+  "skill_id": "re-obfuscation-mba",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 14213
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 460
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 15783
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 9120
+    },
+    {
+      "path": "scripts/helper.py",
+      "kind": "script",
+      "size_bytes": 37437
+    }
+  ]
+}

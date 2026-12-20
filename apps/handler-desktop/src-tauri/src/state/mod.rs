@@ -168,11 +168,23 @@ fn find_deployed_builtin_skill_source(slug: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("skills").join("builtin").join(slug));
+            candidates.push(dir.join("resources").join("skills").join("builtin").join(slug));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("skills").join("builtin").join(slug));
+        for anc in cwd.ancestors().take(5) {
+            candidates.push(anc.join("skills").join("builtin").join(slug));
+        }
     }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("skills")
+            .join("builtin")
+            .join(slug),
+    );
     candidates.into_iter().find(|p| p.is_dir())
 }
 

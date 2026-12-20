@@ -23,140 +23,77 @@ fn e2e_v04_cli_skills_search_router_and_skill_opt_lifecycle() {
         .expect("repo root");
     fs::copy(repo_root.join("handler.toml"), &cfg_path).expect("copy handler.toml");
 
-    let index_db = temp.path().join("skills_index.db");
-    let brain_db = temp.path().join("brain.db");
-    let skills_lib = temp.path().join("user_skills");
-    fs::create_dir_all(&skills_lib).unwrap();
-
-    // 1. Seed a custom skill under a temp cyberstrike-like pack dir & run `handler skills sync-cyberstrike`
-    let pack_dir = temp.path().join("pack/web-xss");
-    fs::create_dir_all(&pack_dir).unwrap();
-    let skill_md = pack_dir.join("SKILL.md");
-    fs::write(
-        &skill_md,
-        "---\nname: xss-dom-sink\ncategory: web\ntriggers:\n  - xss\n  - dom\nsummary: Verify DOM XSS sinks with headless proof.\noffline_ready: true\n---\n\n# DOM XSS SOP\n\nCheck innerHTML vs eval sinks.\n",
-    )
-    .unwrap();
-
-    let sync_out = Command::new(handler_bin())
-        .args([
-            "skills",
-            "sync-cyberstrike",
-            "--source",
-            &temp.path().join("pack").to_string_lossy(),
-            "--index-db",
-            &index_db.to_string_lossy(),
-        ])
+    // 1. Verify v0.7.0 Codex CLI `doctor --json` & `mcp status --json`
+    let doctor_out = Command::new(handler_bin())
+        .args(["--config", &cfg_path.to_string_lossy(), "doctor", "--json"])
         .output()
-        .expect("run skills sync-cyberstrike");
+        .expect("run handler doctor --json");
     assert!(
-        sync_out.status.success(),
-        "sync stderr: {}",
-        String::from_utf8_lossy(&sync_out.stderr)
+        doctor_out.status.success(),
+        "doctor stderr: {}",
+        String::from_utf8_lossy(&doctor_out.stderr)
     );
-    assert!(String::from_utf8_lossy(&sync_out.stdout).contains("Indexed    : 1"));
+    let doctor_json: serde_json::Value =
+        serde_json::from_slice(&doctor_out.stdout).expect("valid doctor json");
+    assert!(
+        doctor_json["lazy_mcp_first_turn_tokens"].as_u64().unwrap_or(9999) < 1200,
+        "Turn-0 MCP tokens must remain compact"
+    );
 
-    // 2. `handler skills search`
-    let search_out = Command::new(handler_bin())
+    // 2. Verify headless `handler exec --evidence ... --json` deterministic JEV dual-lock
+    let ws_dir = temp.path().join("ws_cli_e2e");
+    let ws = Workspace::init(&ws_dir, "ws_cli_e2e").expect("init ws");
+    let ev_file = ws.root().join("proof_flag.txt");
+    fs::write(&ev_file, "flag{v070_codex_cli_jev_verified}\n").expect("write evidence");
+
+    let exec_out = Command::new(handler_bin())
         .args([
-            "skills",
-            "search",
-            "dom xss",
-            "--index-db",
-            &index_db.to_string_lossy(),
-            "--limit",
-            "5",
-        ])
-        .output()
-        .expect("run skills search");
-    assert!(search_out.status.success());
-    assert!(String::from_utf8_lossy(&search_out.stdout).contains("xss-dom-sink"));
-
-    // 3. `handler skills router --enable`
-    let router_out = Command::new(handler_bin())
-        .args([
-            "skills",
-            "router",
-            "--enable",
-            "--skills-dir",
-            &skills_lib.to_string_lossy(),
-            "--index-db",
-            &index_db.to_string_lossy(),
-        ])
-        .output()
-        .expect("run skills router --enable");
-    assert!(router_out.status.success());
-    assert!(String::from_utf8_lossy(&router_out.stdout).contains("ENABLED"));
-
-    // 4. `handler brain skill-opt propose / list / approve`
-    let ws = Workspace::init(temp.path(), "opt-cli-ws").expect("init ws");
-    let gstore = GraphStore::open(&ws.graph_db_path()).unwrap();
-    let run = RunRecord::new("http://127.0.0.1:8080", "DOM XSS", RunMode::OfflineSolo, "m")
-        .with_id("run_cli_opt");
-    gstore.create_run(&run).unwrap();
-    let ev_path = temp.path().join("xss.log");
-    fs::write(&ev_path, "confirmed").unwrap();
-    let n1 = GraphNode::new(&run.id, NodeType::Action, "Probe sink", "ran DOM probe");
-    let n2 = GraphNode::new(&run.id, NodeType::Verdict, "Confirmed DOM XSS", "alert verified")
-        .with_verdict(&Verdict::Confirmed {
-            confidence: 0.9,
-            source: JudgeSource::HardGate,
-            summary: "Verified DOM XSS sink".to_string(),
-            evidence_path: ev_path.display().to_string(),
-        });
-    gstore.insert_node(&n1).unwrap();
-    gstore.insert_node(&n2).unwrap();
-    gstore
-        .insert_edge(&GraphEdge::new(&run.id, &n1.id, &n2.id, EdgeRelation::Produces))
-        .unwrap();
-
-    let prop_out = Command::new(handler_bin())
-        .args([
-            "brain",
-            "skill-opt",
-            "propose",
-            "--workspace",
+            "--config",
+            &cfg_path.to_string_lossy(),
+            "-C",
             &ws.root().to_string_lossy(),
-            "--skill-name",
-            "xss-dom-sink",
-            "--skill-md",
-            &skill_md.to_string_lossy(),
-            "--config",
-            &cfg_path.to_string_lossy(),
-            "--brain-db",
-            &brain_db.to_string_lossy(),
+            "exec",
+            "Verify captured flag evidence",
+            "--evidence",
+            &ev_file.to_string_lossy(),
+            "--expected-regex",
+            "flag\\{v070_codex_cli_jev_verified\\}",
+            "--json",
         ])
         .output()
-        .expect("run brain skill-opt propose");
+        .expect("run handler exec --json");
     assert!(
-        prop_out.status.success(),
-        "propose stderr: {}",
-        String::from_utf8_lossy(&prop_out.stderr)
+        exec_out.status.success(),
+        "exec stderr: {}",
+        String::from_utf8_lossy(&exec_out.stderr)
     );
-    let prop_stdout = String::from_utf8_lossy(&prop_out.stdout);
-    let prop_id = prop_stdout
-        .lines()
-        .find_map(|l| l.strip_prefix("SkillOpt Proposal Staged: "))
-        .expect("proposal id")
-        .trim();
+    let exec_json: serde_json::Value =
+        serde_json::from_slice(&exec_out.stdout).expect("valid exec json");
+    assert_eq!(exec_json["ok"], serde_json::json!(true));
+    assert!(
+        exec_json["outcome"]["jev_binding"]["evidence_sha256"]
+            .as_str()
+            .map(|s| s.len() == 64)
+            .unwrap_or(false),
+        "JEV SHA-256 binding must be present"
+    );
 
-    let app_out = Command::new(handler_bin())
-        .args([
-            "brain",
-            "skill-opt",
-            "approve",
-            prop_id,
-            "--config",
-            &cfg_path.to_string_lossy(),
-            "--brain-db",
-            &brain_db.to_string_lossy(),
-        ])
-        .output()
-        .expect("run brain skill-opt approve");
-    assert!(
-        app_out.status.success(),
-        "approve stderr: {}",
-        String::from_utf8_lossy(&app_out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&app_out.stdout).contains("Approved SkillOpt proposal"));
+    // 3. Verify shared SQLite GraphStore persistence parity
+    let store = GraphStore::open(&ws.graph_db_path()).expect("open graph store");
+    let run = RunRecord::new("http://127.0.0.1:8080", "CLI E2E Graph Parity", RunMode::OfflineSolo, "default");
+    store.create_run(&run).expect("create run");
+    let hyp = GraphNode::new(&run.id, NodeType::Hypothesis, "SQLi Probe", "Test differential");
+    let ev = GraphNode::new(&run.id, NodeType::Evidence, "SQLi Proof", "Confirmed")
+        .with_verdict(&Verdict::Confirmed {
+            confidence: 0.95,
+            summary: "verified".into(),
+            evidence_path: ev_file.to_string_lossy().to_string(),
+            source: JudgeSource::HardGate,
+        });
+    store.insert_node(&hyp).expect("insert hyp");
+    store.insert_node(&ev).expect("insert ev");
+    store
+        .insert_edge(&GraphEdge::new(&run.id, &hyp.id, &ev.id, EdgeRelation::Produces))
+        .expect("insert edge");
+    assert_eq!(store.list_nodes(&run.id).expect("list nodes").len(), 2);
 }

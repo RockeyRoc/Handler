@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.7.0",
+  "skill_id": "re-to-pwn-handoff",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 17683
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 489
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 12740
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 8175
+    },
+    {
+      "path": "scripts/helper.py",
+      "kind": "script",
+      "size_bytes": 49714
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+skill_id: re-vm-bytecode
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "bytecode", "re", "vm", "先用 dispatcher 三形态锁定分发点，再从跳表/指针数组批量反编译出 opcode→handler 表，用 tr"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: re-dotnet-unity-game
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "dotnet", "game", "re", "unity", "先用 DD[14]/GameAssembly/global-metadata magic 三分法把运行时钉死，再把 Il"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

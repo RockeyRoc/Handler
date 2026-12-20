@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.7.0",
+  "skill_id": "re-vm-bytecode",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 15380
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 456
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 13790
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 8553
+    },
+    {
+      "path": "scripts/helper.py",
+      "kind": "script",
+      "size_bytes": 28615
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+skill_id: re-emulation-sidechannel
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "emulation", "re", "sidechannel", "没板子就借 CPU 的嘴说话：qemu-user 把固件跑起来取现场，Unicorn 把校验函数剥成可 hook 的孤岛"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: pwn-kernel-lpe-basics
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "basics", "kernel", "lpe", "pwn", "先解析 run.sh 定保护面（KASLR/SMEP/SMAP/KPTI 四项决定路线），再解 initramfs 找到"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: re-triage-static-dynamic
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "dynamic", "re", "static", "triage", "先 30 秒画像，再用 re-mcp/ReVa 把入口收敛到主逻辑与关键调用链；静态卡在间接调用/运行时数据时按门限切 "]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

@@ -1,0 +1,8 @@
+skill_id: re-to-pwn-handoff
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "handoff", "pwn", "re", "to", "逆向的终点不是看懂，是交出 pwn 能直接消费的四件凭据：原语地址、cyclic 实测偏移、PT_GNU 头判出的保护面"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

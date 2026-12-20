@@ -51,6 +51,18 @@ use tokio_util::sync::CancellationToken;
 use super::dto::*;
 use super::DesktopState;
 
+static SKILLS_SCAN_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, String, Vec<SkillIndexEntry>)>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn invalidate_skills_scan_cache() {
+    if let Some(cell) = SKILLS_SCAN_CACHE.get() {
+        if let Ok(mut guard) = cell.lock() {
+            *guard = None;
+        }
+    }
+}
+
 impl DesktopState {
     pub(crate) fn collect_skill_dirs(&self) -> Vec<PathBuf> {
         // v0.6.6 §6.4: User store-installed skills (`~/.handler/skills/installed`) MUST take priority over builtin skills on slug collision!
@@ -159,9 +171,6 @@ impl DesktopState {
                 .collect::<Vec<_>>()
                 .join(";")
         );
-        static SKILLS_SCAN_CACHE: std::sync::OnceLock<
-            std::sync::Mutex<Option<(std::time::Instant, String, Vec<SkillIndexEntry>)>>,
-        > = std::sync::OnceLock::new();
         let cell = SKILLS_SCAN_CACHE.get_or_init(|| std::sync::Mutex::new(None));
         if let Ok(guard) = cell.lock() {
             if let Some((ts, ref k, ref cached)) = *guard {
@@ -1959,6 +1968,7 @@ impl DesktopState {
             req.offline_ready,
             &idx,
         )?;
+        invalidate_skills_scan_cache();
         Ok(rec)
     }
 

@@ -1,0 +1,8 @@
+skill_id: re-unpack-antidebug
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "30 秒判型 UPX/魔改壳/SMC 样本；静态定位解密循环并让 Unicorn 自己解出明文；静态卡住再切 x64db", "antidebug", "re", "unpack"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

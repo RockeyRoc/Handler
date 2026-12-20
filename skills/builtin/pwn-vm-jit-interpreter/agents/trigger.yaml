@@ -1,0 +1,8 @@
+skill_id: pwn-vm-jit-interpreter
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "VM 题的漏洞面只有三个数：索引的符号位、乘法/移位的宽度、执行段的权限。三个数钉死就能把 `stack[sp+idx]", "interpreter", "jit", "pwn", "vm"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

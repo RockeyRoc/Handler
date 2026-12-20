@@ -1,0 +1,8 @@
+skill_id: pwn-stack-rop-ret2libc
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "pwn", "ret2libc", "rop", "stack", "偏移只认 cyclic -l 实测（源码 char[64] 实测常是 88 不是 72）；崩在 ret 上说明踩的是 s"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

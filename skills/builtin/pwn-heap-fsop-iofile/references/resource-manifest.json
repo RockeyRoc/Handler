@@ -1,0 +1,32 @@
+{
+  "schema_version": "0.7.0",
+  "skill_id": "pwn-heap-fsop-iofile",
+  "file_count": 5,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 21576
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 445
+    },
+    {
+      "path": "examples/walkthrough.md",
+      "kind": "doc",
+      "size_bytes": 21499
+    },
+    {
+      "path": "references/checklist.md",
+      "kind": "reference",
+      "size_bytes": 9730
+    },
+    {
+      "path": "scripts/helper.py",
+      "kind": "script",
+      "size_bytes": 57353
+    }
+  ]
+}

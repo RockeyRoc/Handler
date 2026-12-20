@@ -1,0 +1,8 @@
+skill_id: pwn-srop-dlresolve-advanced
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "advanced", "dlresolve", "pwn", "srop", "没有 leak、gadget 极窄时的四条出路：syscall gadget + rax=15 走 rt_sigretu"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

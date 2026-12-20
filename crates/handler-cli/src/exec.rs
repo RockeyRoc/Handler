@@ -113,42 +113,42 @@ pub async fn run_exec(args: ExecArgs) -> Result<()> {
         PromptProfile::Minimal
     };
 
-    // Live streaming event consumer for text mode (silent on stdout in `--json` mode!)
-    let mut rx = runtime.subscribe();
-    let json_mode = args.json;
-    let stream_task = tokio::spawn(async move {
-        let mut printed_delta = false;
-        while let Ok(ev) = rx.recv().await {
-            if json_mode {
-                continue;
-            }
-            match ev {
-                RuntimeEvent::ItemStarted { kind, title, .. } if kind == "tool" => {
-                    if printed_delta {
-                        eprintln!();
-                        printed_delta = false;
+    // Live streaming event consumer for text mode (never spawns in `--json` mode!)
+    let stream_task = if args.json {
+        None
+    } else {
+        let mut rx = runtime.subscribe();
+        Some(tokio::spawn(async move {
+            let mut printed_delta = false;
+            while let Ok(ev) = rx.recv().await {
+                match ev {
+                    RuntimeEvent::ItemStarted { kind, title, .. } if kind == "tool" => {
+                        if printed_delta {
+                            eprintln!();
+                            printed_delta = false;
+                        }
+                        eprintln!("\x1b[35m[TOOL]\x1b[0m {title}");
                     }
-                    eprintln!("\x1b[35m[TOOL]\x1b[0m {title}");
-                }
-                RuntimeEvent::ItemCompleted { summary, .. } if summary.contains("ms") => {
-                    eprintln!("\x1b[90m  -> {summary}\x1b[0m");
-                }
-                RuntimeEvent::ItemDelta { delta, .. } => {
-                    print!("{delta}");
-                    let _ = std::io::stdout().flush();
-                    printed_delta = true;
-                }
-                RuntimeEvent::TurnCompleted { .. } | RuntimeEvent::TurnInterrupted { .. } => {
-                    if printed_delta {
-                        println!();
+                    RuntimeEvent::ItemCompleted { summary, .. } if summary.contains("ms") => {
+                        eprintln!("\x1b[90m  -> {summary}\x1b[0m");
                     }
-                    break;
+                    RuntimeEvent::ItemDelta { delta, .. } => {
+                        print!("{delta}");
+                        let _ = std::io::stdout().flush();
+                        printed_delta = true;
+                    }
+                    RuntimeEvent::TurnCompleted { .. } | RuntimeEvent::TurnInterrupted { .. } => {
+                        if printed_delta {
+                            println!();
+                        }
+                        break;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        printed_delta
-    });
+            printed_delta
+        }))
+    };
 
     let outcome = runtime
         .run_turn(TurnRequest {
@@ -172,7 +172,10 @@ pub async fn run_exec(args: ExecArgs) -> Result<()> {
         })
         .await?;
 
-    let streamed = stream_task.await.unwrap_or(false);
+    let streamed = match stream_task {
+        Some(h) => h.await.unwrap_or(false),
+        None => false,
+    };
     let manifest = runtime.capability_manifest(RuntimeClientSurface::CliExec);
 
     if args.json {

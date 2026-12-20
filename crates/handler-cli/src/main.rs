@@ -373,7 +373,9 @@ async fn cmd_mcp(config: PathBuf, workspace: Option<PathBuf>, sub: McpSubcommand
         McpSubcommand::Status { json: as_json } => {
             let ws_root = workspace
                 .unwrap_or_else(|| std::env::temp_dir().join("handler-mcp-status"));
-            let ws = Workspace::open(&ws_root).or_else(|_| Workspace::init(&ws_root, "mcp"))?;
+            let ws = Workspace::open(&ws_root)
+                .or_else(|_| Workspace::open(&ws_root.join("mcp")))
+                .or_else(|_| Workspace::init(&ws_root, "mcp"))?;
             let (runtime, _assets) = open_unified_runtime(Some(&config), ws)?;
             let metrics = runtime.lazy_mcp.metrics();
             if as_json {
@@ -402,7 +404,9 @@ async fn cmd_mcp(config: PathBuf, workspace: Option<PathBuf>, sub: McpSubcommand
         McpSubcommand::Search { query, limit } => {
             let ws_root = workspace
                 .unwrap_or_else(|| std::env::temp_dir().join("handler-mcp-search"));
-            let ws = Workspace::open(&ws_root).or_else(|_| Workspace::init(&ws_root, "mcp"))?;
+            let ws = Workspace::open(&ws_root)
+                .or_else(|_| Workspace::open(&ws_root.join("mcp")))
+                .or_else(|_| Workspace::init(&ws_root, "mcp"))?;
             let (runtime, _assets) = open_unified_runtime(Some(&config), ws)?;
             let hits = runtime.lazy_mcp.search_schema(&query, limit);
             println!("{}", serde_json::to_string_pretty(&hits)?);

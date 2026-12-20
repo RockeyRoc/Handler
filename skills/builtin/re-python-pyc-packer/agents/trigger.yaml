@@ -1,0 +1,8 @@
+skill_id: re-python-pyc-packer
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "packer", "pyc", "python", "re", "先按 cookie/TOC/符号判出打包层，再逐层解到 pyc 或裸 marshal：头按 16/12/8 三档修，ma"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

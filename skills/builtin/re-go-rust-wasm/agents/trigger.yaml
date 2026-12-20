@@ -1,0 +1,8 @@
+skill_id: re-go-rust-wasm
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "go", "re", "rust", "wasm", "先用 helper.py inspect 判容器与语言指纹，Go 走 pclntab→funcnametab 批量恢复符"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

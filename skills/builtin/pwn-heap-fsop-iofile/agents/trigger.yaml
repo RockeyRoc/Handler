@@ -1,0 +1,8 @@
+skill_id: pwn-heap-fsop-iofile
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "fsop", "glibc 2.34+ 没有 hook 之后的四条执行流路线与它们的可判定落点：House of Apple 2 三层伪", "heap", "iofile", "pwn"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

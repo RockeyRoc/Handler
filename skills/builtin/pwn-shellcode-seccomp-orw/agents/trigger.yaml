@@ -1,0 +1,8 @@
+skill_id: pwn-shellcode-seccomp-orw
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "orw", "pwn", "seccomp", "shellcode", "判据是'dump 出来逐号求值 + 路线按允许集选 + shellcode 字节与坏字节约束对齐'：seccomp-to"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

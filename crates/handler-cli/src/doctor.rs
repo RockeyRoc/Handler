@@ -154,7 +154,9 @@ pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
 
     // 4. Unified Runtime + Lazy MCP Bus + Execd Warm Check
     let tmp_ws = std::env::temp_dir().join("handler-doctor-ws");
-    let ws = Workspace::open(&tmp_ws).or_else(|_| Workspace::init(&tmp_ws, "doctor"))?;
+    let ws = Workspace::open(&tmp_ws)
+        .or_else(|_| Workspace::open(&tmp_ws.join("doctor")))
+        .or_else(|_| Workspace::init(&tmp_ws, "doctor"))?;
     let runtime = HandlerRuntime::open(
         cfg.clone(),
         ws,

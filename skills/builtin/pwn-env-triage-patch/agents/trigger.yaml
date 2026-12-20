@@ -1,0 +1,8 @@
+skill_id: pwn-env-triage-patch
+version: "0.7.0"
+tech_stack: ["pwn", "elf", "binary-exploitation", "gdb"]
+keywords: ["--", "env", "patch", "pwn", "triage", "起手三件事一次做完：ELF 结构出保护面（不信 checksec 口述）、patchelf/pwninit 把 libc"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "exploitation"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto

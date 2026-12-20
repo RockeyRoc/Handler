@@ -1,0 +1,8 @@
+skill_id: re-crypto-algo-recovery
+version: "0.7.0"
+tech_stack: ["reverse-engineering", "binary-analysis", "static-dynamic", "re"]
+keywords: ["--", "algo", "crypto", "re", "recovery", "先靠常量指纹判定算法族与魔改点（S-Box/Delta/FK/码表/CRC 表），再断点抓真实轮密钥与明密文做差分，最后"]
+file_magic: ["ELF", "PE32", "Mach-O", "Wasm", "APK"]
+stages: ["recon", "analysis"]
+recommended_mcp: ["kali-mcp", "kb_search", "memory_search"]
+permission_ceiling: jev_auto
