@@ -22,8 +22,9 @@
         "resizable": true,
         "visible": false,
         "backgroundColor": "#171717",
+        "dragDropEnabled": false,
         "browserExtensionsEnabled": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter --disable-background-networking --disable-component-update --disable-default-apps --disable-domain-reliability --renderer-process-limit=3 --js-flags=--max-old-space-size=192"
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,Translate,OptimizationHints,MediaRouter --disable-background-networking --disable-component-update --disable-default-apps --disable-domain-reliability --renderer-process-limit=3 --js-flags=--max-old-space-size=384"
       }
     ],
     "security": {

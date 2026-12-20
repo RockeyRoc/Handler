@@ -107,10 +107,10 @@
    - 去掉静默吞输出的 `apt-get update -qq`，10 分钟内已有新鲜索引自动跳过重复拉取，注入 `DEBIAN_FRONTEND=noninteractive`、`NEEDRESTART_MODE=a`、`Acquire::ForceIPv4=true`、`Timeout=15s` 与 `--force-confdef/--force-confold`；
    - 修复「逆向与二进制套装」`pwn_extras`（`seccomp-tools`）错误指向 `elfutils` 的包配置，为 `pip` 增加 `--prefer-binary --timeout 30`；
    - 加入 10 秒下载心跳、进度条旁 **「停止」** 按钮（`cancel_tool_install`）以及安装结束后自动刷新全部套装卡片状态。
-5. **点击上传 & 拖拽上传全链路零拷贝重构（[lib.rs](../apps/handler-desktop/src-tauri/src/lib.rs)、[commands.rs](../apps/handler-desktop/src-tauri/src/commands.rs)、[assets.rs](../apps/handler-desktop/src-tauri/src/state/assets.rs)、[Composer.tsx](../apps/handler-desktop/src/components/Composer.tsx)、[ProjectOverview.tsx](../apps/handler-desktop/src/components/ProjectOverview.tsx)、[RightDrawer.tsx](../apps/handler-desktop/src/components/RightDrawer.tsx)、[App.tsx](../apps/handler-desktop/src/App.tsx)）**：
-   - 修复输入框 `+` 按钮下拉菜单被 `overflow-hidden` 裁剪不可点的问题，通过 `PortalPopover` 呈现完整的 `+` 浮层侧边框菜单（`上传文件` / `@ 引用` 级联子菜单 / `指令与技能` 级联子菜单），点击 `上传文件` 调起原生系统多选文件框（`pick_local_files_dialog`）；
+5. **点击上传 & 拖拽上传全链路零拷贝重构（[tauri.conf.json](../apps/handler-desktop/src-tauri/tauri.conf.json)、[commands.rs](../apps/handler-desktop/src-tauri/src/commands.rs)、[assets.rs](../apps/handler-desktop/src-tauri/src/state/assets.rs)、[fileUpload.ts](../apps/handler-desktop/src/utils/fileUpload.ts)、[Composer.tsx](../apps/handler-desktop/src/components/Composer.tsx)、[ProjectOverview.tsx](../apps/handler-desktop/src/components/ProjectOverview.tsx)、[RightDrawer.tsx](../apps/handler-desktop/src/components/RightDrawer.tsx)、[App.tsx](../apps/handler-desktop/src/App.tsx)）**：
+   - 修复输入框 `+` 按钮下拉菜单被 `overflow-hidden` 裁剪的问题，通过 `PortalPopover` 呈现极简 `+` 悬浮菜单（仅保留 **`上传文件`**），点击即调起原生系统多选文件框（`pick_local_files_dialog`）；
    - 已上传文件展示为独立于主输入框正上方的精致圆角卡片（带文件类型图标徽章如蓝色 `M↓`、文件名与体积、悬停 `×` 移除、点击预览）；
-   - 新增 Rust 原生 `WindowEvent::DragDrop` 桥接（`handler://native-drag-drop`）与按落点分流的局部圆角虚线框（拖到输入框显示「松开以添加到对话」，拖到文件树显示「松开以直接上传至工作区」），支持**拖拽文件夹递归收集**与 **>8 MiB 大文件零 JS 内存流式拷贝**，上传后自动展开刷新 `uploads/` 与 CTF `attachments/` 目录。
+   - **根治 Windows WebView2 拖拽失效**：实测定位 Tauri v2 默认 `dragDropEnabled: true` 会导致 `wry` 调用 `SetAllowExternalDrop(false)` 且跨进程 `RegisterDragDrop` 失败（`OleDropTarget=0`）；改为 `"dragDropEnabled": false` 恢复 Chromium `Chrome_WidgetWin_1` 原生 `IDropTarget`（实测 `OleDropTarget != 0`，Windows 显示原生 `+ 复制` 光标），接入精准局部圆角虚线拖放区（「松开以添加到对话」/「松开以直接上传至工作区」）、**文件夹递归拖入（`webkitGetAsEntry`）** 及 **>4 MiB 自动 2 MiB 分片流式上传**（`upload_attachment_chunk` + `finalize_chunked_attachment`），零堆溢出落盘至 `uploads/` 或 CTF `attachments/`。
 
 ---
 

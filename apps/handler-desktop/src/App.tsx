@@ -69,6 +69,10 @@ import {
   toggleEgressLock,
   updateSessionModelState,
 } from "./api/bridge";
+import {
+  extractFilesFromDataTransfer,
+  isExternalFileDrag,
+} from "./utils/fileUpload";
 import type { BackgroundTaskItem } from "./components/BackgroundTasksDrawer";
 import {
   BottomTerminalPanel,
@@ -574,20 +578,80 @@ export function App() {
       }
     });
 
-    // Prevent WebView2 default navigation/forbidden cursor when dragging external files over non-input regions
-    const preventExternalFileDrag = (e: DragEvent) => {
-      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
-        e.preventDefault();
+    // Real HTML5 OS drag-and-drop controller (powered by WebView2 native AllowExternalDrop=true, `dragDropEnabled: false`)
+    let windowDragDepth = 0;
+    const isTargetInFilesZone = (target: EventTarget | null, clientX: number, clientY: number): boolean => {
+      if (target instanceof Element && target.closest('[data-drop-zone="files"]')) {
+        return true;
+      }
+      if (clientX > 0 || clientY > 0) {
+        const els = document.elementsFromPoint(clientX, clientY);
+        return els.some((el) => el.closest?.('[data-drop-zone="files"]'));
+      }
+      return false;
+    };
+
+    const onWinDragEnter = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      windowDragDepth += 1;
+      const overFiles = isTargetInFilesZone(e.target, e.clientX, e.clientY);
+      emitDragState(true, overFiles, e.dataTransfer?.items?.length ?? 0);
+    };
+
+    const onWinDragOver = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "copy";
+      }
+      const overFiles = isTargetInFilesZone(e.target, e.clientX, e.clientY);
+      emitDragState(true, overFiles, e.dataTransfer?.items?.length ?? 0);
+    };
+
+    const onWinDragLeave = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      windowDragDepth = Math.max(0, windowDragDepth - 1);
+      if (
+        windowDragDepth === 0 ||
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight
+      ) {
+        windowDragDepth = 0;
+        emitDragState(false, false, 0);
       }
     };
-    window.addEventListener("dragover", preventExternalFileDrag);
-    window.addEventListener("drop", preventExternalFileDrag);
+
+    const onWinDrop = (e: DragEvent) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      windowDragDepth = 0;
+      emitDragState(false, false, 0);
+      // Composer & Files panels stopPropagation on their own drop handlers; if dropped anywhere else
+      // in the window (e.g. chat messages area or empty space), forward straight to Composer!
+      void extractFilesFromDataTransfer(e.dataTransfer).then((dropped) => {
+        if (dropped.length > 0) {
+          window.dispatchEvent(
+            new CustomEvent("handler:composer-browser-files-dropped", { detail: dropped }),
+          );
+        }
+      });
+    };
+
+    window.addEventListener("dragenter", onWinDragEnter);
+    window.addEventListener("dragover", onWinDragOver);
+    window.addEventListener("dragleave", onWinDragLeave);
+    window.addEventListener("drop", onWinDrop);
 
     return () => {
       active = false;
       unlisten?.();
-      window.removeEventListener("dragover", preventExternalFileDrag);
-      window.removeEventListener("drop", preventExternalFileDrag);
+      window.removeEventListener("dragenter", onWinDragEnter);
+      window.removeEventListener("dragover", onWinDragOver);
+      window.removeEventListener("dragleave", onWinDragLeave);
+      window.removeEventListener("drop", onWinDrop);
     };
   }, []);
 

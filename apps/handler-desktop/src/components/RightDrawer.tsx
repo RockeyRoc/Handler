@@ -34,8 +34,12 @@ import {
   openLocalPath,
   pickLocalFilesDialog,
   stageWorkspaceFilesFromPaths,
-  uploadWorkspaceFile,
 } from "../api/bridge";
+import {
+  extractFilesFromDataTransfer,
+  isExternalFileDrag,
+  uploadBrowserFileSmart,
+} from "../utils/fileUpload";
 import type {
   ActivityLogEntry,
   CapabilityKind,
@@ -491,26 +495,18 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     }
   };
 
-  const handleDrawerUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !workspacePath) return;
+  const handleDrawerUploadFiles = async (files: FileList | File[] | null) => {
+    if (!files || !workspacePath) return;
+    const list = Array.isArray(files) ? files : Array.from(files);
+    if (list.length === 0) return;
     setUploadingFiles(true);
     let count = 0;
     let lastRel = "";
     try {
-      for (const file of Array.from(files)) {
-        const b64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const res = String(reader.result || "");
-            const comma = res.indexOf(",");
-            resolve(comma >= 0 ? res.slice(comma + 1) : res);
-          };
-          reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
-          reader.readAsDataURL(file);
-        });
-        const uploaded = await uploadWorkspaceFile(workspacePath, file.name, b64);
+      for (const file of list) {
+        const uploaded = await uploadBrowserFileSmart(workspacePath, file);
         count += 1;
-        lastRel = uploaded.relative_path;
+        lastRel = uploaded.path;
       }
       await onRefreshFiles();
       setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
@@ -2040,8 +2036,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               <div
                 data-drop-zone="files"
                 onDragOver={(e) => {
-                  if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                  if (isExternalFileDrag(e.dataTransfer)) {
                     e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
                     setFilesDragOver(true);
                   }
                 }}
@@ -2051,12 +2048,20 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   }
                 }}
                 onDrop={(e) => {
-                  if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                  if (isExternalFileDrag(e.dataTransfer)) {
                     e.preventDefault();
+                    e.stopPropagation();
                     setFilesDragOver(false);
-                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                      void handleDrawerUploadFiles(e.dataTransfer.files);
-                    }
+                    window.dispatchEvent(
+                      new CustomEvent("handler:native-drag-state", {
+                        detail: { active: false, overFilesZone: false, count: 0 },
+                      }),
+                    );
+                    void extractFilesFromDataTransfer(e.dataTransfer).then((dropped) => {
+                      if (dropped.length > 0) {
+                        void handleDrawerUploadFiles(dropped);
+                      }
+                    });
                   }
                 }}
                 className="relative h-full flex flex-col min-h-0"

@@ -42,8 +42,12 @@ import {
   pickLocalFilesDialog,
   stageWorkspaceFilesFromPaths,
   updateMemoryItem,
-  uploadWorkspaceFile,
 } from "../api/bridge";
+import {
+  extractFilesFromDataTransfer,
+  isExternalFileDrag,
+  uploadBrowserFileSmart,
+} from "../utils/fileUpload";
 import type {
   AssetGraphSummary,
   CapabilityCheckpoint,
@@ -223,29 +227,18 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     }
   };
 
-  const readFileAsBase64 = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = String(reader.result || "");
-        const comma = res.indexOf(",");
-        resolve(comma >= 0 ? res.slice(comma + 1) : res);
-      };
-      reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
-      reader.readAsDataURL(file);
-    });
-
-  const handleUploadLocalFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleUploadLocalFiles = async (files: FileList | File[] | null) => {
+    if (!files) return;
+    const list = Array.isArray(files) ? files : Array.from(files);
+    if (list.length === 0) return;
     setUploadingFiles(true);
     let uploadedCount = 0;
     let lastRelPath = "";
     try {
-      for (const file of Array.from(files)) {
-        const b64 = await readFileAsBase64(file);
-        const uploaded = await uploadWorkspaceFile(workspace.path, file.name, b64);
+      for (const file of list) {
+        const uploaded = await uploadBrowserFileSmart(workspace.path, file);
         uploadedCount += 1;
-        lastRelPath = uploaded.relative_path;
+        lastRelPath = uploaded.path;
       }
       await onRefreshWorkspaceFiles?.();
       setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
@@ -795,12 +788,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </button>
             </div>
 
-            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit + native/HTML5 drag-drop upload!) */}
+            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit + native WebView2 HTML5 drag-drop upload!) */}
             <div
               data-drop-zone="files"
               onDragOver={(e) => {
-                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                if (isExternalFileDrag(e.dataTransfer)) {
                   e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
                   setFilesDragOver(true);
                 }
               }}
@@ -810,12 +804,20 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 }
               }}
               onDrop={(e) => {
-                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                if (isExternalFileDrag(e.dataTransfer)) {
                   e.preventDefault();
+                  e.stopPropagation();
                   setFilesDragOver(false);
-                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                    void handleUploadLocalFiles(e.dataTransfer.files);
-                  }
+                  window.dispatchEvent(
+                    new CustomEvent("handler:native-drag-state", {
+                      detail: { active: false, overFilesZone: false, count: 0 },
+                    }),
+                  );
+                  void extractFilesFromDataTransfer(e.dataTransfer).then((dropped) => {
+                    if (dropped.length > 0) {
+                      void handleUploadLocalFiles(dropped);
+                    }
+                  });
                 }
               }}
               className="relative p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5"

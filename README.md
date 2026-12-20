@@ -40,7 +40,7 @@
 * **Docked Multi-Format File Preview, Resilient Kali Pack Installer & Zero-Copy Native/Drag-Drop Upload (`WorkspaceFileEditorPane.tsx`, `tools_store.rs`, `Composer.tsx`, `lib.rs`)**:
   * Adds borderless docked multi-tab file viewing/editing (CodeMirror 6, Markdown tables, Image zoom/rotate, Chromium PDF Blob viewer, `mammoth` DOCX preview, Binary Hex inspector).
   * Hardens Kali scenario pack installation (non-interactive APT with 10-min fresh-index skip, live progress streaming, 10s heartbeat, `seccomp-tools` fix, and 1-click Cancel).
-  * Upgrades file upload with an unclipped `+` floating menu (`上传文件` / `@ 引用` / `指令与技能`), uploaded file cards above the Composer, localized dashed drag-drop zones (`松开以添加到对话`), native OS multi-file picker, Rust `WindowEvent::DragDrop` bridge, folder drop support, and `>8 MiB` streaming zero-copy disk staging.
+  * Upgrades file upload with a clean unclipped `+` floating menu (`上传文件`), uploaded file cards above the Composer, native WebView2 HTML5 drag-and-drop (`dragDropEnabled: false` restoring Chromium's real `Chrome_WidgetWin_1` `IDropTarget` + `+ 复制` cursor) with localized dashed drop zones (`松开以添加到对话`), recursive folder drop, native OS multi-file picker, and 2 MiB chunked streaming upload for large files (`>4 MiB`).
 
 ### v0.6.9 Key Highlights | 既往核心升级
 

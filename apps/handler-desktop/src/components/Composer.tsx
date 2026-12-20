@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowUp,
-  AtSign,
   Atom,
   Bot,
   Brain,
@@ -36,15 +35,18 @@ import {
   Sparkles,
   Square,
   Target,
-  Wand2,
   X,
   Zap,
 } from "lucide-react";
 import {
   pickLocalFilesDialog,
   stageLocalAttachmentPaths,
-  uploadComposerAttachment,
 } from "../api/bridge";
+import {
+  extractFilesFromDataTransfer,
+  isExternalFileDrag,
+  uploadBrowserFileSmart,
+} from "../utils/fileUpload";
 import {
   AgentBrandIcon,
   PRESET_SUBAGENTS,
@@ -215,19 +217,6 @@ const CONTEXT_OPTIONS: { id: ContextWindowSize; note: string }[] = [
   { id: "1M", note: "超长上下文" },
 ];
 
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const idx = result.indexOf(",");
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
-    reader.readAsDataURL(file);
-  });
-}
-
 export const Composer: React.FC<ComposerProps> = React.memo(({
   prompt: externalPrompt,
   promptSyncVersion = 0,
@@ -306,8 +295,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   );
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [plusSubmenu, setPlusSubmenu] = useState<"ref" | "skills" | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
+  const dragDepthRef = useRef(0);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const [jevMenuOpen, setJevMenuOpen] = useState(false);
@@ -578,11 +567,9 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         },
       ]);
       try {
-        const b64 = await readFileAsBase64(file);
-        const uploaded = await uploadComposerAttachment(
+        const uploaded = await uploadBrowserFileSmart(
           selectedWorkspace || null,
-          file.name,
-          b64,
+          file,
         );
         setAttachedFiles((prev) => {
           const withoutTemp = prev.filter(
@@ -696,11 +683,15 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     }
   };
 
-  // Receive zero-copy dropped attachments & native hover state from global App drag-drop controller
+  const ingestBrowserFilesRef = useRef(ingestBrowserFiles);
+  ingestBrowserFilesRef.current = ingestBrowserFiles;
+
+  // Receive dropped attachments, browser File[] drops, and drag hover state from global App controller
   useEffect(() => {
     const onDroppedAttachments = (ev: Event) => {
       const staged = (ev as CustomEvent<ChatAttachmentItem[]>).detail;
       if (!Array.isArray(staged) || staged.length === 0) return;
+      dragDepthRef.current = 0;
       setIsDragOver(false);
       setAttachedFiles((prev) => {
         const map = new Map(prev.map((x) => [x.path, x]));
@@ -710,18 +701,31 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         return Array.from(map.values());
       });
     };
+    const onBrowserFilesDropped = (ev: Event) => {
+      const files = (ev as CustomEvent<File[]>).detail;
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (Array.isArray(files) && files.length > 0) {
+        void ingestBrowserFilesRef.current(files);
+      }
+    };
     const onNativeDragState = (ev: Event) => {
       const detail = (
         ev as CustomEvent<{ active: boolean; overFilesZone: boolean; count: number }>
       ).detail;
       if (!detail) return;
+      if (!detail.active) {
+        dragDepthRef.current = 0;
+      }
       // Show Composer drop box whenever dragging OS files over the window (unless hovering the Files panel)
       setIsDragOver(Boolean(detail.active && !detail.overFilesZone));
     };
     window.addEventListener("handler:composer-attachments-dropped", onDroppedAttachments);
+    window.addEventListener("handler:composer-browser-files-dropped", onBrowserFilesDropped);
     window.addEventListener("handler:native-drag-state", onNativeDragState);
     return () => {
       window.removeEventListener("handler:composer-attachments-dropped", onDroppedAttachments);
+      window.removeEventListener("handler:composer-browser-files-dropped", onBrowserFilesDropped);
       window.removeEventListener("handler:native-drag-state", onNativeDragState);
     };
   }, []);
@@ -1113,27 +1117,47 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         </div>
       )}
 
-      {/* Main Composer Card (with HTML5 Drag & Drop fallback; native OS drag-drop synced via handler:native-drag-state) */}
+      {/* Main Composer Card (native Chromium WebView2 HTML5 drag-drop with `+ 复制` cursor + folder support) */}
       <div
-        onDragOver={(e) => {
-          if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        data-drop-zone="composer"
+        onDragEnter={(e) => {
+          if (isExternalFileDrag(e.dataTransfer)) {
             e.preventDefault();
+            dragDepthRef.current += 1;
+            setIsDragOver(true);
+          }
+        }}
+        onDragOver={(e) => {
+          if (isExternalFileDrag(e.dataTransfer)) {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
             if (!isDragOver) setIsDragOver(true);
           }
         }}
         onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setIsDragOver(false);
+          if (isExternalFileDrag(e.dataTransfer)) {
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) {
+              setIsDragOver(false);
+            }
           }
         }}
         onDrop={(e) => {
-          if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+          if (isExternalFileDrag(e.dataTransfer)) {
             e.preventDefault();
+            e.stopPropagation();
+            dragDepthRef.current = 0;
             setIsDragOver(false);
-            const dropped = Array.from(e.dataTransfer?.files ?? []);
-            if (dropped.length > 0) {
-              void ingestBrowserFiles(dropped);
-            }
+            window.dispatchEvent(
+              new CustomEvent("handler:native-drag-state", {
+                detail: { active: false, overFilesZone: false, count: 0 },
+              }),
+            );
+            void extractFilesFromDataTransfer(e.dataTransfer).then((dropped) => {
+              if (dropped.length > 0) {
+                void ingestBrowserFiles(dropped);
+              }
+            });
           }
         }}
         className="relative rounded-[22px] bg-[var(--bg-composer)] ring-1 ring-[var(--ring-card)] focus-within:ring-[var(--ring-card-focus)] transition-all duration-200 shadow-[0_8px_28px_rgba(0,0,0,0.14)]"
@@ -1493,17 +1517,16 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           />
         </div>
 
-        {/* Bottom Controls: `+` (Figure 1 Portal Menu) + Unified Model Capsule + Prompt Profile + Right Actions */}
+        {/* Bottom Controls: `+` (Upload File Popover) + Unified Model Capsule + Prompt Profile + Right Actions */}
         <div className="relative flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3.5 pb-3 pt-1">
           <div className="flex items-center gap-1.5 relative min-w-0 flex-1">
-            {/* + Button -> Figure 1 Floating Menu (PortalPopover, never clipped!) */}
+            {/* + Button -> Clean Upload File Popover (PortalPopover, never clipped) */}
             <div className="relative shrink-0">
               <button
                 ref={plusBtnRef}
                 type="button"
                 onClick={() => {
                   setPlusMenuOpen((v) => !v);
-                  setPlusSubmenu(null);
                   setConfigMenuOpen(false);
                 }}
                 className={`w-8 h-8 rounded-full flex items-center justify-center border transition ${
@@ -1511,7 +1534,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                     ? "bg-[var(--bg-popover)] text-[var(--text-primary)] border-[var(--border-strong)]"
                     : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                 }`}
-                title="上传文件、引用或指令与技能"
+                title="上传文件"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -1519,168 +1542,22 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               <PortalPopover
                 open={plusMenuOpen}
                 anchorRef={plusBtnRef}
-                onClose={() => {
-                  setPlusMenuOpen(false);
-                  setPlusSubmenu(null);
-                }}
+                onClose={() => setPlusMenuOpen(false)}
                 placement="top-start"
                 offset={10}
               >
-                <div className="flex items-end gap-1.5">
-                  <div className="w-44 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
-                    <button
-                      type="button"
-                      onMouseEnter={() => setPlusSubmenu(null)}
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        setPlusSubmenu(null);
-                        void handleTriggerFileUpload();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-                    >
-                      <FileUp className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                      <span>上传文件</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onMouseEnter={() => setPlusSubmenu("ref")}
-                      onClick={() => setPlusSubmenu((v) => (v === "ref" ? null : "ref"))}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition ${
-                        plusSubmenu === "ref"
-                          ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                          : "text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <AtSign className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                        <span>引用</span>
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onMouseEnter={() => setPlusSubmenu("skills")}
-                      onClick={() => setPlusSubmenu((v) => (v === "skills" ? null : "skills"))}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13px] font-medium transition ${
-                        plusSubmenu === "skills"
-                          ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                          : "text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Wand2 className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                        <span>指令与技能</span>
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                    </button>
-                  </div>
-
-                  {/* Right Cascading Submenu for `@ 引用` */}
-                  {plusSubmenu === "ref" && (
-                    <div className="w-60 max-h-64 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        引用工作区节点 / 上下文
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPlusMenuOpen(false);
-                          setPlusSubmenu(null);
-                          onPromptChange(prompt ? `${prompt} @` : "@");
-                          textareaRef.current?.focus();
-                        }}
-                        className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-sky-300 hover:bg-[var(--bg-card)] transition"
-                      >
-                        输入 @ 搜索全部节点与文件...
-                      </button>
-                      {graphNodes.slice(0, 12).map((n) => (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => {
-                            setPlusMenuOpen(false);
-                            setPlusSubmenu(null);
-                            const token = `@${n.id} `;
-                            onPromptChange(prompt ? `${prompt}${prompt.endsWith(" ") ? "" : " "}${token}` : token);
-                            textareaRef.current?.focus();
-                          }}
-                          className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition truncate"
-                          title={n.title}
-                        >
-                          <span className="font-mono text-[10px] text-[var(--text-muted)] mr-1.5">
-                            @{n.node_type}
-                          </span>
-                          <span>{n.title}</span>
-                        </button>
-                      ))}
-                      {graphNodes.length === 0 && (
-                        <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
-                          当前暂无图谱节点，可直接拖入或上传文件。
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Right Cascading Submenu for `指令与技能` */}
-                  {plusSubmenu === "skills" && (
-                    <div className="w-64 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
-                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        核心指令
-                      </div>
-                      {[
-                        { cmd: "/goal ", desc: "开启自主目标收敛" },
-                        { cmd: "/plan ", desc: "先制定分步作战计划" },
-                        { cmd: "/compact", desc: "压缩当前上下文" },
-                        { cmd: "/small-model", desc: "切换精简/引导提示词" },
-                        { cmd: "/mcp ", desc: "按需挂载外部 MCP" },
-                        { cmd: "/report", desc: "生成结构化战报" },
-                      ].map((item) => (
-                        <button
-                          key={item.cmd}
-                          type="button"
-                          onClick={() => {
-                            setPlusMenuOpen(false);
-                            setPlusSubmenu(null);
-                            onPromptChange(item.cmd);
-                            textareaRef.current?.focus();
-                          }}
-                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs hover:bg-[var(--bg-card)] transition"
-                        >
-                          <span className="font-mono text-[var(--text-primary)]">{item.cmd.trim()}</span>
-                          <span className="text-[10px] text-[var(--text-muted)] truncate">{item.desc}</span>
-                        </button>
-                      ))}
-                      {skills.length > 0 && (
-                        <>
-                          <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                            常用技能 ({skills.length})
-                          </div>
-                          {skills.slice(0, 12).map((sk) => {
-                            const slug = sk.meta.name;
-                            return (
-                              <button
-                                key={slug}
-                                type="button"
-                                onClick={() => {
-                                  setPlusMenuOpen(false);
-                                  setPlusSubmenu(null);
-                                  const token = `/${slug} `;
-                                  onPromptChange(prompt ? `${prompt}${prompt.endsWith(" ") ? "" : " "}${token}` : token);
-                                  textareaRef.current?.focus();
-                                }}
-                                className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition truncate"
-                                title={sk.meta.summary}
-                              >
-                                <span className="font-mono text-sky-300">/{slug}</span>
-                              </button>
-                            );
-                          })}
-                        </>
-                      )}
-                    </div>
-                  )}
+                <div className="w-40 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      void handleTriggerFileUpload();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+                  >
+                    <FileUp className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                    <span>上传文件</span>
+                  </button>
                 </div>
               </PortalPopover>
             </div>

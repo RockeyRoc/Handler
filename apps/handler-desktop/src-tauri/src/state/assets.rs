@@ -408,6 +408,66 @@ impl DesktopState {
         self.persist_composer_attachment_bytes(workspace_path, file_name, &raw_bytes)
     }
 
+    /// Appends a base64 chunk to a temporary staging file for zero-OOM large HTML5 drag-drop uploads.
+    pub fn upload_attachment_chunk(
+        &self,
+        upload_id: &str,
+        chunk_index: u32,
+        content_base64: &str,
+    ) -> anyhow::Result<u64> {
+        let safe_id: String = upload_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if safe_id.is_empty() {
+            anyhow::bail!("invalid upload_id");
+        }
+        let tmp_dir = handler_core::handler_home_dir().join("uploads_chunks");
+        fs::create_dir_all(&tmp_dir)?;
+        let part_path = tmp_dir.join(format!("{safe_id}.part"));
+        let bytes = B64_STANDARD.decode(content_base64.trim())?;
+        use std::io::Write;
+        let mut file = if chunk_index == 0 {
+            fs::File::create(&part_path)?
+        } else {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part_path)?
+        };
+        file.write_all(&bytes)?;
+        file.flush()?;
+        Ok(file.metadata().map(|m| m.len()).unwrap_or(bytes.len() as u64))
+    }
+
+    /// Finalizes a chunked upload by streaming it into `<workspace>/uploads/` (or CTF `attachments/`)
+    /// with SHA-256 deduplication and removes the temporary `.part` file.
+    pub fn finalize_chunked_attachment(
+        &self,
+        upload_id: &str,
+        workspace_path: Option<&Path>,
+        file_name: &str,
+    ) -> anyhow::Result<ChatAttachmentItem> {
+        let safe_id: String = upload_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if safe_id.is_empty() {
+            anyhow::bail!("invalid upload_id");
+        }
+        let part_path = handler_core::handler_home_dir()
+            .join("uploads_chunks")
+            .join(format!("{safe_id}.part"));
+        if !part_path.is_file() {
+            anyhow::bail!("chunked upload staging file not found");
+        }
+        let res = self.persist_composer_attachment_from_path(workspace_path, file_name, &part_path);
+        let _ = fs::remove_file(&part_path);
+        res
+    }
+
     /// Stages local files (and recursively up to 50 files inside dropped folders) dropped via
     /// Tauri native drag-drop or selected via the native OS file picker (zero JS memory copy,
     /// streaming copy for large files!) into `<workspace>/uploads/` (or `attachments/` in CTF mode).

@@ -3509,6 +3509,45 @@ pub async fn upload_composer_attachment(
 }
 
 #[tauri::command]
+pub async fn upload_attachment_chunk(
+    state: State<'_, DesktopState>,
+    upload_id: String,
+    chunk_index: u32,
+    content_base64: String,
+) -> Result<u64, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .upload_attachment_chunk(&upload_id, chunk_index, &content_base64)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn finalize_chunked_attachment(
+    state: State<'_, DesktopState>,
+    upload_id: String,
+    workspace_path: Option<String>,
+    file_name: String,
+) -> Result<handler_core::ChatAttachmentItem, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let ws = workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        state
+            .finalize_chunked_attachment(&upload_id, ws.as_deref(), &file_name)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
 pub async fn stage_local_attachment_paths(
     state: State<'_, DesktopState>,
     workspace_path: Option<String>,

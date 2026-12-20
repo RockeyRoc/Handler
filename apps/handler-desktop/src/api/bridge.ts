@@ -5065,6 +5065,43 @@ export async function uploadComposerAttachment(
   };
 }
 
+export async function uploadAttachmentChunk(
+  uploadId: string,
+  chunkIndex: number,
+  contentBase64: string,
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("upload_attachment_chunk", {
+      uploadId,
+      chunkIndex,
+      contentBase64,
+    });
+  }
+  return Math.floor((contentBase64.length * 3) / 4);
+}
+
+export async function finalizeChunkedAttachment(
+  uploadId: string,
+  workspacePath: string | null,
+  fileName: string,
+): Promise<ChatAttachmentItem> {
+  if (isTauriRuntime()) {
+    return invoke<ChatAttachmentItem>("finalize_chunked_attachment", {
+      uploadId,
+      workspacePath: workspacePath || null,
+      fileName,
+    });
+  }
+  return {
+    path: `uploads/${fileName}`,
+    name: fileName,
+    sha256: "demo000000000000",
+    file_type: fileName.split(".").pop()?.toLowerCase() || "file",
+    size_bytes: 0,
+    status: "ready",
+  };
+}
+
 export async function stageLocalAttachmentPaths(
   workspacePath: string | null,
   sourcePaths: string[],

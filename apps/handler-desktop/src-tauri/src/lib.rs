@@ -497,6 +497,8 @@ pub fn run() {
             commands::asset_import_batch,
             commands::traffic_read_pair,
             commands::upload_composer_attachment,
+            commands::upload_attachment_chunk,
+            commands::finalize_chunked_attachment,
             commands::stage_local_attachment_paths,
             commands::stage_workspace_files_from_paths,
             commands::pick_local_files_dialog,
