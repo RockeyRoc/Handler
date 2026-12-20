@@ -431,7 +431,19 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  const [openEditorFiles, setOpenEditorFiles] = useState<string[]>([]);
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
+  const closeFileTab = useCallback((relPath: string) => {
+    setOpenEditorFiles((prev) => {
+      const next = prev.filter((p) => p !== relPath);
+      setActiveEditorFile((cur) => (cur === relPath ? (next[next.length - 1] ?? null) : cur));
+      return next;
+    });
+  }, []);
+  const closeAllFileTabs = useCallback(() => {
+    setOpenEditorFiles([]);
+    setActiveEditorFile(null);
+  }, []);
   const [taskMetaOpen, setTaskMetaOpen] = useState(false);
   const taskMetaWrapRef = useRef<HTMLDivElement>(null);
   const [imagePreviewMap, setImagePreviewMap] = useState<Record<string, string>>({});
@@ -524,6 +536,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   }, [chatMessages, workspacePath]);
 
   const handleOpenWorkspaceFile = useCallback((rel: string) => {
+    setOpenEditorFiles((prev) => (prev.includes(rel) ? prev : [...prev, rel]));
     setActiveEditorFile(rel);
   }, []);
 
@@ -1349,7 +1362,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                                 if (src) {
                                   setLightboxImage({ src, name: att.name });
                                 } else {
-                                  setActiveEditorFile(att.path);
+                                  handleOpenWorkspaceFile(att.path);
                                 }
                               }}
                               className="group relative w-24 h-24 rounded-2xl overflow-hidden bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-sky-400/70 transition shrink-0"
@@ -1393,7 +1406,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                               <button
                                 key={att.path}
                                 type="button"
-                                onClick={() => setActiveEditorFile(att.path)}
+                                onClick={() => handleOpenWorkspaceFile(att.path)}
                                 className="inline-flex items-center gap-1 text-[13px] font-medium text-sky-400 hover:text-sky-300 hover:underline bg-transparent border-0 p-0 cursor-pointer transition"
                                 title={`点击查看文件: ${att.path}`}
                               >
@@ -1638,9 +1651,12 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           <WorkspaceFileEditorPane
             workspacePath={workspacePath}
             relPath={activeEditorFile}
+            tabs={openEditorFiles}
+            onSelectTab={setActiveEditorFile}
+            onCloseTab={closeFileTab}
             variant="card"
             className="my-2.5 mx-2 h-[calc(100%-20px)]"
-            onClose={() => setActiveEditorFile(null)}
+            onClose={closeAllFileTabs}
             onSaved={() => void onRefreshFiles()}
             onStatusToast={onStatusToast}
           />

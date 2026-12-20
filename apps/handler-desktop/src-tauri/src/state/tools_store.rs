@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use handler_runner::{hidden_command, SecurityToolStatus};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
 use super::{lock_or_recover, DesktopState};
 
@@ -692,7 +693,7 @@ impl DesktopState {
                     mk_item("qemu_user", "QEMU User (跨架构仿真与 GDB Stub)", "qemu-x86_64", "apt", "qemu-user"),
                     mk_item("re_py_libs", "RE 核心 Python 库 (z3/unicorn/capstone/lief/pefile/pwntools)", "python3", "pip", "pwntools z3-solver unicorn capstone pefile pycryptodome lief"),
                     mk_item("frida", "Frida CLI (动态插桩与运行时 Dump)", "frida", "pip", "frida-tools"),
-                    mk_item("pwn_extras", "Pwn 进阶套件 (seccomp-tools/pwninit/ropper/ROPgadget)", "seccomp-tools", "apt", "elfutils"),
+                    mk_item("pwn_extras", "Pwn 进阶套件 (seccomp-tools)", "seccomp-tools", "gem", "seccomp-tools"),
                     mk_item("kernel_pwn", "Kernel Pwn (musl-gcc + qemu-system-x86_64)", "musl-gcc", "apt", "musl-tools qemu-system-x86"),
                     mk_item("one_gadget", "one_gadget (Glibc 跳转查找)", "one_gadget", "gem", "one_gadget"),
                 ],
@@ -878,27 +879,28 @@ impl DesktopState {
         // Primary path: WSL Kali (runs as `-u root` on Windows WSL so apt/gem never block on sudo password)
         let apt_pkg = recipe.apt_pkg.unwrap_or(&clean_id);
         let fallback_cmd = recipe.wsl_fallback_cmd.unwrap_or("");
+        let preamble = build_non_interactive_apt_preamble();
         let script = if !fallback_cmd.is_empty() && recipe.apt_pkg.is_some() {
             format!(
-                "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"; \
-                 echo '[Handler] 刷新 APT 索引并安装 {apt_pkg}...'; \
-                 apt-get update -qq || true; \
-                 apt-get install -y --fix-missing --no-install-recommends {apt_pkg} || ({fallback_cmd})"
+                "{preamble}\n\
+                 echo '[Handler] 准备安装 {apt_pkg}...';\n\
+                 handler_apt_update;\n\
+                 handler_apt_install {apt_pkg} || ({fallback_cmd})"
             )
         } else if !fallback_cmd.is_empty() {
             format!(
-                "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"; \
-                 if echo '{fallback_cmd}' | grep -q '^gem '; then command -v gem >/dev/null 2>&1 || (apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends ruby ruby-dev build-essential); fi; \
-                 if echo '{fallback_cmd}' | grep -q '^go '; then command -v go >/dev/null 2>&1 || (apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends golang-go); fi; \
-                 echo '[Handler] 执行: {fallback_cmd}'; \
+                "{preamble}\n\
+                 if echo '{fallback_cmd}' | grep -q '^gem '; then command -v gem >/dev/null 2>&1 || (handler_apt_update; handler_apt_install ruby ruby-dev build-essential); fi;\n\
+                 if echo '{fallback_cmd}' | grep -q '^go '; then command -v go >/dev/null 2>&1 || (handler_apt_update; handler_apt_install golang-go); fi;\n\
+                 echo '[Handler] 执行: {fallback_cmd}';\n\
                  {fallback_cmd}"
             )
         } else {
             format!(
-                "export DEBIAN_FRONTEND=noninteractive PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin\"; \
-                 echo '[Handler] 刷新 APT 索引并安装 {apt_pkg}...'; \
-                 apt-get update -qq || true; \
-                 apt-get install -y --fix-missing --no-install-recommends {apt_pkg}"
+                "{preamble}\n\
+                 echo '[Handler] 准备安装 {apt_pkg}...';\n\
+                 handler_apt_update;\n\
+                 handler_apt_install {apt_pkg}"
             )
         };
 
@@ -1019,34 +1021,32 @@ impl DesktopState {
         }
 
         let mut steps = vec![
-            "export DEBIAN_FRONTEND=noninteractive".to_string(),
-            "export PATH=\"$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin\"".to_string(),
+            build_non_interactive_apt_preamble(),
             "OK_COUNT=0".to_string(),
             "ERR_COUNT=0".to_string(),
         ];
         if !apt_pkgs.is_empty() {
             let pkg_list = apt_pkgs.join(" ");
             steps.push(format!(
-                "echo '[Handler] 正在更新 APT 软件源索引...'; \
-                 apt-get update -qq || echo '[Handler][WARN] apt-get update 存在软件源警告，继续尝试安装可用软件包...'; \
-                 echo '[Handler] 开始安装 APT 工具: {pkg_list}'; \
-                 if apt-get install -y --fix-missing --no-install-recommends {pkg_list}; then \
-                   OK_COUNT=$((OK_COUNT + 1)); \
-                 else \
-                   for p in {pkg_list}; do \
-                     echo \"[Handler] 逐项安装: $p\"; \
-                     if apt-get install -y --fix-missing --no-install-recommends \"$p\"; then \
-                       OK_COUNT=$((OK_COUNT + 1)); \
-                     else \
-                       echo \"[Handler][WARN] 软件包 $p 跳过或源不可用\"; \
-                       ERR_COUNT=$((ERR_COUNT + 1)); \
-                     fi; \
-                   done; \
+                "handler_apt_update\n\
+                 echo '[Handler] 开始安装 APT 工具: {pkg_list}'\n\
+                 if handler_apt_install {pkg_list}; then\n\
+                   OK_COUNT=$((OK_COUNT + 1))\n\
+                 else\n\
+                   for p in {pkg_list}; do\n\
+                     echo \"[Handler] 逐项安装: $p\"\n\
+                     if handler_apt_install \"$p\"; then\n\
+                       OK_COUNT=$((OK_COUNT + 1))\n\
+                     else\n\
+                       echo \"[Handler][WARN] 软件包 $p 跳过或源不可用\"\n\
+                       ERR_COUNT=$((ERR_COUNT + 1))\n\
+                     fi\n\
+                   done\n\
                  fi"
             ));
         }
         if !go_cmds.is_empty() {
-            steps.push("command -v go >/dev/null 2>&1 || (echo '[Handler] 安装 Go 工具链...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends golang-go)".to_string());
+            steps.push("command -v go >/dev/null 2>&1 || (echo '[Handler] 安装 Go 工具链...'; handler_apt_update; handler_apt_install golang-go)".to_string());
             for gc in go_cmds {
                 steps.push(format!(
                     "echo '[Handler] 执行: {gc}'; if GOPATH=/usr/local GOBIN=/usr/local/bin {gc}; then OK_COUNT=$((OK_COUNT + 1)); else echo '[Handler][WARN] Go 工具安装失败: {gc}'; ERR_COUNT=$((ERR_COUNT + 1)); fi"
@@ -1055,29 +1055,33 @@ impl DesktopState {
         }
         if !pip_pkgs.is_empty() {
             let pkg_list = pip_pkgs.join(" ");
-            steps.push("python3 -m pip --version >/dev/null 2>&1 || (echo '[Handler] 安装 python3-pip...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends python3-pip python3-dev libgmp-dev libmpfr-dev libmpc-dev)".to_string());
+            steps.push("python3 -m pip --version >/dev/null 2>&1 || (echo '[Handler] 安装 python3-pip...'; handler_apt_update; handler_apt_install python3-pip python3-dev libgmp-dev libmpfr-dev libmpc-dev)".to_string());
             steps.push(format!(
-                "echo '[Handler] 正在安装 Python 安全库: {pkg_list}'; \
-                 if python3 -m pip install --break-system-packages --upgrade {pkg_list}; then \
-                   OK_COUNT=$((OK_COUNT + 1)); \
-                 else \
-                   for p in {pkg_list}; do \
-                     if python3 -m pip install --break-system-packages \"$p\"; then \
-                       OK_COUNT=$((OK_COUNT + 1)); \
-                     else \
-                       echo \"[Handler][WARN] Python 包 $p 安装失败\"; \
-                       ERR_COUNT=$((ERR_COUNT + 1)); \
-                     fi; \
-                   done; \
+                "echo '[Handler] 正在安装 Python 安全库: {pkg_list}'\n\
+                 if python3 -m pip install --break-system-packages --prefer-binary --timeout 30 --upgrade {pkg_list} </dev/null; then\n\
+                   OK_COUNT=$((OK_COUNT + 1))\n\
+                 else\n\
+                   for p in {pkg_list}; do\n\
+                     echo \"[Handler] 逐项安装 Python 库: $p\"\n\
+                     if python3 -m pip install --break-system-packages --prefer-binary --timeout 30 \"$p\" </dev/null; then\n\
+                       OK_COUNT=$((OK_COUNT + 1))\n\
+                     else\n\
+                       echo \"[Handler][WARN] Python 包 $p 安装失败\"\n\
+                       ERR_COUNT=$((ERR_COUNT + 1))\n\
+                     fi\n\
+                   done\n\
                  fi"
             ));
         }
         if !gem_pkgs.is_empty() {
             let pkg_list = gem_pkgs.join(" ");
-            steps.push("command -v gem >/dev/null 2>&1 || (echo '[Handler] 安装 Ruby 与编译工具...'; apt-get update -qq || true; apt-get install -y --fix-missing --no-install-recommends ruby ruby-dev build-essential)".to_string());
+            steps.push("command -v gem >/dev/null 2>&1 || (echo '[Handler] 安装 Ruby 与编译工具...'; handler_apt_update; handler_apt_install ruby ruby-dev build-essential)".to_string());
             steps.push(format!(
-                "echo '[Handler] 正在安装 Ruby 安全工具: {pkg_list}'; \
-                 if gem install --no-document {pkg_list}; then OK_COUNT=$((OK_COUNT + 1)); else ERR_COUNT=$((ERR_COUNT + 1)); fi"
+                "echo '[Handler] 正在安装 Ruby 安全工具: {pkg_list}'\n\
+                 for g in {pkg_list}; do\n\
+                   echo \"[Handler] 正在安装 Gem: $g\"\n\
+                   if gem install --no-document \"$g\" </dev/null; then OK_COUNT=$((OK_COUNT + 1)); else echo \"[Handler][WARN] Ruby 工具 $g 安装失败\"; ERR_COUNT=$((ERR_COUNT + 1)); fi\n\
+                 done"
             ));
         }
         steps.push("echo \"[Handler] 安装汇总: 成功=$OK_COUNT, 跳过/失败=$ERR_COUNT\"; if [ \"$OK_COUNT\" -gt 0 ]; then exit 0; else exit 1; fi".to_string());
@@ -1162,6 +1166,17 @@ impl DesktopState {
             .await
     }
 
+    /// Cancels any currently running tool or scenario pack installation immediately.
+    pub fn cancel_tool_install(&self) -> bool {
+        let mut guard = lock_or_recover(&self.tool_install_cancel);
+        if let Some(tok) = guard.take() {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
     async fn stream_install_command_with_stdin(
         &self,
         target_id: &str,
@@ -1169,6 +1184,14 @@ impl DesktopState {
         args: &[&str],
         stdin_script: Option<&str>,
     ) -> (bool, String) {
+        let cancel = CancellationToken::new();
+        {
+            let mut guard = lock_or_recover(&self.tool_install_cancel);
+            if let Some(prev) = guard.replace(cancel.clone()) {
+                prev.cancel();
+            }
+        }
+
         let mut cmd = hidden_command(program);
         cmd.args(args)
             .stdin(if stdin_script.is_some() {
@@ -1182,7 +1205,10 @@ impl DesktopState {
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(err) => return (false, format!("启动安装命令失败: {err}")),
+            Err(err) => {
+                *lock_or_recover(&self.tool_install_cancel) = None;
+                return (false, format!("启动安装命令失败: {err}"));
+            }
         };
 
         if let Some(script_body) = stdin_script {
@@ -1232,41 +1258,131 @@ impl DesktopState {
         }
         drop(tx);
 
-        let deadline = Duration::from_secs(300);
-        while let Some(line) = tokio::time::timeout(
-            deadline.saturating_sub(started.elapsed()),
-            rx.recv(),
-        )
-        .await
-        .ok()
-        .flatten()
-        {
-            if line.is_empty() {
-                continue;
+        let deadline = Duration::from_secs(900);
+        let heartbeat_every = Duration::from_secs(10);
+        let mut was_cancelled = false;
+
+        loop {
+            let remaining = deadline.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                let msg = "[Handler][WARN] 安装超时（超过 15 分钟），已自动中止。".to_string();
+                log_lines.push(msg.clone());
+                self.emit_app_event(
+                    "handler://tool-install-progress",
+                    ToolInstallProgressEvent {
+                        target_id: target_id.to_string(),
+                        stage: "running".to_string(),
+                        line: msg,
+                        percent: pct,
+                    },
+                );
+                let _ = child.kill().await;
+                break;
             }
-            if log_lines.len() >= 120 {
-                log_lines.remove(0);
+
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    was_cancelled = true;
+                    let msg = "[Handler][WARN] 用户已手动中止当前安装任务。".to_string();
+                    log_lines.push(msg.clone());
+                    self.emit_app_event(
+                        "handler://tool-install-progress",
+                        ToolInstallProgressEvent {
+                            target_id: target_id.to_string(),
+                            stage: "running".to_string(),
+                            line: msg,
+                            percent: pct,
+                        },
+                    );
+                    let _ = child.kill().await;
+                    break;
+                }
+                recv = tokio::time::timeout(heartbeat_every.min(remaining), rx.recv()) => {
+                    match recv {
+                        Ok(Some(line)) => {
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if log_lines.len() >= 160 {
+                                log_lines.remove(0);
+                            }
+                            log_lines.push(line.clone());
+                            pct = (pct + 2).min(90);
+                            self.emit_app_event(
+                                "handler://tool-install-progress",
+                                ToolInstallProgressEvent {
+                                    target_id: target_id.to_string(),
+                                    stage: "running".to_string(),
+                                    line,
+                                    percent: pct,
+                                },
+                            );
+                        }
+                        Ok(None) => {
+                            break;
+                        }
+                        Err(_) => {
+                            // Emit gentle live heartbeat so downloads never appear frozen at 20%
+                            let secs = started.elapsed().as_secs();
+                            pct = (pct + 1).min(86);
+                            let hb = format!("[Handler] 正在下载/安装中（已耗时 {secs}s）...");
+                            self.emit_app_event(
+                                "handler://tool-install-progress",
+                                ToolInstallProgressEvent {
+                                    target_id: target_id.to_string(),
+                                    stage: "running".to_string(),
+                                    line: hb,
+                                    percent: pct,
+                                },
+                            );
+                        }
+                    }
+                }
             }
-            log_lines.push(line.clone());
-            pct = (pct + 2).min(88);
-            self.emit_app_event(
-                "handler://tool-install-progress",
-                ToolInstallProgressEvent {
-                    target_id: target_id.to_string(),
-                    stage: "running".to_string(),
-                    line,
-                    percent: pct,
-                },
-            );
         }
 
-        let ok = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
-            Ok(Ok(status)) => status.success(),
-            _ => {
-                let _ = child.kill().await;
-                false
+        *lock_or_recover(&self.tool_install_cancel) = None;
+
+        let ok = if was_cancelled {
+            false
+        } else {
+            match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+                Ok(Ok(status)) => status.success(),
+                _ => {
+                    let _ = child.kill().await;
+                    false
+                }
             }
         };
         (ok, log_lines.join("\n"))
     }
+}
+
+/// Shared non-interactive APT helper preamble injected into WSL/Linux tool install scripts:
+/// - Streams live `Get:/Hit:/Fetched:` progress (never silences with `-qq`)
+/// - Skips redundant `apt-get update` if package lists were refreshed within 10 minutes
+/// - Enforces IPv4 + 15s network timeout + 90s overall update cap + non-interactive dpkg flags
+fn build_non_interactive_apt_preamble() -> String {
+    r#"export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+export APT_LISTCHANGES_FRONTEND=none
+export PATH="$PATH:/usr/local/bin:/usr/sbin:/sbin:/root/go/bin"
+APT_OPTS="-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+handler_apt_update() {
+  dpkg --configure -a </dev/null >/dev/null 2>&1 || true
+  if find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -10 2>/dev/null | grep -q .; then
+    echo '[Handler] APT 软件源索引 10 分钟内已更新，跳过重复拉取。'
+    return 0
+  fi
+  echo '[Handler] 正在更新 APT 软件源索引（实时进度）...'
+  if timeout 90 apt-get $APT_OPTS update </dev/null 2>&1; then
+    echo '[Handler] APT 软件源索引更新完成。'
+  else
+    echo '[Handler][WARN] apt-get update 存在源警告或超时，继续尝试安装可用软件包...'
+  fi
+}
+handler_apt_install() {
+  apt-get $APT_OPTS install -y --fix-missing --no-install-recommends "$@" </dev/null 2>&1
+}"#
+    .to_string()
 }

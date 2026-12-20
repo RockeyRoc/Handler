@@ -1,6 +1,10 @@
 use handler_core::{GraphEdge, GraphNode, RunRecord, Verdict};
 use serde::{Deserialize, Serialize};
 
+fn default_online_true() -> bool {
+    true
+}
+
 /// Connected member inside an active LAN collaboration room.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamMember {
@@ -8,6 +12,45 @@ pub struct TeamMember {
     pub name: String,
     pub role: String,
     pub joined_at: String,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
+    #[serde(default = "default_online_true")]
+    pub online: bool,
+}
+
+/// Shared project published into the LAN Red Team resource pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSharedProject {
+    pub slug: String,
+    pub display_name: String,
+    pub project_mode: String,
+    pub path: String,
+    #[serde(default)]
+    pub hidden: bool,
+    pub published_by: String,
+    pub published_at: String,
+    #[serde(default)]
+    pub run_count: usize,
+}
+
+/// Global Cobalt Strike-style Red Team Event Log entry synced across LAN peers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamEventLogEntry {
+    pub seq: u64,
+    pub timestamp: String,
+    pub actor: String,
+    pub category: String,
+    pub message: String,
+}
+
+/// Team metadata editable by Host and synced to Peers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMeta {
+    pub team_name: String,
+    pub team_icon: String,
+    pub team_description: String,
+    pub owner_name: String,
+    pub created_at: String,
 }
 
 /// Active target/node claim lock preventing duplicate exploitation across LAN teammates.
@@ -84,6 +127,22 @@ pub enum TeamSyncEvent {
         member_id: String,
         name: String,
     },
+    ProjectPublished {
+        project: TeamSharedProject,
+    },
+    ProjectHiddenUpdated {
+        slug: String,
+        hidden: bool,
+    },
+    TeamMetaUpdated {
+        meta: TeamMeta,
+    },
+    TeamEventLogged {
+        entry: TeamEventLogEntry,
+    },
+    TeamDissolved {
+        reason: String,
+    },
 }
 
 /// Messages sent from a Peer client to the Host over `/ws/team`.
@@ -137,6 +196,8 @@ pub struct RoomHostInfo {
 pub struct JoinRoomRequest {
     pub invite_code: String,
     pub member_name: String,
+    #[serde(default)]
+    pub avatar_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +209,12 @@ pub struct JoinRoomResponse {
     pub current_seq: u64,
     pub members: Vec<TeamMember>,
     pub claims: Vec<NodeClaimLock>,
+    #[serde(default)]
+    pub team_meta: Option<TeamMeta>,
+    #[serde(default)]
+    pub shared_projects: Vec<TeamSharedProject>,
+    #[serde(default)]
+    pub event_log: Vec<TeamEventLogEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +222,22 @@ pub struct ClaimNodeRequest {
     pub node_id: String,
     #[serde(default)]
     pub member_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishProjectRequest {
+    pub slug: String,
+    pub display_name: String,
+    pub project_mode: String,
+    pub path: String,
+    #[serde(default)]
+    pub run_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetProjectHiddenRequest {
+    pub slug: String,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,4 +251,20 @@ pub struct TeamRoomStatus {
     pub current_seq: u64,
     pub members: Vec<TeamMember>,
     pub claims: Vec<NodeClaimLock>,
+    #[serde(default)]
+    pub team_name: Option<String>,
+    #[serde(default)]
+    pub team_icon: Option<String>,
+    #[serde(default)]
+    pub team_description: Option<String>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub is_host: bool,
+    #[serde(default)]
+    pub shared_projects: Vec<TeamSharedProject>,
+    #[serde(default)]
+    pub event_log: Vec<TeamEventLogEntry>,
 }

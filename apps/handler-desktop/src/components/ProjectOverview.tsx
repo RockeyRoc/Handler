@@ -7,11 +7,13 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   FileCode2,
   FilePlus,
   FileText,
+  Flag,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -37,6 +39,8 @@ import {
   memoryRead,
   memoryWrite,
   openLocalPath,
+  pickLocalFilesDialog,
+  stageWorkspaceFilesFromPaths,
   updateMemoryItem,
   uploadWorkspaceFile,
 } from "../api/bridge";
@@ -69,6 +73,7 @@ interface ProjectOverviewProps {
   metaRefreshNonce?: number;
   onSelectRun: (runId: string) => void;
   onOpenProjectGraph?: () => void;
+  onOpenSituationCanvas?: () => void;
   onLaunchWithTarget?: (target: string) => void;
   onOpenProjectSettings: (tab?: ProjectSettingsTab, memorySlug?: string | null) => void;
   onRefreshWorkspaceFiles?: () => Promise<void> | void;
@@ -161,6 +166,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   mcpCount = 0,
   metaRefreshNonce = 0,
   onSelectRun,
+  onOpenSituationCanvas,
   onLaunchWithTarget,
   onOpenProjectSettings,
   onRefreshWorkspaceFiles,
@@ -185,7 +191,23 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [lazyDirFiles, setLazyDirFiles] = useState<Record<string, WorkspaceFileDto[]>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [openEditorFiles, setOpenEditorFiles] = useState<string[]>([]);
   const [activeEditorFile, setActiveEditorFile] = useState<string | null>(null);
+  const openFileTab = useCallback((relPath: string) => {
+    setOpenEditorFiles((prev) => (prev.includes(relPath) ? prev : [...prev, relPath]));
+    setActiveEditorFile(relPath);
+  }, []);
+  const closeFileTab = useCallback((relPath: string) => {
+    setOpenEditorFiles((prev) => {
+      const next = prev.filter((p) => p !== relPath);
+      setActiveEditorFile((cur) => (cur === relPath ? (next[next.length - 1] ?? null) : cur));
+      return next;
+    });
+  }, []);
+  const closeAllFileTabs = useCallback(() => {
+    setOpenEditorFiles([]);
+    setActiveEditorFile(null);
+  }, []);
   const [creatingEntry, setCreatingEntry] = useState<"file" | "dir" | null>(null);
   const [newEntryPath, setNewEntryPath] = useState("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
@@ -226,11 +248,11 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
         lastRelPath = uploaded.relative_path;
       }
       await onRefreshWorkspaceFiles?.();
-      setExpandedDirs((prev) => ({ ...prev, uploads: true }));
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
       if (uploadedCount === 1) {
         onStatusToast(`已上传文件至 ${lastRelPath}`);
       } else if (uploadedCount > 1) {
-        onStatusToast(`已上传 ${uploadedCount} 个文件至 uploads/`);
+        onStatusToast(`已上传 ${uploadedCount} 个文件至工作区`);
       }
     } catch (e) {
       onStatusToast(`上传文件失败: ${String(e)}`);
@@ -241,6 +263,47 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       }
     }
   };
+
+  const handleTriggerUploadClick = async () => {
+    const picked = await pickLocalFilesDialog("选择要上传到项目的文件");
+    if (picked === null) {
+      uploadInputRef.current?.click();
+      return;
+    }
+    if (picked.length === 0) return;
+    setUploadingFiles(true);
+    try {
+      const staged = await stageWorkspaceFilesFromPaths(workspace.path, picked);
+      await onRefreshWorkspaceFiles?.();
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
+      if (staged.length === 1) {
+        onStatusToast(`已上传文件至 ${staged[0].relative_path}`);
+      } else if (staged.length > 1) {
+        onStatusToast(`已上传 ${staged.length} 个文件至工作区`);
+      }
+    } catch (e) {
+      onStatusToast(`上传文件失败: ${String(e)}`);
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
+  const [filesDragOver, setFilesDragOver] = useState(false);
+
+  useEffect(() => {
+    const onExpand = () =>
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
+    const onDragState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ active: boolean; overFilesZone: boolean }>).detail;
+      setFilesDragOver(Boolean(detail?.active && detail?.overFilesZone));
+    };
+    window.addEventListener("handler:files-panel-expanded", onExpand);
+    window.addEventListener("handler:native-drag-state", onDragState);
+    return () => {
+      window.removeEventListener("handler:files-panel-expanded", onExpand);
+      window.removeEventListener("handler:native-drag-state", onDragState);
+    };
+  }, []);
 
   const loadOverviewMeta = useCallback(async () => {
     try {
@@ -256,20 +319,25 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       // ignore
     }
     try {
-      const list = await memoryList(null, workspace.slug, 40);
+      const list = await memoryList("project", workspace.slug, 40);
       setMemories(list);
     } catch {
       setMemories([]);
     }
-    try {
-      const sum = await assetGraphSummary(workspace.path);
-      setAssetSummary(sum);
-    } catch {
+    if (workspace.project_mode !== "ctf") {
+      try {
+        const sum = await assetGraphSummary(workspace.path);
+        setAssetSummary(sum);
+      } catch {
+        setAssetSummary(null);
+      }
+    } else {
       setAssetSummary(null);
     }
-  }, [workspace.path, workspace.slug]);
+  }, [workspace.path, workspace.slug, workspace.project_mode]);
 
   useEffect(() => {
+    setOpenEditorFiles([]);
     setActiveEditorFile(null);
     setCreatingEntry(null);
     setLazyDirFiles({});
@@ -506,18 +574,18 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
         <button
           key={node.path}
           type="button"
-          onClick={() => setActiveEditorFile(node.path)}
+          onClick={() => openFileTab(node.path)}
           style={{ paddingLeft: `${depth === 0 ? 18 : 10}px` }}
-          className={`w-full flex items-center gap-2 pr-2.5 py-1.5 rounded-full text-[12px] transition text-left ${
+          className={`w-full flex items-center gap-2 pr-2.5 py-1.5 rounded-full text-[12px] transition text-left focus:outline-none ${
             active
               ? "bg-[var(--bg-popover)] text-[var(--text-primary)] font-medium border border-[var(--border-strong)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]/75 border border-transparent"
           }`}
         >
           {isCode ? (
-            <FileCode2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <FileCode2 className="w-3.5 h-3.5 text-amber-300/85 shrink-0" />
           ) : (
-            <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <FileText className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
           )}
           <span className="truncate font-mono text-[11px]">{node.name}</span>
         </button>
@@ -672,8 +740,11 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
           <WorkspaceFileEditorPane
             workspacePath={workspace.path}
             relPath={activeEditorFile}
+            tabs={openEditorFiles}
+            onSelectTab={setActiveEditorFile}
+            onCloseTab={closeFileTab}
             variant="card"
-            onClose={() => setActiveEditorFile(null)}
+            onClose={closeAllFileTabs}
             onSaved={() => {
               void onRefreshWorkspaceFiles?.();
               onStatusToast(`已保存 ${activeEditorFile}`);
@@ -724,8 +795,38 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </button>
             </div>
 
-            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit!) */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit + native/HTML5 drag-drop upload!) */}
+            <div
+              data-drop-zone="files"
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                  e.preventDefault();
+                  setFilesDragOver(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setFilesDragOver(false);
+                }
+              }}
+              onDrop={(e) => {
+                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                  e.preventDefault();
+                  setFilesDragOver(false);
+                  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    void handleUploadLocalFiles(e.dataTransfer.files);
+                  }
+                }
+              }}
+              className="relative p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5"
+            >
+              {filesDragOver && (
+                <div className="absolute inset-0 z-30 rounded-2xl bg-[var(--bg-card)]/90 border-2 border-dashed border-zinc-400/75 flex items-center justify-center pointer-events-none">
+                  <span className="text-xs font-medium text-[var(--text-primary)]">
+                    松开以直接上传至工作区
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
                   <Folder className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
@@ -742,9 +843,9 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   <button
                     type="button"
                     disabled={uploadingFiles}
-                    onClick={() => uploadInputRef.current?.click()}
+                    onClick={() => void handleTriggerUploadClick()}
                     className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 transition"
-                    title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包等）"
+                    title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包 / 大文件）"
                   >
                     <FilePlus className="w-3.5 h-3.5" />
                   </button>
@@ -840,7 +941,98 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
 
-            {/* Card 2.5 (v0.6.7): 全局态势图（资产母图）— strictly between 文件 and 记忆 */}
+            {/* Card 2.5 (v0.7.0): CTF 极简「赛题进度看板」 vs 非 CTF「全局态势图」 */}
+            {workspace.project_mode === "ctf" ? (
+              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Flag className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>赛题进度看板</span>
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[9px] font-mono text-emerald-300 uppercase">
+                      CTF
+                    </span>
+                  </span>
+                  <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                    {safeRuns.length} 题
+                  </span>
+                </div>
+
+                {safeRuns.length === 0 ? (
+                  <div className="py-4 px-3 rounded-xl bg-[var(--bg-canvas)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] text-center">
+                    新建赛题任务后，系统将自动创建独立赛题目录并追踪 JEV Flag 核验状态
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">
+                    {safeRuns.slice(0, 12).map((run) => {
+                      const rawBlob = `${run.title || ""} ${run.goal || ""} ${run.target || ""}`;
+                      const flagMatch = rawBlob.match(
+                        /\b(?:flag|ctf|tsec|tsecbench)\{[A-Za-z0-9_\-!@#$%^&*+=.?]{4,128}\}/i,
+                      );
+                      const verifiedFlag = flagMatch ? flagMatch[0] : null;
+                      const statusLower = String(run.status || "").toLowerCase();
+                      const isConfirmed = Boolean(verifiedFlag) || statusLower === "completed";
+                      const isStalled =
+                        statusLower === "failed" ||
+                        statusLower === "cancelled" ||
+                        statusLower === "stalled";
+                      const badgeText = isConfirmed
+                        ? "已确认 Flag"
+                        : isStalled
+                          ? "停滞"
+                          : "解题中";
+                      const badgeCls = isConfirmed
+                        ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
+                        : isStalled
+                          ? "bg-rose-500/15 text-rose-400 border-rose-500/35"
+                          : "bg-sky-500/15 text-sky-400 border-sky-500/35";
+                      const folderSlug = run.id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 32);
+
+                      return (
+                        <div
+                          key={run.id}
+                          className="p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onSelectRun(run.id)}
+                              className="text-left text-[11.5px] font-medium text-[var(--text-primary)] truncate hover:underline"
+                              title={run.title || run.goal || run.id}
+                            >
+                              {run.title || run.goal || run.id}
+                            </button>
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded-full border text-[9.5px] font-medium ${badgeCls}`}
+                            >
+                              {badgeText}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                            <span className="font-mono truncate">{folderSlug}/</span>
+                            {verifiedFlag && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void navigator.clipboard
+                                    ?.writeText(verifiedFlag)
+                                    .then(() => onStatusToast(`已复制 Flag: ${verifiedFlag}`));
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-mono transition"
+                                title="一键复制已通过 JEV 核验的 Flag"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                <span>复制 Flag</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -854,7 +1046,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setAssetGraphModalOpen(true)}
+                  onClick={() => {
+                    if (onOpenSituationCanvas) {
+                      onOpenSituationCanvas();
+                    } else {
+                      setAssetGraphModalOpen(true);
+                    }
+                  }}
                   className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
                 >
                   <span>打开工作台</span>
@@ -947,6 +1145,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Card 3: 记忆 (v0.6.8 Minimalist Single-Column Cards + Direct Click-to-Edit Modal) */}
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">

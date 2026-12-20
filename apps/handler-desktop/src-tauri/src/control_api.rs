@@ -12,7 +12,7 @@ use handler_core::{ProjectMode, Workspace};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::dispatch_task_with_app;
 use crate::state::{DesktopState, LaunchTaskRequest};
@@ -97,6 +97,14 @@ struct CancelTaskBody {
     run_id: String,
     #[serde(default)]
     workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UiFocusBody {
+    #[serde(default)]
+    workspace_path: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -404,6 +412,47 @@ async fn handle_task_status(
     }))
 }
 
+async fn handle_list_workspaces(
+    State(st): State<ControlApiState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    match st.desktop.list_workspaces() {
+        Ok(list) => Ok(Json(json!({ "ok": true, "workspaces": list }))),
+        Err(err) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        )),
+    }
+}
+
+async fn handle_ui_focus(
+    State(st): State<ControlApiState>,
+    Json(body): Json<UiFocusBody>,
+) -> Json<Value> {
+    if let Some(win) = st.app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    if let Some(ref ws) = body.workspace_path {
+        if !ws.trim().is_empty() {
+            let _ = st.app.emit("handler://workspaces-updated", json!({ "path": ws }));
+        }
+    }
+    let _ = st.app.emit(
+        "handler://cli-focus-session",
+        json!({
+            "workspace_path": body.workspace_path,
+            "run_id": body.run_id,
+        }),
+    );
+    Json(json!({
+        "ok": true,
+        "focused": true,
+        "workspace_path": body.workspace_path,
+        "run_id": body.run_id,
+    }))
+}
+
 async fn handle_cancel_task(
     State(st): State<ControlApiState>,
     Json(body): Json<CancelTaskBody>,
@@ -434,10 +483,12 @@ pub fn spawn_control_api(app: AppHandle, desktop: DesktopState) {
     tauri::async_runtime::spawn(async move {
         let router = Router::new()
             .route("/health", get(handle_health))
+            .route("/api/workspaces", get(handle_list_workspaces))
             .route("/api/workspaces/ensure", post(handle_ensure_workspace))
             .route("/api/tasks/launch", post(handle_launch_task))
             .route("/api/tasks/status", get(handle_task_status))
             .route("/api/tasks/cancel", post(handle_cancel_task))
+            .route("/api/ui/focus", post(handle_ui_focus))
             .with_state(api_state);
 
         match tokio::net::TcpListener::bind(addr).await {

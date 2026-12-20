@@ -408,28 +408,200 @@ impl DesktopState {
         self.persist_composer_attachment_bytes(workspace_path, file_name, &raw_bytes)
     }
 
-    /// Stages local files dropped via Tauri native `tauri://drag-drop` (zero JS memory copy)
-    /// into `<workspace>/uploads/` with SHA-256 deduplication and `doc_reader.rs` preview extraction.
+    /// Stages local files (and recursively up to 50 files inside dropped folders) dropped via
+    /// Tauri native drag-drop or selected via the native OS file picker (zero JS memory copy,
+    /// streaming copy for large files!) into `<workspace>/uploads/` (or `attachments/` in CTF mode).
     pub fn stage_local_attachment_paths(
         &self,
         workspace_path: Option<&Path>,
         source_paths: Vec<String>,
     ) -> anyhow::Result<Vec<ChatAttachmentItem>> {
-        let mut out = Vec::new();
+        let mut expanded_files: Vec<PathBuf> = Vec::new();
         for src_str in source_paths {
             let src = PathBuf::from(src_str.trim());
-            if !src.is_file() {
-                continue;
+            if src.is_file() {
+                expanded_files.push(src);
+            } else if src.is_dir() {
+                collect_dropped_dir_files(&src, &mut expanded_files, 50);
             }
+            if expanded_files.len() >= 50 {
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for src in expanded_files {
             let name = src
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("attachment.bin");
-            let raw_bytes = fs::read(&src)?;
-            let item = self.persist_composer_attachment_bytes(workspace_path, name, &raw_bytes)?;
+            let item = self.persist_composer_attachment_from_path(workspace_path, name, &src)?;
             out.push(item);
         }
         Ok(out)
+    }
+
+    /// Zero-copy staging of native local files directly into `<workspace>/uploads/` (or `attachments/` in CTF mode),
+    /// returning `WorkspaceFileDto` entries for the Project/RightDrawer file trees.
+    pub fn stage_workspace_files_from_paths(
+        &self,
+        workspace_path: &Path,
+        source_paths: Vec<String>,
+    ) -> anyhow::Result<Vec<crate::state::WorkspaceFileDto>> {
+        let staged = self.stage_local_attachment_paths(Some(workspace_path), source_paths)?;
+        Ok(staged
+            .into_iter()
+            .map(|item| crate::state::WorkspaceFileDto {
+                name: item.name,
+                relative_path: item.path,
+                is_dir: false,
+                size_bytes: item.size_bytes,
+            })
+            .collect())
+    }
+
+    fn persist_composer_attachment_from_path(
+        &self,
+        workspace_path: Option<&Path>,
+        file_name: &str,
+        src_path: &Path,
+    ) -> anyhow::Result<ChatAttachmentItem> {
+        let meta = fs::metadata(src_path)?;
+        // For files <= 8 MiB, reuse the fast in-memory byte path; for large files (PCAP/firmware/ZIP/PDF),
+        // stream-hash + fs::copy directly on disk with zero giant Vec<u8> allocation!
+        if meta.len() <= 8 * 1024 * 1024 {
+            let raw_bytes = fs::read(src_path)?;
+            return self.persist_composer_attachment_bytes(workspace_path, file_name, &raw_bytes);
+        }
+
+        let sanitized = Path::new(file_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+            .ok_or_else(|| anyhow::anyhow!("invalid attachment file name"))?;
+
+        let (sha, size_bytes) = handler_core::sha256_file_hex(src_path)?;
+        let short_sha = &sha[..8];
+
+        let (uploads_dir, dir_name, bridge_slug) = if let Some(ws_path) =
+            workspace_path.filter(|p| !p.as_os_str().is_empty())
+        {
+            let ws = Workspace::open(ws_path)?;
+            (
+                ws.uploads_dir(),
+                ws.uploads_dir_name().to_string(),
+                Some(ws.config().project_slug.clone()),
+            )
+        } else {
+            (
+                handler_core::handler_home_dir().join("uploads_staging"),
+                "uploads".to_string(),
+                None,
+            )
+        };
+        fs::create_dir_all(&uploads_dir)?;
+
+        let mut chosen_name: Option<String> = None;
+        if let Ok(rd) = fs::read_dir(&uploads_dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let Ok(em) = ent.metadata() {
+                        if em.len() == size_bytes {
+                            if let Ok((existing_sha, _)) = handler_core::sha256_file_hex(&p) {
+                                if existing_sha == sha {
+                                    if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                                        chosen_name = Some(n.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let final_name = if let Some(existing_name) = chosen_name {
+            existing_name
+        } else {
+            let candidate = uploads_dir.join(sanitized);
+            let name_to_write = if candidate.exists() {
+                let stem = Path::new(sanitized)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("file");
+                let ext = Path::new(sanitized)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                if ext.is_empty() {
+                    format!("{stem}_{short_sha}")
+                } else {
+                    format!("{stem}_{short_sha}.{ext}")
+                }
+            } else {
+                sanitized.to_string()
+            };
+            fs::copy(src_path, uploads_dir.join(&name_to_write))?;
+            name_to_write
+        };
+
+        let target_path = uploads_dir.join(&final_name);
+
+        if let Some(slug) = bridge_slug.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Ok(bridge_dir) = handler_mcp::resolve_safe_docker_workdir(
+                &self.docker_engine.work_root(),
+                slug,
+            ) {
+                let _ = fs::copy(&target_path, bridge_dir.join(&final_name));
+            }
+        }
+
+        let wsl_distro = {
+            let cfg = crate::state::lock_or_recover(&self.config);
+            cfg.shell.wsl_distro.clone()
+        };
+        let file_type = classify_attachment_type(&final_name);
+        let (pages, char_count, preview, status) =
+            if doc_reader::is_rich_document_path(&target_path) {
+                match doc_reader::try_extract_rich_document(&target_path, &wsl_distro) {
+                    Some(doc) => {
+                        let chars = doc.text.chars().count();
+                        let est_pages = ((chars / 1800) + 1).max(1) as u32;
+                        let snippet: String = doc
+                            .text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(180)
+                            .collect();
+                        (Some(est_pages), Some(chars), Some(snippet), "ready".to_string())
+                    }
+                    None => (None, None, None, "ready".to_string()),
+                }
+            } else {
+                (None, None, None, "ready".to_string())
+            };
+
+        let rel_path = if workspace_path.filter(|p| !p.as_os_str().is_empty()).is_some() {
+            format!("{dir_name}/{final_name}")
+        } else {
+            target_path.display().to_string()
+        };
+
+        Ok(ChatAttachmentItem {
+            path: rel_path,
+            name: final_name,
+            sha256: sha,
+            file_type,
+            size_bytes,
+            pages,
+            char_count,
+            preview,
+            status,
+        })
     }
 
     fn persist_composer_attachment_bytes(
@@ -448,12 +620,18 @@ impl DesktopState {
         let sha = sha256_hex(raw_bytes);
         let short_sha = &sha[..8];
 
-        let (uploads_dir, bridge_slug) = if let Some(ws_path) = workspace_path.filter(|p| !p.as_os_str().is_empty()) {
+        let (uploads_dir, dir_name, bridge_slug) = if let Some(ws_path) =
+            workspace_path.filter(|p| !p.as_os_str().is_empty())
+        {
             let ws = Workspace::open(ws_path)?;
-            (ws.uploads_dir(), Some(ws.config().project_slug.clone()))
+            (
+                ws.uploads_dir(),
+                ws.uploads_dir_name().to_string(),
+                Some(ws.config().project_slug.clone()),
+            )
         } else {
             let staging = handler_core::handler_home_dir().join("uploads_staging");
-            (staging, None)
+            (staging, "uploads".to_string(), None)
         };
         fs::create_dir_all(&uploads_dir)?;
 
@@ -551,8 +729,8 @@ impl DesktopState {
                 (None, None, None, "ready".to_string())
             };
 
-        let rel_path = if workspace_path.is_some() {
-            format!("uploads/{final_name}")
+        let rel_path = if workspace_path.filter(|p| !p.as_os_str().is_empty()).is_some() {
+            format!("{dir_name}/{final_name}")
         } else {
             target_path.display().to_string()
         };
@@ -810,4 +988,30 @@ fn derive_cross_asset_edges(
     }
 
     edges
+}
+
+fn collect_dropped_dir_files(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let p = ent.path();
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || matches!(name.as_str(), "node_modules" | "target" | "__pycache__")
+        {
+            continue;
+        }
+        if p.is_file() {
+            out.push(p);
+        } else if p.is_dir() {
+            collect_dropped_dir_files(&p, out, limit);
+        }
+    }
 }

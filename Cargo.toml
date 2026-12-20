@@ -11,13 +11,16 @@ members = [
     "crates/handler-collab",
     "crates/handler-swarm",
     "crates/handler-brain",
+    "crates/handler-execd",
+    "crates/handler-runtime",
+    "crates/handler-server",
     "crates/handler-cli",
     "crates/handler-bench",
 ]
 exclude = ["apps/handler-desktop/src-tauri"]
 
 [workspace.package]
-version = "0.6.9"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 

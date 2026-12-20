@@ -26,6 +26,10 @@ const MEMORY_DIR: &str = "memory";
 const MEMORY_SESSIONS_DIR: &str = "sessions";
 const UPLOADS_DIR: &str = "uploads";
 const SCOPE_MD_FILE: &str = "scope.md";
+const CHALLENGES_DIR: &str = "challenges";
+const ATTACHMENTS_DIR: &str = "attachments";
+const WORK_DIR: &str = "work";
+const WRITEUPS_DIR: &str = "writeups";
 
 /// Project directory layout version (`v0.6.7` legacy vs `v0.6.8` minimal 4-dir + `.handler/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,19 +320,31 @@ impl Workspace {
 
     fn create_minimal_v068_at(root: PathBuf, config: WorkspaceConfig) -> CoreResult<Self> {
         let handler_dir = root.join(HANDLER_INTERNAL_DIR);
-        let dirs = [
-            // 4 visible business directories ONLY
-            root.join(ASSETS_DIR),
-            root.join(ASSETS_DIR).join(TRAFFIC_DIR),
-            root.join(REPORTS_DIR),
-            root.join(UPLOADS_DIR),
-            root.join(RUNS_DIR),
+        let mut dirs: Vec<PathBuf> = if config.project_mode == ProjectMode::Ctf {
+            // v0.7.0 CTF lightweight directory layout (no SRC `assets/` or `reports/`)
+            vec![
+                root.join(CHALLENGES_DIR),
+                root.join(ATTACHMENTS_DIR),
+                root.join(WORK_DIR),
+                root.join(WRITEUPS_DIR),
+            ]
+        } else {
+            // v0.7.0 SRC / Pentest / Audit minimal 4-dir business layout
+            vec![
+                root.join(ASSETS_DIR),
+                root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+                root.join(REPORTS_DIR),
+                root.join(UPLOADS_DIR),
+                root.join(RUNS_DIR),
+            ]
+        };
+        dirs.extend([
             // Internal hidden metadata directories under `.handler/`
             handler_dir.clone(),
             handler_dir.join(MEMORY_DIR),
             handler_dir.join(MEMORY_DIR).join(MEMORY_SESSIONS_DIR),
             handler_dir.join(SCRATCH_DIR),
-        ];
+        ]);
         for dir in dirs {
             fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
         }
@@ -343,7 +359,7 @@ impl Workspace {
         let meta_path = handler_dir.join(PROJECT_META_JSON);
         if !meta_path.exists() {
             let meta = serde_json::json!({
-                "layout_version": "0.6.8",
+                "layout_version": "0.7.0",
                 "project_slug": config.project_slug,
                 "display_name": config.effective_display_name(),
                 "project_mode": config.project_mode.as_str(),
@@ -408,42 +424,77 @@ impl Workspace {
             suffix += 1;
         }
 
-        let mut ws = Self::init(workspaces_root, &candidate_slug)?;
-        ws.update_metadata(
-            Some(trimmed_name.to_string()),
-            source_dir,
-            default_host,
-            Some(false),
-        )?;
+        Self::validate_slug(&candidate_slug)?;
+        let root = workspaces_root.join(&candidate_slug);
+        if Self::is_workspace_dir(&root) {
+            return Err(CoreError::WorkspaceAlreadyExists(root));
+        }
+        let mut config = WorkspaceConfig::new(&candidate_slug);
+        config.display_name = Some(trimmed_name.to_string());
+        config.source_dir = source_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        config.default_host = default_host
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        config.hidden = false;
+        config.project_mode = project_mode;
+
+        let mut ws = Self::create_minimal_v068_at(root, config)?;
         ws.set_project_mode(project_mode)?;
         Ok(ws)
     }
 
     /// Updates project mode (`src`/`pentest`/`ctf`/`audit`), persists `workspace.toml`,
-    /// and initializes mode-specific scaffolding (e.g. `scope.md` & `assets/traffic/` for SRC)
-    /// without overwriting existing user files.
+    /// and initializes mode-specific scaffolding (CTF `challenges/attachments/work/writeups`,
+    /// or SRC/Pentest `assets/reports/uploads/runs` + `scope.md`) without overwriting user files.
     pub fn set_project_mode(&mut self, mode: ProjectMode) -> CoreResult<()> {
         self.config.project_mode = mode;
         self.persist_config()?;
         if !self.config.is_standalone {
-            for dir in [
-                self.assets_dir(),
-                self.traffic_dir(),
-                self.runs_dir(),
-                self.memory_dir(),
-                self.memory_sessions_dir(),
-                self.reports_dir(),
-                self.uploads_dir(),
-            ] {
-                if !dir.exists() {
-                    let _ = fs::create_dir_all(&dir);
+            if mode == ProjectMode::Ctf {
+                for dir in [
+                    self.root.join(CHALLENGES_DIR),
+                    self.root.join(ATTACHMENTS_DIR),
+                    self.root.join(WORK_DIR),
+                    self.root.join(WRITEUPS_DIR),
+                    self.memory_dir(),
+                    self.memory_sessions_dir(),
+                ] {
+                    if !dir.exists() {
+                        let _ = fs::create_dir_all(&dir);
+                    }
                 }
-            }
-            if matches!(mode, ProjectMode::Src | ProjectMode::Audit) {
-                let scope_path = self.scope_md_path();
-                if !scope_path.exists() {
-                    let template = mode.default_scope_template(self.config.effective_display_name());
-                    let _ = fs::write(&scope_path, template);
+                // Prune empty SRC-only folders if this workspace was switched into CTF mode cleanly
+                for empty_src in [
+                    self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+                    self.root.join(ASSETS_DIR),
+                    self.root.join(REPORTS_DIR),
+                    self.root.join(UPLOADS_DIR),
+                    self.root.join(RUNS_DIR),
+                ] {
+                    let _ = remove_dir_if_empty(&empty_src);
+                }
+            } else {
+                for dir in [
+                    self.assets_dir(),
+                    self.traffic_dir(),
+                    self.runs_dir(),
+                    self.memory_dir(),
+                    self.memory_sessions_dir(),
+                    self.reports_dir(),
+                    self.uploads_dir(),
+                ] {
+                    if !dir.exists() {
+                        let _ = fs::create_dir_all(&dir);
+                    }
+                }
+                if matches!(mode, ProjectMode::Src | ProjectMode::Audit) {
+                    let scope_path = self.scope_md_path();
+                    if !scope_path.exists() {
+                        let template = mode.default_scope_template(self.config.effective_display_name());
+                        let _ = fs::write(&scope_path, template);
+                    }
                 }
             }
         }
@@ -607,8 +658,13 @@ impl Workspace {
     /// - Safe, resumable & idempotent: finishes leftover root entries even after an interrupted run,
     ///   and returns `migrated = false` only when already `MinimalV068` with no legacy root leftovers.
     pub fn migrate_to_v068_layout(&mut self) -> CoreResult<WorkspaceMigrationReport> {
+        let is_ctf = self.config.project_mode == ProjectMode::Ctf;
         let has_leftovers = self.has_legacy_root_entries();
-        if self.layout == WorkspaceLayout::MinimalV068 && !has_leftovers {
+        let ctf_needs_normalize = is_ctf
+            && (!self.root.join(CHALLENGES_DIR).is_dir()
+                || self.root.join(ASSETS_DIR).is_dir()
+                || self.root.join(REPORTS_DIR).is_dir());
+        if self.layout == WorkspaceLayout::MinimalV068 && !has_leftovers && !ctf_needs_normalize {
             return Ok(WorkspaceMigrationReport {
                 migrated: false,
                 moved_entries: Vec::new(),
@@ -620,15 +676,37 @@ impl Workspace {
         let handler_dir = self.root.join(HANDLER_INTERNAL_DIR);
         // Note: Do NOT pre-create `.handler/memory` or `.handler/scratch` before attempting O(1)
         // directory renames, otherwise `dst.exists()` forces a slow per-file recursive copy/move.
-        for dir in [
-            self.root.join(ASSETS_DIR),
-            self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
-            self.root.join(REPORTS_DIR),
-            self.root.join(UPLOADS_DIR),
-            self.root.join(RUNS_DIR),
-            handler_dir.clone(),
-        ] {
+        let required_dirs: Vec<PathBuf> = if is_ctf {
+            vec![
+                self.root.join(CHALLENGES_DIR),
+                self.root.join(ATTACHMENTS_DIR),
+                self.root.join(WORK_DIR),
+                self.root.join(WRITEUPS_DIR),
+                handler_dir.clone(),
+            ]
+        } else {
+            vec![
+                self.root.join(ASSETS_DIR),
+                self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+                self.root.join(REPORTS_DIR),
+                self.root.join(UPLOADS_DIR),
+                self.root.join(RUNS_DIR),
+                handler_dir.clone(),
+            ]
+        };
+        for dir in required_dirs {
             fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
+        }
+        if is_ctf {
+            for empty_src in [
+                self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
+                self.root.join(ASSETS_DIR),
+                self.root.join(REPORTS_DIR),
+                self.root.join(UPLOADS_DIR),
+                self.root.join(RUNS_DIR),
+            ] {
+                let _ = remove_dir_if_empty(&empty_src);
+            }
         }
 
         let mut moved = Vec::new();
@@ -752,7 +830,7 @@ impl Workspace {
         let meta_path = handler_dir.join(PROJECT_META_JSON);
         if !meta_path.exists() {
             let meta = serde_json::json!({
-                "layout_version": "0.6.8",
+                "layout_version": "0.7.0",
                 "project_slug": self.config.project_slug,
                 "display_name": self.config.effective_display_name(),
                 "project_mode": self.config.project_mode.as_str(),
@@ -874,11 +952,14 @@ impl Workspace {
         }
     }
 
-    /// Ensure the task working directory (and its `artifacts/` directory in CTF mode) exists on disk.
+    /// Ensure the task working directory (and its `attachments/`, `work/`, `artifacts/` directories
+    /// in CTF mode) exists on disk so each challenge stays strictly isolated.
     pub fn ensure_task_work_dir(&self, run_id: &str) -> std::io::Result<PathBuf> {
         let dir = self.task_work_dir(run_id);
         fs::create_dir_all(&dir)?;
         if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
+            let _ = fs::create_dir_all(dir.join("attachments"));
+            let _ = fs::create_dir_all(dir.join("work"));
             let _ = fs::create_dir_all(dir.join(ARTIFACTS_DIR));
         }
         Ok(dir)
@@ -948,7 +1029,19 @@ impl Workspace {
     }
 
     pub fn uploads_dir(&self) -> PathBuf {
-        self.root.join(UPLOADS_DIR)
+        if self.config.project_mode == ProjectMode::Ctf {
+            self.root.join(ATTACHMENTS_DIR)
+        } else {
+            self.root.join(UPLOADS_DIR)
+        }
+    }
+
+    pub fn uploads_dir_name(&self) -> &'static str {
+        if self.config.project_mode == ProjectMode::Ctf {
+            ATTACHMENTS_DIR
+        } else {
+            UPLOADS_DIR
+        }
     }
 
     pub fn scope_md_path(&self) -> PathBuf {

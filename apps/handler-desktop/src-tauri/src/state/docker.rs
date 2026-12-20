@@ -499,7 +499,7 @@ impl DesktopState {
                     .meta
                     .version
                     .clone()
-                    .unwrap_or_else(|| "0.6.8".to_string()),
+                    .unwrap_or_else(|| "0.7.0".to_string()),
                 os_support,
                 requires_bins,
                 missing_bins,
@@ -549,7 +549,7 @@ impl DesktopState {
                 author: "Handler Official".to_string(),
                 author_avatar: None,
                 license: "Apache-2.0".to_string(),
-                version: "0.6.8".to_string(),
+                version: "0.7.0".to_string(),
                 os_support: vec!["windows".to_string(), "wsl".to_string(), "linux".to_string()],
                 requires_bins: rr.requires_bins.clone(),
                 missing_bins,
@@ -1283,6 +1283,70 @@ impl DesktopState {
         self.read_evidence_file(&target, max_bytes)
     }
 
+    pub fn read_workspace_file_binary(
+        &self,
+        workspace_path: &Path,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> anyhow::Result<WorkspaceBinaryPreviewDto> {
+        let clean = rel_path.trim().replace('\\', "/");
+        if clean.is_empty() {
+            anyhow::bail!("文件路径不能为空");
+        }
+        let rel = Path::new(&clean);
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            anyhow::bail!("安全拒绝: 禁止路径穿越 `{rel_path}`");
+        }
+        if is_secret_blacklisted_rel(&clean) {
+            anyhow::bail!("安全拒绝 (CVE-2026-145661): 禁止通过工作区预览接口读取敏感凭据文件 `{clean}`");
+        }
+        let effective_root =
+            super::effective_workspace_files_root(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
+        let canon_root = fs::canonicalize(&effective_root)?;
+        let target = fs::canonicalize(canon_root.join(rel))?;
+        if !target.starts_with(&canon_root) || !target.is_file() {
+            anyhow::bail!("安全拒绝: 目标文件超出工作区范围");
+        }
+        let meta = fs::metadata(&target)?;
+        let total_bytes = meta.len() as usize;
+        let cap = max_bytes.clamp(1024, 32 * 1024 * 1024);
+        let truncated = total_bytes > cap;
+        let mut f = fs::File::open(&target)?;
+        use std::io::Read;
+        let mut buf = Vec::with_capacity(total_bytes.min(cap));
+        f.take(cap as u64).read_to_end(&mut buf)?;
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime_type = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "pdf" => "application/pdf",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            _ => "application/octet-stream",
+        }
+        .to_string();
+        Ok(WorkspaceBinaryPreviewDto {
+            path: clean,
+            exists: true,
+            mime_type,
+            base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &buf),
+            truncated,
+            total_bytes,
+        })
+    }
+
     pub fn write_workspace_file(
         &self,
         workspace_path: &Path,
@@ -1315,11 +1379,22 @@ impl DesktopState {
                 anyhow::bail!("安全拒绝: 目标目录超出工作区范围");
             }
         }
-        let tmp = target.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
-        fs::write(&tmp, content.as_bytes())?;
-        if let Err(err) = fs::rename(&tmp, &target) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err.into());
+        let tmp = target.with_extension(format!("handler_tmp.{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        {
+            use std::io::Write;
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(content.as_bytes())?;
+            let _ = file.sync_all();
+        }
+        if fs::rename(&tmp, &target).is_err() {
+            if target.exists() {
+                let _ = fs::remove_file(&target);
+            }
+            if let Err(err) = fs::rename(&tmp, &target) {
+                let _ = fs::remove_file(&tmp);
+                // Fallback direct write on Plan9/WSL UNC mounts where cross-file rename is restricted
+                fs::write(&target, content.as_bytes()).map_err(|_| err)?;
+            }
         }
         let name = target
             .file_name()

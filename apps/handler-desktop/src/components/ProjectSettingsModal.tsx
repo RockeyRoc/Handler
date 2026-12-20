@@ -221,10 +221,10 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
     async (q = "") => {
       try {
         if (q.trim()) {
-          const hits = await memorySearch(q.trim(), null, null, workspace.slug, 60);
+          const hits = await memorySearch(q.trim(), "project", null, workspace.slug, 60);
           setMemories(hits.map((h) => h.record));
         } else {
-          const list = await memoryList(null, workspace.slug, 80);
+          const list = await memoryList("project", workspace.slug, 80);
           setMemories(list);
         }
       } catch {
@@ -421,11 +421,14 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       const res = await migrateProjectToV068(workspace.path);
       await loadPolicyAndLayout();
       await onProjectUpdated?.();
+      const isCtf = projectModeDraft === "ctf" || workspace.project_mode === "ctf";
       if (res.already_v068) {
-        onStatusToast("当前项目已是 v0.6.8 精简目录结构");
+        onStatusToast(isCtf ? "当前项目已是 v0.7.0 CTF 赛题目录结构" : "当前项目已是 v0.7.0 精简目录结构");
       } else {
         onStatusToast(
-          `已归整为 v0.6.8 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
+          isCtf
+            ? `已归整为 v0.7.0 CTF 赛题目录（处理 ${res.moved_entries.length} 项目录/元数据）`
+            : `已归整为 v0.7.0 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
         );
       }
     } catch (e) {
@@ -772,7 +775,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* v0.6.8 Minimal Directory Migration Card */}
+                {/* v0.7.0 Mode-Aware Directory Migration Card */}
                 <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -787,11 +790,23 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                             : "bg-emerald-500/12 border-emerald-500/35 text-emerald-300"
                         }`}
                       >
-                        {layoutStatus?.is_legacy ? "v0.6.7 旧版目录" : "v0.6.8 精简目录"}
+                        {layoutStatus?.is_legacy
+                          ? "旧版/待归整目录"
+                          : projectModeDraft === "ctf"
+                            ? "v0.7.0 CTF 赛题目录"
+                            : "v0.7.0 精简目录"}
                       </span>
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                      根目录收敛为 4 个清晰业务文件夹（<code className="font-mono">assets / reports / uploads / runs</code>）+ <code className="font-mono">scope.md</code>，系统元数据自动收口至隐藏 <code className="font-mono">.handler/</code>。
+                      {projectModeDraft === "ctf" ? (
+                        <>
+                          CTF 模式采用轻量化赛题目录（<code className="font-mono">challenges / attachments / work / writeups</code>），按题隔离附件与 Exp，系统元数据自动收口至隐藏 <code className="font-mono">.handler/</code>，不生成 SRC 资产目录。
+                        </>
+                      ) : (
+                        <>
+                          根目录收敛为 4 个清晰业务文件夹（<code className="font-mono">assets / reports / uploads / runs</code>）+ <code className="font-mono">scope.md</code>，系统元数据自动收口至隐藏 <code className="font-mono">.handler/</code>。
+                        </>
+                      )}
                     </p>
                   </div>
                   <button
@@ -806,7 +821,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       <FolderSync className="w-3.5 h-3.5" />
                     )}
                     <span>
-                      {migratingLayout ? "归整中..." : "归整为 v0.6.8 精简目录"}
+                      {migratingLayout
+                        ? "归整中..."
+                        : projectModeDraft === "ctf"
+                          ? "归整为 v0.7.0 CTF 目录"
+                          : "归整为 v0.7.0 精简目录"}
                     </span>
                   </button>
                 </div>

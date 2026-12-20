@@ -39,6 +39,36 @@ impl GlobalConfig {
         Ok(cfg)
     }
 
+    /// Loads `handler.toml` if present, falling back to a valid minimal default config.
+    pub fn load_or_default(path: &Path) -> Self {
+        if let Ok(cfg) = Self::load(path) {
+            return cfg;
+        }
+        const MINIMAL_TOML: &str = r#"
+[runtime]
+mode = "offline_solo"
+workspace_root = "workspaces"
+default_work_dir = "workspaces"
+default_timeout_secs = 120
+max_inline_output_bytes = 16384
+
+[shell]
+backend = "auto"
+wsl_distro = "kali-linux"
+wsl_proxy_inherit = true
+
+[skills]
+dirs = ["./skills"]
+max_active_per_task = 6
+
+[judge]
+hard_gate_first = true
+verify_threshold = 0.65
+confirm_threshold = 0.85
+"#;
+        toml::from_str(MINIMAL_TOML).expect("built-in minimal handler.toml must parse")
+    }
+
     pub fn validate(&self) -> CoreResult<()> {
         if self.runtime.default_timeout_secs == 0 {
             return Err(CoreError::InvalidConfig(

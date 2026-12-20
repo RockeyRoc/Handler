@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -32,6 +32,8 @@ import {
   listWorkspaceDir,
   listWorkspaceFiles,
   openLocalPath,
+  pickLocalFilesDialog,
+  stageWorkspaceFilesFromPaths,
   uploadWorkspaceFile,
 } from "../api/bridge";
 import type {
@@ -511,11 +513,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
         lastRel = uploaded.relative_path;
       }
       await onRefreshFiles();
-      setExpandedDirs((prev) => ({ ...prev, uploads: true }));
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
       if (count === 1) {
         onStatusToast(`已上传文件至 ${lastRel}`);
       } else if (count > 1) {
-        onStatusToast(`已上传 ${count} 个文件至 uploads/`);
+        onStatusToast(`已上传 ${count} 个文件至工作区`);
       }
     } catch (e) {
       onStatusToast(`上传文件失败: ${String(e)}`);
@@ -526,6 +528,48 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
       }
     }
   };
+
+  const handleTriggerDrawerUpload = async () => {
+    if (!workspacePath) return;
+    const picked = await pickLocalFilesDialog("选择要上传到工作区的文件");
+    if (picked === null) {
+      drawerUploadRef.current?.click();
+      return;
+    }
+    if (picked.length === 0) return;
+    setUploadingFiles(true);
+    try {
+      const staged = await stageWorkspaceFilesFromPaths(workspacePath, picked);
+      await onRefreshFiles();
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
+      if (staged.length === 1) {
+        onStatusToast(`已上传文件至 ${staged[0].relative_path}`);
+      } else if (staged.length > 1) {
+        onStatusToast(`已上传 ${staged.length} 个文件至工作区`);
+      }
+    } catch (e) {
+      onStatusToast(`上传文件失败: ${String(e)}`);
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+  const [filesDragOver, setFilesDragOver] = useState(false);
+
+  useEffect(() => {
+    const onExpand = () =>
+      setExpandedDirs((prev) => ({ ...prev, uploads: true, attachments: true }));
+    const onDragState = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ active: boolean; overFilesZone: boolean }>).detail;
+      setFilesDragOver(Boolean(detail?.active && detail?.overFilesZone));
+    };
+    window.addEventListener("handler:files-panel-expanded", onExpand);
+    window.addEventListener("handler:native-drag-state", onDragState);
+    return () => {
+      window.removeEventListener("handler:files-panel-expanded", onExpand);
+      window.removeEventListener("handler:native-drag-state", onDragState);
+    };
+  }, []);
+
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
   const [expandedBatchIds, setExpandedBatchIds] = useState<Record<string, boolean>>({});
   const [expandedPhases, setExpandedPhases] = useState<Record<string, boolean>>({});
@@ -1993,7 +2037,37 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
             {/* ClawsGO-style File Explorer (clicking a file opens the dedicated split Editor Pane!) */}
             {activeTab === "files" && (
-              <div className="h-full flex flex-col min-h-0">
+              <div
+                data-drop-zone="files"
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                    e.preventDefault();
+                    setFilesDragOver(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    setFilesDragOver(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+                    e.preventDefault();
+                    setFilesDragOver(false);
+                    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                      void handleDrawerUploadFiles(e.dataTransfer.files);
+                    }
+                  }
+                }}
+                className="relative h-full flex flex-col min-h-0"
+              >
+                {filesDragOver && (
+                  <div className="absolute inset-2 z-30 rounded-2xl bg-[var(--bg-card)]/90 border-2 border-dashed border-zinc-400/75 flex items-center justify-center pointer-events-none">
+                    <span className="text-xs font-medium text-[var(--text-primary)]">
+                      松开以直接上传至工作区
+                    </span>
+                  </div>
+                )}
                 <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
@@ -2019,9 +2093,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                     <button
                       type="button"
                       disabled={uploadingFiles || !workspacePath}
-                      onClick={() => drawerUploadRef.current?.click()}
+                      onClick={() => void handleTriggerDrawerUpload()}
                       className="p-1.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-50 transition"
-                      title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包等）"
+                      title="上传本地文件（支持 PDF / DOCX / XLSX / PPTX / 文本 / 压缩包 / 大文件）"
                     >
                       <FilePlus2 className="w-3.5 h-3.5" />
                     </button>

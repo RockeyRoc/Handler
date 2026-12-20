@@ -52,6 +52,8 @@ pub mod dto;
 pub mod hacker_browser;
 pub mod mcp_bus;
 pub mod tools_store;
+pub mod profile;
+pub mod team;
 pub mod v068;
 pub(crate) mod arsenal;
 pub(crate) mod docker;
@@ -59,6 +61,8 @@ mod settings;
 pub use assets::*;
 pub use hacker_browser::*;
 pub use mcp_bus::*;
+pub use profile::*;
+pub use team::*;
 pub use tools_store::*;
 pub use v068::*;
 
@@ -129,6 +133,7 @@ pub struct DesktopState {
     pub app_handle: Arc<StdMutex<Option<tauri::AppHandle>>>,
     pub cached_standalone_runs: Arc<StdMutex<BTreeMap<String, Vec<StandaloneRunItemDto>>>>,
     pub skill_import_cancel: Arc<StdMutex<Option<CancellationToken>>>,
+    pub tool_install_cancel: Arc<StdMutex<Option<CancellationToken>>>,
     pub session_jev_guard_modes: Arc<StdMutex<HashMap<String, handler_core::JevGuardMode>>>,
     pub shared_http: reqwest::Client,
     pub run_background_tasks: Arc<StdMutex<HashMap<String, Vec<BackgroundTaskEntry>>>>,
@@ -238,7 +243,7 @@ pub fn ensure_builtin_skill_bundle(skills_root: &Path, slug: &str) -> anyhow::Re
 ///   in the deployed `skills/builtin/` directory beside `Handler.exe` (zero binary dropper behavior).
 pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usize> {
     let builtin_dir = skills_root.join("builtin");
-    let md_stamp = builtin_dir.join(".md_v069_re12_pwn12");
+    let md_stamp = builtin_dir.join(".md_v070_re12_pwn12");
     if md_stamp.is_file() {
         return Ok(0);
     }
@@ -300,12 +305,12 @@ pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usiz
     let reg_path = skills_root.join("registry.json");
     let refresh_reg = !reg_path.is_file()
         || fs::read_to_string(&reg_path)
-            .map(|r| !r.contains("\"version\": \"0.6.9\""))
+            .map(|r| !r.contains("\"version\": \"0.7.0\""))
             .unwrap_or(true);
     if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
-    let _ = fs::write(&md_stamp, b"0.6.9");
+    let _ = fs::write(&md_stamp, b"0.7.0");
 
     Ok(written)
 }
@@ -479,7 +484,7 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.6.9")
+                    !existing.contains("v0.7.0")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -673,6 +678,7 @@ impl DesktopState {
             app_handle: Arc::new(StdMutex::new(None)),
             cached_standalone_runs: Arc::new(StdMutex::new(BTreeMap::new())),
             skill_import_cancel: Arc::new(StdMutex::new(None)),
+            tool_install_cancel: Arc::new(StdMutex::new(None)),
             session_jev_guard_modes: Arc::new(StdMutex::new(HashMap::new())),
             shared_http: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(15))
@@ -763,9 +769,14 @@ impl DesktopState {
                 }
             }
         }
-        // 3. Cancel any in-flight skill import
+        // 3. Cancel any in-flight skill import or tool installation
         if let Ok(mut imp) = self.skill_import_cancel.try_lock() {
             if let Some(tok) = imp.take() {
+                tok.cancel();
+            }
+        }
+        if let Ok(mut inst) = self.tool_install_cancel.try_lock() {
+            if let Some(tok) = inst.take() {
                 tok.cancel();
             }
         }
@@ -3946,6 +3957,14 @@ impl DesktopState {
             current_seq: 0,
             members: client.current_members(),
             claims: client.current_claims(),
+            team_name: client.current_team_meta().map(|m| m.team_name),
+            team_icon: client.current_team_meta().map(|m| m.team_icon),
+            team_description: client.current_team_meta().map(|m| m.team_description),
+            owner_name: client.current_team_meta().map(|m| m.owner_name),
+            created_at: client.current_team_meta().map(|m| m.created_at),
+            is_host: false,
+            shared_projects: client.current_shared_projects(),
+            event_log: client.current_event_log(),
         };
         *self.peer_client.lock().await = Some(client);
         Ok(status)
@@ -3963,16 +3982,25 @@ impl DesktopState {
             return host_status;
         }
         if let Some(peer) = self.peer_client.lock().await.clone() {
+            let meta = peer.current_team_meta();
             return TeamRoomStatus {
                 active: true,
                 room_id: Some(peer.room_id.clone()),
                 project_slug: Some(peer.project_slug.clone()),
                 listen_addr: Some(peer.host_http_base.clone()),
                 invite_code: None,
-                host_name: None,
+                host_name: meta.as_ref().map(|m| m.owner_name.clone()),
                 current_seq: 0,
                 members: peer.current_members(),
                 claims: peer.current_claims(),
+                team_name: meta.as_ref().map(|m| m.team_name.clone()),
+                team_icon: meta.as_ref().map(|m| m.team_icon.clone()),
+                team_description: meta.as_ref().map(|m| m.team_description.clone()),
+                owner_name: meta.as_ref().map(|m| m.owner_name.clone()),
+                created_at: meta.as_ref().map(|m| m.created_at.clone()),
+                is_host: false,
+                shared_projects: peer.current_shared_projects(),
+                event_log: peer.current_event_log(),
             };
         }
         host_status
@@ -4031,7 +4059,8 @@ impl DesktopState {
             .ok_or_else(|| anyhow::anyhow!("invalid file name for upload"))?;
 
         let raw_bytes = B64_STANDARD.decode(content_base64.trim())?;
-        let uploads_dir = ws.root().join("uploads");
+        let uploads_dir = ws.uploads_dir();
+        let dir_name = ws.uploads_dir_name();
         fs::create_dir_all(&uploads_dir)?;
         let target_path = uploads_dir.join(sanitized);
         fs::write(&target_path, &raw_bytes)?;
@@ -4049,7 +4078,7 @@ impl DesktopState {
 
         Ok(WorkspaceFileDto {
             name: sanitized.to_string(),
-            relative_path: format!("uploads/{sanitized}"),
+            relative_path: format!("{dir_name}/{sanitized}"),
             is_dir: false,
             size_bytes: raw_bytes.len() as u64,
         })

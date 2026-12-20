@@ -345,7 +345,14 @@ fn collect_skill_files(dir: &Path, out: &mut Vec<PathBuf>) -> CoreResult<()> {
                 if name.starts_with('.')
                     || matches!(
                         name,
-                        "scripts" | "references" | "examples" | "assets" | "node_modules" | "__pycache__"
+                        "scripts"
+                            | "references"
+                            | "examples"
+                            | "assets"
+                            | "node_modules"
+                            | "__pycache__"
+                            | "cyberstrike"
+                            | "_repos"
                     )
                 {
                     continue;

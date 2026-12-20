@@ -61,10 +61,20 @@ impl DesktopState {
             self.handler_home().join("skills"),
             self.skills_dir.clone(),
         ];
+        let base_dir = self
+            .skills_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.handler_home());
         {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             for d in cfg.skill_dir_paths() {
-                dirs.push(d);
+                let resolved = if d.is_relative() {
+                    base_dir.join(&d)
+                } else {
+                    d
+                };
+                dirs.push(resolved);
             }
         }
         let mut deduped: Vec<PathBuf> = Vec::with_capacity(dirs.len());
@@ -1670,7 +1680,7 @@ impl DesktopState {
             if let Ok(client) = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(15))
-                .user_agent("Handler-Desktop/0.6.8")
+                .user_agent("Handler-Desktop/0.7.0")
                 .build()
             {
                 // 1. Prefer single-file registry.json first (avoids 60 req/h GitHub Contents API rate limit)
@@ -2120,7 +2130,7 @@ impl DesktopState {
             let client = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(25))
-                .user_agent("Handler-Desktop/0.6.8")
+                .user_agent("Handler-Desktop/0.7.0")
                 .build()?;
 
             // 1a. v0.6.6 §6.4: Full recursive directory download via GitHub Trees API (NEVER download only single SKILL.md!).

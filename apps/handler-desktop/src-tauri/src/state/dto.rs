@@ -536,6 +536,16 @@ pub struct EvidencePreviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceBinaryPreviewDto {
+    pub path: String,
+    pub exists: bool,
+    pub mime_type: String,
+    pub base64: String,
+    pub truncated: bool,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrivacyPreviewDto {
     pub masked: String,
     pub restored: String,

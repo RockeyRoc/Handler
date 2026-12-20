@@ -1,0 +1,27 @@
+[package]
+name = "handler-execd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Persistent multiplexed execution daemon for Handler v0.7.0 (zero cold-start shell/python/http pool)"
+
+[lib]
+name = "handler_execd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "handler-execd"
+path = "src/main.rs"
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+handler-runner = { path = "../handler-runner" }
+anyhow.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true

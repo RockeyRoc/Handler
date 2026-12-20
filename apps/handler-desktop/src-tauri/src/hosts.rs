@@ -118,6 +118,18 @@ pub struct HostOverviewDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostTelemetryPoint {
+    pub ts_ms: u64,
+    pub cpu_percent: f32,
+    pub mem_percent: f32,
+    pub mem_used_mb: u64,
+    pub disk_percent: f32,
+    pub disk_used_gb: f32,
+    #[serde(default)]
+    pub disk_io_kbs: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostTelemetryDto {
     pub host_id: String,
     pub connected: bool,
@@ -127,9 +139,232 @@ pub struct HostTelemetryDto {
     pub mem_total_mb: u64,
     pub disk_used_gb: f32,
     pub disk_total_gb: f32,
+    #[serde(default)]
+    pub disk_io_kbs: f32,
     pub uptime: String,
     pub os_info: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub history: Vec<HostTelemetryPoint>,
+}
+
+fn compute_disk_io_kbs(host_id: &str, total_io_bytes: u64) -> f32 {
+    static PREV_DISK_IO: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (Instant, u64)>>,
+    > = std::sync::OnceLock::new();
+    let map = PREV_DISK_IO.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let now = Instant::now();
+    if let Ok(mut guard) = map.lock() {
+        let rate = if let Some((prev_ts, prev_bytes)) = guard.get(host_id).copied() {
+            let dt = now.saturating_duration_since(prev_ts).as_secs_f64();
+            if dt >= 0.05 && total_io_bytes >= prev_bytes {
+                let delta_kb = (total_io_bytes - prev_bytes) as f64 / 1024.0;
+                ((delta_kb / dt) as f32).clamp(0.0, 20_000_000.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        guard.insert(host_id.to_string(), (now, total_io_bytes));
+        (rate * 10.0).round() / 10.0
+    } else {
+        0.0
+    }
+}
+
+const TELEMETRY_RING_CAPACITY: usize = 60;
+
+fn telemetry_ring_store() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, std::collections::VecDeque<HostTelemetryPoint>>,
+> {
+    static RING: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::collections::VecDeque<HostTelemetryPoint>>,
+        >,
+    > = std::sync::OnceLock::new();
+    RING.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn now_epoch_ms_u64() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn attach_and_record_telemetry(dto: &mut HostTelemetryDto) {
+    let mem_pct = if dto.mem_total_mb > 0 {
+        ((dto.mem_used_mb as f32 / dto.mem_total_mb as f32) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let disk_pct = if dto.disk_total_gb > 0.0 {
+        ((dto.disk_used_gb / dto.disk_total_gb) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    if let Ok(mut map) = telemetry_ring_store().lock() {
+        let ring = map
+            .entry(dto.host_id.clone())
+            .or_insert_with(|| std::collections::VecDeque::with_capacity(TELEMETRY_RING_CAPACITY));
+        if dto.connected {
+            let now_ms = now_epoch_ms_u64();
+            let should_push = ring
+                .back()
+                .map(|last| now_ms.saturating_sub(last.ts_ms) >= 900)
+                .unwrap_or(true);
+            if should_push {
+                if ring.len() >= TELEMETRY_RING_CAPACITY {
+                    ring.pop_front();
+                }
+                ring.push_back(HostTelemetryPoint {
+                    ts_ms: now_ms,
+                    cpu_percent: dto.cpu_percent.clamp(0.0, 100.0),
+                    mem_percent: mem_pct,
+                    mem_used_mb: dto.mem_used_mb,
+                    disk_percent: disk_pct,
+                    disk_used_gb: dto.disk_used_gb,
+                    disk_io_kbs: dto.disk_io_kbs.max(0.0),
+                });
+            }
+        }
+        dto.history = ring.iter().cloned().collect();
+    }
+}
+
+/// Spawns a zero-subprocess 2-second background kernel sampler maintaining `RingBuffer<60>`
+/// (< 1 MB RAM) so opening Hosts -> Overview immediately shows a smooth 60-second waveform.
+pub fn spawn_host_telemetry_sampler() {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        // Take initial prime sample so GetSystemTimes delta is non-zero by the first 2s tick
+        let _ = probe_local_telemetry_zero_subprocess("host_local");
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        let mut first = probe_local_telemetry_zero_subprocess("host_local");
+        attach_and_record_telemetry(&mut first);
+
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            ticker.tick().await;
+            let mut sample = probe_local_telemetry_zero_subprocess("host_local");
+            attach_and_record_telemetry(&mut sample);
+        }
+    });
+}
+
+fn probe_local_telemetry_zero_subprocess(host_id: &str) -> HostTelemetryDto {
+    #[cfg(windows)]
+    {
+        probe_windows_local_telemetry_native(host_id)
+    }
+    #[cfg(not(windows))]
+    {
+        probe_linux_local_telemetry_native(host_id)
+    }
+}
+
+#[cfg(not(windows))]
+fn probe_linux_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
+    static PREV_LINUX_CPU: std::sync::OnceLock<std::sync::Mutex<Option<(u64, u64)>>> =
+        std::sync::OnceLock::new();
+    let cpu_percent = (|| -> f32 {
+        let Ok(stat) = std::fs::read_to_string("/proc/stat") else {
+            return 0.0;
+        };
+        let Some(first) = stat.lines().next() else {
+            return 0.0;
+        };
+        let nums: Vec<u64> = first
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect();
+        if nums.len() < 4 {
+            return 0.0;
+        }
+        let idle = nums[3] + nums.get(4).copied().unwrap_or(0);
+        let total: u64 = nums.iter().sum();
+        let lock = PREV_LINUX_CPU.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+            let pct = if let Some((prev_idle, prev_total)) = *guard {
+                let dt = total.saturating_sub(prev_total);
+                let di = idle.saturating_sub(prev_idle);
+                if dt > 0 {
+                    ((dt.saturating_sub(di)) as f64 / dt as f64 * 100.0) as f32
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            *guard = Some((idle, total));
+            pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        }
+    })();
+
+    let (mem_used_mb, mem_total_mb) = (|| -> (u64, u64) {
+        let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+            return (0, 0);
+        };
+        let mut total_kb = 0u64;
+        let mut avail_kb = 0u64;
+        for line in meminfo.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                total_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+            }
+        }
+        let total_mb = total_kb / 1024;
+        let used_mb = total_kb.saturating_sub(avail_kb) / 1024;
+        (used_mb, total_mb)
+    })();
+
+    let disk_io_kbs = (|| -> f32 {
+        let Ok(ds) = std::fs::read_to_string("/proc/diskstats") else {
+            return 0.0;
+        };
+        let mut total_sectors: u64 = 0;
+        for line in ds.lines() {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 10 {
+                let r = cols[5].parse::<u64>().unwrap_or(0);
+                let w = cols[9].parse::<u64>().unwrap_or(0);
+                total_sectors = total_sectors.saturating_add(r).saturating_add(w);
+            }
+        }
+        compute_disk_io_kbs(host_id, total_sectors.saturating_mul(512))
+    })();
+
+    HostTelemetryDto {
+        host_id: host_id.to_string(),
+        connected: true,
+        latency_ms: 0,
+        cpu_percent,
+        mem_used_mb,
+        mem_total_mb,
+        disk_used_gb: 0.0,
+        disk_total_gb: 0.0,
+        disk_io_kbs,
+        uptime: "运行中".to_string(),
+        os_info: "Linux Host (Native)".to_string(),
+        error: None,
+        history: Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -770,7 +1005,7 @@ pub fn materialize_ssh_spec(
     })
 }
 
-const LINUX_TELEMETRY_CMD: &str = r#"uname -sr; uptime -p 2>/dev/null || uptime; awk '/cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU:%.1f\n", u*100/t}' /proc/stat 2>/dev/null; free -m 2>/dev/null | awk '/Mem:/{printf "MEM:%s:%s\n", $3, $2}'; df -BG / 2>/dev/null | awk 'NR==2{gsub(/G/,"",$3); gsub(/G/,"",$2); printf "DISK:%s:%s\n", $3, $2}'"#;
+const LINUX_TELEMETRY_CMD: &str = r#"uname -sr; uptime -p 2>/dev/null || uptime; awk '/cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU:%.1f\n", u*100/t}' /proc/stat 2>/dev/null; free -m 2>/dev/null | awk '/Mem:/{printf "MEM:%s:%s\n", $3, $2}'; df -BG / 2>/dev/null | awk 'NR==2{gsub(/G/,"",$3); gsub(/G/,"",$2); printf "DISK:%s:%s\n", $3, $2}'; awk '{r+=$6; w+=$10} END{printf "DISKIO:%.0f\n", (r+w)*512}' /proc/diskstats 2>/dev/null"#;
 
 pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostTelemetryDto {
     let mut os_info = String::new();
@@ -780,6 +1015,7 @@ pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostT
     let mut mem_total_mb = 0u64;
     let mut disk_used_gb = 0.0f32;
     let mut disk_total_gb = 0.0f32;
+    let mut disk_io_bytes: Option<u64> = None;
 
     for (idx, line) in raw.lines().enumerate() {
         let t = line.trim();
@@ -798,10 +1034,18 @@ pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostT
             let mut parts = rest.split(':');
             disk_used_gb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
             disk_total_gb = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        } else if let Some(rest) = t.strip_prefix("DISKIO:") {
+            if let Ok(b) = rest.trim().parse::<u64>() {
+                disk_io_bytes = Some(b);
+            }
         } else if uptime.is_empty() {
             uptime = t.to_string();
         }
     }
+
+    let disk_io_kbs = disk_io_bytes
+        .map(|b| compute_disk_io_kbs(host_id, b))
+        .unwrap_or(0.0);
 
     HostTelemetryDto {
         host_id: host_id.to_string(),
@@ -812,6 +1056,7 @@ pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostT
         mem_total_mb,
         disk_used_gb,
         disk_total_gb,
+        disk_io_kbs,
         uptime,
         os_info: if os_info.is_empty() {
             "Linux".to_string()
@@ -819,6 +1064,7 @@ pub fn parse_linux_telemetry(host_id: &str, latency_ms: u64, raw: &str) -> HostT
             os_info
         },
         error: None,
+        history: Vec::new(),
     }
 }
 
@@ -838,9 +1084,13 @@ pub async fn probe_host_telemetry(
     } {
         let shell = shell_pool.get_or_create(&target_distro, false).await;
         match shell.execute_raw(None, LINUX_TELEMETRY_CMD, 10).await {
-            Ok((_, false, out, ms)) => return parse_linux_telemetry(host_id, ms, &out),
+            Ok((_, false, out, ms)) => {
+                let mut dto = parse_linux_telemetry(host_id, ms, &out);
+                attach_and_record_telemetry(&mut dto);
+                return dto;
+            }
             Ok((_, true, _, ms)) => {
-                return HostTelemetryDto {
+                let mut dto = HostTelemetryDto {
                     host_id: host_id.to_string(),
                     connected: false,
                     latency_ms: ms,
@@ -849,13 +1099,17 @@ pub async fn probe_host_telemetry(
                     mem_total_mb: 0,
                     disk_used_gb: 0.0,
                     disk_total_gb: 0.0,
+                    disk_io_kbs: 0.0,
                     uptime: String::new(),
                     os_info: format!("WSL2 {target_distro}"),
                     error: Some("探活超时".to_string()),
+                    history: Vec::new(),
                 };
+                attach_and_record_telemetry(&mut dto);
+                return dto;
             }
             Err(e) => {
-                return HostTelemetryDto {
+                let mut dto = HostTelemetryDto {
                     host_id: host_id.to_string(),
                     connected: false,
                     latency_ms: 0,
@@ -864,16 +1118,22 @@ pub async fn probe_host_telemetry(
                     mem_total_mb: 0,
                     disk_used_gb: 0.0,
                     disk_total_gb: 0.0,
+                    disk_io_kbs: 0.0,
                     uptime: String::new(),
                     os_info: format!("WSL2 {target_distro}"),
                     error: Some(e.to_string()),
+                    history: Vec::new(),
                 };
+                attach_and_record_telemetry(&mut dto);
+                return dto;
             }
         }
     }
 
     if host_id == "host_local" && cfg!(windows) {
-        return probe_windows_local_telemetry_native(host_id);
+        let mut dto = probe_windows_local_telemetry_native(host_id);
+        attach_and_record_telemetry(&mut dto);
+        return dto;
     }
 
     let disk = load_hosts_disk_state(handler_home);
@@ -891,13 +1151,15 @@ pub async fn probe_host_telemetry(
             mem_total_mb: 0,
             disk_used_gb: 0.0,
             disk_total_gb: 0.0,
+            disk_io_kbs: 0.0,
             uptime: String::new(),
             os_info: host_id.to_string(),
             error: Some(format!("未找到主机 `{host_id}`")),
+            history: Vec::new(),
         };
     };
 
-    match materialize_ssh_spec(handler_home, secrets, ssh_cfg) {
+    let mut dto = match materialize_ssh_spec(handler_home, secrets, ssh_cfg) {
         Ok(spec) => match ssh_pool.execute_on_ssh(&spec, None, LINUX_TELEMETRY_CMD, 12).await {
             Ok((Some(0), false, out, ms)) | Ok((None, false, out, ms)) if !out.trim().is_empty() => {
                 parse_linux_telemetry(host_id, ms, &out)
@@ -911,6 +1173,7 @@ pub async fn probe_host_telemetry(
                 mem_total_mb: 0,
                 disk_used_gb: 0.0,
                 disk_total_gb: 0.0,
+                disk_io_kbs: 0.0,
                 uptime: String::new(),
                 os_info: format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host),
                 error: Some(if timed_out {
@@ -920,6 +1183,7 @@ pub async fn probe_host_telemetry(
                 } else {
                     out.trim().to_string()
                 }),
+                history: Vec::new(),
             },
             Err(e) => HostTelemetryDto {
                 host_id: host_id.to_string(),
@@ -930,9 +1194,11 @@ pub async fn probe_host_telemetry(
                 mem_total_mb: 0,
                 disk_used_gb: 0.0,
                 disk_total_gb: 0.0,
+                disk_io_kbs: 0.0,
                 uptime: String::new(),
                 os_info: format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host),
                 error: Some(e.to_string()),
+                history: Vec::new(),
             },
         },
         Err(e) => HostTelemetryDto {
@@ -944,11 +1210,15 @@ pub async fn probe_host_telemetry(
             mem_total_mb: 0,
             disk_used_gb: 0.0,
             disk_total_gb: 0.0,
+            disk_io_kbs: 0.0,
             uptime: String::new(),
             os_info: ssh_cfg.alias.clone(),
             error: Some(e.to_string()),
+            history: Vec::new(),
         },
-    }
+    };
+    attach_and_record_telemetry(&mut dto);
+    dto
 }
 
 pub async fn exec_on_host_terminal(
@@ -1191,6 +1461,31 @@ fn probe_windows_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
         }
     };
 
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(
+            system_information_class: u32,
+            system_information: *mut u8,
+            system_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    let disk_io_kbs = unsafe {
+        // SystemPerformanceInformation (class = 2):
+        // offset 8 = IoReadTransferCount (i64), offset 16 = IoWriteTransferCount (i64)
+        let mut buf = [0u8; 512];
+        let mut ret_len: u32 = 0;
+        let status = NtQuerySystemInformation(2, buf.as_mut_ptr(), buf.len() as u32, &mut ret_len);
+        if status >= 0 && ret_len >= 24 {
+            let read_bytes = i64::from_le_bytes(buf[8..16].try_into().unwrap_or([0; 8])).max(0) as u64;
+            let write_bytes = i64::from_le_bytes(buf[16..24].try_into().unwrap_or([0; 8])).max(0) as u64;
+            compute_disk_io_kbs(host_id, read_bytes.saturating_add(write_bytes))
+        } else {
+            0.0
+        }
+    };
+
     HostTelemetryDto {
         host_id: host_id.to_string(),
         connected: true,
@@ -1200,9 +1495,11 @@ fn probe_windows_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
         mem_total_mb,
         disk_used_gb: disk_used_gb as f32,
         disk_total_gb: disk_total_gb as f32,
+        disk_io_kbs,
         uptime,
         os_info: "Windows Host (Native)".to_string(),
         error: None,
+        history: Vec::new(),
     }
 }
 
@@ -1217,9 +1514,11 @@ fn probe_windows_local_telemetry_native(host_id: &str) -> HostTelemetryDto {
         mem_total_mb: 0,
         disk_used_gb: 0.0,
         disk_total_gb: 0.0,
+        disk_io_kbs: 0.0,
         uptime: String::new(),
         os_info: "Host".to_string(),
         error: None,
+        history: Vec::new(),
     }
 }
 
@@ -1240,6 +1539,12 @@ pub struct HostEnvironmentDto {
     pub workdir: String,
     pub user: String,
     pub boot_time: String,
+    #[serde(default)]
+    pub python_executable: String,
+    #[serde(default)]
+    pub python_env_kind: String,
+    #[serde(default)]
+    pub security_tools: Vec<HostEnvPackageDto>,
     pub toolchains: Vec<HostEnvPackageDto>,
     pub python_packages: Vec<HostEnvPackageDto>,
     pub npm_packages: Vec<HostEnvPackageDto>,
@@ -1260,6 +1565,9 @@ fn parse_env_probe_lines(host_id: &str, raw: &str, fallback_workdir: &str) -> Ho
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_else(|_| "operator".to_string()),
         boot_time: String::new(),
+        python_executable: String::new(),
+        python_env_kind: String::new(),
+        security_tools: Vec::new(),
         toolchains: Vec::new(),
         python_packages: Vec::new(),
         npm_packages: Vec::new(),
@@ -1301,6 +1609,65 @@ fn parse_env_probe_lines(host_id: &str, raw: &str, fallback_workdir: &str) -> Ho
             if !v.is_empty() {
                 env.boot_time = v.to_string();
             }
+        } else if let Some(v) = t.strip_prefix("PYENV=") {
+            if !v.is_empty() {
+                env.python_env_kind = v.to_string();
+            }
+        } else if let Some(json_str) = t.strip_prefix("PYJSON=") {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                if let Some(exe) = val.get("exe").and_then(|v| v.as_str()) {
+                    env.python_executable = exe.to_string();
+                    if env.python_env_kind.is_empty() {
+                        let low = exe.to_ascii_lowercase();
+                        env.python_env_kind = if low.contains("conda") || low.contains("anaconda") {
+                            "conda".to_string()
+                        } else if low.contains("venv") || low.contains(".venv") {
+                            "venv".to_string()
+                        } else if low.contains("uv") {
+                            "uv".to_string()
+                        } else if low.contains("pipx") {
+                            "pipx".to_string()
+                        } else {
+                            "system".to_string()
+                        };
+                    }
+                }
+                if let Some(ver) = val.get("ver").and_then(|v| v.as_str()) {
+                    if !env.toolchains.iter().any(|t| t.name == "python" || t.name == "python3") {
+                        env.toolchains.push(HostEnvPackageDto {
+                            name: "python".to_string(),
+                            version: format!("Python {ver}"),
+                        });
+                    }
+                }
+                if let Some(arr) = val.get("pkgs").and_then(|v| v.as_array()) {
+                    env.python_packages.clear();
+                    for item in arr.iter().take(2000) {
+                        if let Some(pair) = item.as_array() {
+                            let n = pair.first().and_then(|v| v.as_str()).unwrap_or("").trim();
+                            let v = pair.get(1).and_then(|v| v.as_str()).unwrap_or("").trim();
+                            if !n.is_empty() {
+                                env.python_packages.push(HostEnvPackageDto {
+                                    name: n.to_string(),
+                                    version: v.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("SECTOOL=") {
+            if let Some((n, v)) = rest.split_once('|') {
+                let ver = v.trim();
+                env.security_tools.push(HostEnvPackageDto {
+                    name: n.trim().to_string(),
+                    version: if ver.is_empty() {
+                        "ready".to_string()
+                    } else {
+                        ver.chars().take(64).collect()
+                    },
+                });
+            }
         } else if let Some(rest) = t.strip_prefix("TOOL=") {
             if let Some((n, v)) = rest.split_once('|') {
                 let ver = v.trim();
@@ -1313,7 +1680,7 @@ fn parse_env_probe_lines(host_id: &str, raw: &str, fallback_workdir: &str) -> Ho
             }
         } else if let Some(rest) = t.strip_prefix("PY=") {
             if let Some((n, v)) = rest.split_once('|') {
-                if env.python_packages.len() < 400 {
+                if env.python_packages.len() < 2000 {
                     env.python_packages.push(HostEnvPackageDto {
                         name: n.trim().to_string(),
                         version: v.trim().to_string(),
@@ -1322,7 +1689,7 @@ fn parse_env_probe_lines(host_id: &str, raw: &str, fallback_workdir: &str) -> Ho
             }
         } else if let Some(rest) = t.strip_prefix("NPM=") {
             if let Some((n, v)) = rest.split_once('|') {
-                if env.npm_packages.len() < 200 {
+                if env.npm_packages.len() < 300 {
                     env.npm_packages.push(HostEnvPackageDto {
                         name: n.trim().to_string(),
                         version: v.trim().to_string(),
@@ -1369,7 +1736,7 @@ echo "USER=$(whoami 2>/dev/null || echo root)"
 echo "WORKDIR=$(pwd)"
 echo "BOOT=$(uptime -s 2>/dev/null || true)"
 command -v openssl >/dev/null 2>&1 && echo "OPENSSL=$(openssl version 2>/dev/null | awk '{print $2}')"
-for t in python3 node npm git go cargo rustc gcc gdb docker nmap; do
+for t in python3 node npm git go cargo rustc gcc uv pipx conda; do
   if command -v "$t" >/dev/null 2>&1; then
     case "$t" in
       go) v=$("$t" version 2>/dev/null | head -n1) ;;
@@ -1378,9 +1745,38 @@ for t in python3 node npm git go cargo rustc gcc gdb docker nmap; do
     echo "TOOL=$t|$v"
   fi
 done
-python3 -c 'import importlib.metadata as m; [print(f"PY={d.metadata[\"Name\"]}|{d.version}") for d in sorted(m.distributions(), key=lambda x: (x.metadata["Name"] or "").lower())[:2000] if d.metadata["Name"]]' 2>/dev/null || true
-if command -v npm >/dev/null 2>&1; then
-  npm list -g --depth=0 --json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin).get("dependencies",{}); [print(f"NPM={k}|{v.get(\"version\",\"\")}") for k,v in sorted(d.items())]' 2>/dev/null || true
+for st in gdb radare2 nmap sqlmap ffuf nuclei httpx tshark docker wsl; do
+  bin="$st"
+  if [ "$st" = "radare2" ] && ! command -v radare2 >/dev/null 2>&1 && command -v r2 >/dev/null 2>&1; then
+    bin="r2"
+  fi
+  if command -v "$bin" >/dev/null 2>&1; then
+    sv=$("$bin" --version 2>/dev/null | head -n1)
+    [ -z "$sv" ] && sv=$("$bin" -v 2>/dev/null | head -n1)
+    [ -z "$sv" ] && sv="ready"
+    echo "SECTOOL=$st|$sv"
+  else
+    echo "SECTOOL=$st|未安装"
+  fi
+done
+PY_BIN=""
+PY_KIND="system"
+if [ -n "$VIRTUAL_ENV" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+  PY_BIN="$VIRTUAL_ENV/bin/python"; PY_KIND="venv"
+elif [ -n "$CONDA_PREFIX" ] && [ -x "$CONDA_PREFIX/bin/python" ]; then
+  PY_BIN="$CONDA_PREFIX/bin/python"; PY_KIND="conda"
+elif command -v python3 >/dev/null 2>&1; then
+  PY_BIN="$(command -v python3)"
+elif command -v python >/dev/null 2>&1; then
+  PY_BIN="$(command -v python)"
+fi
+echo "PYENV=$PY_KIND"
+if [ -n "$PY_BIN" ]; then
+  PYOUT=$("$PY_BIN" -c "import base64;exec(base64.b64decode('aW1wb3J0IHN5cywganNvbiwgaW1wb3J0bGliLm1ldGFkYXRhIGFzIG0KcGtncyA9IHt9CmZvciBkIGluIG0uZGlzdHJpYnV0aW9ucygpOgogICAgdHJ5OgogICAgICAgIG1kID0gZC5tZXRhZGF0YQogICAgICAgIG5hbWUgPSAobWQuZ2V0KCJOYW1lIikgaWYgbWQgZWxzZSBOb25lKSBvciBnZXRhdHRyKGQsICJuYW1lIiwgTm9uZSkgb3IgIiIKICAgICAgICB2ZXIgPSBzdHIoZC52ZXJzaW9uIG9yICIiKQogICAgICAgIGlmIG5hbWU6CiAgICAgICAgICAgIHBrZ3NbbmFtZS5sb3dlcigpXSA9IChuYW1lLCB2ZXIpCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHBhc3MKcHJpbnQoanNvbi5kdW1wcyh7ImV4ZSI6IHN5cy5leGVjdXRhYmxlLCAidmVyIjogc3lzLnZlcnNpb24uc3BsaXQoKVswXSwgInBrZ3MiOiBzb3J0ZWQocGtncy52YWx1ZXMoKSwga2V5PWxhbWJkYSB4OiB4WzBdLmxvd2VyKCkpfSkpCg=='))" 2>/dev/null || true)
+  [ -n "$PYOUT" ] && echo "PYJSON=$PYOUT"
+fi
+if command -v npm >/dev/null 2>&1 && [ -n "$PY_BIN" ]; then
+  npm list -g --depth=0 --json 2>/dev/null | "$PY_BIN" -c 'import sys,json; d=json.load(sys.stdin).get("dependencies",{}); [print(f"NPM={k}|{v.get(\"version\",\"\")}") for k,v in sorted(d.items())]' 2>/dev/null || true
 fi
 "#;
 
@@ -1412,6 +1808,8 @@ fi
         if cfg!(windows) {
             let ps_script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $os = Get-CimInstance Win32_OperatingSystem
 Write-Output ("SYS=" + $os.Caption)
 Write-Output ("KERNEL=" + [System.Environment]::OSVersion.VersionString)
@@ -1421,16 +1819,69 @@ Write-Output ("USER=" + $env:USERNAME)
 Write-Output ("WORKDIR=" + (Get-Location).Path)
 if ($os.LastBootUpTime) { Write-Output ("BOOT=" + $os.LastBootUpTime.ToString("yyyy-MM-dd HH:mm")) }
 if (Get-Command openssl -ErrorAction SilentlyContinue) { Write-Output ("OPENSSL=" + ((openssl version 2>$null | Select-Object -First 1) -replace '^OpenSSL\s+','' -replace '\s.*$','')) }
-foreach ($t in @('python','node','npm','git','winget','cargo','go','docker','pandoc')) {
-  if (Get-Command $t -ErrorAction SilentlyContinue) {
+foreach ($t in @('node','npm','git','winget','cargo','rustc','go','uv','pipx','conda','pandoc')) {
+  $cmdInfo = Get-Command $t -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmdInfo) {
     if ($t -eq 'go') { $v = (& $t version 2>$null | Select-Object -First 1) }
     else { $v = (& $t --version 2>$null | Select-Object -First 1) }
     if ($v) { Write-Output ("TOOL=" + $t + "|" + $v) }
   }
 }
-if (Get-Command python -ErrorAction SilentlyContinue) {
-  python -c "import importlib.metadata as m; [print(f'PY={d.metadata[\"Name\"]}|{d.version}') for d in sorted(m.distributions(), key=lambda x: (x.metadata['Name'] or '').lower())[:2000] if d.metadata['Name']]" 2>$null
+foreach ($st in @('gdb','radare2','nmap','sqlmap','ffuf','nuclei','httpx','tshark','docker','wsl')) {
+  $c = Get-Command $st -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1
+  if (-not $c -and $st -eq 'radare2') { $c = Get-Command r2 -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  if (-not $c -and $st -eq 'wsl') { $c = Get-Command wsl.exe -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  if ($c) {
+    $sv = (& $c.Source --version 2>$null | Select-Object -First 1)
+    if (-not $sv) { $sv = "ready" }
+    Write-Output ("SECTOOL=" + $st + "|" + $sv)
+  } else {
+    Write-Output ("SECTOOL=" + $st + "|未安装")
+  }
 }
+# Resolve real Python interpreter, strictly skipping Microsoft Store WindowsApps stub!
+$pyB64 = 'aW1wb3J0IHN5cywganNvbiwgaW1wb3J0bGliLm1ldGFkYXRhIGFzIG0KcGtncyA9IHt9CmZvciBkIGluIG0uZGlzdHJpYnV0aW9ucygpOgogICAgdHJ5OgogICAgICAgIG1kID0gZC5tZXRhZGF0YQogICAgICAgIG5hbWUgPSAobWQuZ2V0KCJOYW1lIikgaWYgbWQgZWxzZSBOb25lKSBvciBnZXRhdHRyKGQsICJuYW1lIiwgTm9uZSkgb3IgIiIKICAgICAgICB2ZXIgPSBzdHIoZC52ZXJzaW9uIG9yICIiKQogICAgICAgIGlmIG5hbWU6CiAgICAgICAgICAgIHBrZ3NbbmFtZS5sb3dlcigpXSA9IChuYW1lLCB2ZXIpCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHBhc3MKcHJpbnQoanNvbi5kdW1wcyh7ImV4ZSI6IHN5cy5leGVjdXRhYmxlLCAidmVyIjogc3lzLnZlcnNpb24uc3BsaXQoKVswXSwgInBrZ3MiOiBzb3J0ZWQocGtncy52YWx1ZXMoKSwga2V5PWxhbWJkYSB4OiB4WzBdLmxvd2VyKCkpfSkpCg=='
+$pyExecArg = "import base64;exec(base64.b64decode('$pyB64'))"
+$pyCandidates = @()
+if ($env:VIRTUAL_ENV -and (Test-Path (Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"))) {
+  $pyCandidates += (Join-Path $env:VIRTUAL_ENV "Scripts\python.exe")
+}
+if ($env:CONDA_PREFIX -and (Test-Path (Join-Path $env:CONDA_PREFIX "python.exe"))) {
+  $pyCandidates += (Join-Path $env:CONDA_PREFIX "python.exe")
+}
+foreach ($cmd in (Get-Command python -All -ErrorAction SilentlyContinue)) {
+  if ($cmd.Source) { $pyCandidates += $cmd.Source }
+}
+foreach ($cmd in (Get-Command python3 -All -ErrorAction SilentlyContinue)) {
+  if ($cmd.Source) { $pyCandidates += $cmd.Source }
+}
+if (Get-Command py -ErrorAction SilentlyContinue) {
+  $pyFromLauncher = (& py -3 -c "import sys;print(sys.executable)" 2>$null | Select-Object -First 1)
+  if ($pyFromLauncher) { $pyCandidates += $pyFromLauncher.Trim() }
+}
+$pyJson = $null
+$pyKind = "system"
+$seenPy = @{}
+foreach ($cand in $pyCandidates) {
+  if (-not $cand) { continue }
+  if ($cand -like '*\WindowsApps\*') { continue }
+  if (-not (Test-Path $cand)) { continue }
+  $key = $cand.ToLowerInvariant()
+  if ($seenPy.ContainsKey($key)) { continue }
+  $seenPy[$key] = $true
+  $out = & $cand -c $pyExecArg 2>$null | Select-Object -First 1
+  if ($out -and $out.Trim().StartsWith('{')) {
+    $pyJson = $out.Trim()
+    if ($cand -like '*conda*' -or $cand -like '*Anaconda*') { $pyKind = "conda" }
+    elseif ($cand -like '*venv*') { $pyKind = "venv" }
+    elseif ($cand -like '*uv*') { $pyKind = "uv" }
+    elseif ($cand -like '*pipx*') { $pyKind = "pipx" }
+    else { $pyKind = "system" }
+    break
+  }
+}
+Write-Output ("PYENV=" + $pyKind)
+if ($pyJson) { Write-Output ("PYJSON=" + $pyJson) }
 if (Get-Command npm -ErrorAction SilentlyContinue) {
   try {
     $j = npm list -g --depth=0 --json 2>$null | ConvertFrom-Json

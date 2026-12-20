@@ -40,7 +40,7 @@ export const TeamRoomModal: React.FC<TeamRoomModalProps> = ({
   const handleHost = async () => {
     setBusy(true);
     try {
-      const info = await hostTeamRoom(workspacePath, operatorName || "Captain");
+      const info = await hostTeamRoom(workspacePath, operatorName || "Operator");
       setHostInfo(info);
       onTeamStatusChanged({
         active: true,

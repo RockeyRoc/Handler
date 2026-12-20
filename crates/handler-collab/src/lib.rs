@@ -9,7 +9,8 @@ pub use error::{CollabError, CollabResult};
 pub use peer::CollabPeerClient;
 pub use protocol::{
     ClaimNodeRequest, JoinRoomRequest, JoinRoomResponse, NodeClaimLock, PeerClientMessage,
-    RoomHostInfo, TeamMember, TeamRoomStatus, TeamSyncEnvelope, TeamSyncEvent,
+    PublishProjectRequest, RoomHostInfo, SetProjectHiddenRequest, TeamEventLogEntry, TeamMember,
+    TeamMeta, TeamRoomStatus, TeamSharedProject, TeamSyncEnvelope, TeamSyncEvent,
 };
 pub use room::CollabHub;
 pub use router::collab_routes;

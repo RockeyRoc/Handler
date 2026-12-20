@@ -36,6 +36,8 @@ import type {
   SpaceMode,
   StandaloneRunItemDto,
   TeamRoomStatus,
+  TeamSharedProject,
+  UserProfileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
 
@@ -48,6 +50,11 @@ interface SidebarProps {
   spaceMode: SpaceMode;
   onSwitchSpaceMode: (mode: SpaceMode) => void;
   onOpenTeamModal: () => void;
+  onOpenTeamCreateJoin?: () => void;
+  onOpenTeamManage?: () => void;
+  onOpenProfileModal?: () => void;
+  onSelectTeamProject?: (project: TeamSharedProject) => void;
+  userProfile?: UserProfileDto | null;
   teamStatus: TeamRoomStatus;
   surface: AppSurface;
   onSelectSurface: (surface: AppSurface) => void;
@@ -107,6 +114,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   spaceMode,
   onSwitchSpaceMode,
   onOpenTeamModal,
+  onOpenTeamCreateJoin,
+  onOpenTeamManage,
+  onOpenProfileModal,
+  onSelectTeamProject,
+  userProfile,
   teamStatus,
   surface,
   onSelectSurface,
@@ -317,18 +329,26 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           className="flex-1 min-w-0 flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-full hover:bg-[var(--bg-card)] transition"
         >
           <span className="flex items-center gap-1.5 min-w-0">
-            <span className="w-6 h-6 rounded-full border border-[var(--border-strong)] flex items-center justify-center shrink-0 text-[var(--text-primary)]">
-              {spaceMode === "team" || teamStatus.active ? (
-                <Users className="w-3.5 h-3.5" />
+            <span className="w-6 h-6 rounded-full border border-[var(--border-strong)] overflow-hidden flex items-center justify-center shrink-0 text-[var(--text-primary)]">
+              {spaceMode === "team" ? (
+                <Users className="w-3.5 h-3.5 text-emerald-400" />
+              ) : userProfile?.avatar_data_url ? (
+                <img
+                  src={userProfile.avatar_data_url}
+                  alt={userProfile.nickname}
+                  className="w-full h-full object-cover"
+                />
               ) : (
                 <User className="w-3.5 h-3.5" />
               )}
             </span>
             <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-              {spaceTitle}
+              {spaceMode === "team"
+                ? teamStatus.team_name || teamStatus.project_slug || "局域网红队"
+                : userProfile?.nickname || spaceTitle}
             </span>
             <span className="px-1.5 py-0.5 rounded-full border border-[var(--border-strong)] text-[10px] font-medium text-[var(--text-secondary)] shrink-0">
-              {spaceBadge}
+              {spaceMode === "team" ? "Team" : spaceBadge}
             </span>
           </span>
           <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
@@ -359,35 +379,36 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           <button
             type="button"
             onClick={() => {
-              onSwitchSpaceMode("team");
               setSpaceMenuOpen(false);
-              if (!teamStatus.active) {
-                onOpenTeamModal();
+              if (teamStatus.active) {
+                onSwitchSpaceMode("team");
+              } else {
+                (onOpenTeamCreateJoin || onOpenTeamModal)();
               }
             }}
             className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
-              spaceMode === "team" || teamStatus.active
+              spaceMode === "team"
                 ? "bg-[var(--bg-card)]"
                 : "hover:bg-[var(--bg-card)]/70"
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
               <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4 text-[var(--text-secondary)]" />
+                <Users className="w-4 h-4 text-emerald-400" />
               </span>
               <span className="min-w-0">
                 <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {teamStatus.project_slug || "Handler Team"}
+                  {teamStatus.team_name || teamStatus.project_slug || "局域网红队"}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)] truncate">
                   {teamStatus.active
-                    ? `${teamStatus.invite_code ? "Host" : "Peer"} · ${teamStatus.members.length} 名成员`
-                    : "LAN Host-Peer · 点击加入/创建"}
+                    ? `${teamStatus.is_host ? "Host" : "Peer"} · ${teamStatus.members.length} 名在线成员`
+                    : "LAN Host-Peer · 点击创建或加入"}
                 </div>
               </span>
             </span>
-            {(spaceMode === "team" || teamStatus.active) && (
-              <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
+            {spaceMode === "team" && (
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             )}
           </button>
 
@@ -398,25 +419,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               setSpaceMenuOpen(false);
             }}
             className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
-              spaceMode === "personal" && !teamStatus.active
+              spaceMode === "personal"
                 ? "bg-[var(--bg-card)]"
                 : "hover:bg-[var(--bg-card)]/70"
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center shrink-0">
-                <User className="w-4 h-4 text-[var(--text-secondary)]" />
+              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex items-center justify-center shrink-0">
+                {userProfile?.avatar_data_url ? (
+                  <img
+                    src={userProfile.avatar_data_url}
+                    alt={userProfile.nickname}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <User className="w-4 h-4 text-[var(--text-secondary)]" />
+                )}
               </span>
               <span className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  个人
+                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                  个人 · {userProfile?.nickname || "Operator"}
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  {spaceBadge} · 个人工作区
+                  个人隐私隔离工作区
                 </div>
               </span>
             </span>
-            {spaceMode === "personal" && !teamStatus.active && (
+            {spaceMode === "personal" && (
               <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
             )}
           </button>
@@ -427,7 +456,23 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             type="button"
             onClick={() => {
               setSpaceMenuOpen(false);
-              onOpenTeamModal();
+              onOpenProfileModal?.();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <User className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>个人资料</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              if (teamStatus.active) {
+                (onOpenTeamManage || onOpenTeamModal)();
+              } else {
+                (onOpenTeamCreateJoin || onOpenTeamModal)();
+              }
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
           >
@@ -439,12 +484,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             type="button"
             onClick={() => {
               setSpaceMenuOpen(false);
-              onOpenTeamModal();
+              (onOpenTeamCreateJoin || onOpenTeamModal)();
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
           >
             <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            <span>新建团队</span>
+            <span>新建团队 / 加入团队</span>
           </button>
         </PortalPopover>
       </div>
@@ -542,6 +587,128 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               <span>返回</span>
             </button>
             {hostPoolSidebarNode}
+          </div>
+        ) : spaceMode === "team" ? (
+          /* Strict Cobalt Strike Team Space Isolation: ZERO personal tasks or personal projects shown */
+          <div className="space-y-4 px-1">
+            {!teamStatus.active ? (
+              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5 text-center">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  尚未连接局域网红队房间
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  切入团队空间后个人任务与个人项目完全隔离隐藏
+                </p>
+                <button
+                  type="button"
+                  onClick={() => (onOpenTeamCreateJoin || onOpenTeamModal)()}
+                  className="w-full py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-xs font-medium"
+                >
+                  创建 / 加入局域网团队
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* 1. Team Shared Projects */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-1.5">
+                    <span className="text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                      团队共享项目 ({(teamStatus.shared_projects ?? []).filter((p) => !p.hidden).length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => (onOpenTeamManage || onOpenTeamModal)()}
+                      className="text-[10.5px] text-emerald-400 hover:underline"
+                    >
+                      管理
+                    </button>
+                  </div>
+                  {(teamStatus.shared_projects ?? []).filter((p) => !p.hidden).length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-card)]/60 border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
+                      暂无共享项目，点击右上「管理」发布或新建
+                    </div>
+                  ) : (
+                    (teamStatus.shared_projects ?? [])
+                      .filter((p) => !p.hidden)
+                      .map((proj) => (
+                        <button
+                          key={proj.slug}
+                          type="button"
+                          onClick={() => onSelectTeamProject?.(proj)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left text-xs transition ${
+                            selectedWorkspace === proj.path
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-semibold"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Folder className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="truncate">{proj.display_name}</span>
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-[9px] font-mono uppercase text-emerald-300 shrink-0">
+                            {proj.project_mode}
+                          </span>
+                        </button>
+                      ))
+                  )}
+                </div>
+
+                {/* 2. Online Red Team Operators & Claim Locks */}
+                <div className="space-y-1.5">
+                  <div className="px-1.5 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                    在线红队成员 ({teamStatus.members.length}) · 锁 ({teamStatus.claims.length})
+                  </div>
+                  <div className="space-y-1">
+                    {teamStatus.members.map((m) => {
+                      const locks = teamStatus.claims.filter((c) => c.member_name === m.name).length;
+                      return (
+                        <div
+                          key={m.member_id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)]/60 text-[11.5px]"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                            <span className="truncate text-[var(--text-primary)] font-medium">
+                              {m.name}
+                            </span>
+                            <span className="text-[9.5px] font-mono uppercase text-[var(--text-muted)]">
+                              {m.role}
+                            </span>
+                          </span>
+                          {locks > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-mono text-amber-300 shrink-0">
+                              <Lock className="w-2.5 h-2.5" />
+                              {locks}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Global Red Team Event Log */}
+                <div className="space-y-1.5">
+                  <div className="px-1.5 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+                    红队 Event Log
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-subtle)] space-y-1.5 max-h-48 overflow-y-auto font-mono text-[10px]">
+                    {(teamStatus.event_log ?? []).length === 0 ? (
+                      <div className="text-[var(--text-muted)]">等待局域网团队事件...</div>
+                    ) : (
+                      (teamStatus.event_log ?? [])
+                        .slice(-12)
+                        .reverse()
+                        .map((ev) => (
+                          <div key={ev.seq} className="leading-snug text-[var(--text-secondary)]">
+                            <span className="text-emerald-400">[{ev.actor}]</span> {ev.message}
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         ) : (() => {
           const drilledWs = drilledProjectPath

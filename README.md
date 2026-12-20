@@ -1,16 +1,17 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.6.9</h1>
+  <h1>Handler v0.7.0</h1>
   <p>
-    <strong>Autonomous Offensive Security Orchestration Engine · Multi-Hop TDG Causal Graph Workbench · Security Second Brain</strong><br/>
-    <strong>高性能轻量化自主攻防编排引擎 · 多跳因果攻击图工作台 · 安全第二大脑</strong>
+    <strong>Autonomous Offensive Security Orchestration Engine · Unified Codex-Paradigm Runtime (CLI × Desktop × Docker) · Security Second Brain</strong><br/>
+    <strong>高性能轻量化自主攻防编排引擎 · Codex 范式统一单核运行时（CLI × 桌面端 × Docker 100% 能力等价与联动） · 安全第二大脑</strong>
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0" /></a>
-    <img src="https://img.shields.io/badge/Rust-12%20Crates-orange.svg" alt="Rust Workspace" />
+    <img src="https://img.shields.io/badge/Rust-15%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.6.9.md"><img src="https://img.shields.io/badge/Release-v0.6.9%20Zero--Threat%20Verified-22c55e.svg" alt="Release v0.6.9" /></a>
+    <a href="docs/RELEASE_v0.7.0.md"><img src="https://img.shields.io/badge/Release-v0.7.0%20T29--T35%20Verified-22c55e.svg" alt="Release v0.7.0" /></a>
   </p>
 </div>
 
@@ -22,7 +23,26 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.6.9 Key Highlights | 核心升级
+### v0.7.0 Key Highlights | 最新核心升级
+
+* **Codex-Paradigm Unified Single-Core Runtime & Live Desktop ↔ CLI Linkage (`crates/handler-runtime`, `crates/handler-execd`, `crates/handler-server`, `crates/handler-cli`, `control_api.rs`)**:
+  * Consolidates Handler Desktop, interactive `ratatui` CLI TUI, headless `handler exec`, and Docker containers onto one unified Rust runtime (`HandlerRuntime`) with real OpenAI-compatible SSE streaming ReAct, shared OS DPAPI/Keyring `secret://` resolution, JEV dual-lock verification, and shared SQLite `GraphStore` (`ChatMessageRecord` + `GraphNode`).
+  * Auto-discovers Desktop's `handler.toml`, 83 built-in `skills/`, local `kb/`, and `prompts/` from any directory, and adds live loopback Desktop Control API endpoints (`GET /api/workspaces`, `POST /api/ui/focus` on `127.0.0.1:6522`) enabling `/projects`, `/desktop`, `/resume --last`, `!cmd` warm shell escape, and `handler exec --via-desktop`.
+* **First-Principles 100× Performance Architecture (`handler-execd`, `LazyMcpBus`, `ReadOnlyToolCache`, `JoinSet` Parallel Batching, `handler bench`)**:
+  * Combines persistent warm `handler-execd` workers (`~0.35ms` Windows / `6µs` Linux), zero-subprocess native Rust FS tools (`read_file`/`write_file`/`edit_file`/`list_dir`/`grep_files`), content-addressed SHA-256 `ReadOnlyToolCache` (`1.2µs` hits), parallel read-only tool `JoinSet` batching, `OnceLock` skill manifest caching, and Lazy MCP Turn-0 schema pruning (`~860 tok`, `-92%` vs eager dump).
+  * Verified via built-in `handler-cli bench`: **233.3× composite latency speedup** and **10,508.7× peak speedup** on Windows (`853.7×` peak inside Linux container).
+* **Unified `<1.6 GB` Docker Image `handler-docker` & TSecBench Container (`docker/handler-docker/`, `docker/tsecbench/`, `scripts/build_handler_docker.ps1`)**:
+  * Ships `handler-docker:v0.7.0` (`1.507 GiB`) with a smart multi-mode entrypoint: interactive TTY opens full-screen Codex TUI; detached/Docker Desktop Run keeps alive serving JSON-RPC 2.0 App Server on `:6525`; CLI args pass through directly; `TSECBENCH_API_BASE` / `--smoke-check` auto-runs `bench-worker`.
+* **Minimalist CTF Mode, Project Memory Isolation & `prtseek` 4-Stage JEV Pipeline (`workspace.rs`, `handler-swarm`, `shared_memory.rs`)**:
+  * Enforces CTF directory layout (`challenges/`, `attachments/`, `work/`, `writeups/`), isolates project memory strictly per workspace, hides redundant Global Asset Graph in CTF mode in favor of the Challenge Progress Board, and integrates `Triage → Parallel Solvers → JEV Early-Stop + 3-Round Stall Circuit-Breaker → Writeup`.
+* **Accurate Host Python Probe, Real-Time Sparklines, Operator Profile & LAN Red Team Collaboration (`hosts.rs`, `HostsView.tsx`, `profile.rs`, `team.rs`, `handler-collab`)**:
+  * Replaces fragile `pip list` with Base64 `importlib.metadata` probing across Local Windows / WSL / SSH, adds 60s kernel ring-buffer CPU/Memory/Disk I/O Catmull-Rom waveforms, persistent Operator Profile (avatar + nickname), and Cobalt-Strike-style LAN Host/Peer team rooms with 6-char invite codes, Claim Locks, and strict Personal/Team view isolation.
+* **Docked Multi-Format File Preview, Resilient Kali Pack Installer & Zero-Copy Native/Drag-Drop Upload (`WorkspaceFileEditorPane.tsx`, `tools_store.rs`, `Composer.tsx`, `lib.rs`)**:
+  * Adds borderless docked multi-tab file viewing/editing (CodeMirror 6, Markdown tables, Image zoom/rotate, Chromium PDF Blob viewer, `mammoth` DOCX preview, Binary Hex inspector).
+  * Hardens Kali scenario pack installation (non-interactive APT with 10-min fresh-index skip, live progress streaming, 10s heartbeat, `seccomp-tools` fix, and 1-click Cancel).
+  * Upgrades file upload with an unclipped `+` floating menu (`上传文件` / `@ 引用` / `指令与技能`), uploaded file cards above the Composer, localized dashed drag-drop zones (`松开以添加到对话`), native OS multi-file picker, Rust `WindowEvent::DragDrop` bridge, folder drop support, and `>8 MiB` streaming zero-copy disk staging.
+
+### v0.6.9 Key Highlights | 既往核心升级
 
 * **100x Responsiveness, Zero-Orphan Exit & Minimal-RAM Architecture (`win_job.rs`, `commands.rs`, `lib.rs`, `App.tsx`)**:
   * Attaches Handler and all spawned children to a Win32 Job Object (`KILL_ON_JOB_CLOSE`) plus an out-of-band exit watchdog (`spawn_exit_watchdog`), guaranteeing instant exits with zero lingering PowerShell/WSL/MCP/OpenConsole processes.
@@ -215,28 +235,35 @@ Launch isolated development mode:
 powershell -ExecutionPolicy Bypass -File .\scripts\dev_run.ps1
 ```
 
-### 3. CLI Usage & Core Route Groups (`legion` / `judge` / `local`)
+### 3. Codex-Paradigm CLI & Unified Docker Usage (`handler-cli` / `handler-docker`)
 
 ```powershell
-# Initialize an isolated workspace
-cargo run -p handler-cli -- init my-ctf-target
+# Launch interactive streaming TUI (auto-discovers Desktop's handler.toml, 83 skills & KBs)
+handler-cli
 
-# Run solo autonomous verification using the local or legion route group
-cargo run -p handler-cli -- run `
-  --workspace $env:USERPROFILE\.handler\workspaces\my-ctf-target `
-  --target http://127.0.0.1:8000 `
-  --goal "Verify SQLi differential and capture hash-bound evidence" `
-  --group legion `
-  --mode solo --effort high --context 256K
+# Resume latest shared SQLite session (CLI or Desktop)
+handler-cli resume --last
 
-# Export Mermaid research graph
-cargo run -p handler-cli -- graph <run_id> --workspace $env:USERPROFILE\.handler\workspaces\my-ctf-target --format mermaid
+# Non-interactive headless execution (or stream live inside Handler Desktop)
+handler-cli exec "Audit ./app for auth bypass" --mode pentest --json
+handler-cli exec "Analyze target" --via-desktop
+
+# Focus running Handler Desktop live on current workspace & run 100x microbenchmarks
+handler-cli desktop
+handler-cli doctor
+handler-cli bench
+
+# Build & run unified handler-docker container (1.5 GB)
+powershell -ExecutionPolicy Bypass -File .\scripts\build_handler_docker.ps1
+docker run -it --rm -v ${PWD}:/workspace handler-docker:latest
+docker run -d -p 6525:6525 -v ${PWD}:/workspace handler-docker:latest
 ```
 
 ---
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
+* **v0.7.0 Release Notes**: [docs/RELEASE_v0.7.0.md](docs/RELEASE_v0.7.0.md)
 * **v0.6.9 Release Notes**: [docs/RELEASE_v0.6.9.md](docs/RELEASE_v0.6.9.md)
 * **v0.6.8 Release Notes**: [docs/RELEASE_v0.6.8.md](docs/RELEASE_v0.6.8.md)
 * **v0.6.7 Release Notes**: [docs/RELEASE_v0.6.7.md](docs/RELEASE_v0.6.7.md)

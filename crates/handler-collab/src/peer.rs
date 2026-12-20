@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::error::{CollabError, CollabResult};
 use crate::protocol::{
     ClaimNodeRequest, JoinRoomRequest, JoinRoomResponse, NodeClaimLock, PeerClientMessage,
-    TeamMember, TeamSyncEnvelope, TeamSyncEvent,
+    PublishProjectRequest, SetProjectHiddenRequest, TeamEventLogEntry, TeamMember, TeamMeta,
+    TeamSharedProject, TeamSyncEnvelope, TeamSyncEvent,
 };
 use crate::ws_codec::{read_ws_frame, write_ws_frame, WsFrame};
 
@@ -28,6 +29,9 @@ pub struct CollabPeerClient {
     workspace_path: PathBuf,
     claims: Arc<DashMap<String, NodeClaimLock>>,
     members: Arc<DashMap<String, TeamMember>>,
+    shared_projects: Arc<DashMap<String, TeamSharedProject>>,
+    event_log: Arc<std::sync::Mutex<Vec<TeamEventLogEntry>>>,
+    team_meta: Arc<std::sync::Mutex<Option<TeamMeta>>>,
     tx: broadcast::Sender<TeamSyncEnvelope>,
     outbound_tx: mpsc::Sender<PeerClientMessage>,
     http: reqwest::Client,
@@ -39,6 +43,17 @@ impl CollabPeerClient {
         host_addr: &str,
         invite_code: &str,
         member_name: &str,
+        workspace_path: PathBuf,
+    ) -> CollabResult<Arc<Self>> {
+        Self::connect_with_avatar(host_addr, invite_code, member_name, None, workspace_path).await
+    }
+
+    /// Joins a Host room carrying the operator's Profile avatar & nickname.
+    pub async fn connect_with_avatar(
+        host_addr: &str,
+        invite_code: &str,
+        member_name: &str,
+        avatar_data_url: Option<String>,
         workspace_path: PathBuf,
     ) -> CollabResult<Arc<Self>> {
         let normalized_host = host_addr
@@ -58,6 +73,7 @@ impl CollabPeerClient {
             .json(&JoinRoomRequest {
                 invite_code: invite_code.to_string(),
                 member_name: member_name.to_string(),
+                avatar_data_url,
             })
             .send()
             .await?;
@@ -82,6 +98,12 @@ impl CollabPeerClient {
         for m in &joined.members {
             members.insert(m.member_id.clone(), m.clone());
         }
+        let shared_projects = Arc::new(DashMap::new());
+        for p in &joined.shared_projects {
+            shared_projects.insert(p.slug.clone(), p.clone());
+        }
+        let event_log = Arc::new(std::sync::Mutex::new(joined.event_log.clone()));
+        let team_meta = Arc::new(std::sync::Mutex::new(joined.team_meta.clone()));
 
         let (tx, _) = broadcast::channel(512);
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<PeerClientMessage>(256);
@@ -138,6 +160,9 @@ impl CollabPeerClient {
             workspace_path: ws.root().to_path_buf(),
             claims: Arc::clone(&claims),
             members: Arc::clone(&members),
+            shared_projects: Arc::clone(&shared_projects),
+            event_log: Arc::clone(&event_log),
+            team_meta: Arc::clone(&team_meta),
             tx: tx.clone(),
             outbound_tx,
             http,
@@ -158,7 +183,15 @@ impl CollabPeerClient {
                         match frame_res {
                             Ok(Some(WsFrame::Text(txt))) => {
                                 if let Ok(env) = serde_json::from_str::<TeamSyncEnvelope>(&txt) {
-                                    apply_envelope_to_peer(&ws_root_bg, &claims, &members, &env);
+                                    apply_envelope_to_peer(
+                                        &ws_root_bg,
+                                        &claims,
+                                        &members,
+                                        &shared_projects,
+                                        &event_log,
+                                        &team_meta,
+                                        &env,
+                                    );
                                     let _ = tx.send(env);
                                 }
                             }
@@ -188,6 +221,67 @@ impl CollabPeerClient {
 
     pub fn current_members(&self) -> Vec<TeamMember> {
         self.members.iter().map(|e| e.value().clone()).collect()
+    }
+
+    pub fn current_shared_projects(&self) -> Vec<TeamSharedProject> {
+        let mut items: Vec<TeamSharedProject> =
+            self.shared_projects.iter().map(|e| e.value().clone()).collect();
+        items.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        items
+    }
+
+    pub fn current_event_log(&self) -> Vec<TeamEventLogEntry> {
+        self.event_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn current_team_meta(&self) -> Option<TeamMeta> {
+        self.team_meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub async fn publish_project(
+        &self,
+        req: PublishProjectRequest,
+    ) -> CollabResult<TeamSharedProject> {
+        let resp = self
+            .http
+            .post(format!("{}/v1/team/projects/publish", self.host_http_base))
+            .bearer_auth(&self.session_token)
+            .json(&req)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(CollabError::InvalidRequest(txt));
+        }
+        let proj: TeamSharedProject = resp.json().await?;
+        self.shared_projects.insert(proj.slug.clone(), proj.clone());
+        Ok(proj)
+    }
+
+    pub async fn set_project_hidden(&self, slug: &str, hidden: bool) -> CollabResult<bool> {
+        let resp = self
+            .http
+            .post(format!("{}/v1/team/projects/hide", self.host_http_base))
+            .bearer_auth(&self.session_token)
+            .json(&SetProjectHiddenRequest {
+                slug: slug.to_string(),
+                hidden,
+            })
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Ok(false);
+        }
+        if let Some(mut entry) = self.shared_projects.get_mut(slug) {
+            entry.hidden = hidden;
+        }
+        Ok(true)
     }
 
     pub async fn claim_node(&self, node_id: &str) -> CollabResult<NodeClaimLock> {
@@ -300,6 +394,9 @@ fn apply_envelope_to_peer(
     ws_root: &std::path::Path,
     claims: &DashMap<String, NodeClaimLock>,
     members: &DashMap<String, TeamMember>,
+    shared_projects: &DashMap<String, TeamSharedProject>,
+    event_log: &std::sync::Mutex<Vec<TeamEventLogEntry>>,
+    team_meta: &std::sync::Mutex<Option<TeamMeta>>,
     env: &TeamSyncEnvelope,
 ) {
     let Ok(ws) = Workspace::open(ws_root) else {
@@ -401,6 +498,28 @@ fn apply_envelope_to_peer(
         }
         TeamSyncEvent::MemberLeft { member_id, .. } => {
             members.remove(member_id);
+        }
+        TeamSyncEvent::ProjectPublished { project } => {
+            shared_projects.insert(project.slug.clone(), project.clone());
+        }
+        TeamSyncEvent::ProjectHiddenUpdated { slug, hidden } => {
+            if let Some(mut entry) = shared_projects.get_mut(slug) {
+                entry.hidden = *hidden;
+            }
+        }
+        TeamSyncEvent::TeamMetaUpdated { meta } => {
+            *team_meta.lock().unwrap_or_else(|e| e.into_inner()) = Some(meta.clone());
+        }
+        TeamSyncEvent::TeamEventLogged { entry } => {
+            let mut log = event_log.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() >= 512 {
+                log.remove(0);
+            }
+            log.push(entry.clone());
+        }
+        TeamSyncEvent::TeamDissolved { .. } => {
+            members.clear();
+            claims.clear();
         }
         TeamSyncEvent::ArtifactSummaryShared { .. } => {}
     }

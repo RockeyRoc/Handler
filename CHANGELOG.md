@@ -1,5 +1,24 @@
 # Changelog
 
+## [v0.7.0] - 2026-12-19
+
+### Codex-Paradigm Unified Runtime (CLI × Desktop × Docker), 100× Performance Engine, `handler-docker` Container, Minimalist CTF Mode, Operator Profile & LAN Red Team, Multi-Format File Preview & Zero-Copy Native/Drag-Drop Upload
+- **Unified Single-Core Runtime & Codex CLI ↔ Desktop Live Linkage (`crates/handler-runtime`, `crates/handler-execd`, `crates/handler-server`, `crates/handler-cli`, `control_api.rs`)**:
+  - Replaced placeholder CLI turn loop with a real streaming OpenAI-compatible SSE ReAct engine (`react.rs`) sharing Desktop's DPAPI/Keyring `secret://` resolution, `Minimal`/`Guided` prompts, `AGENTS.md`, `scope.md`, Lazy MCP Bus, JEV dual-lock verification, and shared SQLite `GraphStore`.
+  - Added Desktop asset auto-discovery (`assets.rs`) eliminating `Skills: 0` and manual `--config`, plus loopback Desktop Control API linkage (`GET /api/workspaces`, `POST /api/ui/focus` on `127.0.0.1:6522`) with `handler://cli-focus-session` live focus.
+  - Upgraded `handler-cli` with Codex flags (`-C`, `-m`, positional prompt, `resume --last`, `exec --via-desktop/--full-auto/--json`, `desktop`, `bench`), 60fps non-blocking streaming TUI (`Esc` instant cancel, PgUp/PgDn/mouse scroll, `!cmd` warm shell escape, `/projects`, `/desktop`, `/resume`, `/new`, `/diff`, `/init`), and built-in `handler bench` proving **233.3× composite / 10,508.7× peak speedup** on Windows (**853.7×** peak in Linux container).
+- **Unified `<1.6 GB` Docker Image `handler-docker` & TSecBench Hosted Container (`docker/handler-docker/`, `docker/tsecbench/`, `scripts/build_handler_docker.ps1`)**:
+  - Built multi-stage `handler-docker:v0.7.0` / `handler-docker:latest` (`1.507 GiB`) with smart entrypoint: interactive TTY runs Codex TUI, detached/Docker Desktop Run serves JSON-RPC 2.0 App Server on `:6525`, CLI args pass through, and `TSECBENCH_API_BASE` / `--smoke-check` invokes `bench-worker`.
+- **Minimalist CTF Mode, Memory Isolation & `prtseek` 4-Stage Pipeline (`workspace.rs`, `handler-swarm`, `shared_memory.rs`)**:
+  - Standardized CTF workspace directories to `challenges/`, `attachments/`, `work/`, `writeups/`, enforced strict per-workspace memory isolation, added CTF Challenge Progress Board, and integrated `Triage → Parallel Solvers → JEV Early-Stop + 3-Round Stall Circuit-Breaker → Writeup`.
+- **Host Python Probe, Real-Time Sparklines, Operator Profile & LAN Red Team (`hosts.rs`, `HostsView.tsx`, `profile.rs`, `team.rs`, `handler-collab`)**:
+  - Fixed Windows/WSL/SSH Python package detection via Base64 `importlib.metadata` probing, added 60s kernel ring-buffer CPU/Memory/Disk I/O Catmull-Rom waveforms, persistent Operator Profile (avatar + nickname), and LAN Host/Peer Red Team rooms with 6-char invite codes, Claim Locks, and Personal/Team view isolation.
+- **Docked Multi-Format File Preview, Kali Installer Hardening & Zero-Copy Upload (`WorkspaceFileEditorPane.tsx`, `tools_store.rs`, `Composer.tsx`, `ProjectOverview.tsx`, `RightDrawer.tsx`, `lib.rs`, `commands.rs`)**:
+  - Restored full v0.6.9 Global Asset Graph (`AssetGraphModal`) and built a borderless docked multi-tab file editor/previewer (CodeMirror 6, Markdown tables, Image zoom/rotate, Chromium PDF Blob viewer, `mammoth` DOCX preview, Binary Hex inspector).
+  - Fixed Kali scenario pack 20% `apt-get update -qq` hangs (live streaming, 10-min fresh-index skip, non-interactive dpkg/IPv4/timeout guards, 10s heartbeat, `seccomp-tools` gem fix, and 1-click Cancel).
+  - Upgraded file upload with an unclipped `+` floating popover (`上传文件` / `@ 引用` / `指令与技能`), uploaded file cards above the Composer, localized dashed drop zones (`松开以添加到对话`), native OS multi-file picker (`pick_local_files_dialog`), Rust `WindowEvent::DragDrop` bridge, recursive folder drop, and `>8 MiB` zero-copy disk staging.
+- **Verification**: All `T29–T35` regression gates pass (`7/7` in `0.42s`); local Windows deployment and Docker images verified.
+
 ## [v0.6.9] - 2026-12-19
 
 ### 100x Responsiveness Architecture, Built-in Lightweight Chromium & `:6521` OmegaProxy/DevTools, AV False-Positive Zeroing, 24 RE/PWN Skills (`4nubisr00t/Handler`), Bottom Docked Terminal, 4-Tab Host Workspace & CTF Task Isolation / Control API

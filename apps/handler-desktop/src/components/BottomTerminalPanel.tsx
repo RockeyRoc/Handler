@@ -12,7 +12,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { closeHostPtySession } from "../api/bridge";
+import { cancelToolInstall, closeHostPtySession } from "../api/bridge";
 import type {
   HostOverviewDto,
   ResearchGraph,
@@ -637,17 +637,35 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
                           {activeInstall.percent}%
                         </span>
                       </div>
-                      <div className="w-44 h-1.5 rounded-full bg-white/10 overflow-hidden shrink-0">
-                        <div
-                          className={`h-full transition-all duration-300 ${
-                            activeInstall.stage === "error"
-                              ? "bg-rose-400"
-                              : activeInstall.running
-                                ? "bg-sky-400"
-                                : "bg-emerald-400"
-                          }`}
-                          style={{ width: `${Math.max(8, activeInstall.percent)}%` }}
-                        />
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="w-40 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              activeInstall.stage === "error"
+                                ? "bg-rose-400"
+                                : activeInstall.running
+                                  ? "bg-sky-400"
+                                  : "bg-emerald-400"
+                            }`}
+                            style={{ width: `${Math.max(8, activeInstall.percent)}%` }}
+                          />
+                        </div>
+                        {activeInstall.running && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void cancelToolInstall()
+                                .then((stopped) => {
+                                  if (stopped) onStatusToast("已发送停止安装指令…");
+                                })
+                                .catch(() => {});
+                            }}
+                            className="px-2 py-0.5 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[10px] font-medium text-rose-300 transition"
+                            title="中止当前工具安装"
+                          >
+                            停止
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div className="flex-1 min-h-0 overflow-y-auto rounded-xl bg-black/25 p-2.5 font-mono text-[11px] leading-5 text-zinc-300 space-y-0.5">

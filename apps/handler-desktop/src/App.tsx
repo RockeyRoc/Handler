@@ -18,6 +18,7 @@ import {
   getRunContextUsage,
   getRunObservability,
   getTeamStatus,
+  getUserProfile,
   honeypotAction,
   injectRunUserMessage,
   installKaliToolPack,
@@ -44,12 +45,16 @@ import {
   setRunPinned,
   deleteRun,
   signalFrontendReady,
+  stageLocalAttachmentPaths,
+  stageWorkspaceFilesFromPaths,
   subscribeArsenalUpdated,
   subscribeBackgroundTasksUpdated,
   subscribeContextUpdated,
   subscribeGraphEvents,
+  subscribeNativeDragDrop,
   subscribePermissionRequested,
   subscribeRunWorkspaceBound,
+  subscribeCliFocusSession,
   subscribeRunsUpdated,
   subscribeSecurityAlerts,
   subscribeSecurityToolsUpdated,
@@ -75,15 +80,22 @@ import { CreateProjectModal } from "./components/CreateProjectModal";
 import { GlobalSearchModal } from "./components/GlobalSearchModal";
 import { HostPoolSidebarSection } from "./components/HostPoolSidebarSection";
 import type { HostWorkspaceTab } from "./components/HostsView";
+import { ProfileModal } from "./components/ProfileModal";
 import { ProjectOverview } from "./components/ProjectOverview";
 import {
   ProjectSettingsModal,
   type ProjectSettingsTab,
 } from "./components/ProjectSettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { TeamCreateJoinModal } from "./components/TeamCreateJoinModal";
+import { TeamManageModal } from "./components/TeamManageModal";
 import { TeamRoomModal } from "./components/TeamRoomModal";
 import { TitleBar, type OpenTabItem } from "./components/TitleBar";
 import { WelcomeView } from "./components/WelcomeView";
+import {
+  UnifiedCanvasPane,
+  type CanvasTabItem,
+} from "./components/canvas/UnifiedCanvasPane";
 
 const ArsenalView = lazy(() =>
   import("./components/ArsenalView").then((m) => ({ default: m.ArsenalView })),
@@ -138,16 +150,18 @@ import type {
   TaskStreamEvent,
   ThemeMode,
   UpdateDownloadProgressEvent,
+  UserProfileDto,
   WindowsShellAvailability,
   WorkspaceFileDto,
 } from "./types/handler";
 
-function localGreeting(): string {
+function localGreeting(nickname?: string): string {
+  const name = (nickname || "Operator").trim() || "Operator";
   const hour = new Date().getHours();
-  if (hour < 6) return "夜深了, Rockey";
-  if (hour < 12) return "早上好, Rockey";
-  if (hour < 18) return "下午好, Rockey";
-  return "晚上好, Rockey";
+  if (hour < 6) return `夜深了, ${name}`;
+  if (hour < 12) return `早上好, ${name}`;
+  if (hour < 18) return `下午好, ${name}`;
+  return `晚上好, ${name}`;
 }
 
 interface LiveRunStreamState {
@@ -215,8 +229,14 @@ export function App() {
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [teamCreateJoinOpen, setTeamCreateJoinOpen] = useState(false);
+  const [teamManageOpen, setTeamManageOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [globalAssetGraphOpen, setGlobalAssetGraphOpen] = useState(false);
+  const [unifiedCanvasOpen, setUnifiedCanvasOpen] = useState(false);
+  const [canvasTabs, setCanvasTabs] = useState<CanvasTabItem[]>([]);
+  const [activeCanvasTabId, setActiveCanvasTabId] = useState<string | null>(null);
   const lastFilesRefreshAtRef = useRef<number>(0);
   const graphRefreshTimerRef = useRef<number | null>(null);
   const [drilledProjectPath, setDrilledProjectPath] = useState<string | null>(null);
@@ -237,8 +257,32 @@ export function App() {
   const [pendingInjections, setPendingInjections] = useState<InjectedUserMessageDto[]>([]);
   const [sessionCapabilities, setSessionCapabilities] = useState<SessionCapabilityRecord[]>([]);
   const [executionSteps, setExecutionSteps] = useState<ExecutionStepRecord[]>([]);
-  const [operatorName, setOperatorName] = useState("Captain");
+  const [userProfile, setUserProfile] = useState<UserProfileDto>({
+    nickname: "Operator",
+    avatar_data_url: null,
+    updated_at: "",
+  });
+  const [operatorName, setOperatorName] = useState("Operator");
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    void getUserProfile()
+      .then((p) => {
+        setUserProfile(p);
+        if (p.nickname) setOperatorName(p.nickname);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openMotivationGraphInCanvas = useCallback(() => {
+    setCanvasTabs((prev) =>
+      prev.some((t) => t.id === "motivation_graph")
+        ? prev
+        : [...prev, { id: "motivation_graph", kind: "motivation_graph", title: "对话动机图" }],
+    );
+    setActiveCanvasTabId("motivation_graph");
+    setUnifiedCanvasOpen(true);
+  }, []);
 
   // Composer State (v0.6.1 6-dimensional persisted state: Session > Project > Global)
   const savedGlobalSixDim = useMemo(() => {
@@ -435,6 +479,115 @@ export function App() {
     });
     return () => {
       unlistenProg?.();
+    };
+  }, []);
+
+  // Global native OS file drag-and-drop controller (zero-copy Tauri Rust WindowEvent::DragDrop bridge)
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    const isPointOverFilesZone = (x: number, y: number): boolean => {
+      if (x <= 0 && y <= 0) return false;
+      const dpr = window.devicePixelRatio || 1;
+      const candidates: [number, number][] = [
+        [x / dpr, y / dpr],
+        [x, y],
+      ];
+      for (const [cx, cy] of candidates) {
+        if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) continue;
+        const els = document.elementsFromPoint(cx, cy);
+        if (els.some((el) => el.closest?.('[data-drop-zone="files"]'))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const emitDragState = (activeState: boolean, overFilesZone: boolean, count = 0) => {
+      window.dispatchEvent(
+        new CustomEvent("handler:native-drag-state", {
+          detail: { active: activeState, overFilesZone, count },
+        }),
+      );
+    };
+
+    void subscribeNativeDragDrop(
+      (hovering, info) => {
+        if (!active) return;
+        if (!hovering) {
+          emitDragState(false, false, 0);
+          return;
+        }
+        const overFiles = info ? isPointOverFilesZone(info.x, info.y) : false;
+        emitDragState(true, overFiles, info?.paths?.length ?? 0);
+      },
+      (paths, pos) => {
+        if (!active || paths.length === 0) return;
+        emitDragState(false, false, 0);
+        const ws = selectedWorkspaceRef.current;
+        const droppedOnFiles = Boolean(ws && pos && isPointOverFilesZone(pos.x, pos.y));
+        if (droppedOnFiles && ws) {
+          void stageWorkspaceFilesFromPaths(ws, paths)
+            .then(async (staged) => {
+              if (!active || staged.length === 0) return;
+              const nextFiles = await listWorkspaceFiles(ws, showHiddenHandlerDirRef.current).catch(
+                () => null,
+              );
+              if (nextFiles) setWorkspaceFiles(nextFiles);
+              window.dispatchEvent(new CustomEvent("handler:files-panel-expanded"));
+              if (staged.length === 1) {
+                setToast(`已拖拽上传文件至 ${staged[0].relative_path}`);
+              } else {
+                setToast(`已拖拽上传 ${staged.length} 个文件至工作区`);
+              }
+            })
+            .catch((e) => setToast(`拖拽上传失败: ${String(e)}`));
+        } else {
+          void stageLocalAttachmentPaths(ws || null, paths)
+            .then(async (staged) => {
+              if (!active || staged.length === 0) return;
+              window.dispatchEvent(
+                new CustomEvent("handler:composer-attachments-dropped", { detail: staged }),
+              );
+              if (ws) {
+                const nextFiles = await listWorkspaceFiles(ws, showHiddenHandlerDirRef.current).catch(
+                  () => null,
+                );
+                if (nextFiles) setWorkspaceFiles(nextFiles);
+                window.dispatchEvent(new CustomEvent("handler:files-panel-expanded"));
+              }
+              if (staged.length === 1) {
+                setToast(`已拖拽上传并附带: ${staged[0].path}`);
+              } else {
+                setToast(`已拖拽上传 ${staged.length} 个文件至工作区`);
+              }
+            })
+            .catch((e) => setToast(`拖拽上传失败: ${String(e)}`));
+        }
+      },
+    ).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    // Prevent WebView2 default navigation/forbidden cursor when dragging external files over non-input regions
+    const preventExternalFileDrag = (e: DragEvent) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventExternalFileDrag);
+    window.addEventListener("drop", preventExternalFileDrag);
+
+    return () => {
+      active = false;
+      unlisten?.();
+      window.removeEventListener("dragover", preventExternalFileDrag);
+      window.removeEventListener("drop", preventExternalFileDrag);
     };
   }, []);
 
@@ -1231,6 +1384,26 @@ export function App() {
     register(
       subscribeWorkspacesUpdated(() => {
         void refreshBootstrap();
+      }),
+    );
+
+    register(
+      subscribeCliFocusSession((ev) => {
+        void refreshBootstrap();
+        const wsPath = ev.workspace_path?.trim();
+        const rid = ev.run_id?.trim();
+        if (wsPath) {
+          setSelectedWorkspace(wsPath);
+          setSurface(rid ? "task" : "project");
+          void listRuns(wsPath).then(setRuns).catch(() => {});
+          if (rid) {
+            setSelectedRunId(rid);
+            void listChatMessages(wsPath, rid).then(setChatMessages).catch(() => {});
+          }
+        } else if (rid) {
+          setSelectedRunId(rid);
+          setSurface("task");
+        }
       }),
     );
 
@@ -2038,7 +2211,16 @@ export function App() {
   );
 
   const handleComposerFileUploaded = useCallback((f: WorkspaceFileDto) => {
-    setWorkspaceFiles((prev) => [f, ...prev]);
+    setWorkspaceFiles((prev) => {
+      const filtered = prev.filter((x) => x.relative_path !== f.relative_path);
+      return [f, ...filtered];
+    });
+    const ws = selectedWorkspaceRef.current;
+    if (ws) {
+      void listWorkspaceFiles(ws, showHiddenHandlerDirRef.current)
+        .then(setWorkspaceFiles)
+        .catch(() => {});
+    }
   }, []);
 
   const anyOverlayOpen =
@@ -2243,7 +2425,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.6.8 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.7.0 工作台与 6520 本地路由网关...
       </div>
     );
   }
@@ -2455,7 +2637,9 @@ export function App() {
           setRightDrawerOpen(true);
           setDrawerTab("background_tasks");
         }}
-        canOpenAssetGraph={Boolean(activeWsObj.path && !activeWsObj.is_standalone)}
+        canOpenAssetGraph={Boolean(
+          activeWsObj.path && !activeWsObj.is_standalone && activeWsObj.project_mode !== "ctf",
+        )}
         onOpenAssetGraph={() => {
           if (!activeWsObj.path) {
             pushToast("请先选择或创建一个项目工作区以查看全局态势图");
@@ -2466,7 +2650,9 @@ export function App() {
         onStatusToast={pushToast}
         teamStatus={bootstrap.team_status}
         gatewayListen={bootstrap.gateway_status.listen}
-        onOpenTeamModal={() => setTeamModalOpen(true)}
+        onOpenTeamModal={() =>
+          bootstrap.team_status.active ? setTeamManageOpen(true) : setTeamCreateJoinOpen(true)
+        }
         updateDownloadProgress={
           updateDownloadProgress
             ? {
@@ -2486,8 +2672,32 @@ export function App() {
           sidebarRef={sidebarAsideRef}
           onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
           spaceMode={spaceMode}
-          onSwitchSpaceMode={setSpaceMode}
-          onOpenTeamModal={() => setTeamModalOpen(true)}
+          onSwitchSpaceMode={(nextMode) => {
+            setSpaceMode(nextMode);
+            if (nextMode === "team" && bootstrap.team_status.active) {
+              const firstProj = (bootstrap.team_status.shared_projects ?? []).find((p) => !p.hidden);
+              if (firstProj?.path) {
+                setSelectedWorkspace(firstProj.path);
+                setDrilledProjectPath(firstProj.path);
+                setSurface("project");
+                void refreshWorkspaceData(firstProj.path, null);
+              }
+            }
+          }}
+          onOpenTeamModal={() =>
+            bootstrap.team_status.active ? setTeamManageOpen(true) : setTeamCreateJoinOpen(true)
+          }
+          onOpenTeamCreateJoin={() => setTeamCreateJoinOpen(true)}
+          onOpenTeamManage={() => setTeamManageOpen(true)}
+          onOpenProfileModal={() => setProfileModalOpen(true)}
+          onSelectTeamProject={(proj) => {
+            if (!proj.path) return;
+            setSelectedWorkspace(proj.path);
+            setDrilledProjectPath(proj.path);
+            setSurface("project");
+            void refreshWorkspaceData(proj.path, null);
+          }}
+          userProfile={userProfile}
           teamStatus={bootstrap.team_status}
           surface={surface}
           onSelectSurface={handleSelectSurface}
@@ -2834,7 +3044,7 @@ export function App() {
           )}
           {surface === "welcome" && (
             <WelcomeView
-              greeting={localGreeting()}
+              greeting={localGreeting(userProfile.nickname || operatorName)}
               hasHistoryRun={Boolean(runs[0])}
               onInjectScenarioPrompt={(scenarioPrompt, mode) => {
                 setExecutionMode(mode);
@@ -2925,17 +3135,10 @@ export function App() {
                 pushToast(`已将 ${assetTarget} 设为当前靶标`);
               }}
               onOpenProjectGraph={() => {
-                if (runs[0]) {
-                  void openTaskSurface(
-                    selectedWorkspace,
-                    runs[0].id,
-                    runs[0].goal.slice(0, 18),
-                  );
-                } else {
-                  setSurface("task");
-                }
-                setRightDrawerOpen(true);
-                setDrawerTab("graph");
+                openMotivationGraphInCanvas();
+              }}
+              onOpenSituationCanvas={() => {
+                if (activeWsObj.path) setGlobalAssetGraphOpen(true);
               }}
               onOpenProjectSettings={(tab = "basics", memorySlug = null) => {
                 setProjectSettingsTab(tab);
@@ -3061,7 +3264,8 @@ export function App() {
               onChangeTab={setHostWorkspaceTab}
               recentRuns={[...runs, ...(bootstrap.standalone_runs ?? []).map((s) => s.run)]}
               workspacePath={selectedWorkspace}
-              operatorName={operatorName}
+              operatorName={userProfile.nickname || operatorName}
+              operatorAvatarUrl={userProfile.avatar_data_url}
               onSelectHost={setSelectedHostInPool}
               onHostsUpdated={setHostsList}
               onHostPoolCfgUpdated={setHostPoolCfg}
@@ -3237,6 +3441,35 @@ export function App() {
           />
         )}
         </div>
+
+        {/* Unified Lightweight Built-in Canvas Workbench (CodeMirror 6 + HTML5 Canvas 2D Graphs) */}
+        <UnifiedCanvasPane
+          open={unifiedCanvasOpen}
+          tabs={canvasTabs}
+          activeTabId={activeCanvasTabId}
+          researchGraph={graph}
+          teamStatus={bootstrap.team_status}
+          onSelectTab={setActiveCanvasTabId}
+          onCloseTab={(tabId) => {
+            setCanvasTabs((prev) => {
+              const remaining = prev.filter((t) => t.id !== tabId);
+              if (activeCanvasTabId === tabId) {
+                setActiveCanvasTabId(remaining[remaining.length - 1]?.id ?? null);
+              }
+              if (remaining.length === 0) setUnifiedCanvasOpen(false);
+              return remaining;
+            });
+          }}
+          onCollapse={() => setUnifiedCanvasOpen(false)}
+          onFileSaved={() => {
+            if (selectedWorkspace) {
+              void listWorkspaceFiles(selectedWorkspace, showHiddenHandlerDirRef.current)
+                .then(setWorkspaceFiles)
+                .catch(() => {});
+            }
+          }}
+          onStatusToast={pushToast}
+        />
       </div>
 
       {/* Ctrl+K Search Palette (conditionally mounted: 0 idle hooks/useMemo when closed) */}
@@ -3336,7 +3569,59 @@ export function App() {
         />
       )}
 
-      {/* LAN Team Collaboration Modal (conditionally mounted) */}
+      {/* User Profile Modal (Avatar 256x256 PNG + Nickname sync across app) */}
+      {profileModalOpen && (
+        <ProfileModal
+          open={profileModalOpen}
+          profile={userProfile}
+          onClose={() => setProfileModalOpen(false)}
+          onProfileSaved={(saved) => {
+            setUserProfile(saved);
+            setOperatorName(saved.nickname);
+          }}
+          onStatusToast={pushToast}
+        />
+      )}
+
+      {/* Unified Create / Join LAN Red Team Modal */}
+      {teamCreateJoinOpen && (
+        <TeamCreateJoinModal
+          open={teamCreateJoinOpen}
+          profile={userProfile}
+          activeWorkspacePath={selectedWorkspace}
+          onClose={() => setTeamCreateJoinOpen(false)}
+          onTeamConnected={(st) => {
+            setBootstrap((prev) => (prev ? { ...prev, team_status: st } : prev));
+            setSpaceMode("team");
+          }}
+          onStatusToast={pushToast}
+        />
+      )}
+
+      {/* Cobalt Strike-style LAN Red Team Manage Modal */}
+      {teamManageOpen && (
+        <TeamManageModal
+          open={teamManageOpen}
+          teamStatus={bootstrap.team_status}
+          personalWorkspaces={bootstrap.workspaces}
+          onClose={() => setTeamManageOpen(false)}
+          onTeamUpdated={(st) => {
+            setBootstrap((prev) => (prev ? { ...prev, team_status: st } : prev));
+            if (!st.active) setSpaceMode("personal");
+          }}
+          onOpenTeamProject={(proj) => {
+            if (!proj.path) return;
+            setSpaceMode("team");
+            setSelectedWorkspace(proj.path);
+            setDrilledProjectPath(proj.path);
+            setSurface("project");
+            void refreshWorkspaceData(proj.path, null);
+          }}
+          onStatusToast={pushToast}
+        />
+      )}
+
+      {/* Legacy LAN Team Collaboration Modal (retained for fallback compatibility) */}
       {teamModalOpen && (
         <TeamRoomModal
           open={teamModalOpen}

@@ -966,9 +966,19 @@ pub async fn run_jev_finding_validation_bound(
             .into_iter()
             .take(5)
             .collect();
+        let mem_project_id: Option<String> = if ws.config().is_standalone {
+            None
+        } else {
+            let slug = ws.config().project_slug.trim();
+            if slug.is_empty() {
+                None
+            } else {
+                Some(slug.to_string())
+            }
+        };
         tokio::spawn(async move {
             let _ = mem.record_verified_finding(
-                None,
+                mem_project_id.as_deref(),
                 &mem_title,
                 &tech_tags,
                 &mem_attack,
@@ -980,7 +990,6 @@ pub async fn run_jev_finding_validation_bound(
         });
     }
 
-    let _ = ws;
     Some((verdict, binding))
 }
 
@@ -1915,7 +1924,7 @@ where
     };
 
     let worker_sys = format!(
-        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.6.8).\n\
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.7.0).\n\
          {role_guidance}\n\
          ## High-Speed ReAct, MCP-First & Anti-Stall Discipline (MANDATORY)\n\
          1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for `tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\

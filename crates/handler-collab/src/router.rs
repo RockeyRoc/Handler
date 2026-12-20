@@ -13,7 +13,8 @@ use serde_json::json;
 
 use crate::error::CollabError;
 use crate::protocol::{
-    ClaimNodeRequest, JoinRoomRequest, PeerClientMessage, TeamMember, TeamSyncEnvelope,
+    ClaimNodeRequest, JoinRoomRequest, PeerClientMessage, PublishProjectRequest,
+    SetProjectHiddenRequest, TeamMember, TeamSharedProject, TeamSyncEnvelope,
 };
 use crate::room::CollabHub;
 use crate::ws_codec::{compute_websocket_accept, read_ws_frame, write_ws_frame, WsFrame};
@@ -25,6 +26,10 @@ pub fn collab_routes(hub: Arc<CollabHub>) -> Router {
         .route("/v1/team/join", post(handle_team_join))
         .route("/v1/team/claim", post(handle_team_claim))
         .route("/v1/team/release", post(handle_team_release))
+        .route("/v1/team/projects", get(handle_team_projects))
+        .route("/v1/team/projects/publish", post(handle_team_project_publish))
+        .route("/v1/team/projects/hide", post(handle_team_project_hide))
+        .route("/v1/team/event-log", get(handle_team_event_log))
         .route("/v1/team/events", get(handle_team_events))
         .route("/v1/team/artifacts/{artifact_id}", get(handle_team_artifact))
         .route("/ws/team", get(handle_team_ws))
@@ -60,10 +65,82 @@ async fn handle_team_join(
     State(hub): State<Arc<CollabHub>>,
     Json(req): Json<JoinRoomRequest>,
 ) -> Response {
-    match hub.join_with_invite(&req.invite_code, &req.member_name) {
+    match hub.join_with_invite_and_avatar(&req.invite_code, &req.member_name, req.avatar_data_url) {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => map_collab_err(err),
     }
+}
+
+async fn handle_team_projects(
+    State(hub): State<Arc<CollabHub>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return map_collab_err(CollabError::Unauthorized);
+    };
+    if let Err(err) = hub.authenticate_token(token) {
+        return map_collab_err(err);
+    }
+    (StatusCode::OK, Json(hub.list_shared_projects())).into_response()
+}
+
+async fn handle_team_project_publish(
+    State(hub): State<Arc<CollabHub>>,
+    headers: HeaderMap,
+    Json(req): Json<PublishProjectRequest>,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return map_collab_err(CollabError::Unauthorized);
+    };
+    let member = match hub.authenticate_token(token) {
+        Ok(m) => m,
+        Err(err) => return map_collab_err(err),
+    };
+    let proj = TeamSharedProject {
+        slug: req.slug,
+        display_name: req.display_name,
+        project_mode: req.project_mode,
+        path: req.path,
+        hidden: false,
+        published_by: member.name,
+        published_at: chrono::Utc::now().to_rfc3339(),
+        run_count: req.run_count,
+    };
+    match hub.publish_project(proj) {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(err) => map_collab_err(err),
+    }
+}
+
+async fn handle_team_project_hide(
+    State(hub): State<Arc<CollabHub>>,
+    headers: HeaderMap,
+    Json(req): Json<SetProjectHiddenRequest>,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return map_collab_err(CollabError::Unauthorized);
+    };
+    let member = match hub.authenticate_token(token) {
+        Ok(m) => m,
+        Err(err) => return map_collab_err(err),
+    };
+    match hub.set_project_hidden(&req.slug, req.hidden, &member.name) {
+        Ok(updated) => (StatusCode::OK, Json(json!({ "updated": updated }))).into_response(),
+        Err(err) => map_collab_err(err),
+    }
+}
+
+async fn handle_team_event_log(
+    State(hub): State<Arc<CollabHub>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = extract_bearer_token(&headers) else {
+        return map_collab_err(CollabError::Unauthorized);
+    };
+    if let Err(err) = hub.authenticate_token(token) {
+        return map_collab_err(err);
+    }
+    (StatusCode::OK, Json(hub.list_event_log())).into_response()
 }
 
 async fn handle_team_claim(

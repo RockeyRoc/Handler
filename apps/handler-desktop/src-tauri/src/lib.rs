@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use state::DesktopState;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 use tracing_subscriber::EnvFilter;
 
 /// Spawns an out-of-band watchdog thread that guarantees process termination within `timeout_ms`
@@ -161,6 +161,38 @@ pub fn run() {
                             }
                         }
                     }
+                    tauri::WindowEvent::DragDrop(drag_ev) => {
+                        let payload = match drag_ev {
+                            tauri::DragDropEvent::Enter { paths, position } => Some(serde_json::json!({
+                                "kind": "enter",
+                                "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                                "x": position.x,
+                                "y": position.y,
+                            })),
+                            tauri::DragDropEvent::Over { position } => Some(serde_json::json!({
+                                "kind": "over",
+                                "paths": [],
+                                "x": position.x,
+                                "y": position.y,
+                            })),
+                            tauri::DragDropEvent::Drop { paths, position } => Some(serde_json::json!({
+                                "kind": "drop",
+                                "paths": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                                "x": position.x,
+                                "y": position.y,
+                            })),
+                            tauri::DragDropEvent::Leave => Some(serde_json::json!({
+                                "kind": "leave",
+                                "paths": [],
+                                "x": 0.0,
+                                "y": 0.0,
+                            })),
+                            _ => None,
+                        };
+                        if let Some(p) = payload {
+                            let _ = mw_clone.emit("handler://native-drag-drop", p);
+                        }
+                    }
                     _ => {}
                 });
 
@@ -180,7 +212,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.6.8")
+                        .tooltip("Handler v0.7.0")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -231,6 +263,7 @@ pub fn run() {
                     let _ = tray_builder.build(app);
                 }
             }
+            hosts::spawn_host_telemetry_sampler();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -286,6 +319,18 @@ pub fn run() {
             commands::claim_graph_node,
             commands::release_graph_node,
             commands::fetch_team_artifact,
+            commands::get_user_profile,
+            commands::save_user_profile,
+            commands::detect_lan_endpoint,
+            commands::create_lan_team,
+            commands::join_lan_team,
+            commands::reset_team_invite_code,
+            commands::update_team_meta,
+            commands::list_team_projects,
+            commands::publish_project_to_team,
+            commands::create_team_project,
+            commands::set_team_project_hidden,
+            commands::list_team_event_log,
             commands::upload_workspace_file,
             commands::upsert_provider,
             commands::delete_provider,
@@ -393,6 +438,7 @@ pub fn run() {
             commands::signal_frontend_ready,
             commands::open_scoped_pty_session,
             commands::read_workspace_file,
+            commands::read_workspace_file_binary,
             commands::skills_list,
             commands::skills_get_detail,
             commands::skills_read_file,
@@ -405,6 +451,7 @@ pub fn run() {
             commands::list_kali_tool_packs,
             commands::install_security_tool,
             commands::install_kali_tool_pack,
+            commands::cancel_tool_install,
             commands::mcp_bus_get_state,
             commands::mcp_router_toggle,
             commands::mcp_library_toggle,
@@ -451,6 +498,8 @@ pub fn run() {
             commands::traffic_read_pair,
             commands::upload_composer_attachment,
             commands::stage_local_attachment_paths,
+            commands::stage_workspace_files_from_paths,
+            commands::pick_local_files_dialog,
             commands::read_attachment_data_url,
             commands::kb_evolution_list_proposals,
             commands::kb_evolution_stage_proposal,
@@ -3422,7 +3471,7 @@ mod tests {
         assert!(shown.iter().any(|f| f.name == ".handler"));
 
         let layout_status = state.get_project_layout_status(&root).expect("layout status");
-        assert_eq!(layout_status.layout_version, "v0.6.8");
+        assert_eq!(layout_status.layout_version, "v0.7.0");
         assert!(!layout_status.is_legacy);
 
         // 2. Policy PDF/Markdown import -> get -> save
@@ -3594,6 +3643,10 @@ mod tests {
             "kali-linux",
             handler_core::ExecutionMode::Solo,
             &core_state,
+            handler_brain::PromptProfile::Minimal,
+            false,
+            "",
+            false,
         );
         assert!(
             solo_prompt.contains("Installed Skills Catalog"),
@@ -3608,6 +3661,10 @@ mod tests {
             "kali-linux",
             handler_core::ExecutionMode::Fast,
             &core_state,
+            handler_brain::PromptProfile::Minimal,
+            false,
+            "",
+            false,
         );
         assert!(
             !fast_prompt.contains("Installed Skills Catalog"),
@@ -3828,6 +3885,10 @@ mod tests {
                 "kali-linux",
                 mode,
                 &core_state,
+                handler_brain::PromptProfile::Minimal,
+                false,
+                "",
+                false,
             );
             assert!(prompt.contains("canvas_upsert_node"), "missing canvas_upsert_node in {mode:?}");
             assert!(prompt.contains("canvas_group_nodes"), "missing canvas_group_nodes in {mode:?}");

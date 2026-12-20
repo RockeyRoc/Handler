@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::error::{CollabError, CollabResult};
 use crate::protocol::{
-    JoinRoomResponse, NodeClaimLock, PeerClientMessage, RoomHostInfo, TeamMember,
-    TeamRoomStatus, TeamSyncEnvelope, TeamSyncEvent,
+    JoinRoomResponse, NodeClaimLock, PeerClientMessage, RoomHostInfo, TeamEventLogEntry,
+    TeamMember, TeamMeta, TeamRoomStatus, TeamSharedProject, TeamSyncEnvelope, TeamSyncEvent,
 };
 
 const MAX_EVENT_LOG: usize = 2048;
@@ -27,6 +27,10 @@ struct ActiveRoomMeta {
     listen_addr: String,
     invite_code: String,
     host_name: String,
+    team_name: String,
+    team_icon: String,
+    team_description: String,
+    created_at: String,
 }
 
 /// Authoritative Host-side LAN collaboration hub backed by the Host's project SQLite `GraphStore`.
@@ -36,6 +40,8 @@ pub struct CollabHub {
     tokens: DashMap<String, TeamMember>,
     claims: DashMap<String, NodeClaimLock>,
     artifacts: DashMap<String, PathBuf>,
+    shared_projects: DashMap<String, TeamSharedProject>,
+    red_team_log: Mutex<VecDeque<TeamEventLogEntry>>,
     event_log: Mutex<VecDeque<TeamSyncEnvelope>>,
     tx: broadcast::Sender<TeamSyncEnvelope>,
 }
@@ -55,6 +61,8 @@ impl CollabHub {
             tokens: DashMap::new(),
             claims: DashMap::new(),
             artifacts: DashMap::new(),
+            shared_projects: DashMap::new(),
+            red_team_log: Mutex::new(VecDeque::with_capacity(256)),
             event_log: Mutex::new(VecDeque::with_capacity(256)),
             tx,
         }
@@ -76,10 +84,35 @@ impl CollabHub {
         host_name: impl Into<String>,
         listen_addr: impl Into<String>,
     ) -> CollabResult<RoomHostInfo> {
+        let slug = project_slug.into();
+        self.open_room_with_meta(
+            slug.clone(),
+            workspace_path,
+            host_name,
+            None,
+            listen_addr,
+            slug,
+            "shield".to_string(),
+            String::new(),
+        )
+    }
+
+    /// Opens a LAN Red Team Host room with full Cobalt Strike-style metadata & owner avatar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_room_with_meta(
+        &self,
+        project_slug: impl Into<String>,
+        workspace_path: impl AsRef<Path>,
+        host_name: impl Into<String>,
+        host_avatar: Option<String>,
+        listen_addr: impl Into<String>,
+        team_name: impl Into<String>,
+        team_icon: impl Into<String>,
+        team_description: impl Into<String>,
+    ) -> CollabResult<RoomHostInfo> {
         let ws = Workspace::open(workspace_path.as_ref()).map_err(|e| {
             CollabError::InvalidRequest(format!("invalid workspace for team room: {e}"))
         })?;
-        // Ensure graph DB is initialized.
         let _ = GraphStore::open(&ws.graph_db_path())?;
 
         let room_id = format!("room_{}", &Uuid::new_v4().simple().to_string()[..10]);
@@ -88,12 +121,21 @@ impl CollabHub {
         let host_name = host_name.into();
         let listen_addr = listen_addr.into();
         let project_slug = project_slug.into();
+        let team_name = team_name.into();
+        let team_icon = team_icon.into();
+        let team_description = team_description.into();
+        let created_at = Utc::now().to_rfc3339();
 
         self.tokens.clear();
         self.claims.clear();
         self.artifacts.clear();
+        self.shared_projects.clear();
         self.seq.store(0, Ordering::SeqCst);
         self.event_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.red_team_log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -102,7 +144,9 @@ impl CollabHub {
             member_id: format!("mem_{}", &Uuid::new_v4().simple().to_string()[..8]),
             name: host_name.clone(),
             role: "host".to_string(),
-            joined_at: Utc::now().to_rfc3339(),
+            joined_at: created_at.clone(),
+            avatar_data_url: host_avatar,
+            online: true,
         };
         self.tokens.insert(host_token.clone(), host_member);
 
@@ -113,11 +157,27 @@ impl CollabHub {
             listen_addr: listen_addr.clone(),
             invite_code: invite_code.clone(),
             host_name: host_name.clone(),
+            team_name: if team_name.trim().is_empty() {
+                "Red Team".to_string()
+            } else {
+                team_name.trim().to_string()
+            },
+            team_icon: if team_icon.trim().is_empty() {
+                "shield".to_string()
+            } else {
+                team_icon.trim().to_string()
+            },
+            team_description: team_description.trim().to_string(),
+            created_at: created_at.clone(),
         };
-        *self.room.lock().unwrap_or_else(|e| e.into_inner()) = Some(meta);
+        *self.room.lock().unwrap_or_else(|e| e.into_inner()) = Some(meta.clone());
 
-        // Index any existing artifacts in workspace for on-demand Peer fetch.
         self.index_workspace_artifacts(ws.root());
+        let _ = self.append_red_team_log(
+            &host_name,
+            "team",
+            &format!("Created LAN Teamserver `{}` at {}", meta.team_name, listen_addr),
+        );
 
         Ok(RoomHostInfo {
             room_id,
@@ -130,14 +190,177 @@ impl CollabHub {
     }
 
     pub fn close_room(&self) {
-        *self.room.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(meta) = self.room.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.append_and_broadcast(
+                &meta.room_id,
+                &meta.host_name,
+                TeamSyncEvent::TeamDissolved {
+                    reason: "Host dissolved the team room".to_string(),
+                },
+            );
+        }
         self.tokens.clear();
         self.claims.clear();
         self.artifacts.clear();
+        self.shared_projects.clear();
         self.event_log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.red_team_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// Resets the dynamic 6-character invite code on the Host room.
+    pub fn reset_invite_code(&self) -> CollabResult<String> {
+        let mut guard = self.room.lock().unwrap_or_else(|e| e.into_inner());
+        let meta = guard.as_mut().ok_or(CollabError::RoomClosed)?;
+        let next_code = generate_invite_code();
+        meta.invite_code = next_code.clone();
+        let host_name = meta.host_name.clone();
+        drop(guard);
+        let _ = self.append_red_team_log(&host_name, "security", "Rotated 6-char LAN invite code");
+        Ok(next_code)
+    }
+
+    /// Updates team display metadata (name, icon, description) and broadcasts to LAN peers.
+    pub fn update_team_meta(
+        &self,
+        team_name: Option<String>,
+        team_icon: Option<String>,
+        team_description: Option<String>,
+    ) -> CollabResult<TeamMeta> {
+        let mut guard = self.room.lock().unwrap_or_else(|e| e.into_inner());
+        let meta = guard.as_mut().ok_or(CollabError::RoomClosed)?;
+        if let Some(n) = team_name {
+            if !n.trim().is_empty() {
+                meta.team_name = n.trim().to_string();
+            }
+        }
+        if let Some(i) = team_icon {
+            if !i.trim().is_empty() {
+                meta.team_icon = i.trim().to_string();
+            }
+        }
+        if let Some(d) = team_description {
+            meta.team_description = d.trim().to_string();
+        }
+        let room_id = meta.room_id.clone();
+        let actor = meta.host_name.clone();
+        let dto = TeamMeta {
+            team_name: meta.team_name.clone(),
+            team_icon: meta.team_icon.clone(),
+            team_description: meta.team_description.clone(),
+            owner_name: meta.host_name.clone(),
+            created_at: meta.created_at.clone(),
+        };
+        drop(guard);
+        self.append_and_broadcast(&room_id, &actor, TeamSyncEvent::TeamMetaUpdated { meta: dto.clone() });
+        Ok(dto)
+    }
+
+    /// Publishes or updates a shared project in the team resource pool and broadcasts to all LAN peers.
+    pub fn publish_project(&self, project: TeamSharedProject) -> CollabResult<TeamSharedProject> {
+        let meta = self
+            .room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(CollabError::RoomClosed)?;
+        self.shared_projects.insert(project.slug.clone(), project.clone());
+        self.append_and_broadcast(
+            &meta.room_id,
+            &project.published_by,
+            TeamSyncEvent::ProjectPublished {
+                project: project.clone(),
+            },
+        );
+        let _ = self.append_red_team_log(
+            &project.published_by,
+            "project",
+            &format!("Published shared project `{}` ({})", project.display_name, project.project_mode),
+        );
+        Ok(project)
+    }
+
+    /// Toggles hidden/archived state of a shared team project and broadcasts to LAN peers.
+    pub fn set_project_hidden(&self, slug: &str, hidden: bool, actor: &str) -> CollabResult<bool> {
+        let meta = self
+            .room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(CollabError::RoomClosed)?;
+        if let Some(mut entry) = self.shared_projects.get_mut(slug) {
+            entry.hidden = hidden;
+            drop(entry);
+            self.append_and_broadcast(
+                &meta.room_id,
+                actor,
+                TeamSyncEvent::ProjectHiddenUpdated {
+                    slug: slug.to_string(),
+                    hidden,
+                },
+            );
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn list_shared_projects(&self) -> Vec<TeamSharedProject> {
+        let mut items: Vec<TeamSharedProject> =
+            self.shared_projects.iter().map(|e| e.value().clone()).collect();
+        items.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        items
+    }
+
+    pub fn append_red_team_log(
+        &self,
+        actor: &str,
+        category: &str,
+        message: &str,
+    ) -> CollabResult<TeamEventLogEntry> {
+        let meta = self
+            .room
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or(CollabError::RoomClosed)?;
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let entry = TeamEventLogEntry {
+            seq,
+            timestamp: Utc::now().to_rfc3339(),
+            actor: actor.to_string(),
+            category: category.to_string(),
+            message: message.to_string(),
+        };
+        {
+            let mut log = self.red_team_log.lock().unwrap_or_else(|e| e.into_inner());
+            if log.len() >= 512 {
+                log.pop_front();
+            }
+            log.push_back(entry.clone());
+        }
+        self.append_and_broadcast(
+            &meta.room_id,
+            actor,
+            TeamSyncEvent::TeamEventLogged {
+                entry: entry.clone(),
+            },
+        );
+        Ok(entry)
+    }
+
+    pub fn list_event_log(&self) -> Vec<TeamEventLogEntry> {
+        self.red_team_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn status(&self) -> TeamRoomStatus {
@@ -153,6 +376,14 @@ impl CollabHub {
                 current_seq: 0,
                 members: Vec::new(),
                 claims: Vec::new(),
+                team_name: None,
+                team_icon: None,
+                team_description: None,
+                owner_name: None,
+                created_at: None,
+                is_host: false,
+                shared_projects: Vec::new(),
+                event_log: Vec::new(),
             };
         };
 
@@ -166,6 +397,14 @@ impl CollabHub {
             current_seq: self.seq.load(Ordering::SeqCst),
             members: self.tokens.iter().map(|e| e.value().clone()).collect(),
             claims: self.claims.iter().map(|e| e.value().clone()).collect(),
+            team_name: Some(meta.team_name.clone()),
+            team_icon: Some(meta.team_icon.clone()),
+            team_description: Some(meta.team_description.clone()),
+            owner_name: Some(meta.host_name.clone()),
+            created_at: Some(meta.created_at.clone()),
+            is_host: true,
+            shared_projects: self.list_shared_projects(),
+            event_log: self.list_event_log(),
         }
     }
 
@@ -174,6 +413,16 @@ impl CollabHub {
         &self,
         invite_code: &str,
         member_name: &str,
+    ) -> CollabResult<JoinRoomResponse> {
+        self.join_with_invite_and_avatar(invite_code, member_name, None)
+    }
+
+    /// Exchanges invite code + profile avatar for a Peer session token.
+    pub fn join_with_invite_and_avatar(
+        &self,
+        invite_code: &str,
+        member_name: &str,
+        avatar_data_url: Option<String>,
     ) -> CollabResult<JoinRoomResponse> {
         let meta = self
             .room
@@ -197,6 +446,8 @@ impl CollabHub {
             name: clean_name.to_string(),
             role: "peer".to_string(),
             joined_at: Utc::now().to_rfc3339(),
+            avatar_data_url,
+            online: true,
         };
         let session_token = format!("ptok_{}", Uuid::new_v4().simple());
         self.tokens.insert(session_token.clone(), member.clone());
@@ -208,6 +459,7 @@ impl CollabHub {
                 member: member.clone(),
             },
         );
+        let _ = self.append_red_team_log(clean_name, "member", "Joined LAN Red Team room");
 
         Ok(JoinRoomResponse {
             room_id: meta.room_id,
@@ -217,6 +469,15 @@ impl CollabHub {
             current_seq: self.seq.load(Ordering::SeqCst),
             members: self.tokens.iter().map(|e| e.value().clone()).collect(),
             claims: self.claims.iter().map(|e| e.value().clone()).collect(),
+            team_meta: Some(TeamMeta {
+                team_name: meta.team_name,
+                team_icon: meta.team_icon,
+                team_description: meta.team_description,
+                owner_name: meta.host_name,
+                created_at: meta.created_at,
+            }),
+            shared_projects: self.list_shared_projects(),
+            event_log: self.list_event_log(),
         })
     }
 

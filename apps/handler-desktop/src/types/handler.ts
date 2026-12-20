@@ -319,11 +319,53 @@ export type SwarmEvent =
       evidence_path: string;
     };
 
+export interface UserProfileDto {
+  nickname: string;
+  avatar_data_url?: string | null;
+  updated_at: string;
+}
+
+export interface LanEndpointDto {
+  lan_ip: string;
+  bind_addr: string;
+  port: number;
+  suggested_connect_addr: string;
+}
+
+export interface TeamSharedProject {
+  slug: string;
+  display_name: string;
+  project_mode: string;
+  path: string;
+  hidden: boolean;
+  published_by: string;
+  published_at: string;
+  run_count: number;
+}
+
+export interface TeamEventLogEntry {
+  seq: number;
+  timestamp: string;
+  actor: string;
+  category: string;
+  message: string;
+}
+
+export interface TeamMeta {
+  team_name: string;
+  team_icon: string;
+  team_description: string;
+  owner_name: string;
+  created_at: string;
+}
+
 export interface TeamMember {
   member_id: string;
   name: string;
   role: string;
   joined_at: string;
+  avatar_data_url?: string | null;
+  online?: boolean;
 }
 
 export interface NodeClaimLock {
@@ -342,6 +384,14 @@ export interface TeamRoomStatus {
   current_seq: number;
   members: TeamMember[];
   claims: NodeClaimLock[];
+  team_name?: string | null;
+  team_icon?: string | null;
+  team_description?: string | null;
+  owner_name?: string | null;
+  created_at?: string | null;
+  is_host?: boolean;
+  shared_projects?: TeamSharedProject[];
+  event_log?: TeamEventLogEntry[];
 }
 
 export interface RoomHostInfo {
@@ -661,6 +711,16 @@ export interface HostEnvPackageDto {
   version: string;
 }
 
+export interface HostTelemetryPoint {
+  ts_ms: number;
+  cpu_percent: number;
+  mem_percent: number;
+  mem_used_mb: number;
+  disk_percent: number;
+  disk_used_gb: number;
+  disk_io_kbs?: number;
+}
+
 export interface HostEnvDetailsDto {
   host_id: string;
   system: string;
@@ -671,6 +731,9 @@ export interface HostEnvDetailsDto {
   workdir: string;
   user: string;
   boot_time: string;
+  python_executable?: string;
+  python_env_kind?: string;
+  security_tools?: HostEnvPackageDto[];
   toolchains: HostEnvPackageDto[];
   python_packages: HostEnvPackageDto[];
   npm_packages: HostEnvPackageDto[];
@@ -685,9 +748,11 @@ export interface HostTelemetryDto {
   mem_total_mb?: number | null;
   disk_used_gb?: number | null;
   disk_total_gb?: number | null;
+  disk_io_kbs?: number | null;
   uptime: string;
   os_info: string;
   error?: string | null;
+  history?: HostTelemetryPoint[];
 }
 
 export interface UpsertSshHostRequest {

@@ -47,15 +47,26 @@ $DesktopExe = Join-Path $TauriDir "target\release\handler-desktop.exe"
 if (-not (Test-Path $CliExe)) { throw "Missing CLI binary: $CliExe" }
 if (-not (Test-Path $DesktopExe)) { throw "Missing Desktop binary: $DesktopExe" }
 
+# Stop any running Handler / handler-cli instances under $InstallDir before replacing binaries
+$runningProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli"))
+}
+if ($runningProcs) {
+    Write-Host "Stopping running Handler process(es) before upgrade..."
+    $runningProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 250
+        $still = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli"))
+        }
+        if (-not $still) { break }
+    }
+}
+
 $LegacyLower = Join-Path $InstallDir "handler.exe"
 $legacyEntry = Get-ChildItem -LiteralPath $InstallDir -Filter "handler.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($legacyEntry -and $legacyEntry.Name -ceq "handler.exe") {
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 300
     Remove-Item -Force $LegacyLower
-} else {
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -eq (Join-Path $InstallDir "Handler.exe") } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 300
 }
 
 $InstalledCli = Join-Path $InstallDir "handler-cli.exe"
@@ -116,4 +127,4 @@ if (-not $SkipShortcuts) {
     Write-Host "[5/5] Skipping shortcut creation (-SkipShortcuts set)."
 }
 
-Write-Host "Standalone Handler v0.6.9 installed cleanly at: $InstallDir"
+Write-Host "Standalone Handler v0.7.0 installed cleanly at: $InstallDir"

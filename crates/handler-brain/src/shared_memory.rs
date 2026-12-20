@@ -1108,8 +1108,20 @@ impl SharedMemoryEngine {
                 }
             }
             if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
-                if rec.scope == MemoryScope::Project && rec.project_id.as_deref() != Some(pid) {
-                    continue;
+                match rec.scope {
+                    MemoryScope::Project => {
+                        if rec.project_id.as_deref() != Some(pid) {
+                            continue;
+                        }
+                    }
+                    MemoryScope::Agent => {
+                        // Standalone/agent-only memories must never bleed into a project view
+                        // unless the caller explicitly requested `scope = Agent`.
+                        if scope != Some(MemoryScope::Agent) {
+                            continue;
+                        }
+                    }
+                    _ => {}
                 }
             }
             if rec.description.trim().is_empty() {
@@ -1235,7 +1247,7 @@ impl SharedMemoryEngine {
             scope: if project_id.is_some_and(|p| !p.trim().is_empty()) {
                 MemoryScope::Project
             } else {
-                MemoryScope::Everywhere
+                MemoryScope::Agent
             },
             project_id: project_id.map(ToString::to_string),
             agent_id: Some("jev-auto-writeback".to_string()),
@@ -1367,8 +1379,20 @@ impl SharedMemoryEngine {
                 }
             }
             if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
-                if rec.scope == MemoryScope::Project && rec.project_id.as_deref() != Some(pid) {
-                    continue;
+                match rec.scope {
+                    MemoryScope::Project => {
+                        if rec.project_id.as_deref() != Some(pid) {
+                            continue;
+                        }
+                    }
+                    MemoryScope::Agent => {
+                        // Standalone/agent-only memories must never bleed into a project view
+                        // unless the caller explicitly requested `scope = Agent`.
+                        if scope != Some(MemoryScope::Agent) {
+                            continue;
+                        }
+                    }
+                    _ => {}
                 }
             }
             if !extracted_terms.is_empty() || !q_low.is_empty() {

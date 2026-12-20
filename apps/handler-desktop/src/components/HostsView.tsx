@@ -11,7 +11,9 @@ import {
   LayoutGrid,
   Loader2,
   RefreshCw,
+  Search,
   Settings,
+  ShieldCheck,
   Terminal,
 } from "lucide-react";
 import {
@@ -47,6 +49,7 @@ interface HostsViewProps {
   recentRuns: RunRecord[];
   workspacePath: string;
   operatorName: string;
+  operatorAvatarUrl?: string | null;
   onSelectHost: (hostId: string) => void;
   onHostsUpdated: (hosts: HostOverviewDto[]) => void;
   onHostPoolCfgUpdated: (cfg: HostPoolConfigDto) => void;
@@ -88,30 +91,252 @@ function formatRelativeTime(iso?: string): string {
   return `${Math.floor(h / 24)} 天前`;
 }
 
-const MiniSparkline: React.FC<{
-  values: number[];
-  strokeColor?: string;
-  fillColor?: string;
-}> = React.memo(({ values, strokeColor = "#d4d4d8", fillColor = "rgba(212,212,216,0.14)" }) => {
-  const pts = values.length > 1 ? values : [values[0] ?? 0, values[0] ?? 0];
-  const w = 220;
-  const h = 42;
-  const coords = pts.map((v, idx) => {
-    const x = (idx / Math.max(1, pts.length - 1)) * w;
-    const y = h - (clampPct(v) / 100) * (h - 6) - 2;
-    return [x, y] as const;
-  });
-  const lineD = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const areaD = `${lineD} L${w},${h} L0,${h} Z`;
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full h-10 block">
-      <path d={areaD} fill={fillColor} />
-      <path d={lineD} fill="none" stroke={strokeColor} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-});
+interface WaveformSample {
+  ts_ms: number;
+  value: number;
+  detail?: string;
+}
 
-MiniSparkline.displayName = "MiniSparkline";
+function formatClockTime(tsMs: number): string {
+  const d = new Date(tsMs);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+function buildCatmullRomPath(coords: Array<[number, number]>): string {
+  if (coords.length === 0) return "";
+  if (coords.length === 1) return `M${coords[0][0].toFixed(1)},${coords[0][1].toFixed(1)}`;
+  let d = `M${coords[0][0].toFixed(1)},${coords[0][1].toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+
+function formatIoRate(kbs?: number | null): string {
+  if (kbs == null || Number.isNaN(kbs) || kbs < 0) return "0 KB/s";
+  if (kbs >= 1024 * 1024) return `${(kbs / (1024 * 1024)).toFixed(2)} GB/s`;
+  if (kbs >= 1024) return `${(kbs / 1024).toFixed(2)} MB/s`;
+  return `${kbs.toFixed(kbs < 10 ? 1 : 0)} KB/s`;
+}
+
+const RealtimeWaveformChart: React.FC<{
+  samples: WaveformSample[];
+  strokeColor: string;
+  gradientId: string;
+  scaleMode?: "full" | "dynamic" | "tight";
+  clampTo100?: boolean;
+  formatValue?: (val: number) => string;
+}> = React.memo(
+  ({
+    samples,
+    strokeColor,
+    gradientId,
+    scaleMode = "full",
+    clampTo100 = true,
+    formatValue,
+  }) => {
+    const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+    const now = Date.now();
+    const normalized: WaveformSample[] =
+      samples.length >= 2
+        ? samples
+        : [
+            {
+              ts_ms: (samples[0]?.ts_ms ?? now) - 2000,
+              value: samples[0]?.value ?? 0,
+              detail: samples[0]?.detail,
+            },
+            samples[0] ?? { ts_ms: now, value: 0 },
+          ];
+
+    const w = 260;
+    const h = 68;
+    const padTop = 8;
+    const padBottom = 6;
+    const plotH = h - padTop - padBottom;
+
+    const sanitize = (v: number) => {
+      if (typeof v !== "number" || Number.isNaN(v)) return 0;
+      return clampTo100 ? clampPct(v) : Math.max(0, v);
+    };
+
+    const vals = normalized.map((s) => sanitize(s.value));
+    const dataMax = Math.max(...vals);
+    const dataMin = Math.min(...vals);
+
+    let minVal = 0;
+    let maxVal = 100;
+    if (scaleMode === "tight") {
+      // Adaptive tight zoom around live memory/metric micro-fluctuations so 0.2%-2% shifts
+      // render as a clear, smooth real-time curve instead of a flat horizontal line.
+      const spread = dataMax - dataMin;
+      const halfWindow = Math.max(0.45, spread * 0.65);
+      const center = (dataMax + dataMin) / 2;
+      minVal = Math.max(0, center - halfWindow);
+      maxVal = clampTo100 ? Math.min(100, center + halfWindow) : center + halfWindow;
+      if (maxVal - minVal < 0.8) {
+        maxVal = clampTo100 ? Math.min(100, minVal + 0.8) : minVal + 0.8;
+      }
+    } else if (scaleMode === "dynamic") {
+      if (clampTo100) {
+        maxVal = Math.min(100, Math.max(15, Math.ceil((dataMax * 1.25) / 5) * 5));
+        minVal = 0;
+      } else {
+        // Throughput (KB/s): auto-scale smoothly from 0 to nice ceiling
+        const ceilBase = Math.max(16, dataMax * 1.25);
+        const mag = Math.pow(10, Math.floor(Math.log10(ceilBase)));
+        maxVal = Math.ceil(ceilBase / mag) * mag;
+        minVal = 0;
+      }
+    }
+    const span = Math.max(0.001, maxVal - minVal);
+
+    const coords: Array<[number, number]> = normalized.map((s, idx) => {
+      const x = (idx / Math.max(1, normalized.length - 1)) * w;
+      const normY = (sanitize(s.value) - minVal) / span;
+      const y = padTop + (1 - Math.max(0, Math.min(1, normY))) * plotH;
+      return [x, y];
+    });
+
+    const lineD = buildCatmullRomPath(coords);
+    const areaD = `${lineD} L${w},${h} L0,${h} Z`;
+    const gridFractions = [0.25, 0.5, 0.75];
+    const fmt = formatValue ?? ((v: number) => `${v.toFixed(1)}%`);
+
+    const activePoint =
+      hoverIdx != null && hoverIdx >= 0 && hoverIdx < normalized.length
+        ? {
+            sample: normalized[hoverIdx],
+            x: coords[hoverIdx][0],
+            y: coords[hoverIdx][1],
+          }
+        : null;
+
+    const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const idx = Math.round(relX * (normalized.length - 1));
+      setHoverIdx(idx);
+    };
+
+    return (
+      <div className="relative select-none">
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio="none"
+          className="w-full h-[68px] block overflow-visible cursor-crosshair"
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={strokeColor} stopOpacity="0.28" />
+              <stop offset="100%" stopColor={strokeColor} stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          {/* 3 faint horizontal gridlines */}
+          {gridFractions.map((frac) => {
+            const gy = padTop + frac * plotH;
+            return (
+              <line
+                key={frac}
+                x1={0}
+                y1={gy}
+                x2={w}
+                y2={gy}
+                stroke="currentColor"
+                strokeOpacity={0.08}
+                strokeWidth={0.8}
+                strokeDasharray="3 3"
+              />
+            );
+          })}
+
+          <path d={areaD} fill={`url(#${gradientId})`} />
+          <path
+            d={lineD}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth={1.7}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+
+          {/* Hover vertical crosshair & glowing node */}
+          {activePoint && (
+            <>
+              <line
+                x1={activePoint.x}
+                y1={0}
+                x2={activePoint.x}
+                y2={h}
+                stroke={strokeColor}
+                strokeOpacity={0.55}
+                strokeWidth={1}
+                strokeDasharray="2 2"
+              />
+              <circle
+                cx={activePoint.x}
+                cy={activePoint.y}
+                r={3.2}
+                fill={strokeColor}
+                stroke="var(--bg-card)"
+                strokeWidth={1.5}
+              />
+            </>
+          )}
+        </svg>
+
+        {/* Faint Y-axis scale range hints */}
+        {scaleMode !== "full" && (
+          <>
+            <span className="pointer-events-none absolute top-0 right-0 text-[9px] font-mono text-[var(--text-muted)]/60 leading-none">
+              {fmt(maxVal)}
+            </span>
+            {scaleMode === "tight" && (
+              <span className="pointer-events-none absolute bottom-0 right-0 text-[9px] font-mono text-[var(--text-muted)]/60 leading-none">
+                {fmt(minVal)}
+              </span>
+            )}
+          </>
+        )}
+
+        {activePoint && (
+          <div
+            className="pointer-events-none absolute -top-7 z-20 px-2 py-0.5 rounded-md bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-md text-[10px] font-mono text-[var(--text-primary)] whitespace-nowrap"
+            style={{
+              left: `${Math.max(14, Math.min(84, (activePoint.x / w) * 100))}%`,
+              transform: "translateX(-50%)",
+            }}
+          >
+            <span className="text-[var(--text-muted)] mr-1.5">
+              {formatClockTime(activePoint.sample.ts_ms)}
+            </span>
+            <span className="font-semibold">{fmt(activePoint.sample.value)}</span>
+            {activePoint.sample.detail ? (
+              <span className="text-[var(--text-muted)] ml-1">· {activePoint.sample.detail}</span>
+            ) : null}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
+
+RealtimeWaveformChart.displayName = "RealtimeWaveformChart";
 
 export const HostsView: React.FC<HostsViewProps> = ({
   hosts,
@@ -123,6 +348,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
   recentRuns,
   workspacePath,
   operatorName,
+  operatorAvatarUrl,
   onSelectHost,
   onHostsUpdated,
   onHostPoolCfgUpdated,
@@ -131,14 +357,17 @@ export const HostsView: React.FC<HostsViewProps> = ({
 }) => {
   const [telemetry, setTelemetry] = useState<HostTelemetryDto | null>(null);
   const [loadingTelemetry, setLoadingTelemetry] = useState(false);
-  const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
-  const [memHistory, setMemHistory] = useState<Record<string, number[]>>({});
+  const [cpuHistory, setCpuHistory] = useState<Record<string, WaveformSample[]>>({});
+  const [memHistory, setMemHistory] = useState<Record<string, WaveformSample[]>>({});
+  const [diskHistory, setDiskHistory] = useState<Record<string, WaveformSample[]>>({});
 
   // Environment tab cache per hostId
   const [envByHost, setEnvByHost] = useState<Record<string, HostEnvDetailsDto>>({});
   const [loadingEnv, setLoadingEnv] = useState(false);
   const [toolchainsOpen, setToolchainsOpen] = useState(true);
-  const [pythonOpen, setPythonOpen] = useState(false);
+  const [secToolsOpen, setSecToolsOpen] = useState(true);
+  const [pythonOpen, setPythonOpen] = useState(true);
+  const [pythonQuery, setPythonQuery] = useState("");
   const [npmOpen, setNpmOpen] = useState(true);
 
   // Per-host custom display name & teammate permission (persisted in localStorage, Figures 2 & 3)
@@ -247,19 +476,73 @@ export const HostsView: React.FC<HostsViewProps> = ({
     try {
       const res = await getHostTelemetry(hostId);
       setTelemetry(res);
+      const nowMs = Date.now();
       const cpuVal = clampPct(res.cpu_percent);
       const memVal =
         res.mem_used_mb != null && res.mem_total_mb != null && res.mem_total_mb > 0
           ? clampPct((res.mem_used_mb / res.mem_total_mb) * 100)
           : 0;
-      setCpuHistory((prev) => {
-        const arr = prev[hostId] ?? [cpuVal];
-        return { ...prev, [hostId]: [...arr.slice(-23), cpuVal] };
-      });
-      setMemHistory((prev) => {
-        const arr = prev[hostId] ?? [memVal];
-        return { ...prev, [hostId]: [...arr.slice(-23), memVal] };
-      });
+      const diskVal =
+        res.disk_used_gb != null && res.disk_total_gb != null && res.disk_total_gb > 0
+          ? clampPct((res.disk_used_gb / res.disk_total_gb) * 100)
+          : 0;
+
+      const diskIoVal = Math.max(0, res.disk_io_kbs ?? 0);
+
+      if (Array.isArray(res.history) && res.history.length > 0) {
+        setCpuHistory((prev) => ({
+          ...prev,
+          [hostId]: res.history!.map((p) => ({
+            ts_ms: p.ts_ms,
+            value: clampPct(p.cpu_percent),
+          })),
+        }));
+        setMemHistory((prev) => ({
+          ...prev,
+          [hostId]: res.history!.map((p) => ({
+            ts_ms: p.ts_ms,
+            value: clampPct(p.mem_percent),
+            detail: formatGiBFromMb(p.mem_used_mb),
+          })),
+        }));
+        setDiskHistory((prev) => ({
+          ...prev,
+          [hostId]: res.history!.map((p) => ({
+            ts_ms: p.ts_ms,
+            value: Math.max(0, p.disk_io_kbs ?? 0),
+            detail: `已用 ${formatGiB(p.disk_used_gb)} (${clampPct(p.disk_percent).toFixed(1)}%)`,
+          })),
+        }));
+      } else {
+        setCpuHistory((prev) => {
+          const arr = prev[hostId] ?? [];
+          return { ...prev, [hostId]: [...arr.slice(-59), { ts_ms: nowMs, value: cpuVal }] };
+        });
+        setMemHistory((prev) => {
+          const arr = prev[hostId] ?? [];
+          return {
+            ...prev,
+            [hostId]: [
+              ...arr.slice(-59),
+              { ts_ms: nowMs, value: memVal, detail: formatGiBFromMb(res.mem_used_mb) },
+            ],
+          };
+        });
+        setDiskHistory((prev) => {
+          const arr = prev[hostId] ?? [];
+          return {
+            ...prev,
+            [hostId]: [
+              ...arr.slice(-59),
+              {
+                ts_ms: nowMs,
+                value: diskIoVal,
+                detail: `已用 ${formatGiB(res.disk_used_gb)} (${diskVal.toFixed(1)}%)`,
+              },
+            ],
+          };
+        });
+      }
     } catch (err) {
       setTelemetry({
         host_id: hostId,
@@ -303,7 +586,7 @@ export const HostsView: React.FC<HostsViewProps> = ({
       void refreshTelemetry(activeHostId);
       const timer = window.setInterval(() => {
         void refreshTelemetry(activeHostId, true);
-      }, 3000);
+      }, 2000);
       return () => window.clearInterval(timer);
     }
     if (activeTab === "environment") {
@@ -497,13 +780,13 @@ export const HostsView: React.FC<HostsViewProps> = ({
                   </button>
                 </div>
 
-                {/* 3 Live Telemetry Cards with Sparklines */}
+                {/* 3 Live Telemetry Cards with Catmull-Rom Real-Time Waveforms */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                   {/* CPU */}
                   <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        <Cpu className="w-3.5 h-3.5" />
+                        <Cpu className="w-3.5 h-3.5 text-sky-400" />
                         <span>CPU</span>
                       </span>
                       <span className="font-mono">{cpuCountHint}</span>
@@ -511,59 +794,95 @@ export const HostsView: React.FC<HostsViewProps> = ({
                     <div className="text-2xl font-bold font-mono tracking-tight">
                       {telemetry?.cpu_percent != null ? `${cpuPct.toFixed(1)}%` : "--"}
                     </div>
-                    <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
-                        style={{ width: `${Math.max(2, cpuPct)}%` }}
-                      />
-                    </div>
-                    <MiniSparkline values={cpuHistory[activeHostId] ?? [cpuPct]} />
+                    <RealtimeWaveformChart
+                      samples={cpuHistory[activeHostId] ?? [{ ts_ms: Date.now(), value: cpuPct }]}
+                      strokeColor="#38bdf8"
+                      gradientId={`cpu-grad-${activeHostId}`}
+                      scaleMode="dynamic"
+                    />
                   </div>
 
                   {/* Memory */}
                   <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        <Activity className="w-3.5 h-3.5" />
+                        <Activity className="w-3.5 h-3.5 text-emerald-400" />
                         <span>内存</span>
                       </span>
                       <span className="font-mono">
                         共 {formatGiBFromMb(telemetry?.mem_total_mb)}
                       </span>
                     </div>
-                    <div className="text-2xl font-bold font-mono tracking-tight">
-                      {formatGiBFromMb(telemetry?.mem_used_mb)}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="text-2xl font-bold font-mono tracking-tight">
+                        {formatGiBFromMb(telemetry?.mem_used_mb)}
+                      </div>
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                        {memPct.toFixed(1)}%
+                      </span>
                     </div>
                     <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
+                        className="h-full rounded-full bg-emerald-400 transition-all duration-300"
                         style={{ width: `${Math.max(2, memPct)}%` }}
                       />
                     </div>
-                    <MiniSparkline values={memHistory[activeHostId] ?? [memPct]} />
+                    <RealtimeWaveformChart
+                      samples={
+                        memHistory[activeHostId] ?? [
+                          { ts_ms: Date.now(), value: memPct, detail: formatGiBFromMb(telemetry?.mem_used_mb) },
+                        ]
+                      }
+                      strokeColor="#34d399"
+                      gradientId={`mem-grad-${activeHostId}`}
+                      scaleMode="tight"
+                    />
                   </div>
 
                   {/* Disk */}
                   <div className="p-4 rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] space-y-2.5">
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span className="inline-flex items-center gap-1.5">
-                        <HardDrive className="w-3.5 h-3.5" />
+                        <HardDrive className="w-3.5 h-3.5 text-amber-400" />
                         <span>磁盘</span>
                       </span>
                       <span className="font-mono">
                         共 {formatGiB(telemetry?.disk_total_gb)}
                       </span>
                     </div>
-                    <div className="text-2xl font-bold font-mono tracking-tight">
-                      {formatGiB(telemetry?.disk_used_gb)}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="text-2xl font-bold font-mono tracking-tight">
+                        {formatGiB(telemetry?.disk_used_gb)}
+                      </div>
+                      <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                        {diskPct.toFixed(1)}% ·{" "}
+                        <span className="text-amber-300/90">
+                          {formatIoRate(telemetry?.disk_io_kbs ?? 0)}
+                        </span>
+                      </span>
                     </div>
                     <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[var(--text-primary)] transition-all duration-300"
+                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
                         style={{ width: `${Math.max(2, diskPct)}%` }}
                       />
                     </div>
-                    <MiniSparkline values={[diskPct, diskPct]} />
+                    <RealtimeWaveformChart
+                      samples={
+                        diskHistory[activeHostId] ?? [
+                          {
+                            ts_ms: Date.now(),
+                            value: Math.max(0, telemetry?.disk_io_kbs ?? 0),
+                            detail: `已用 ${formatGiB(telemetry?.disk_used_gb)} (${diskPct.toFixed(1)}%)`,
+                          },
+                        ]
+                      }
+                      strokeColor="#fbbf24"
+                      gradientId={`disk-grad-${activeHostId}`}
+                      scaleMode="dynamic"
+                      clampTo100={false}
+                      formatValue={formatIoRate}
+                    />
                   </div>
                 </div>
 
@@ -585,9 +904,17 @@ export const HostsView: React.FC<HostsViewProps> = ({
                           className="flex items-center justify-between gap-3 text-xs py-1"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold flex items-center justify-center shrink-0">
-                              {(operatorName || "H").slice(0, 1).toUpperCase()}
-                            </span>
+                            {operatorAvatarUrl ? (
+                              <img
+                                src={operatorAvatarUrl}
+                                alt={operatorName || "Operator"}
+                                className="w-5 h-5 rounded-full object-cover border border-[var(--border-strong)] shrink-0"
+                              />
+                            ) : (
+                              <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold flex items-center justify-center shrink-0">
+                                {(operatorName || "O").slice(0, 1).toUpperCase()}
+                              </span>
+                            )}
                             <span className="font-medium text-[var(--text-primary)] shrink-0">
                               {operatorName || "Operator"}
                             </span>
@@ -723,21 +1050,105 @@ export const HostsView: React.FC<HostsViewProps> = ({
                       )}
                     </div>
 
-                    {/* Python Packages Accordion (Figure 4: clean 2-column list with bottom fade) */}
+                    {/* Security Toolchain Readiness Accordion */}
+                    {(envData?.security_tools ?? []).length > 0 && (
+                      <div className="rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => setSecToolsOpen((v) => !v)}
+                          className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>安全工具链</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-muted)]">
+                            <span>
+                              {(envData?.security_tools ?? []).filter((t) => t.version !== "未安装").length}/
+                              {(envData?.security_tools ?? []).length} 就绪
+                            </span>
+                            {secToolsOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            )}
+                          </span>
+                        </button>
+                        {secToolsOpen && (
+                          <div className="px-5 pb-4 pt-2 border-t border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-xs">
+                            {(envData?.security_tools ?? []).map((t) => {
+                              const installed = t.version !== "未安装";
+                              return (
+                                <div key={t.name} className="flex items-center justify-between gap-3 py-0.5">
+                                  <span className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${
+                                        installed ? "bg-emerald-400" : "bg-[var(--text-muted)]/40"
+                                      }`}
+                                    />
+                                    <span>{t.name}</span>
+                                  </span>
+                                  <span
+                                    className={`font-mono text-[11px] truncate ${
+                                      installed ? "text-[var(--text-secondary)]" : "text-[var(--text-muted)]/60"
+                                    }`}
+                                    title={t.version}
+                                  >
+                                    {t.version}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Python Packages Accordion (Zero-stub importlib.metadata + interpreter path + 2-column list) */}
                     <div className="rounded-2xl bg-[var(--bg-card)]/80 border border-[var(--border-subtle)] overflow-hidden">
                       <button
                         type="button"
                         onClick={() => setPythonOpen((v) => !v)}
                         className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
                       >
-                        <span>Python 包</span>
+                        <span className="inline-flex items-center gap-2">
+                          <span>Python 包</span>
+                          {envData?.python_env_kind && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono text-sky-300">
+                              {envData.python_env_kind}
+                            </span>
+                          )}
+                        </span>
                         <span className="inline-flex items-center gap-1.5 font-mono text-[var(--text-muted)]">
                           <span>{pythonPackages.length}</span>
                           {pythonOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                         </span>
                       </button>
                       {pythonOpen && (
-                        <div className="px-5 pb-4 pt-1 border-t border-[var(--border-subtle)]">
+                        <div className="px-5 pb-4 pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+                          {envData?.python_executable && (
+                            <div className="flex items-center justify-between gap-3 px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px]">
+                              <span className="text-[var(--text-muted)] shrink-0">解释器路径</span>
+                              <span
+                                className="font-mono text-[var(--text-primary)] truncate"
+                                title={envData.python_executable}
+                              >
+                                {envData.python_executable}
+                              </span>
+                            </div>
+                          )}
+                          {pythonPackages.length > 10 && (
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={pythonQuery}
+                                onChange={(e) => setPythonQuery(e.target.value)}
+                                placeholder={`筛选 ${pythonPackages.length} 个 Python 包...`}
+                                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+                              />
+                            </div>
+                          )}
                           {pythonPackages.length === 0 ? (
                             <div className="text-xs text-[var(--text-muted)] py-1">未检测到已安装的 Python 包</div>
                           ) : (
@@ -754,16 +1165,22 @@ export const HostsView: React.FC<HostsViewProps> = ({
                                     : undefined,
                               }}
                             >
-                              {pythonPackages.map((p) => (
-                                <div key={`${p.name}@${p.version}`} className="flex items-center justify-between gap-3 py-0.5">
-                                  <span className="font-semibold text-[var(--text-primary)] truncate">
-                                    {p.name}
-                                  </span>
-                                  <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                                    {p.version}
-                                  </span>
-                                </div>
-                              ))}
+                              {pythonPackages
+                                .filter((p) =>
+                                  pythonQuery.trim()
+                                    ? p.name.toLowerCase().includes(pythonQuery.trim().toLowerCase())
+                                    : true,
+                                )
+                                .map((p) => (
+                                  <div key={`${p.name}@${p.version}`} className="flex items-center justify-between gap-3 py-0.5">
+                                    <span className="font-semibold text-[var(--text-primary)] truncate">
+                                      {p.name}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                                      {p.version}
+                                    </span>
+                                  </div>
+                                ))}
                             </div>
                           )}
                         </div>

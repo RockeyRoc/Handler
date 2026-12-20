@@ -707,10 +707,15 @@ impl DesktopState {
         let ws = Workspace::open(workspace_path)?;
         let is_v068 = ws.layout() == handler_core::WorkspaceLayout::MinimalV068;
         let has_leftovers = ws.has_legacy_root_entries();
+        let ctf_has_src_dirs = ws.config().project_mode == handler_core::ProjectMode::Ctf
+            && (!ws.root().join("challenges").is_dir()
+                || ws.root().join("assets").is_dir()
+                || ws.root().join("reports").is_dir());
+        let clean_v070 = is_v068 && !has_leftovers && !ctf_has_src_dirs;
         Ok(ProjectLayoutStatusDto {
             workspace_path: ws.root().display().to_string(),
-            layout_version: if is_v068 && !has_leftovers { "v0.6.8" } else { "v0.6.7" }.to_string(),
-            is_legacy: !is_v068 || has_leftovers,
+            layout_version: if clean_v070 { "v0.7.0" } else { "v0.6.7" }.to_string(),
+            is_legacy: !clean_v070,
             has_hidden_handler_dir: ws.handler_dir().is_dir(),
             has_policy_json: ws.policy_json_path().is_file(),
         })
@@ -720,12 +725,15 @@ impl DesktopState {
         &self,
         workspace_path: &Path,
     ) -> anyhow::Result<ProjectLayoutMigrationResultDto> {
+        let is_ctf = Workspace::open(workspace_path)
+            .map(|w| w.config().project_mode == handler_core::ProjectMode::Ctf)
+            .unwrap_or(false);
         // Fast native WSL ext4 migration path for `\\wsl.localhost\<distro>\...` workspaces so
         // workspaces containing tens of thousands of artifact files migrate in <50ms instead of
         // walking the Windows <-> WSL 9P UNC mount one file at a time.
-        if let Some(wsl_report) = try_fast_wsl_migrate_v068(workspace_path) {
+        if let Some(wsl_report) = try_fast_wsl_migrate_v068(workspace_path, is_ctf) {
             if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-                meta.layout_version = Some("v0.6.8".to_string());
+                meta.layout_version = Some("v0.7.0".to_string());
                 let _ = self.save_project_meta(workspace_path, meta);
             }
             return Ok(wsl_report);
@@ -734,7 +742,7 @@ impl DesktopState {
         let mut ws = Workspace::open(workspace_path)?;
         let report = ws.migrate_to_v068_layout()?;
         if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-            meta.layout_version = Some("v0.6.8".to_string());
+            meta.layout_version = Some("v0.7.0".to_string());
             let _ = self.save_project_meta(workspace_path, meta);
         }
         let already_v068 = !report.migrated
@@ -745,7 +753,7 @@ impl DesktopState {
             already_v068,
             moved_entries: report.moved_entries,
             warnings: report.skipped_entries,
-            layout_version: "v0.6.8".to_string(),
+            layout_version: "v0.7.0".to_string(),
         })
     }
 
@@ -1556,7 +1564,10 @@ fn parse_wsl_unc_distro_and_path(path: &Path) -> Option<(String, String)> {
 
 /// Runs native Linux ext4 O(1) migration inside WSL so workspaces with 10,000+ files under
 /// `artifacts/` / `scratch/` migrate in <50ms without crossing the Windows 9P UNC mount per file.
-fn try_fast_wsl_migrate_v068(workspace_path: &Path) -> Option<ProjectLayoutMigrationResultDto> {
+fn try_fast_wsl_migrate_v068(
+    workspace_path: &Path,
+    is_ctf: bool,
+) -> Option<ProjectLayoutMigrationResultDto> {
     if !cfg!(windows) {
         return None;
     }
@@ -1566,6 +1577,7 @@ fn try_fast_wsl_migrate_v068(workspace_path: &Path) -> Option<ProjectLayoutMigra
 import json, os, shutil, sys
 
 root = sys.argv[1]
+is_ctf = (len(sys.argv) > 2 and sys.argv[2] == 'ctf')
 handler_dir = os.path.join(root, '.handler')
 moved = []
 skipped = []
@@ -1631,14 +1643,27 @@ def move_dir_fast(src, dst, label):
 legacy_files = ['workspace.toml', 'project_meta.json', 'AGENTS.md']
 legacy_dirs = ['graph', 'memory', 'scratch', 'artifacts']
 has_legacy = any(os.path.isfile(os.path.join(root, f)) for f in legacy_files) or any(os.path.isdir(os.path.join(root, d)) for d in legacy_dirs)
-already_v068 = os.path.isfile(os.path.join(handler_dir, 'workspace.toml')) and not has_legacy
+ctf_needs = is_ctf and (not os.path.isdir(os.path.join(root, 'challenges')) or os.path.isdir(os.path.join(root, 'assets')) or os.path.isdir(os.path.join(root, 'reports')))
+already_v068 = os.path.isfile(os.path.join(handler_dir, 'workspace.toml')) and not has_legacy and not ctf_needs
 
 if already_v068:
     print(json.dumps({'migrated': False, 'already_v068': True, 'moved_entries': [], 'warnings': []}))
     sys.exit(0)
 
-for d in ['assets', os.path.join('assets', 'traffic'), 'reports', 'uploads', 'runs', '.handler']:
-    os.makedirs(os.path.join(root, d), exist_ok=True)
+if is_ctf:
+    for d in ['challenges', 'attachments', 'work', 'writeups', '.handler']:
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    for src_d in [os.path.join('assets', 'traffic'), 'assets', 'reports', 'uploads', 'runs']:
+        p = os.path.join(root, src_d)
+        if os.path.isdir(p) and is_dir_empty(p):
+            try:
+                os.rmdir(p)
+                moved.append(f'removed empty {src_d}/')
+            except OSError:
+                pass
+else:
+    for d in ['assets', os.path.join('assets', 'traffic'), 'reports', 'uploads', 'runs', '.handler']:
+        os.makedirs(os.path.join(root, d), exist_ok=True)
 
 for fname in ['project_meta.json', 'AGENTS.md']:
     s = os.path.join(root, fname)
@@ -1690,7 +1715,8 @@ print(json.dumps({
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    cmd.args(["-d", &distro, "-e", "python3", "-c", WSL_MIGRATE_PY, &linux_root])
+    let mode_arg = if is_ctf { "ctf" } else { "src" };
+    cmd.args(["-d", &distro, "-e", "python3", "-c", WSL_MIGRATE_PY, &linux_root, mode_arg])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -1730,6 +1756,6 @@ print(json.dumps({
         already_v068,
         moved_entries,
         warnings,
-        layout_version: "v0.6.8".to_string(),
+        layout_version: "v0.7.0".to_string(),
     })
 }

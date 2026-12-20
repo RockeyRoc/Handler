@@ -212,7 +212,7 @@ export const ToolsStorePanel: React.FC<ToolsStorePanelProps> = ({
     return () => {
       alive = false;
     };
-  }, [installedSig]);
+  }, [installedSig, activeInstall?.running, activeInstall?.stage]);
 
   const wslAvailable = packs[0]?.wsl_available ?? true;
 

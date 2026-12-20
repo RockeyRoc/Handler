@@ -1,0 +1,12 @@
+.git
+target/
+apps/
+docs/
+scripts/
+weapons/
+workspaces/
+.handler-dev/
+*.log
+*.tmp
+node_modules/
+skills/cyberstrike/

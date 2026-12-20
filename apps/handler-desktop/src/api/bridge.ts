@@ -23,6 +23,11 @@ import type {
   HackerBrowserStateDto,
   HackerProxyEntryDto,
   HoneypotActionKind,
+  LanEndpointDto,
+  TeamEventLogEntry,
+  TeamMeta,
+  TeamSharedProject,
+  UserProfileDto,
   HostEnvDetailsDto,
   ImportPolicyResultDto,
   InjectedUserMessageDto,
@@ -2151,23 +2156,33 @@ export async function joinTeamRoom(
     project_slug: "Shared-LAN-Project",
     listen_addr: hostAddr,
     invite_code: inviteCode,
-    host_name: "HostCaptain",
+    host_name: "RedLead",
     current_seq: 4,
     members: [
       {
         member_id: "mem_host",
-        name: "HostCaptain",
+        name: "RedLead",
         role: "host",
         joined_at: new Date().toISOString(),
+        online: true,
       },
       {
         member_id: "mem_peer",
         name: memberName,
         role: "peer",
         joined_at: new Date().toISOString(),
+        online: true,
       },
     ],
     claims: [],
+    team_name: "LAN Red Team",
+    team_icon: "shield",
+    team_description: "局域网红队协同空间",
+    owner_name: "RedLead",
+    created_at: new Date().toISOString(),
+    is_host: false,
+    shared_projects: [],
+    event_log: [],
   };
   return structuredClone(demoState.team_status);
 }
@@ -2238,6 +2253,228 @@ export async function fetchTeamArtifact(artifactId: string): Promise<string> {
     return invoke<string>("fetch_team_artifact", { artifactId });
   }
   return `// On-demand team artifact ${artifactId}\nstatus: 200 -> 500 verified`;
+}
+
+// ---- v0.7.0 Profile & Cobalt Strike LAN Red Team API ----
+
+let demoProfileCache: UserProfileDto = {
+  nickname: "Operator",
+  avatar_data_url: null,
+  updated_at: new Date().toISOString(),
+};
+
+export async function getUserProfile(): Promise<UserProfileDto> {
+  if (isTauriRuntime()) {
+    return invoke<UserProfileDto>("get_user_profile");
+  }
+  try {
+    const raw = window.localStorage.getItem("handler.profile.v1");
+    if (raw) {
+      demoProfileCache = JSON.parse(raw) as UserProfileDto;
+    }
+  } catch {
+    // ignore
+  }
+  return { ...demoProfileCache };
+}
+
+export async function saveUserProfile(
+  nickname: string,
+  avatarDataUrl: string | null,
+): Promise<UserProfileDto> {
+  if (isTauriRuntime()) {
+    return invoke<UserProfileDto>("save_user_profile", {
+      nickname,
+      avatarDataUrl,
+    });
+  }
+  demoProfileCache = {
+    nickname: nickname.trim() || "Operator",
+    avatar_data_url: avatarDataUrl,
+    updated_at: new Date().toISOString(),
+  };
+  try {
+    window.localStorage.setItem("handler.profile.v1", JSON.stringify(demoProfileCache));
+  } catch {
+    // ignore
+  }
+  return { ...demoProfileCache };
+}
+
+export async function detectLanEndpoint(): Promise<LanEndpointDto> {
+  if (isTauriRuntime()) {
+    return invoke<LanEndpointDto>("detect_lan_endpoint");
+  }
+  return {
+    lan_ip: "192.168.1.50",
+    bind_addr: "0.0.0.0:6520",
+    port: 6520,
+    suggested_connect_addr: "192.168.1.50:6520",
+  };
+}
+
+export async function createLanTeam(req: {
+  team_name: string;
+  team_icon: string;
+  team_description: string;
+  workspace_path?: string | null;
+}): Promise<TeamRoomStatus> {
+  if (isTauriRuntime()) {
+    return invoke<TeamRoomStatus>("create_lan_team", { req });
+  }
+  const code = Math.random().toString(16).slice(2, 8).toUpperCase().padEnd(6, "A");
+  const now = new Date().toISOString();
+  demoState.team_status = {
+    active: true,
+    room_id: `room_${code.toLowerCase()}`,
+    project_slug: req.team_name.toLowerCase().replace(/\s+/g, "-"),
+    listen_addr: "192.168.1.50:6520",
+    invite_code: code,
+    host_name: demoProfileCache.nickname,
+    current_seq: 1,
+    members: [
+      {
+        member_id: "mem_host",
+        name: demoProfileCache.nickname,
+        role: "host",
+        joined_at: now,
+        avatar_data_url: demoProfileCache.avatar_data_url,
+        online: true,
+      },
+    ],
+    claims: [],
+    team_name: req.team_name,
+    team_icon: req.team_icon,
+    team_description: req.team_description,
+    owner_name: demoProfileCache.nickname,
+    created_at: now,
+    is_host: true,
+    shared_projects: [],
+    event_log: [
+      {
+        seq: 1,
+        timestamp: now,
+        actor: demoProfileCache.nickname,
+        category: "team",
+        message: `Created LAN Teamserver \`${req.team_name}\` at 192.168.1.50:6520`,
+      },
+    ],
+  };
+  return structuredClone(demoState.team_status);
+}
+
+export async function joinLanTeam(req: {
+  host_addr: string;
+  invite_code: string;
+  workspace_path?: string | null;
+}): Promise<TeamRoomStatus> {
+  if (isTauriRuntime()) {
+    return invoke<TeamRoomStatus>("join_lan_team", { req });
+  }
+  return joinTeamRoom(req.host_addr, req.invite_code, demoProfileCache.nickname, req.workspace_path || "");
+}
+
+export async function resetTeamInviteCode(): Promise<TeamRoomStatus> {
+  if (isTauriRuntime()) {
+    return invoke<TeamRoomStatus>("reset_team_invite_code");
+  }
+  demoState.team_status.invite_code = Math.random().toString(16).slice(2, 8).toUpperCase().padEnd(6, "F");
+  return structuredClone(demoState.team_status);
+}
+
+export async function updateTeamMeta(
+  teamName?: string | null,
+  teamIcon?: string | null,
+  teamDescription?: string | null,
+): Promise<TeamMeta> {
+  if (isTauriRuntime()) {
+    return invoke<TeamMeta>("update_team_meta", {
+      teamName: teamName ?? null,
+      teamIcon: teamIcon ?? null,
+      teamDescription: teamDescription ?? null,
+    });
+  }
+  if (teamName) demoState.team_status.team_name = teamName;
+  if (teamIcon) demoState.team_status.team_icon = teamIcon;
+  if (teamDescription != null) demoState.team_status.team_description = teamDescription;
+  return {
+    team_name: demoState.team_status.team_name || "Red Team",
+    team_icon: demoState.team_status.team_icon || "shield",
+    team_description: demoState.team_status.team_description || "",
+    owner_name: demoState.team_status.owner_name || demoProfileCache.nickname,
+    created_at: demoState.team_status.created_at || new Date().toISOString(),
+  };
+}
+
+export async function listTeamProjects(): Promise<TeamSharedProject[]> {
+  if (isTauriRuntime()) {
+    return invoke<TeamSharedProject[]>("list_team_projects");
+  }
+  return demoState.team_status.shared_projects ?? [];
+}
+
+export async function publishProjectToTeam(workspacePath: string): Promise<TeamSharedProject> {
+  if (isTauriRuntime()) {
+    return invoke<TeamSharedProject>("publish_project_to_team", { workspacePath });
+  }
+  const slug = workspacePath.split(/[/\\]/).pop() || "shared-proj";
+  const proj: TeamSharedProject = {
+    slug,
+    display_name: slug,
+    project_mode: "pentest",
+    path: workspacePath,
+    hidden: false,
+    published_by: demoProfileCache.nickname,
+    published_at: new Date().toISOString(),
+    run_count: 0,
+  };
+  demoState.team_status.shared_projects = [
+    ...(demoState.team_status.shared_projects ?? []).filter((p) => p.slug !== slug),
+    proj,
+  ];
+  return proj;
+}
+
+export async function createTeamProject(
+  displayName: string,
+  projectMode: string,
+): Promise<TeamSharedProject> {
+  if (isTauriRuntime()) {
+    return invoke<TeamSharedProject>("create_team_project", { displayName, projectMode });
+  }
+  const slug = displayName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "team-proj";
+  const proj: TeamSharedProject = {
+    slug,
+    display_name: displayName,
+    project_mode: projectMode,
+    path: `~/.handler/team_projects/${slug}`,
+    hidden: false,
+    published_by: demoProfileCache.nickname,
+    published_at: new Date().toISOString(),
+    run_count: 0,
+  };
+  demoState.team_status.shared_projects = [
+    ...(demoState.team_status.shared_projects ?? []).filter((p) => p.slug !== slug),
+    proj,
+  ];
+  return proj;
+}
+
+export async function setTeamProjectHidden(slug: string, hidden: boolean): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("set_team_project_hidden", { slug, hidden });
+  }
+  demoState.team_status.shared_projects = (demoState.team_status.shared_projects ?? []).map((p) =>
+    p.slug === slug ? { ...p, hidden } : p,
+  );
+  return true;
+}
+
+export async function listTeamEventLog(): Promise<TeamEventLogEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<TeamEventLogEntry[]>("list_team_event_log");
+  }
+  return demoState.team_status.event_log ?? [];
 }
 
 export async function uploadWorkspaceFile(
@@ -3309,7 +3546,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.6.8",
+    version: "0.7.0",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3342,7 +3579,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.6.8",
+      current_version: "0.7.0",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3354,13 +3591,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.6.8",
-    latest_version: "0.6.8",
-    release_notes: "当前已是最新稳定版本 v0.6.8。",
+    current_version: "0.7.0",
+    latest_version: "0.7.0",
+    release_notes: "当前已是最新稳定版本 v0.7.0。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.6.8)。",
+    message: "已是最新版本 (v0.7.0)。",
   };
 }
 
@@ -3974,6 +4211,37 @@ export async function readWorkspaceFile(
   };
 }
 
+export interface WorkspaceBinaryPreviewDto {
+  path: string;
+  exists: boolean;
+  mime_type: string;
+  base64: string;
+  truncated: boolean;
+  total_bytes: number;
+}
+
+export async function readWorkspaceFileBinary(
+  workspacePath: string,
+  relPath: string,
+  maxBytes = 24 * 1024 * 1024,
+): Promise<WorkspaceBinaryPreviewDto> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceBinaryPreviewDto>("read_workspace_file_binary", {
+      workspacePath,
+      relPath,
+      maxBytes,
+    });
+  }
+  return {
+    path: relPath,
+    exists: false,
+    mime_type: "application/octet-stream",
+    base64: "",
+    truncated: false,
+    total_bytes: 0,
+  };
+}
+
 // ---- Skills Center v2 ----
 
 export async function skillsList(params?: {
@@ -4550,6 +4818,13 @@ export async function installKaliToolPack(
   throw new Error("Tauri runtime required");
 }
 
+export async function cancelToolInstall(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("cancel_tool_install");
+  }
+  return false;
+}
+
 export async function subscribeToolInstallProgress(
   handler: (payload: ToolInstallProgressEvent) => void,
 ): Promise<UnlistenFn> {
@@ -4803,46 +5078,121 @@ export async function stageLocalAttachmentPaths(
   return [];
 }
 
+export async function stageWorkspaceFilesFromPaths(
+  workspacePath: string,
+  sourcePaths: string[],
+): Promise<WorkspaceFileDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileDto[]>("stage_workspace_files_from_paths", {
+      workspacePath,
+      sourcePaths,
+    });
+  }
+  return [];
+}
+
+export async function pickLocalFilesDialog(title?: string): Promise<string[] | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string[]>("pick_local_files_dialog", {
+      title: title ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export interface NativeDragDropEventPayload {
+  kind: "enter" | "over" | "drop" | "leave";
+  paths: string[];
+  x: number;
+  y: number;
+}
+
 export async function subscribeNativeDragDrop(
-  onHoverChange: (hovering: boolean) => void,
-  onDropPaths: (paths: string[]) => void,
+  onHoverChange: (hovering: boolean, info?: { paths: string[]; x: number; y: number }) => void,
+  onDropPaths: (paths: string[], pos?: { x: number; y: number }) => void,
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) {
     return () => {};
   }
+  const unlisteners: UnlistenFn[] = [];
+  let lastDropKey = "";
+  let lastDropTs = 0;
+
+  const emitDropOnce = (paths: string[], x = 0, y = 0) => {
+    const clean = paths.map((p) => p.trim()).filter(Boolean);
+    if (clean.length === 0) return;
+    const key = clean.join("|");
+    const now = Date.now();
+    if (key === lastDropKey && now - lastDropTs < 500) {
+      return;
+    }
+    lastDropKey = key;
+    lastDropTs = now;
+    onDropPaths(clean, { x, y });
+  };
+
   try {
+    // 1. Primary: Guaranteed Rust WindowEvent::DragDrop bridge (`handler://native-drag-drop`)
+    const unlistenBridge = await listen<NativeDragDropEventPayload>(
+      "handler://native-drag-drop",
+      (ev) => {
+        const p = ev.payload;
+        if (!p) return;
+        if (p.kind === "enter" || p.kind === "over") {
+          onHoverChange(true, { paths: p.paths ?? [], x: p.x ?? 0, y: p.y ?? 0 });
+        } else if (p.kind === "leave") {
+          onHoverChange(false);
+        } else if (p.kind === "drop") {
+          onHoverChange(false);
+          emitDropOnce(p.paths ?? [], p.x ?? 0, p.y ?? 0);
+        }
+      },
+    );
+    unlisteners.push(unlistenBridge);
+  } catch {
+    // fallback below
+  }
+
+  try {
+    // 2. Secondary fallback: Tauri v2 JS window/webview drag-drop listener (deduplicated)
     const win = getCurrentWindow();
     if (typeof (win as unknown as { onDragDropEvent?: unknown }).onDragDropEvent === "function") {
-      return await win.onDragDropEvent((event) => {
-        const payload = event.payload as { type: string; paths?: string[] };
+      const u = await win.onDragDropEvent((event) => {
+        const payload = event.payload as {
+          type: string;
+          paths?: string[];
+          position?: { x?: number; y?: number };
+        };
+        const x = payload.position?.x ?? 0;
+        const y = payload.position?.y ?? 0;
         if (payload.type === "enter" || payload.type === "over") {
-          onHoverChange(true);
+          onHoverChange(true, { paths: payload.paths ?? [], x, y });
         } else if (payload.type === "leave") {
           onHoverChange(false);
         } else if (payload.type === "drop") {
           onHoverChange(false);
           if (Array.isArray(payload.paths) && payload.paths.length > 0) {
-            onDropPaths(payload.paths);
+            emitDropOnce(payload.paths, x, y);
           }
         }
       });
+      unlisteners.push(u);
     }
-    const unlistenDrop = await listen<{ paths?: string[] }>("tauri://drag-drop", (ev) => {
-      onHoverChange(false);
-      if (Array.isArray(ev.payload?.paths) && ev.payload.paths.length > 0) {
-        onDropPaths(ev.payload.paths);
-      }
-    });
-    const unlistenEnter = await listen("tauri://drag-enter", () => onHoverChange(true));
-    const unlistenLeave = await listen("tauri://drag-leave", () => onHoverChange(false));
-    return () => {
-      unlistenDrop();
-      unlistenEnter();
-      unlistenLeave();
-    };
   } catch {
-    return () => {};
+    // ignore if capability restricts direct JS window drag-drop; Rust bridge handles it
   }
+
+  return () => {
+    for (const u of unlisteners) {
+      try {
+        u();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  };
 }
 
 export async function kbEvolutionListProposals(
@@ -5183,7 +5533,7 @@ export async function migrateProjectToV068(
     already_v068: false,
     moved_entries: [],
     warnings: [],
-    layout_version: "v0.6.8",
+    layout_version: "v0.7.0",
   };
 }
 
@@ -5197,7 +5547,7 @@ export async function getProjectLayoutStatus(
   }
   return {
     workspace_path: workspacePath,
-    layout_version: "v0.6.8",
+    layout_version: "v0.7.0",
     is_legacy: false,
     has_hidden_handler_dir: true,
     has_policy_json: false,
@@ -5631,4 +5981,16 @@ export async function subscribeRunsUpdated(
   }>("handler://runs-updated", (ev) => {
     handler(ev.payload ?? {});
   });
+}
+
+export async function subscribeCliFocusSession(
+  handler: (payload: { workspace_path?: string; run_id?: string }) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{ workspace_path?: string; run_id?: string }>(
+    "handler://cli-focus-session",
+    (ev) => {
+      handler(ev.payload ?? {});
+    },
+  );
 }

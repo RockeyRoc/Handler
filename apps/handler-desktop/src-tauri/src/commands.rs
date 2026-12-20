@@ -1076,6 +1076,125 @@ pub async fn fetch_team_artifact(
     state.fetch_team_artifact(&artifact_id).await.map_err(err_str)
 }
 
+// ---- v0.7.0 User Profile & Cobalt Strike LAN Red Team Commands ----
+
+#[tauri::command]
+pub async fn get_user_profile(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::UserProfileDto, String> {
+    let home = state.handler_home();
+    tokio::task::spawn_blocking(move || crate::state::load_user_profile(&home))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn save_user_profile(
+    state: State<'_, DesktopState>,
+    nickname: String,
+    avatar_data_url: Option<String>,
+) -> Result<crate::state::UserProfileDto, String> {
+    let home = state.handler_home();
+    tokio::task::spawn_blocking(move || {
+        crate::state::save_user_profile(&home, &nickname, avatar_data_url).map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn detect_lan_endpoint(
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::LanEndpointDto, String> {
+    Ok(state.detect_lan_endpoint())
+}
+
+#[tauri::command]
+pub async fn create_lan_team(
+    state: State<'_, DesktopState>,
+    req: crate::state::CreateLanTeamRequest,
+) -> Result<TeamRoomStatus, String> {
+    state.create_lan_team(req).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn join_lan_team(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    req: crate::state::JoinLanTeamRequest,
+) -> Result<TeamRoomStatus, String> {
+    state.join_lan_team(app, req).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn reset_team_invite_code(
+    state: State<'_, DesktopState>,
+) -> Result<TeamRoomStatus, String> {
+    state.reset_team_invite_code().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn update_team_meta(
+    state: State<'_, DesktopState>,
+    team_name: Option<String>,
+    team_icon: Option<String>,
+    team_description: Option<String>,
+) -> Result<handler_collab::TeamMeta, String> {
+    state
+        .update_team_meta(team_name, team_icon, team_description)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_team_projects(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<handler_collab::TeamSharedProject>, String> {
+    Ok(state.list_team_projects().await)
+}
+
+#[tauri::command]
+pub async fn publish_project_to_team(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+) -> Result<handler_collab::TeamSharedProject, String> {
+    state
+        .publish_project_to_team(&PathBuf::from(workspace_path))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_team_project(
+    state: State<'_, DesktopState>,
+    display_name: String,
+    project_mode: String,
+) -> Result<handler_collab::TeamSharedProject, String> {
+    state
+        .create_team_project(&display_name, &project_mode)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_team_project_hidden(
+    state: State<'_, DesktopState>,
+    slug: String,
+    hidden: bool,
+) -> Result<bool, String> {
+    state
+        .set_team_project_hidden(&slug, hidden)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_team_event_log(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<handler_collab::TeamEventLogEntry>, String> {
+    Ok(state.list_team_event_log().await)
+}
+
 // ---- v0.3 Workspace File Upload, Model Provider Manager & JEV Config ----
 
 #[tauri::command]
@@ -2435,6 +2554,27 @@ pub async fn read_workspace_file(
         .map_err(err_str)?
 }
 
+#[tauri::command]
+pub async fn read_workspace_file_binary(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    rel_path: String,
+    max_bytes: Option<usize>,
+) -> Result<crate::state::WorkspaceBinaryPreviewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::WorkspaceBinaryPreviewDto, String> {
+        state
+            .read_workspace_file_binary(
+                &PathBuf::from(workspace_path),
+                &rel_path,
+                max_bytes.unwrap_or(24 * 1024 * 1024),
+            )
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
 // ---- Skills Center v2 Commands ----
 
 #[tauri::command]
@@ -2597,6 +2737,11 @@ pub async fn install_kali_tool_pack(
         .install_kali_tool_pack(&pack_id, selected_ids)
         .await
         .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn cancel_tool_install(state: State<'_, DesktopState>) -> bool {
+    state.cancel_tool_install()
 }
 
 #[tauri::command]
@@ -3379,6 +3524,100 @@ pub async fn stage_local_attachment_paths(
         state
             .stage_local_attachment_paths(ws.as_deref(), source_paths)
             .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn stage_workspace_files_from_paths(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    source_paths: Vec<String>,
+) -> Result<Vec<WorkspaceFileDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .stage_workspace_files_from_paths(&PathBuf::from(workspace_path), source_paths)
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+/// Opens a native OS multi-file picker dialog (zero JS memory copy; supports large CTF/PDF/firmware files).
+#[tauri::command]
+pub async fn pick_local_files_dialog(title: Option<String>) -> Result<Vec<String>, String> {
+    let dialog_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("选择要上传的文件")
+        .replace('\'', "");
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ps_script = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                 Add-Type -AssemblyName System.Windows.Forms | Out-Null; \
+                 $owner = New-Object System.Windows.Forms.Form; \
+                 $owner.TopMost = $true; \
+                 $dlg = New-Object System.Windows.Forms.OpenFileDialog; \
+                 $dlg.Title = '{dialog_title}'; \
+                 $dlg.Filter = 'All Files (*.*)|*.*'; \
+                 $dlg.Multiselect = $true; \
+                 $dlg.CheckFileExists = $true; \
+                 if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{ \
+                   foreach ($f in $dlg.FileNames) {{ [Console]::Out.WriteLine($f) }} \
+                 }} \
+                 $owner.Dispose()"
+            );
+            let output = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-STA",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &ps_script,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("打开系统文件选择器失败: {e}"))?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let paths: Vec<String> = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            Ok(paths)
+        }
+        #[cfg(not(windows))]
+        {
+            let output = std::process::Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--multiple",
+                    "--separator=\n",
+                    &format!("--title={dialog_title}"),
+                ])
+                .output()
+                .map_err(|_| "native_dialog_unavailable".to_string())?;
+            if !output.status.success() {
+                return Ok(Vec::new());
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            Ok(stdout
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect())
+        }
     })
     .await
     .map_err(err_str)?

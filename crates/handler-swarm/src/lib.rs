@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod ctf_pipeline;
 pub mod error;
 pub mod orchestrator;
 pub mod pty_channel;
@@ -10,6 +11,13 @@ pub mod wsl_tmux_channel;
 pub use adapter::{
     build_adapters_from_config, parse_sapper_envelope, unified_gateway_env, AdapterExecContext,
     AgentAdapter, CyberStrikeAdapter, NativeStrataAdapter, PtyCliAdapter,
+};
+pub use ctf_pipeline::{
+    compose_ctf_writeup, export_to_kb_ctf_archive, run_parallel_solvers, run_triage,
+    CtfChallengeDir, CtfChallengeStatus, CtfPipelineBudget, CtfPipelineOutcome, CtfTriageCard,
+    ElfProtectionSummary, FlagArbitrationResult, FlagClaim, JevFlagArbitrator,
+    SolverBranchOutcome, SolverExecutor, SolverFuture, SolverHypothesis, StallCheckOutcome,
+    StallCircuitBreaker, TriagedAttachment,
 };
 pub use error::{SwarmError, SwarmResult};
 pub use orchestrator::{
