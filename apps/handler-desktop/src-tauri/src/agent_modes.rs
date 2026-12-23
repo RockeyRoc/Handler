@@ -126,39 +126,7 @@ pub(crate) fn is_non_evidence_meta_tool(tool_name: &str) -> bool {
 }
 
 pub fn detect_flag_candidate(text: &str) -> Option<String> {
-    let re = Regex::new(
-        r"(?i)\b(?:flag|[a-z0-9]{1,12}ctf|awdp|ctfshow|buuctf|xctf|qwb|ciscn|hgame|picoctf|htb|thm)\{[A-Za-z0-9_\-!@#$%^&*+=:;.,?/]{4,128}\}",
-    )
-    .ok()?;
-    for m in re.find_iter(text) {
-        let candidate = m.as_str();
-        let Some(brace_pos) = candidate.find('{') else {
-            continue;
-        };
-        let inner = candidate[brace_pos + 1..candidate.len().saturating_sub(1)]
-            .trim()
-            .to_ascii_lowercase();
-        if inner.contains("...")
-            || matches!(
-                inner.as_str(),
-                "xxx"
-                    | "xxxx"
-                    | "example"
-                    | "sample"
-                    | "placeholder"
-                    | "your_flag"
-                    | "your_flag_here"
-                    | "test"
-                    | "test_flag"
-                    | "redacted"
-                    | "flag_here"
-            )
-        {
-            continue;
-        }
-        return Some(candidate.to_string());
-    }
-    None
+    handler_core::FlagSourceGuard::extract_valid_flag(text)
 }
 
 /// Builds a compact index of existing artifacts & scratch scripts so Coordinator and Workers
@@ -967,11 +935,11 @@ pub async fn run_jev_finding_validation_bound(
             .take(5)
             .collect();
         let mem_project_id: Option<String> = if ws.config().is_standalone {
-            None
+            Some(format!("standalone:{run_id}"))
         } else {
             let slug = ws.config().project_slug.trim();
             if slug.is_empty() {
-                None
+                Some(format!("standalone:{run_id}"))
             } else {
                 Some(slug.to_string())
             }
@@ -1924,7 +1892,7 @@ where
     };
 
     let worker_sys = format!(
-        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.7.0).\n\
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.7.1).\n\
          {role_guidance}\n\
          ## High-Speed ReAct, MCP-First & Anti-Stall Discipline (MANDATORY)\n\
          1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for `tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\
@@ -2139,26 +2107,55 @@ where
                 let run_c = run_id.to_string();
                 let cfg_c = cfg.clone();
                 let host_c = host_env.to_string();
+                let cancel_c = sub_cancel.clone();
                 join_set.spawn(async move {
                     let _permit = permit_sem.acquire_owned().await.ok();
                     let mut noop_swarm = |_ev: SwarmEvent| {};
-                    let (obs, item) = execute_agent_tool(
-                        &st_c,
-                        &ws_c,
-                        &run_c,
-                        &cfg_c,
-                        &host_c,
-                        &call,
-                        &mut noop_swarm,
-                    )
-                    .await;
+                    let (obs, item) = tokio::select! {
+                        biased;
+                        _ = cancel_c.cancelled() => (
+                            "子智能体工具执行已被用户中断。".to_string(),
+                            StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "guard".to_string(),
+                                title: format!("已中断: {}", call.name),
+                                detail: "用户手动停止当前会话".to_string(),
+                                status: Some("error".to_string()),
+                                output_preview: Some("⏹ 已按用户请求立即中断子智能体工具调用。".to_string()),
+                                exit_code: None,
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(0),
+                            },
+                        ),
+                        res = execute_agent_tool(
+                            &st_c,
+                            &ws_c,
+                            &run_c,
+                            &cfg_c,
+                            &host_c,
+                            &call,
+                            &mut noop_swarm,
+                        ) => res,
+                    };
                     (idx, call.id, obs, item)
                 });
             }
             let mut ordered: Vec<(usize, String, String, StepStreamItem)> = Vec::with_capacity(calls.len());
-            while let Some(res) = join_set.join_next().await {
-                if let Ok(tuple) = res {
-                    ordered.push(tuple);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = sub_cancel.cancelled() => {
+                        join_set.abort_all();
+                        break;
+                    }
+                    maybe_res = join_set.join_next() => {
+                        match maybe_res {
+                            Some(Ok(tuple)) => ordered.push(tuple),
+                            Some(Err(_)) => {}
+                            None => break,
+                        }
+                    }
                 }
             }
             ordered.sort_by_key(|(idx, _, _, _)| *idx);
@@ -2170,16 +2167,38 @@ where
                 if sub_cancel.is_cancelled() {
                     break;
                 }
-                let (obs, item) = execute_agent_tool(
-                    state,
-                    ws,
-                    run_id,
-                    cfg,
-                    host_env,
-                    call,
-                    on_swarm_event,
-                )
-                .await;
+                let (obs, item) = tokio::select! {
+                    biased;
+                    _ = sub_cancel.cancelled() => {
+                        if matches!(call.name.as_str(), "run_shell" | "Bash" | "bash") {
+                            state.shell_pool.try_close_all();
+                        }
+                        (
+                            "子智能体工具执行已被用户中断。".to_string(),
+                            StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "guard".to_string(),
+                                title: format!("已中断: {}", call.name),
+                                detail: "用户手动停止当前会话".to_string(),
+                                status: Some("error".to_string()),
+                                output_preview: Some("⏹ 已按用户请求立即中断子智能体工具调用。".to_string()),
+                                exit_code: None,
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(0),
+                            },
+                        )
+                    }
+                    res = execute_agent_tool(
+                        state,
+                        ws,
+                        run_id,
+                        cfg,
+                        host_env,
+                        call,
+                        on_swarm_event,
+                    ) => res,
+                };
                 batch_results.push((call.id.clone(), obs, item));
             }
         }

@@ -135,7 +135,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
             Handler
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)]">
-            v0.7.0
+            v0.7.1
           </span>
         </div>
       </div>

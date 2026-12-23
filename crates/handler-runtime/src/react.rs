@@ -336,7 +336,7 @@ fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> String
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            "You are Handler v0.7.0, an autonomous offensive security & engineering agent. \
+            "You are Handler v0.7.1, an autonomous offensive security & engineering agent. \
              Be concise, evidence-driven, and verify claims against real tool outputs and disk artifacts. \
              Never fabricate findings, flags, or tool outputs (Zero-Schrödinger Verification)."
                 .to_string()

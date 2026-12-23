@@ -710,11 +710,20 @@ impl DesktopState {
         let ctf_has_src_dirs = ws.config().project_mode == handler_core::ProjectMode::Ctf
             && (!ws.root().join("challenges").is_dir()
                 || ws.root().join("assets").is_dir()
-                || ws.root().join("reports").is_dir());
+                || ws.root().join("reports").is_dir()
+                || ws.root().join("runs").is_dir()
+                || fs::read_dir(ws.root())
+                    .map(|rd| {
+                        rd.flatten().any(|e| {
+                            e.path().is_dir()
+                                && e.file_name().to_string_lossy().starts_with("run_")
+                        })
+                    })
+                    .unwrap_or(false));
         let clean_v070 = is_v068 && !has_leftovers && !ctf_has_src_dirs;
         Ok(ProjectLayoutStatusDto {
             workspace_path: ws.root().display().to_string(),
-            layout_version: if clean_v070 { "v0.7.0" } else { "v0.6.7" }.to_string(),
+            layout_version: if clean_v070 { "v0.7.1" } else { "v0.6.7" }.to_string(),
             is_legacy: !clean_v070,
             has_hidden_handler_dir: ws.handler_dir().is_dir(),
             has_policy_json: ws.policy_json_path().is_file(),
@@ -733,7 +742,7 @@ impl DesktopState {
         // walking the Windows <-> WSL 9P UNC mount one file at a time.
         if let Some(wsl_report) = try_fast_wsl_migrate_v068(workspace_path, is_ctf) {
             if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-                meta.layout_version = Some("v0.7.0".to_string());
+                meta.layout_version = Some("v0.7.1".to_string());
                 let _ = self.save_project_meta(workspace_path, meta);
             }
             return Ok(wsl_report);
@@ -742,7 +751,7 @@ impl DesktopState {
         let mut ws = Workspace::open(workspace_path)?;
         let report = ws.migrate_to_v068_layout()?;
         if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-            meta.layout_version = Some("v0.7.0".to_string());
+            meta.layout_version = Some("v0.7.1".to_string());
             let _ = self.save_project_meta(workspace_path, meta);
         }
         let already_v068 = !report.migrated
@@ -753,7 +762,7 @@ impl DesktopState {
             already_v068,
             moved_entries: report.moved_entries,
             warnings: report.skipped_entries,
-            layout_version: "v0.7.0".to_string(),
+            layout_version: "v0.7.1".to_string(),
         })
     }
 
@@ -1595,7 +1604,7 @@ def rm_if_empty(p):
     except OSError:
         pass
 
-def move_file_merge(src, dst, label):
+def move_file_merge(src, dst, label, rename_on_conflict=False):
     if os.path.exists(dst):
         try:
             if os.path.isfile(src) and os.path.isfile(dst) and os.path.getsize(src) == os.path.getsize(dst):
@@ -1604,8 +1613,17 @@ def move_file_merge(src, dst, label):
                 return
         except OSError:
             pass
-        skipped.append(label + ' (destination exists)')
-        return
+        if rename_on_conflict and os.path.isfile(src):
+            base, ext = os.path.splitext(dst)
+            idx = 1
+            cand = f"{base}.legacy{ext}"
+            while os.path.exists(cand):
+                idx += 1
+                cand = f"{base}.legacy{idx}{ext}"
+            dst = cand
+        else:
+            skipped.append(label + ' (destination exists)')
+            return
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
         os.rename(src, dst)
@@ -1614,7 +1632,7 @@ def move_file_merge(src, dst, label):
         os.remove(src)
     moved.append(label)
 
-def move_dir_fast(src, dst, label):
+def move_dir_fast(src, dst, label, rename_on_conflict=False):
     if os.path.isdir(dst) and is_dir_empty(dst):
         try:
             os.rmdir(dst)
@@ -1629,21 +1647,31 @@ def move_dir_fast(src, dst, label):
         except OSError:
             pass
     os.makedirs(dst, exist_ok=True)
-    for ent in os.scandir(src):
+    for ent in list(os.scandir(src)):
         s_child = ent.path
         d_child = os.path.join(dst, ent.name)
         c_label = f"{label}/{ent.name}"
         if ent.is_dir(follow_symlinks=False):
-            move_dir_fast(s_child, d_child, c_label)
+            move_dir_fast(s_child, d_child, c_label, rename_on_conflict=rename_on_conflict)
             rm_if_empty(s_child)
         else:
-            move_file_merge(s_child, d_child, c_label)
+            move_file_merge(s_child, d_child, c_label, rename_on_conflict=rename_on_conflict)
     rm_if_empty(src)
+
+def is_root_run_dir(name, full_path):
+    return os.path.isdir(full_path) and name.startswith('run_') and len(name) > 4
 
 legacy_files = ['workspace.toml', 'project_meta.json', 'AGENTS.md']
 legacy_dirs = ['graph', 'memory', 'scratch', 'artifacts']
 has_legacy = any(os.path.isfile(os.path.join(root, f)) for f in legacy_files) or any(os.path.isdir(os.path.join(root, d)) for d in legacy_dirs)
-ctf_needs = is_ctf and (not os.path.isdir(os.path.join(root, 'challenges')) or os.path.isdir(os.path.join(root, 'assets')) or os.path.isdir(os.path.join(root, 'reports')))
+has_root_runs = is_ctf and any(is_root_run_dir(e.name, e.path) for e in os.scandir(root))
+ctf_needs = is_ctf and (
+    not os.path.isdir(os.path.join(root, 'challenges'))
+    or os.path.isdir(os.path.join(root, 'assets'))
+    or os.path.isdir(os.path.join(root, 'reports'))
+    or os.path.isdir(os.path.join(root, 'runs'))
+    or has_root_runs
+)
 already_v068 = os.path.isfile(os.path.join(handler_dir, 'workspace.toml')) and not has_legacy and not ctf_needs
 
 if already_v068:
@@ -1651,16 +1679,33 @@ if already_v068:
     sys.exit(0)
 
 if is_ctf:
-    for d in ['challenges', 'attachments', 'work', 'writeups', '.handler']:
+    for d in ['challenges', 'attachments', 'work', 'writeups', '.handler', os.path.join('.handler', 'runs')]:
         os.makedirs(os.path.join(root, d), exist_ok=True)
-    for src_d in [os.path.join('assets', 'traffic'), 'assets', 'reports', 'uploads', 'runs']:
+    # Remove empty legacy SRC dirs or tuck non-empty assets/reports/uploads/runs cleanly inside .handler/
+    for src_d, target_sub in [
+        ('assets', 'legacy_assets'),
+        ('reports', 'legacy_reports'),
+        ('uploads', 'legacy_uploads'),
+        ('runs', 'runs'),
+    ]:
         p = os.path.join(root, src_d)
-        if os.path.isdir(p) and is_dir_empty(p):
+        if not os.path.isdir(p):
+            continue
+        if is_dir_empty(p):
             try:
                 os.rmdir(p)
                 moved.append(f'removed empty {src_d}/')
             except OSError:
                 pass
+        else:
+            move_dir_fast(p, os.path.join(handler_dir, target_sub), src_d, rename_on_conflict=True)
+    # Move root-level `run_*` directories into `.handler/runs/<run_id>` (flattening `run_x/run_x/` nesting)
+    for ent in list(os.scandir(root)):
+        if is_root_run_dir(ent.name, ent.path):
+            nested = os.path.join(ent.path, ent.name)
+            if os.path.isdir(nested):
+                move_dir_fast(nested, os.path.join(handler_dir, 'runs', ent.name), f'{ent.name}/{ent.name}', rename_on_conflict=True)
+            move_dir_fast(ent.path, os.path.join(handler_dir, 'runs', ent.name), ent.name, rename_on_conflict=True)
 else:
     for d in ['assets', os.path.join('assets', 'traffic'), 'reports', 'uploads', 'runs', '.handler']:
         os.makedirs(os.path.join(root, d), exist_ok=True)
@@ -1681,17 +1726,18 @@ if os.path.isdir(gdir):
 for dname in ['memory', 'scratch']:
     s = os.path.join(root, dname)
     if os.path.isdir(s):
-        move_dir_fast(s, os.path.join(handler_dir, dname), dname)
+        move_dir_fast(s, os.path.join(handler_dir, dname), dname, rename_on_conflict=True)
 
 adir = os.path.join(root, 'artifacts')
 if os.path.isdir(adir):
-    for ent in os.scandir(adir):
+    runs_target_base = os.path.join(handler_dir, 'runs') if is_ctf else os.path.join(root, 'runs')
+    for ent in list(os.scandir(adir)):
         if ent.is_dir(follow_symlinks=False):
-            run_parent = os.path.join(root, 'runs', ent.name)
+            run_parent = os.path.join(runs_target_base, ent.name)
             os.makedirs(run_parent, exist_ok=True)
-            move_dir_fast(ent.path, os.path.join(run_parent, 'artifacts'), f'artifacts/{ent.name}')
+            move_dir_fast(ent.path, os.path.join(run_parent, 'artifacts'), f'artifacts/{ent.name}', rename_on_conflict=True)
         elif ent.is_file(follow_symlinks=False):
-            move_file_merge(ent.path, os.path.join(root, 'runs', ent.name), f'artifacts/{ent.name}')
+            move_file_merge(ent.path, os.path.join(runs_target_base, ent.name), f'artifacts/{ent.name}', rename_on_conflict=True)
     rm_if_empty(adir)
 
 for d in [os.path.join(handler_dir, 'memory', 'sessions'), os.path.join(handler_dir, 'scratch')]:
@@ -1756,6 +1802,6 @@ print(json.dumps({
         already_v068,
         moved_entries,
         warnings,
-        layout_version: "v0.7.0".to_string(),
+        layout_version: "v0.7.1".to_string(),
     })
 }

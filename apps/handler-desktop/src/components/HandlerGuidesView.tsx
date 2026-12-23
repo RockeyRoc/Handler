@@ -151,7 +151,7 @@ export const HandlerGuidesView: React.FC<HandlerGuidesViewProps> = ({ onBack }) 
           <span>返回</span>
         </button>
         <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--text-muted)]">
-          GUIDES · Handler v0.7.0
+          GUIDES · Handler v0.7.1
         </span>
       </div>
 

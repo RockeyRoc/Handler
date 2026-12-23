@@ -22,6 +22,7 @@ import {
   Laptop,
   Layers,
   ListChecks,
+  Loader2,
   Lock,
   Minimize2,
   Network,
@@ -116,8 +117,9 @@ interface ComposerProps {
   skills: SkillIndexEntry[];
   graphNodes?: GraphNode[];
   running: boolean;
+  stopping?: boolean;
   onSend: (attachments?: ChatAttachmentItem[]) => void;
-  onInjectMessage?: () => void;
+  onInjectMessage?: (text?: string) => void;
   pendingInjections?: InjectedUserMessageDto[];
   onCancel: () => void;
   onFileUploaded?: (file: WorkspaceFileDto) => void;
@@ -252,6 +254,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   skills,
   graphNodes = [],
   running,
+  stopping = false,
   onSend,
   onInjectMessage,
   pendingInjections = [],
@@ -1494,14 +1497,15 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 }
               }
 
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 if (running) {
                   const trimmed = prompt.trim();
                   if (/^\/(btw|compact|small-model|prompt|mcp|report)\b/i.test(trimmed)) {
                     tryHandleDirectSlashSubmission(prompt);
                   } else if (trimmed && onInjectMessage) {
-                    onInjectMessage();
+                    setLocalPrompt("");
+                    onInjectMessage(trimmed);
                   }
                 } else if (prompt.trim() || attachedFiles.length > 0) {
                   handleSendWithAttachments();
@@ -2278,8 +2282,13 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 {onInjectMessage && (
                   <button
                     type="button"
-                    disabled={!prompt.trim()}
-                    onClick={onInjectMessage}
+                    disabled={!prompt.trim() || stopping}
+                    onClick={() => {
+                      const trimmed = prompt.trim();
+                      if (!trimmed) return;
+                      setLocalPrompt("");
+                      onInjectMessage(trimmed);
+                    }}
                     className="h-8 px-3 rounded-full bg-sky-500/20 border border-sky-500/45 text-sky-200 text-xs font-medium inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed hover:bg-sky-500/30 transition"
                     title="在任务进行中实时插入补充信息（Enter）"
                   >
@@ -2291,8 +2300,17 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                   type="button"
                   onClick={onCancel}
                   className="h-8 px-3.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-1.5 hover:bg-rose-500/30 transition"
+                  title={stopping ? "再次点击强制重试中断当前会话" : "立即中断当前会话并保存已有进展"}
                 >
-                  <Square className="w-3 h-3 fill-current" /> 停止
+                  {stopping ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" /> 正在停止
+                    </>
+                  ) : (
+                    <>
+                      <Square className="w-3 h-3 fill-current" /> 停止
+                    </>
+                  )}
                 </button>
               </div>
             ) : (

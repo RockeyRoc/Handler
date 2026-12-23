@@ -41,7 +41,7 @@ pub use shared_memory::{
     generate_memory_description, has_forbidden_memory_title_noise,
     is_user_interrupted_empty_boilerplate, should_skip_empty_session_report,
     truncate_single_line_description, validate_three_section_memory_body, EmbeddingConfig,
-    MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SessionReportInput,
+    MemoryCleanReport, MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SessionReportInput,
     SharedMemoryEngine, SharedMemoryRecord, SharedMemorySearchHit, SharedMemoryUpdateRequest,
     SharedMemoryWriteRequest, MEMORY_DESCRIPTION_MAX_CHARS,
 };

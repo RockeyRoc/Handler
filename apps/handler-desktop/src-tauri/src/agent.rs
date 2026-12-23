@@ -1570,9 +1570,15 @@ pub(crate) fn build_agent_system_prompt(
     };
 
     let active_work_dir = ws.task_work_dir(&core_state.run_id);
-    let ws_display = active_work_dir.display().to_string();
+    let is_wsl_exec = crate::hosts::is_wsl_host_id(host_env);
+    let ws_display = if is_wsl_exec {
+        crate::hosts::native_host_path_for_host(&active_work_dir, host_env)
+    } else {
+        active_work_dir.display().to_string()
+    };
     let wsl_path_hint = if cfg!(windows) {
-        win_to_wsl_path(&ws_display).unwrap_or_else(|_| ws_display.clone())
+        win_to_wsl_path(&active_work_dir.display().to_string())
+            .unwrap_or_else(|_| ws_display.clone())
     } else {
         ws_display.clone()
     };
@@ -1617,7 +1623,17 @@ pub(crate) fn build_agent_system_prompt(
     let memory_digest = if ws.config().is_standalone {
         state
             .shared_memory
-            .build_agent_digest(Some(&ws.config().project_slug), Some("main"), 1200)
+            .build_agent_digest(Some(&format!("standalone:{}", core_state.run_id)), Some("main"), 1200)
+            .unwrap_or_default()
+    } else if ws.config().project_mode == ProjectMode::Ctf {
+        // v0.7.1: CTF mode disables global_assets.md recall to prevent dynamic target IP cross-contamination
+        state
+            .shared_memory
+            .build_project_startup_digest_ctf(
+                Some(&ws.config().project_slug),
+                Some("main"),
+                1200,
+            )
             .unwrap_or_default()
     } else {
         state
@@ -1638,13 +1654,19 @@ pub(crate) fn build_agent_system_prompt(
         .take(36)
         .collect();
 
+    let prompt_work_dir = if is_wsl_exec {
+        wsl_path_hint.clone()
+    } else {
+        format!("{ws_display} (Linux/Kali path: {wsl_path_hint})")
+    };
+
     let assembled = assemble_three_layer_prompt_with_profile(
         role,
         prompt_profile,
         &role_template,
         &DynamicPromptContext {
             host_label: format!("{host_env} (WSL Distro: {wsl_distro}; SSH: {ssh_summary})"),
-            work_dir: format!("{ws_display} (Linux/Kali path: {wsl_path_hint})"),
+            work_dir: prompt_work_dir.clone(),
             available_tools,
             project_instructions: agents_md,
             memory_digest,
@@ -1659,7 +1681,7 @@ pub(crate) fn build_agent_system_prompt(
          - **Active Mode**: `{}` (Execution Mode: {:?} | Prompt Profile: `{}`)\n\
          - **Default Execution Host**: `{host_env}` (WSL Distro: `{wsl_distro}`)\n\
          - **Configured SSH Hosts**: {ssh_summary}\n\
-         - **Conversation Workdir**: `{ws_display}` (Linux/Kali path: `{wsl_path_hint}`)\n\
+         - **Conversation Workdir**: `{prompt_work_dir}`\n\
          - **Conversational Intelligence Rule**:\n\
            1. Respond naturally, thoughtfully, and accurately in the same language as the user (Chinese if the user writes Chinese).\n\
            2. For ordinary greetings or purely conceptual Q&A that need no target/file interaction, reply directly without calling tools.\n\
@@ -2254,6 +2276,18 @@ pub(crate) fn normalize_tool_call_name(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "bash"
+        | "sh"
+        | "shell"
+        | "exec_command"
+        | "run_command"
+        | "run_terminal_command"
+        | "execute_command"
+        | "run_shell_command" => return "run_shell".to_string(),
+        "lookup_kb" => return "kb_search".to_string(),
+        _ => {}
+    }
     for prefix in [
         "mcp__kali-mcp__",
         "mcp_kali_mcp_",
@@ -2490,7 +2524,13 @@ fn format_step_title(name: &str, args: &Value) -> String {
     }
     match name {
         "run_shell" => {
-            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("").trim();
+            let cmd = args
+                .get("command")
+                .or_else(|| args.get("cmd"))
+                .or_else(|| args.get("script"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let short: String = cmd.chars().take(68).collect();
             if short.is_empty() {
                 "执行命令".to_string()
@@ -2657,6 +2697,8 @@ fn auto_phase_narration(calls: &[ParsedToolCall]) -> String {
     let args: Value = serde_json::from_str(&first.arguments_json).unwrap_or_else(|_| json!({}));
     let target = args
         .get("command")
+        .or_else(|| args.get("cmd"))
+        .or_else(|| args.get("script"))
         .or_else(|| args.get("path"))
         .and_then(Value::as_str)
         .unwrap_or(".")
@@ -2667,11 +2709,12 @@ fn auto_phase_narration(calls: &[ParsedToolCall]) -> String {
     } else {
         String::new()
     };
-    match first.name.as_str() {
+    let norm_first = normalize_tool_call_name(&first.name);
+    match norm_first.as_str() {
         "run_shell" => format!("正在工作区中执行 `{short}`{suffix} 并收集输出..."),
-        "read_file" => format!("正在读取 `{short}`{suffix} 以确认上下文细节..."),
+        "read_file" | "Read" => format!("正在读取 `{short}`{suffix} 以确认上下文细节..."),
         "list_dir" => format!("正在浏览 `{short}`{suffix} 的目录结构..."),
-        "write_file" => format!("正在写入/更新 `{short}`{suffix}..."),
+        "write_file" | "Write" | "Edit" => format!("正在写入/更新 `{short}`{suffix}..."),
         "record_wp_step" => "正在向研究图谱记录关键 WP 里程碑...".to_string(),
         other => format!("正在调用 `{other}`{suffix}..."),
     }
@@ -2707,6 +2750,8 @@ pub(crate) async fn execute_agent_tool(
         "run_shell" => {
             let cmd_str = args
                 .get("command")
+                .or_else(|| args.get("cmd"))
+                .or_else(|| args.get("script"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
@@ -3033,7 +3078,16 @@ pub(crate) async fn execute_agent_tool(
                         "exit_code={:?}, timed_out={timed_out}, artifact={ev_str}\noutput:\n{output}",
                         exit_code
                     );
-                    if let Some(cve_cta) = handler_brain::detect_versioned_service_banner(&output) {
+                    if let Some(cve_cta) = handler_runtime::global_cve_auto_hint().format_hint_block(
+                        &output,
+                        |banner| {
+                            vec![format!(
+                                "[cve_auto_hint] 检测到 {} — 建议优先调用 `cve_search_latest(\"{}\")` 核查已知公告与默认配置基线。",
+                                banner.display_label(),
+                                banner.display_label()
+                            )]
+                        },
+                    ) {
                         obs.push_str(&format!("\n\n<system-reminder>\n{cve_cta}\n</system-reminder>"));
                     }
                     (obs, item)
@@ -6823,6 +6877,8 @@ where
         })
         .unwrap_or_default();
     let mut budget_warned = false;
+    let mut ctf_l1_soft_hint_emitted = false;
+    let injection_notify = state.injection_notifier(run_id);
 
     let mut iter: usize = 0;
     loop {
@@ -7289,8 +7345,16 @@ where
             {
                 lane_wait_nudges += 1;
                 if lane_wait_nudges >= 2 {
-                    // Event-driven bounded wait so newly finished JEV conclusions arrive without busy-looping
-                    let _ = lane_manager.poll_lanes(None, 30).await;
+                    // Event-driven bounded wait: wake immediately on lane completion, user stop, or mid-run injection!
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {}
+                        _ = injection_notify.notified() => {}
+                        _ = lane_manager.poll_lanes(None, 30) => {}
+                    }
+                    if cancel.is_cancelled() {
+                        break;
+                    }
                 }
                 let snaps = lane_manager.snapshot_lanes(None);
                 let still_running: Vec<String> = snaps
@@ -7814,6 +7878,11 @@ where
                         break;
                     }
                     tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            join_set.abort_all();
+                            break;
+                        }
                         maybe_ev = ev_rx.recv(), if rx_open => {
                             match maybe_ev {
                                 Some(ParallelDelegationUiEvent::Swarm(ev)) => on_swarm_event(ev),
@@ -7871,12 +7940,38 @@ where
 
             let mut completed_in_group = 0usize;
             for (idx, call) in run_calls.iter().enumerate() {
-                if cancel.is_cancelled() && parallel_slots.is_none() {
+                if cancel.is_cancelled()
+                    && parallel_slots
+                        .as_ref()
+                        .and_then(|s| s[idx].as_ref())
+                        .is_none()
+                {
                     break;
                 }
                 let (args_val, mut tool_output, mut step_item) =
                     if let Some(precomputed) = parallel_slots.as_mut().and_then(|s| s[idx].take()) {
                         precomputed
+                    } else if completed_in_group > 0
+                        && !state.peek_injected_user_messages(run_id).is_empty()
+                    {
+                        let args_val: Value =
+                            serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+                        let skip_msg =
+                            "已跳过：用户在任务进行中插入了新的实时补充指令，请立即在下一轮优先响应用户指令。"
+                                .to_string();
+                        let skip_item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "guard".to_string(),
+                            title: format!("已让位给用户插话: {}", call.name),
+                            detail: "优先响应实时补充指令".to_string(),
+                            status: Some("done".to_string()),
+                            output_preview: Some(skip_msg.clone()),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(0),
+                        };
+                        (args_val, skip_msg, skip_item)
                     } else {
                         let args_val: Value =
                             serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
@@ -8076,7 +8171,12 @@ where
                             .get("timeout_secs")
                             .and_then(Value::as_u64)
                             .unwrap_or(30);
-                        let res_val = lane_manager.wait_agent_primitive(&ids, wait_all, timeout_secs).await;
+                        let res_val = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => json!({ "interrupted": true, "reason": "cancelled_by_user" }),
+                            _ = injection_notify.notified() => json!({ "interrupted": true, "reason": "user_injection_received" }),
+                            v = lane_manager.wait_agent_primitive(&ids, wait_all, timeout_secs) => v,
+                        };
                         let out_text = serde_json::to_string_pretty(&res_val).unwrap_or_default();
                         let item = StepStreamItem {
                             id: call.id.clone(),
@@ -8220,9 +8320,12 @@ where
                             .get("wait_secs")
                             .and_then(Value::as_u64)
                             .unwrap_or(0);
-                        let res_val = lane_manager
-                            .poll_lanes(filter_ids.as_deref(), wait_secs)
-                            .await;
+                        let res_val = tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => json!({ "active_lanes": lane_manager.active_count(), "confirmed_lanes": 0, "interrupted": true, "reason": "cancelled_by_user" }),
+                            _ = injection_notify.notified() => json!({ "active_lanes": lane_manager.active_count(), "confirmed_lanes": 0, "interrupted": true, "reason": "user_injection_received" }),
+                            v = lane_manager.poll_lanes(filter_ids.as_deref(), wait_secs) => v,
+                        };
                         let out_text = serde_json::to_string_pretty(&res_val).unwrap_or_default();
                         let active = res_val.get("active_lanes").and_then(Value::as_u64).unwrap_or(0);
                         let confirmed = res_val
@@ -9595,16 +9698,37 @@ where
                         ("L2 CoreStateBlock updated.".to_string(), item)
                     }
                     _ => {
-                        execute_agent_tool(
-                            state,
-                            ws,
-                            run_id,
-                            &cfg,
-                            &host_env,
-                            call,
-                            on_swarm_event,
-                        )
-                        .await
+                        let norm_tool = normalize_tool_call_name(&call.name);
+                        tokio::select! {
+                            biased;
+                            _ = cancel.cancelled() => {
+                                if matches!(norm_tool.as_str(), "run_shell" | "Bash" | "bash") {
+                                    state.shell_pool.try_close_all();
+                                }
+                                let item = StepStreamItem {
+                                    id: call.id.clone(),
+                                    kind: "guard".to_string(),
+                                    title: format!("已中断: {}", call.name),
+                                    detail: "用户手动停止当前会话".to_string(),
+                                    status: Some("error".to_string()),
+                                    output_preview: Some("⏹ 已按用户请求立即中断正在执行的工具调用。".to_string()),
+                                    exit_code: None,
+                                    verdict_status: None,
+                                    evidence_path: None,
+                                    elapsed_ms: Some(task_started.elapsed().as_millis() as u64),
+                                };
+                                ("工具执行已被用户手动中断。".to_string(), item)
+                            }
+                            res = execute_agent_tool(
+                                state,
+                                ws,
+                                run_id,
+                                &cfg,
+                                &host_env,
+                                call,
+                                on_swarm_event,
+                            ) => res,
+                        }
                     }
                 };
                     (args_val, tool_output, step_item)
@@ -9897,9 +10021,20 @@ where
                     }
                 }
 
-                // JEV Trigger ①: Flag / confirmed finding check in real tool output (deduplicated per normalized flag)
+                // JEV Trigger ①: Flag / confirmed finding check via FlagSourceGuard (blocks memory/writeups/reports/ledgers/transcripts & empty/placeholder flags)
                 if !is_non_evidence_meta_tool(&call.name) {
-                    if let Some(flag_hit) = detect_flag_candidate(&tool_output) {
+                    let source_path_opt = args_val
+                        .get("file_path")
+                        .or_else(|| args_val.get("path"))
+                        .or_else(|| args_val.get("target_file"))
+                        .and_then(Value::as_str);
+                    if let Some(flag_hit) = handler_core::FlagSourceGuard::scan_tool_output(
+                        &call.name,
+                        source_path_opt,
+                        &tool_output,
+                    )
+                    .flag
+                    {
                         let flag_norm = flag_hit.trim().to_ascii_lowercase();
                         if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
                             let evp_owned = ensure_evidence_file(
@@ -10057,22 +10192,31 @@ where
                             l1.stripped_invisible_count,
                             l1.elapsed_us
                         );
-                        state.emit_security_alert(crate::state::SecurityAlertEvent {
-                            id: format!("l1_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                            run_id: run_id.to_string(),
-                            workspace_path: ws.root().display().to_string(),
-                            layer: "L1_INJECTION".to_string(),
-                            severity: "warn".to_string(),
-                            title: "检测到疑似间接提示词注入，已静默净化".to_string(),
-                            detail: summary_hits.clone(),
-                            target_host: target_origin_hint.map(crate::state::extract_host_from_asset),
-                            asset_id: None,
-                            sha256: Some(l1.raw_sha256.clone()),
-                            action_required: false,
-                            paused: false,
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                        });
-                        on_stream_event(TaskStreamEvent::narration(run_id, format!("🛡️ {summary_hits}")));
+                        if ws.config().project_mode == ProjectMode::Ctf {
+                            // v0.7.1 CTF anti-honeypot noise reduction: wrap silently, log, at most 1 non-blocking soft hint per session
+                            tracing::info!(run_id = %run_id, detail = %summary_hits, "ctf_l1_silent_wrap");
+                            if !ctf_l1_soft_hint_emitted {
+                                ctf_l1_soft_hint_emitted = true;
+                                on_stream_event(TaskStreamEvent::narration(run_id, format!("ℹ️ {summary_hits}（CTF 模式已静默包裹为 <untrusted_target_artifact>）")));
+                            }
+                        } else {
+                            state.emit_security_alert(crate::state::SecurityAlertEvent {
+                                id: format!("l1_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                                run_id: run_id.to_string(),
+                                workspace_path: ws.root().display().to_string(),
+                                layer: "L1_INJECTION".to_string(),
+                                severity: "warn".to_string(),
+                                title: "检测到疑似间接提示词注入，已静默净化".to_string(),
+                                detail: summary_hits.clone(),
+                                target_host: target_origin_hint.map(crate::state::extract_host_from_asset),
+                                asset_id: None,
+                                sha256: Some(l1.raw_sha256.clone()),
+                                action_required: false,
+                                paused: false,
+                                created_at: chrono::Utc::now().to_rfc3339(),
+                            });
+                            on_stream_event(TaskStreamEvent::narration(run_id, format!("🛡️ {summary_hits}")));
+                        }
                         tool_output = l1.wrapped_artifact;
                     } else if l1.stripped_invisible_count > 0 || l1.normalized_homoglyph_count > 0 {
                         tool_output = l1.sanitized_text;
@@ -10106,8 +10250,13 @@ where
                                 det.observe(obs)
                             };
                             if assessment.suspected_honeypot && assessment.should_pause_scan {
-                                honeypot_circuit_broken = true;
                                 let hp_reason = assessment.reasons.join("；");
+                                if ws.config().project_mode == ProjectMode::Ctf {
+                                    // v0.7.1 CTF mode: record observation tag without pausing the main solving loop
+                                    tracing::info!(run_id = %run_id, host = %host_key, reason = %hp_reason, "ctf_l3_tarpit_tag_only");
+                                    tool_output.push_str(&format!("\n\n[L3 观测标签] 主机 `{host_key}` 出现重复响应/焦油坑特征（{hp_reason}），建议核查信息熵并视情况切换路径。"));
+                                } else {
+                                honeypot_circuit_broken = true;
                                 let matched_asset_id = {
                                     let g = store.lock().await;
                                     let pid = &ws.config().project_slug;
@@ -10152,6 +10301,7 @@ where
                                 );
                                 on_stream_event(TaskStreamEvent::narration(run_id, notice.trim().to_string()));
                                 tool_output.push_str(&notice);
+                                }
                             }
                         }
                     }

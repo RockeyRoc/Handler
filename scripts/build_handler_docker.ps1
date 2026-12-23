@@ -1,5 +1,5 @@
 param(
-    [string]$Tag = "handler-docker:v0.7.0",
+    [string]$Tag = "handler-docker:v0.7.1",
     [string]$LatestTag = "handler-docker:latest",
     [double]$MaxSizeGb = 3.0,
     [switch]$SkipSmokeRun
@@ -13,7 +13,7 @@ if (-not (Test-Path $Dockerfile)) {
     throw "Dockerfile not found at $Dockerfile"
 }
 
-Write-Host "[1/4] Building Handler v0.7.0 unified container ($Tag + $LatestTag)..." -ForegroundColor Cyan
+Write-Host "[1/4] Building Handler v0.7.1 unified container ($Tag + $LatestTag)..." -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
     docker build -f $Dockerfile -t $Tag -t $LatestTag .

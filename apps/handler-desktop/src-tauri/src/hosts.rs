@@ -450,6 +450,25 @@ pub fn wsl_host_id_for_distro(distro_name: &str) -> String {
     }
 }
 
+/// Returns `true` if `host_id` targets a WSL Linux distro (e.g. `wsl_kali` or `wsl:<distro>`).
+pub fn is_wsl_host_id(host_id: &str) -> bool {
+    let h = host_id.trim();
+    h == "wsl_kali" || h.starts_with("wsl:")
+}
+
+/// Maps any workspace or file path to the native path format expected by `host_id`:
+/// - For `wsl_kali` / `wsl:*` (or Linux SSH hosts), ALWAYS returns a clean POSIX Linux path
+///   (e.g. `/home/roc/handler-work/...`), never a Windows UNC `\\wsl.localhost\...` path.
+/// - For local Windows host (`host_local`), returns the host-native path string.
+pub fn native_host_path_for_host(raw: &Path, host_id: &str) -> String {
+    let s = raw.display().to_string();
+    if is_wsl_host_id(host_id) || host_id.trim().starts_with("ssh_") {
+        handler_runner::win_to_wsl_path(&s).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
 pub fn resolve_wsl_distro_for_host<'a>(
     disk: &'a HostsDiskState,
     host_id: &str,
@@ -510,6 +529,36 @@ fn cached_wsl_probe_only() -> Option<handler_runner::WslProbeReport> {
     let cache = WSL_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_ref().map(|(_, report)| report.clone())
+}
+
+/// Returns a cached WSL probe report if younger than `max_age`; otherwise runs
+/// `probe_wsl_distros()` (which reads `wsl.exe -l -v` without ever starting stopped distros)
+/// and updates `WSL_PROBE_CACHE`.
+fn cached_or_refresh_wsl_probe(max_age: std::time::Duration) -> Option<handler_runner::WslProbeReport> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let cache = WSL_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref report)) = *guard {
+            if ts.elapsed() < max_age {
+                return Some(report.clone());
+            }
+        }
+    }
+    let fresh = probe_wsl_distros();
+    update_wsl_probe_cache(&fresh);
+    Some(fresh)
+}
+
+/// Refreshes the cached WSL running status immediately on demand (used by `commands::list_hosts`).
+pub fn list_hosts_overview_fresh(handler_home: &Path, wsl_distro: &str) -> Vec<HostOverviewDto> {
+    let disk = load_hosts_disk_state(handler_home);
+    if cfg!(windows) && disk.wsl_as_host_enabled {
+        let _ = cached_or_refresh_wsl_probe(std::time::Duration::from_secs(5));
+    }
+    list_hosts_overview(handler_home, wsl_distro)
 }
 
 pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOverviewDto> {

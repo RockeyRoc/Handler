@@ -1,6 +1,7 @@
 pub mod anti_honeypot;
 pub mod assets;
 pub mod config;
+pub mod ctf_ledger;
 pub mod error;
 pub mod graph;
 pub mod orchestration;
@@ -38,6 +39,11 @@ pub use config::{
     BUILTIN_ROUTE_GROUP_IDS, DEFAULT_GATEWAY_PORT, GATEWAY_PORT_PROBE_MAX,
     LEGACY_ROUTE_PRESET_IDS,
 };
+pub use ctf_ledger::{
+    format_challenge_switch_boundary, CtfBoardChallengeStatus, CtfBoardSnapshot,
+    CtfCategorySummary, CtfChallengeLedgerEntry, CtfContainerState, CtfLedger, FlagScanVerdict,
+    FlagSourceGuard, FlagSubmissionReceipt, PlatformSubmitResponse, SubmitFlagOutcome,
+};
 pub use error::{CoreError, CoreResult};
 pub use graph::{
     AgentMessageRecord, CapabilityCheckpoint, CapabilityKind, ChatMessageRecord, CompactionAnchor,
@@ -73,4 +79,7 @@ pub use trust::{
     SUBPROCESS_ENV_ALLOWLIST,
 };
 pub use verdict::{JudgeSource, PolicyGradedVerdict, Verdict, VerdictStatus};
-pub use workspace::{Workspace, WorkspaceConfig, WorkspaceLayout, WorkspaceMigrationReport};
+pub use workspace::{
+    is_ntfs_ads_name, normalize_ctf_category, strip_ntfs_ads_suffix, Workspace, WorkspaceConfig,
+    WorkspaceLayout, WorkspaceMigrationReport, CTF_STANDARD_CATEGORIES, CURRENT_LAYOUT_VERSION,
+};

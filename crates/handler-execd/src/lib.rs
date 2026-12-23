@@ -1,4 +1,4 @@
-//! `handler-execd` — Persistent Multiplexed Execution Daemon (Handler v0.7.0 P1).
+//! `handler-execd` — Persistent Multiplexed Execution Daemon (Handler v0.7.1 P1).
 //!
 //! Eliminates per-command cold-start overhead (`wsl.exe` / `powershell.exe` / `/bin/bash`
 //! process creation) by maintaining a warm persistent worker pool (shell + HTTP keep-alive)

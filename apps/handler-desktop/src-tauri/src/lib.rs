@@ -212,7 +212,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.7.0")
+                        .tooltip("Handler v0.7.1")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -519,6 +519,9 @@ pub fn run() {
             commands::save_project_policy,
             commands::set_prompt_profile,
             commands::get_prompt_profile,
+            commands::get_ctf_board_snapshot,
+            commands::get_prompt_profile_overlay,
+            commands::save_prompt_profile_overlay,
             commands::execute_slash_command,
             commands::mount_session_mcp,
             commands::list_mounted_session_mcps,
@@ -3473,7 +3476,7 @@ mod tests {
         assert!(shown.iter().any(|f| f.name == ".handler"));
 
         let layout_status = state.get_project_layout_status(&root).expect("layout status");
-        assert_eq!(layout_status.layout_version, "v0.7.0");
+        assert_eq!(layout_status.layout_version, "v0.7.1");
         assert!(!layout_status.is_legacy);
 
         // 2. Policy PDF/Markdown import -> get -> save
@@ -3848,6 +3851,29 @@ mod tests {
             crate::agent_modes::detect_flag_candidate("ignore flag{example}, real is MYCTF{xm_7ec44c8a_wh1t3_pr0c3ss}").as_deref(),
             Some("MYCTF{xm_7ec44c8a_wh1t3_pr0c3ss}")
         );
+    }
+
+    #[test]
+    fn normalize_tool_call_name_maps_shell_aliases_to_run_shell() {
+        for alias in [
+            "Bash",
+            "bash",
+            "sh",
+            "shell",
+            "exec_command",
+            "run_command",
+            "run_terminal_command",
+            "execute_command",
+            "run_shell_command",
+        ] {
+            assert_eq!(
+                crate::agent::normalize_tool_call_name(alias),
+                "run_shell",
+                "alias `{alias}` must normalize to run_shell"
+            );
+        }
+        assert_eq!(crate::agent::normalize_tool_call_name("lookup_kb"), "kb_search");
+        assert_eq!(crate::agent::normalize_tool_call_name("Read"), "Read");
     }
 
     #[test]

@@ -7,7 +7,8 @@
 use crate::assets::{desktop_control_base_url, is_desktop_running, resolve_all_assets};
 use anyhow::Result;
 use clap::Args;
-use handler_core::{GlobalConfig, Workspace};
+use handler_brain::{MemoryCleanReport, SharedMemoryEngine};
+use handler_core::{handler_home_dir, GlobalConfig, Workspace};
 use handler_execd::ExecdRequest;
 use handler_runtime::{HandlerRuntime, RuntimeClientSurface};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,12 @@ pub struct DoctorArgs {
     /// Emit JSON report instead of colored table
     #[arg(long, default_value_t = false)]
     pub json: bool,
+    /// Clean contaminated historical `everywhere` finding and empty/placeholder flag records from Shared Memory
+    #[arg(long, default_value_t = false)]
+    pub clean_memory: bool,
+    /// Optional explicit path to `shared_memory.db` when running `--clean-memory`
+    #[arg(long)]
+    pub memory_db: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,12 +45,56 @@ pub struct DoctorReport {
     pub rows: Vec<DoctorCheckRow>,
     pub lazy_mcp_first_turn_tokens: usize,
     pub total_mcp_tools: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_clean: Option<MemoryCleanReport>,
 }
 
 pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
     let assets = resolve_all_assets(Some(&args.config));
     let cfg = GlobalConfig::load_or_default(&assets.config_path);
     let mut rows = Vec::new();
+    let mut memory_clean_report: Option<MemoryCleanReport> = None;
+
+    if args.clean_memory {
+        let home = handler_home_dir();
+        let mem_root = home.join("memory");
+        let db_path = args.memory_db.clone().unwrap_or_else(|| {
+            let preferred = home.join("shared_memory.db");
+            if preferred.is_file() {
+                preferred
+            } else {
+                home.join("memory.db")
+            }
+        });
+        match SharedMemoryEngine::open(mem_root, db_path.clone())
+            .and_then(|eng| eng.clean_contaminated_memories())
+        {
+            Ok(rep) => {
+                rows.push(DoctorCheckRow {
+                    category: "Memory".into(),
+                    item: "Clean Memory".into(),
+                    status: "OK".into(),
+                    detail: format!(
+                        "removed {} everywhere-findings, {} empty/fake flags; preserved {} lessons ({} total remaining) [{}]",
+                        rep.removed_everywhere_findings,
+                        rep.removed_empty_or_fake_flags,
+                        rep.preserved_lessons,
+                        rep.total_remaining,
+                        db_path.display()
+                    ),
+                });
+                memory_clean_report = Some(rep);
+            }
+            Err(e) => {
+                rows.push(DoctorCheckRow {
+                    category: "Memory".into(),
+                    item: "Clean Memory".into(),
+                    status: "FAIL".into(),
+                    detail: format!("failed to clean {}: {e}", db_path.display()),
+                });
+            }
+        }
+    }
 
     rows.push(DoctorCheckRow {
         category: "Config".into(),
@@ -235,6 +286,7 @@ pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
         rows,
         lazy_mcp_first_turn_tokens: metrics.first_turn_estimated_tokens,
         total_mcp_tools: metrics.total_registered_tools,
+        memory_clean: memory_clean_report,
     };
 
     if args.json {

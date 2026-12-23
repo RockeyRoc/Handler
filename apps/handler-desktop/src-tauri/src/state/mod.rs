@@ -79,6 +79,7 @@ pub fn lock_or_recover<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 
 pub struct PermissionEntry {
+    pub run_id: String,
     pub sender: Option<tokio::sync::oneshot::Sender<PermissionDecisionKind>>,
     pub resolved: Option<PermissionDecisionKind>,
 }
@@ -113,6 +114,9 @@ pub struct DesktopState {
     pub disabled_external_agents: Arc<StdMutex<HashSet<String>>>,
     pub general_settings: Arc<StdMutex<GeneralSettingsDto>>,
     pub active_cancels: Arc<StdMutex<HashMap<String, CancellationToken>>>,
+    pub pre_cancelled_runs: Arc<StdMutex<HashSet<String>>>,
+    pub active_run_workspaces: Arc<StdMutex<HashMap<String, PathBuf>>>,
+    pub user_injection_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
     pub cached_security_tools: Arc<StdMutex<Vec<SecurityToolStatus>>>,
     pub custom_tools: Arc<StdMutex<Vec<SecurityToolSpec>>>,
     pub agent_gateway_bindings: Arc<StdMutex<BTreeMap<String, AgentGatewayBindingDisk>>>,
@@ -317,12 +321,12 @@ pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usiz
     let reg_path = skills_root.join("registry.json");
     let refresh_reg = !reg_path.is_file()
         || fs::read_to_string(&reg_path)
-            .map(|r| !r.contains("\"version\": \"0.7.0\""))
+            .map(|r| !r.contains("\"version\": \"0.7.1\""))
             .unwrap_or(true);
     if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
-    let _ = fs::write(&md_stamp, b"0.7.0");
+    let _ = fs::write(&md_stamp, b"0.7.1");
 
     Ok(written)
 }
@@ -496,7 +500,7 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.7.0")
+                    !existing.contains("v0.7.1")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -670,6 +674,9 @@ impl DesktopState {
             disabled_external_agents: Arc::new(StdMutex::new(disabled)),
             general_settings: Arc::new(StdMutex::new(general_settings)),
             active_cancels: Arc::new(StdMutex::new(HashMap::new())),
+            pre_cancelled_runs: Arc::new(StdMutex::new(HashSet::new())),
+            active_run_workspaces: Arc::new(StdMutex::new(HashMap::new())),
+            user_injection_notifiers: Arc::new(StdMutex::new(HashMap::new())),
             cached_security_tools: Arc::new(StdMutex::new(initial_tools)),
             custom_tools: Arc::new(StdMutex::new(persisted_arsenal.custom_tools)),
             agent_gateway_bindings: Arc::new(StdMutex::new(persisted_arsenal.bindings)),
@@ -907,6 +914,28 @@ impl DesktopState {
         drained
     }
 
+    pub fn injection_notifier(&self, run_id: &str) -> Arc<tokio::sync::Notify> {
+        let key = run_id.trim();
+        let mut guard = lock_or_recover(&self.user_injection_notifiers);
+        guard
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+            .clone()
+    }
+
+    pub fn notify_user_injection(&self, run_id: &str) {
+        let key = run_id.trim();
+        if key.is_empty() {
+            return;
+        }
+        let notifier = lock_or_recover(&self.user_injection_notifiers)
+            .get(key)
+            .cloned();
+        if let Some(n) = notifier {
+            n.notify_waiters();
+        }
+    }
+
     pub fn inject_run_user_message(
         &self,
         workspace_path: &Path,
@@ -927,11 +956,20 @@ impl DesktopState {
             content: clean_text.to_string(),
             created_at: chrono::Utc::now().to_rfc3339(),
         };
+        // Resolve effective workspace path: fall back to active_run_workspaces when standalone run hasn't synced yet.
+        let effective_ws_path = if !workspace_path.as_os_str().is_empty() {
+            Some(workspace_path.to_path_buf())
+        } else {
+            lock_or_recover(&self.active_run_workspaces)
+                .get(clean_run)
+                .cloned()
+        };
         // Persist immediately into SQLite chat_messages + session_messages so mid-run cancellation never loses it.
-        if !workspace_path.as_os_str().is_empty() {
-            if let Ok(ws) = Workspace::open(workspace_path) {
+        if let Some(ws_path) = effective_ws_path {
+            if let Ok(ws) = Workspace::open(&ws_path) {
                 if let Ok(store) = GraphStore::open(&ws.graph_db_path()) {
                     let mut user_msg = ChatMessageRecord::new(clean_run, "user", clean_text);
+                    user_msg.id = dto.id.clone();
                     user_msg.model_used = Some("user_injection".to_string());
                     let _ = store.insert_chat_message(&user_msg);
                     let _ = store.append_session_message(
@@ -947,6 +985,7 @@ impl DesktopState {
                 .or_default()
                 .push_back(dto.clone());
         }
+        self.notify_user_injection(clean_run);
         self.emit_user_injection_updated(clean_run, None);
         Ok(dto)
     }
@@ -2236,6 +2275,14 @@ impl DesktopState {
     pub fn list_runs(&self, workspace_path: &Path) -> anyhow::Result<Vec<RunRecord>> {
         let ws = Workspace::open(workspace_path)?;
         let store = GraphStore::open(&ws.graph_db_path())?;
+        let audit_primary = ws.artifacts_dir().join("audit.jsonl");
+        if audit_primary.is_file() {
+            let _ = store.reconcile_runs_from_audit_jsonl(&audit_primary);
+        }
+        let audit_alt = ws.root().join("runs").join("audit.jsonl");
+        if audit_alt != audit_primary && audit_alt.is_file() {
+            let _ = store.reconcile_runs_from_audit_jsonl(&audit_alt);
+        }
         Ok(store.list_runs()?)
     }
 
@@ -2795,13 +2842,36 @@ impl DesktopState {
             }
         };
         self.set_session_jev_guard_mode(&run_id, effective_jev_mode);
+        struct RunLifecycleCleanup {
+            run_id: String,
+            active_cancels: Arc<StdMutex<HashMap<String, CancellationToken>>>,
+            active_run_workspaces: Arc<StdMutex<HashMap<String, PathBuf>>>,
+            user_injection_notifiers: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+        }
+        impl Drop for RunLifecycleCleanup {
+            fn drop(&mut self) {
+                lock_or_recover(&self.active_cancels).remove(&self.run_id);
+                lock_or_recover(&self.active_run_workspaces).remove(&self.run_id);
+                lock_or_recover(&self.user_injection_notifiers).remove(&self.run_id);
+            }
+        }
         {
             let mut guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
             if guard.contains_key(&run_id) {
                 anyhow::bail!("当前会话正在执行中，请等待本轮完成或使用实时补充指令");
             }
+            if lock_or_recover(&self.pre_cancelled_runs).remove(&run_id) {
+                cancel.cancel();
+            }
             guard.insert(run_id.clone(), cancel.clone());
         }
+        lock_or_recover(&self.active_run_workspaces).insert(run_id.clone(), ws.root().to_path_buf());
+        let _run_lifecycle_guard = RunLifecycleCleanup {
+            run_id: run_id.clone(),
+            active_cancels: Arc::clone(&self.active_cancels),
+            active_run_workspaces: Arc::clone(&self.active_run_workspaces),
+            user_injection_notifiers: Arc::clone(&self.user_injection_notifiers),
+        };
 
         let run_art_dir = ws.run_artifacts_dir(&run_id);
         fs::create_dir_all(&run_art_dir)?;
@@ -3006,17 +3076,35 @@ impl DesktopState {
                 .default_timeout_secs
                 .max(120);
             let backend = select_backend(&shell_cfg)?;
-            let exec_out = backend
-                .execute(&ExecutionRequest {
-                    run_id: run_id.clone(),
-                    action_id: format!("desktop_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-                    command: cmd_body.clone(),
-                    scratch_dir: ws.scratch_dir(),
-                    artifacts_dir: ws.artifacts_dir(),
-                    timeout_secs: direct_timeout,
-                    max_inline_bytes: max_inline,
-                })
-                .await?;
+            let exec_req = ExecutionRequest {
+                run_id: run_id.clone(),
+                action_id: format!("desktop_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                command: cmd_body.clone(),
+                scratch_dir: ws.scratch_dir(),
+                artifacts_dir: ws.artifacts_dir(),
+                timeout_secs: direct_timeout,
+                max_inline_bytes: max_inline,
+            };
+            let exec_out = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    self.shell_pool.try_close_all();
+                    on_stream_event(TaskStreamEvent::final_report(
+                        &run_id,
+                        "⏹ 直接命令执行已由用户手动中断。".to_string(),
+                        None,
+                    ));
+                    let _ = store.lock().await.update_run_status(&run_id, RunStatus::Aborted);
+                    drop(store);
+                    let _ = forward_handle.await;
+                    return Ok(LaunchTaskResultDto {
+                        run_id,
+                        workspace_path: ws.root().display().to_string(),
+                        title: ws.config().effective_display_name().to_string(),
+                    });
+                }
+                res = backend.execute(&exec_req) => res?,
+            };
 
             let ev_path = match exec_out.artifact_path {
                 Some(p) => p,
@@ -3443,12 +3531,63 @@ impl DesktopState {
     }
 
     pub async fn cancel_active_task(&self, run_id: Option<&str>) -> bool {
+        let target = run_id.map(str::trim).filter(|s| !s.is_empty());
+
+        // 1. Unblock any pending tool permission requests waiting for this run (or all runs).
+        {
+            let mut perms = lock_or_recover(&self.pending_permissions);
+            let matching_keys: Vec<String> = perms
+                .iter()
+                .filter(|(_, e)| target.map(|tid| e.run_id == tid).unwrap_or(true))
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in matching_keys {
+                if let Some(mut entry) = perms.remove(&key) {
+                    entry.resolved = Some(PermissionDecisionKind::Deny);
+                    if let Some(tx) = entry.sender.take() {
+                        let _ = tx.send(PermissionDecisionKind::Deny);
+                    }
+                }
+            }
+        }
+
+        // 2. Cancel all running background tasks belonging to this run (or all runs).
+        {
+            let mut bg = lock_or_recover(&self.run_background_tasks);
+            let mut updated_runs: Vec<String> = Vec::new();
+            for (rid, list) in bg.iter_mut() {
+                if let Some(tid) = target {
+                    if rid != tid {
+                        continue;
+                    }
+                }
+                let mut touched = false;
+                for entry in list.iter_mut() {
+                    if entry.dto.status == "running" {
+                        entry.dto.status = "stopping".to_string();
+                        entry.cancel.cancel();
+                        touched = true;
+                    }
+                }
+                if touched {
+                    updated_runs.push(rid.clone());
+                }
+            }
+            drop(bg);
+            for rid in updated_runs {
+                self.emit_background_tasks_updated(&rid);
+            }
+        }
+
+        // 3. Cancel the run's CancellationToken (or record pre-cancel if launch_task is still initializing).
         let guard = self.active_cancels.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(target_id) = run_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(target_id) = target {
             if let Some(token) = guard.get(target_id) {
                 token.cancel();
                 return true;
             }
+            drop(guard);
+            lock_or_recover(&self.pre_cancelled_runs).insert(target_id.to_string());
             return false;
         }
         if guard.is_empty() {
@@ -3700,6 +3839,9 @@ impl DesktopState {
                 continue;
             };
             let name = entry.file_name().to_string_lossy().to_string();
+            if handler_core::is_ntfs_ads_name(&name) {
+                continue;
+            }
             if name.starts_with('.') {
                 let allow_handler = show_hidden_handler_dir
                     && (name == ".handler"
@@ -3737,7 +3879,7 @@ impl DesktopState {
     pub fn get_project_meta(&self, workspace_path: &Path) -> anyhow::Result<ProjectMetaDto> {
         let ws = Workspace::open(workspace_path)?;
         let layout_ver = if ws.layout() == handler_core::WorkspaceLayout::MinimalV068 {
-            "v0.6.9"
+            handler_core::CURRENT_LAYOUT_VERSION
         } else {
             "v0.6.7"
         };
@@ -3757,7 +3899,11 @@ impl DesktopState {
                         }
                     }
                 }
-                if meta.layout_version.is_none() {
+                if meta.layout_version.is_none()
+                    || meta.layout_version.as_deref() == Some("v0.6.9")
+                    || meta.layout_version.as_deref() == Some("0.7.0")
+                    || meta.layout_version.as_deref() == Some("v0.7.0")
+                {
                     meta.layout_version = Some(layout_ver.to_string());
                 }
                 if meta.policy_file.is_none() && ws.policy_json_path().is_file() {
@@ -3803,7 +3949,12 @@ impl DesktopState {
         let mut ws = Workspace::open(workspace_path)?;
         if !meta.project_mode.trim().is_empty() {
             let mode = handler_core::ProjectMode::parse(&meta.project_mode);
+            let mode_changed = ws.config().project_mode != mode;
             let _ = ws.set_project_mode(mode);
+            if mode_changed {
+                // v0.7.1: Clear transient anti-honeypot/tarpit counters on mode switch
+                lock_or_recover(&self.honeypot_detectors).remove(&ws.root().display().to_string());
+            }
         }
         let meta_path = ws.project_meta_path();
         if let Some(parent) = meta_path.parent() {
@@ -3821,7 +3972,12 @@ impl DesktopState {
             combined.push_str(&format!("# Goal Prompt\n{}\n\n", meta.goal_prompt.trim()));
         }
         if !meta.custom_prompt.trim().is_empty() {
-            combined.push_str(&format!("# Persona & Instructions\n{}\n", meta.custom_prompt.trim()));
+            let cp = meta.custom_prompt.trim();
+            if cp.starts_with("# Persona & Instructions") {
+                combined.push_str(&format!("{cp}\n"));
+            } else {
+                combined.push_str(&format!("# Persona & Instructions\n{cp}\n"));
+            }
         }
         // Only write legacy `.agent/` when workspace is still v0.6.7; v0.6.8 keeps everything under `.handler/`
         if ws.layout() != handler_core::WorkspaceLayout::MinimalV068 {
@@ -4063,11 +4219,13 @@ impl DesktopState {
         content_base64: &str,
     ) -> anyhow::Result<WorkspaceFileDto> {
         let ws = Workspace::open(workspace_path)?;
-        let sanitized = Path::new(file_name)
+        let raw_file_name = handler_core::strip_ntfs_ads_suffix(file_name);
+        let sanitized = Path::new(raw_file_name)
             .file_name()
             .and_then(|n| n.to_str())
+            .map(handler_core::strip_ntfs_ads_suffix)
             .map(str::trim)
-            .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+            .filter(|n| !n.is_empty() && *n != "." && *n != ".." && !handler_core::is_ntfs_ads_name(n))
             .ok_or_else(|| anyhow::anyhow!("invalid file name for upload"))?;
 
         let raw_bytes = B64_STANDARD.decode(content_base64.trim())?;
@@ -4348,6 +4506,9 @@ fn collect_dir_files(
                 continue;
             };
             let name = entry.file_name().to_string_lossy().to_string();
+            if handler_core::is_ntfs_ads_name(&name) {
+                continue;
+            }
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)

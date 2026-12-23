@@ -1,4 +1,4 @@
-//! `handler-server` — Duplex JSON-RPC 2.0 App Server (Codex Paradigm, Handler v0.7.0).
+//! `handler-server` — Duplex JSON-RPC 2.0 App Server (Codex Paradigm, Handler v0.7.1).
 //!
 //! Exposes the standard lifecycle over `stdio`, `WebSocket` (`/ws/rpc`), HTTP (`/rpc`),
 //! and local socket IPC:

@@ -532,9 +532,18 @@ fn escape_xml_attr(raw: &str) -> String {
 pub struct AssetNormalizer;
 
 impl AssetNormalizer {
-    /// Normalizes a domain or host string to lowercase ASCII without scheme/port/path/trailing dot.
+    /// Normalizes a domain or host string to lowercase ASCII without scheme/port/path/trailing dot
+    /// or trailing full-width CJK / ASCII punctuation (`）`, `】`, `、`, etc.).
     pub fn normalize_domain(raw: &str) -> Option<String> {
-        let trimmed = raw.trim();
+        let trimmed = raw
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '(' | '[' | '<' | '（' | '【' | '《' | '「'))
+            .trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ')' | ']' | '>' | ',' | ';' | '）' | '】' | '、' | '。' | '，' | '；' | '》' | '」' | '』'
+                )
+            });
         if trimmed.is_empty() || trimmed.len() > 255 || trimmed.contains('\n') || trimmed.contains('\r') {
             return None;
         }
@@ -596,7 +605,15 @@ impl AssetNormalizer {
 
     /// Parses and normalizes an HTTP/HTTPS site URL into `(canonical_site_url, host, port)`.
     pub fn normalize_site(raw: &str) -> Option<(String, String, u16)> {
-        let trimmed = raw.trim();
+        let trimmed = raw
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '(' | '[' | '<' | '（' | '【' | '《' | '「'))
+            .trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    ')' | ']' | '>' | ',' | ';' | '）' | '】' | '、' | '。' | '，' | '；' | '》' | '」' | '』'
+                )
+            });
         let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
             ("https", r)
         } else if let Some(r) = trimmed.strip_prefix("http://") {
@@ -947,7 +964,11 @@ impl ScopeGuard {
     /// Scans a shell command or tool argument string for URLs/targets and enforces ScopeGuard.
     pub fn check_command(&self, mode: ProjectMode, command_text: &str) -> ScopeDecision {
         for raw_token in command_text.split(|c: char| {
-            c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '\'' | '"' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>' | '（' | '）' | '【' | '】' | '、' | '，' | '。'
+                )
         }) {
             let token = raw_token.trim();
             if token.starts_with("http://") || token.starts_with("https://") {

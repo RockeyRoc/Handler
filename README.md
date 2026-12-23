@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.7.0</h1>
+  <h1>Handler v0.7.1</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Unified Codex-Paradigm Runtime (CLI × Desktop × Docker) · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · Codex 范式统一单核运行时（CLI × 桌面端 × Docker 100% 能力等价与联动） · 安全第二大脑</strong>
@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.7.0.md"><img src="https://img.shields.io/badge/Release-v0.7.0%20T29--T35%20Verified-22c55e.svg" alt="Release v0.7.0" /></a>
+    <a href="docs/RELEASE_v0.7.0.md"><img src="https://img.shields.io/badge/Release-v0.7.1%20T36--T44-22c55e.svg" alt="Release v0.7.1" /></a>
   </p>
 </div>
 
@@ -23,7 +23,15 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.7.0 Key Highlights | 最新核心升级
+### v0.7.1 Key Highlights | 最新核心升级
+
+* **WSL Native Paths, Anti-Double-Write & Zero Lost Runs** (`T36`): Native Linux POSIX paths for `wsl_kali` hosts, `.handler/runs/<run_id>` isolation (no root `run_*` duplicates or nested `run_x/run_x/`), NTFS ADS filtering (`:WPSSyncID` / `:Zone.Identifier`), and atomic `INSERT OR IGNORE` + WAL checkpoint + `audit.jsonl` reconciliation.
+* **Memory Hard Isolation & `FlagSourceGuard`** (`T38`, `T44`): `MemoryScope::Everywhere` hard-rejects `finding`/`flag`, standalone runs bind `standalone:<run_id>`, CTF disables `global_assets.md`, `FlagSourceGuard` blocks memory/writeup/report/ledger/transcript recursion and empty/placeholder flags, `memory_upsert` fixed (`success=1`), and `handler doctor --clean-memory`.
+* **Orthogonal `4 Modes × 2 Editable Profiles`, RE 4-Primitive Pruning, CVE Auto-Hint & `h.py`** (`T37`, `T43`): Editable `~/.handler/prompts/profiles/{minimal,guided}.md` appended orthogonally to `Fast | Solo | MasterWorker | Swarm`, RE pruned to `<=5` core primitives, `<2ms` version-banner→CVE hook (15-min TTL cache, `<=3` lines), and built-in `scripts/lib/h.py`.
+* **Real-Data 7-Category CTF Board & Unified `submit_flag()` Atomic Ledger** (`T39`, `T40`): Removed the `status === "completed"` fake green badge, added `CtfBoardPanel` (`Web / Pwn / Reverse / Crypto / Misc / AI / 其他`) with dynamic denominators, `0ms` local dedup against `.handler/ctf_ledger.json`, append-only `.handler/submissions.jsonl`, and auto-`closed` on `409 invalid_state`.
+* **`ContestScheduler` & Destination-Aware L2 CFI** (`T41`, `T42`): Dynamic `score × (remaining_flags / total_flags)` queue, 45-min hard slot locking (2 chains + 1 RE/firmware), auto `close_container()`, `(challenge_id, ip, title_hash)` guard, 3×500 rebuild, 15-probe circuit breaker, `<=30s` local brute-force timeout, and destination-aware lab CIDR allowlisting.
+
+### v0.7.0 Key Highlights | 既往核心升级
 
 * **Codex-Paradigm Unified Single-Core Runtime & Live Desktop ↔ CLI Linkage (`crates/handler-runtime`, `crates/handler-execd`, `crates/handler-server`, `crates/handler-cli`, `control_api.rs`)**:
   * Consolidates Handler Desktop, interactive `ratatui` CLI TUI, headless `handler exec`, and Docker containers onto one unified Rust runtime (`HandlerRuntime`) with real OpenAI-compatible SSE streaming ReAct, shared OS DPAPI/Keyring `secret://` resolution, JEV dual-lock verification, and shared SQLite `GraphStore` (`ChatMessageRecord` + `GraphNode`).

@@ -1042,6 +1042,27 @@ impl DesktopState {
             return Ok(());
         }
 
+        // v0.7.1: In automated contest / full-auto modes (Turbo / JevAuto), auto-allow scoped
+        // Docker/lab execution commands so headless runs never stall 135s on approval timeouts.
+        let is_automated_mode = matches!(
+            ceiling,
+            handler_core::PermissionCeiling::Turbo | handler_core::PermissionCeiling::JevAuto
+        );
+        let is_lab_docker_net_cmd = {
+            let low = preview.to_ascii_lowercase();
+            (low.contains("docker ") && !low.contains("--privileged") && !low.contains("/.ssh"))
+                || scope_key.eq_ignore_ascii_case("docker_net")
+        };
+        if !is_user_question && is_automated_mode && is_lab_docker_net_cmd {
+            tracing::info!(
+                run_id = %run_id,
+                tool = %tool_name,
+                ceiling = %ceiling.as_str(),
+                "auto_approved_lab_docker_command"
+            );
+            return Ok(());
+        }
+
         let session_key = format!("{run_id}:{tool_name}");
         if !is_user_question
             && (crate::state::lock_or_recover(&self.session_allowed_tools).contains(&session_key)
@@ -1068,6 +1089,12 @@ impl DesktopState {
                 ceiling.as_str()
             ));
         };
+        let run_cancel_opt = crate::state::lock_or_recover(&self.active_cancels)
+            .get(run_id)
+            .cloned();
+        if run_cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Err("任务已由用户中断，取消权限请求。".to_string());
+        }
         let request_id = format!("perm_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
@@ -1075,6 +1102,7 @@ impl DesktopState {
             guard.insert(
                 request_id.clone(),
                 crate::state::PermissionEntry {
+                    run_id: run_id.to_string(),
                     sender: Some(tx),
                     resolved: None,
                 },
@@ -1096,12 +1124,31 @@ impl DesktopState {
                 "Denied(ApprovalUiUnavailable): 审批弹窗事件投递失败 ({emit_err})，已拒绝执行 `{tool_name}`。"
             ));
         }
-        let decision = match tokio::time::timeout(Duration::from_secs(120), rx).await {
-            Ok(Ok(d)) => d,
-            _ => {
-                let mut guard = crate::state::lock_or_recover(&self.pending_permissions);
-                guard.remove(&request_id);
-                return Err("权限请求等待超时或通道关闭，已默认拒绝执行。".to_string());
+        let decision = if let Some(run_cancel) = run_cancel_opt {
+            tokio::select! {
+                biased;
+                _ = run_cancel.cancelled() => {
+                    let mut guard = crate::state::lock_or_recover(&self.pending_permissions);
+                    guard.remove(&request_id);
+                    return Err("任务已由用户手动中断，取消权限等待。".to_string());
+                }
+                res = tokio::time::timeout(Duration::from_secs(120), rx) => match res {
+                    Ok(Ok(d)) => d,
+                    _ => {
+                        let mut guard = crate::state::lock_or_recover(&self.pending_permissions);
+                        guard.remove(&request_id);
+                        return Err("权限请求等待超时或通道关闭，已默认拒绝执行。".to_string());
+                    }
+                }
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_secs(120), rx).await {
+                Ok(Ok(d)) => d,
+                _ => {
+                    let mut guard = crate::state::lock_or_recover(&self.pending_permissions);
+                    guard.remove(&request_id);
+                    return Err("权限请求等待超时或通道关闭，已默认拒绝执行。".to_string());
+                }
             }
         };
         match decision {

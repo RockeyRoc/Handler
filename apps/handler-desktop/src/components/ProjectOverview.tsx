@@ -7,13 +7,11 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
-  Copy,
   Eye,
   EyeOff,
   FileCode2,
   FilePlus,
   FileText,
-  Flag,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -61,6 +59,7 @@ const AssetGraphModal = lazy(() =>
   import("./AssetGraphModal").then((m) => ({ default: m.AssetGraphModal })),
 );
 import type { ProjectSettingsTab } from "./ProjectSettingsModal";
+import { CtfBoardPanel } from "./CtfBoardPanel";
 import { MemoryEditorModal, type MemoryEditorDraft } from "./MemoryEditorModal";
 import { MemoryListView } from "./MemoryListView";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
@@ -943,97 +942,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
 
-            {/* Card 2.5 (v0.7.0): CTF 极简「赛题进度看板」 vs 非 CTF「全局态势图」 */}
+            {/* Card 2.5 (v0.7.1): 真实数据驱动 7 大类 CTF 赛题进度看板 vs 非 CTF 全局态势图 */}
             {workspace.project_mode === "ctf" ? (
-              <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Flag className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>赛题进度看板</span>
-                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[9px] font-mono text-emerald-300 uppercase">
-                      CTF
-                    </span>
-                  </span>
-                  <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
-                    {safeRuns.length} 题
-                  </span>
-                </div>
-
-                {safeRuns.length === 0 ? (
-                  <div className="py-4 px-3 rounded-xl bg-[var(--bg-canvas)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] text-center">
-                    新建赛题任务后，系统将自动创建独立赛题目录并追踪 JEV Flag 核验状态
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-0.5">
-                    {safeRuns.slice(0, 12).map((run) => {
-                      const rawBlob = `${run.title || ""} ${run.goal || ""} ${run.target || ""}`;
-                      const flagMatch = rawBlob.match(
-                        /\b(?:flag|ctf|tsec|tsecbench)\{[A-Za-z0-9_\-!@#$%^&*+=.?]{4,128}\}/i,
-                      );
-                      const verifiedFlag = flagMatch ? flagMatch[0] : null;
-                      const statusLower = String(run.status || "").toLowerCase();
-                      const isConfirmed = Boolean(verifiedFlag) || statusLower === "completed";
-                      const isStalled =
-                        statusLower === "failed" ||
-                        statusLower === "cancelled" ||
-                        statusLower === "stalled";
-                      const badgeText = isConfirmed
-                        ? "已确认 Flag"
-                        : isStalled
-                          ? "停滞"
-                          : "解题中";
-                      const badgeCls = isConfirmed
-                        ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/35"
-                        : isStalled
-                          ? "bg-rose-500/15 text-rose-400 border-rose-500/35"
-                          : "bg-sky-500/15 text-sky-400 border-sky-500/35";
-                      const folderSlug = run.id.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 32);
-
-                      return (
-                        <div
-                          key={run.id}
-                          className="p-2.5 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => onSelectRun(run.id)}
-                              className="text-left text-[11.5px] font-medium text-[var(--text-primary)] truncate hover:underline"
-                              title={run.title || run.goal || run.id}
-                            >
-                              {run.title || run.goal || run.id}
-                            </button>
-                            <span
-                              className={`shrink-0 px-1.5 py-0.5 rounded-full border text-[9.5px] font-medium ${badgeCls}`}
-                            >
-                              {badgeText}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
-                            <span className="font-mono truncate">{folderSlug}/</span>
-                            {verifiedFlag && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void navigator.clipboard
-                                    ?.writeText(verifiedFlag)
-                                    .then(() => onStatusToast(`已复制 Flag: ${verifiedFlag}`));
-                                }}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-mono transition"
-                                title="一键复制已通过 JEV 核验的 Flag"
-                              >
-                                <Copy className="w-2.5 h-2.5" />
-                                <span>复制 Flag</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <CtfBoardPanel
+                workspacePath={workspace.path}
+                onSelectRun={onSelectRun}
+                onStatusToast={onStatusToast}
+              />
             ) : (
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between gap-2">

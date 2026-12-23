@@ -3546,7 +3546,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.7.0",
+    version: "0.7.1",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3579,7 +3579,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.7.0",
+      current_version: "0.7.1",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3591,13 +3591,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.7.0",
-    latest_version: "0.7.0",
-    release_notes: "当前已是最新稳定版本 v0.7.0。",
+    current_version: "0.7.1",
+    latest_version: "0.7.1",
+    release_notes: "当前已是最新稳定版本 v0.7.1。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.7.0)。",
+    message: "已是最新版本 (v0.7.1)。",
   };
 }
 
@@ -5460,6 +5460,98 @@ export async function getPromptProfile(
   return "minimal";
 }
 
+// ---- v0.7.1 Real-Data 7-Category CTF Board & Editable Prompt Profile Overlays ----
+
+export interface CtfCategorySummaryDto {
+  category: string;
+  label: string;
+  solved: number;
+  recorded: number;
+  known_total?: number | null;
+  earned_score: number;
+  max_score?: number | null;
+}
+
+export interface CtfChallengeLedgerEntryDto {
+  challenge_id: string;
+  title: string;
+  category: string;
+  score: number;
+  total_flags: number;
+  verified_flags: string[];
+  submitted_flags: string[];
+  status: "unsolved" | "solving" | "partial" | "solved" | "closed" | "stalled";
+  container_state: "stopped" | "running" | "closed";
+  container_addr?: string | null;
+  challenge_dir?: string | null;
+  run_id?: string | null;
+  updated_at: string;
+}
+
+export interface CtfBoardSnapshotDto {
+  solved_count: number;
+  recorded_count: number;
+  known_total_challenges?: number | null;
+  earned_score: number;
+  known_max_score?: number | null;
+  active_containers: number;
+  max_containers: number;
+  total_verified_flags: number;
+  categories: CtfCategorySummaryDto[];
+  challenges: CtfChallengeLedgerEntryDto[];
+}
+
+export async function getCtfBoardSnapshot(
+  workspacePath: string,
+): Promise<CtfBoardSnapshotDto> {
+  if (isTauriRuntime()) {
+    return invoke<CtfBoardSnapshotDto>("get_ctf_board_snapshot", {
+      workspacePath,
+    });
+  }
+  return {
+    solved_count: 0,
+    recorded_count: 0,
+    known_total_challenges: null,
+    earned_score: 0,
+    known_max_score: null,
+    active_containers: 0,
+    max_containers: 3,
+    total_verified_flags: 0,
+    categories: [
+      { category: "web", label: "Web", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "pwn", label: "Pwn", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "reverse", label: "Reverse", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "crypto", label: "Crypto", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "misc", label: "Misc", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "ai", label: "AI", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+      { category: "other", label: "其他", solved: 0, recorded: 0, known_total: null, earned_score: 0, max_score: null },
+    ],
+    challenges: [],
+  };
+}
+
+export async function getPromptProfileOverlay(
+  profile: PromptProfile,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("get_prompt_profile_overlay", { profile });
+  }
+  return profile === "guided"
+    ? "# Profile Overlay: Guided\n- Follow structured workflow.\n"
+    : "# Profile Overlay: Minimal\n- Prefer native shell + h.py + submit_flag().\n";
+}
+
+export async function savePromptProfileOverlay(
+  profile: PromptProfile,
+  content: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("save_prompt_profile_overlay", { profile, content });
+  }
+  return `~/.handler/prompts/profiles/${profile}.md`;
+}
+
 export async function executeSlashCommand(params: {
   workspacePath: string;
   runId?: string | null;
@@ -5570,7 +5662,7 @@ export async function migrateProjectToV068(
     already_v068: false,
     moved_entries: [],
     warnings: [],
-    layout_version: "v0.7.0",
+    layout_version: "v0.7.1",
   };
 }
 
@@ -5584,7 +5676,7 @@ export async function getProjectLayoutStatus(
   }
   return {
     workspace_path: workspacePath,
-    layout_version: "v0.7.0",
+    layout_version: "v0.7.1",
     is_legacy: false,
     has_hidden_handler_dir: true,
     has_policy_json: false,

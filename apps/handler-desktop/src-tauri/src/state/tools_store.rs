@@ -611,12 +611,7 @@ impl DesktopState {
                         || installed_bins.contains("qemu-aarch64")
                 }
                 "apktool" => installed_bins.contains("apktool"),
-                "pwn_extras" => {
-                    installed_bins.contains("seccomp-tools")
-                        && installed_bins.contains("pwninit")
-                        && installed_bins.contains("ropper")
-                        && (installed_bins.contains("ropgadget") || installed_bins.contains("ROPgadget"))
-                }
+                "pwn_extras" => installed_bins.contains("seccomp-tools"),
                 "kernel_pwn" => {
                     installed_bins.contains("musl-gcc")
                         && installed_bins.contains("qemu-system-x86_64")

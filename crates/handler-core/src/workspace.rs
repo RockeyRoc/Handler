@@ -30,6 +30,98 @@ const CHALLENGES_DIR: &str = "challenges";
 const ATTACHMENTS_DIR: &str = "attachments";
 const WORK_DIR: &str = "work";
 const WRITEUPS_DIR: &str = "writeups";
+const CTF_LEDGER_JSON: &str = "ctf_ledger.json";
+const CTF_SUBMISSIONS_JSONL: &str = "submissions.jsonl";
+
+/// Current workspace layout version tag (`v0.7.1`).
+pub const CURRENT_LAYOUT_VERSION: &str = "v0.7.1";
+
+/// Canonical 7 CTF categories (including dedicated `ai` security track).
+pub const CTF_STANDARD_CATEGORIES: [&str; 7] = [
+    "web", "pwn", "reverse", "crypto", "misc", "ai", "other",
+];
+
+/// Returns `true` if `name` represents a Windows NTFS Alternate Data Stream artifact
+/// such as `file.pptx:WPSSyncID` or `archive.zip:Zone.Identifier`.
+pub fn is_ntfs_ads_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    // Ignore Windows drive-letter prefix like `C:\...` when checking bare names or paths.
+    let scan_from = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    let tail = &trimmed[scan_from..];
+    if let Some(colon_idx) = tail.find(':') {
+        let stream = &tail[colon_idx + 1..];
+        let low = stream.to_ascii_lowercase();
+        if low.contains("zone.identifier")
+            || low.contains("wpssyncid")
+            || low.contains("$data")
+            || low.contains("encryptable")
+            || (!stream.is_empty() && !stream.contains('/') && !stream.contains('\\'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strips any trailing Windows NTFS Alternate Data Stream suffix (`:WPSSyncID`, `:Zone.Identifier`, etc.).
+pub fn strip_ntfs_ads_suffix(name: &str) -> &str {
+    let trimmed = name.trim();
+    let bytes = trimmed.as_bytes();
+    let scan_from = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        2
+    } else {
+        0
+    };
+    if let Some(rel_idx) = trimmed[scan_from..].find(':') {
+        let cut = scan_from + rel_idx;
+        let head = trimmed[..cut].trim();
+        if !head.is_empty() {
+            return head;
+        }
+    }
+    trimmed
+}
+
+/// Maps any raw CTF challenge category string to one of the 7 standard folders:
+/// `web`, `pwn`, `reverse`, `crypto`, `misc`, `ai`, `other`.
+pub fn normalize_ctf_category(raw: &str) -> &'static str {
+    let low = raw.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "web" | "http" | "api" | "websec" => "web",
+        "pwn" | "binary" | "binexp" | "exploit" | "kernel" => "pwn",
+        "reverse" | "re" | "rev" | "firmware" | "mcu" | "iot" => "reverse",
+        "crypto" | "cryptography" | "math" => "crypto",
+        "misc" | "stego" | "osint" | "ppc" => "misc",
+        "ai" | "llm" | "ml" | "agent" | "prompt" | "ai-security" | "ai_security" => "ai",
+        "other" | "forensics" | "mobile" | "android" | "ios" | "cloud" | "blockchain"
+        | "取证" | "其他" => "other",
+        _ => {
+            if low.contains("web") {
+                "web"
+            } else if low.contains("pwn") {
+                "pwn"
+            } else if low.contains("rev") || low.contains("firmware") || low.contains("逆向") {
+                "reverse"
+            } else if low.contains("crypt") || low.contains("密码") {
+                "crypto"
+            } else if low.contains("ai") || low.contains("llm") || low.contains("prompt") {
+                "ai"
+            } else if low.contains("misc") || low.contains("杂项") {
+                "misc"
+            } else {
+                "other"
+            }
+        }
+    }
+}
 
 /// Project directory layout version (`v0.6.7` legacy vs `v0.6.8` minimal 4-dir + `.handler/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,15 +413,13 @@ impl Workspace {
     fn create_minimal_v068_at(root: PathBuf, config: WorkspaceConfig) -> CoreResult<Self> {
         let handler_dir = root.join(HANDLER_INTERNAL_DIR);
         let mut dirs: Vec<PathBuf> = if config.project_mode == ProjectMode::Ctf {
-            // v0.7.0 CTF lightweight directory layout (no SRC `assets/` or `reports/`)
+            // v0.7.1 CTF one-challenge-one-folder directory layout (`challenges/` + hidden `.handler/`)
             vec![
                 root.join(CHALLENGES_DIR),
-                root.join(ATTACHMENTS_DIR),
-                root.join(WORK_DIR),
-                root.join(WRITEUPS_DIR),
+                handler_dir.join(RUNS_DIR),
             ]
         } else {
-            // v0.7.0 SRC / Pentest / Audit minimal 4-dir business layout
+            // v0.7.1 SRC / Pentest / Audit minimal 4-dir business layout
             vec![
                 root.join(ASSETS_DIR),
                 root.join(ASSETS_DIR).join(TRAFFIC_DIR),
@@ -359,7 +449,7 @@ impl Workspace {
         let meta_path = handler_dir.join(PROJECT_META_JSON);
         if !meta_path.exists() {
             let meta = serde_json::json!({
-                "layout_version": "0.7.0",
+                "layout_version": CURRENT_LAYOUT_VERSION,
                 "project_slug": config.project_slug,
                 "display_name": config.effective_display_name(),
                 "project_mode": config.project_mode.as_str(),
@@ -596,15 +686,27 @@ impl Workspace {
         };
 
         let mut dirs = match layout {
-            WorkspaceLayout::MinimalV068 => vec![
-                ws.assets_dir(),
-                ws.reports_dir(),
-                ws.uploads_dir(),
-                ws.runs_dir(),
-                ws.handler_dir(),
-                ws.memory_sessions_dir(),
-                ws.scratch_dir(),
-            ],
+            WorkspaceLayout::MinimalV068 => {
+                if ws.config.project_mode == ProjectMode::Ctf {
+                    vec![
+                        ws.challenges_dir(),
+                        ws.handler_dir(),
+                        ws.runs_dir(),
+                        ws.memory_sessions_dir(),
+                        ws.scratch_dir(),
+                    ]
+                } else {
+                    vec![
+                        ws.assets_dir(),
+                        ws.reports_dir(),
+                        ws.uploads_dir(),
+                        ws.runs_dir(),
+                        ws.handler_dir(),
+                        ws.memory_sessions_dir(),
+                        ws.scratch_dir(),
+                    ]
+                }
+            }
             WorkspaceLayout::LegacyV067 => {
                 let mut legacy_dirs = vec![
                     workspace_dir.join(ARTIFACTS_DIR),
@@ -660,10 +762,21 @@ impl Workspace {
     pub fn migrate_to_v068_layout(&mut self) -> CoreResult<WorkspaceMigrationReport> {
         let is_ctf = self.config.project_mode == ProjectMode::Ctf;
         let has_leftovers = self.has_legacy_root_entries();
+        let ctf_has_root_runs = is_ctf
+            && fs::read_dir(&self.root)
+                .map(|rd| {
+                    rd.flatten().any(|e| {
+                        e.path().is_dir()
+                            && e.file_name().to_string_lossy().starts_with("run_")
+                    })
+                })
+                .unwrap_or(false);
         let ctf_needs_normalize = is_ctf
             && (!self.root.join(CHALLENGES_DIR).is_dir()
                 || self.root.join(ASSETS_DIR).is_dir()
-                || self.root.join(REPORTS_DIR).is_dir());
+                || self.root.join(REPORTS_DIR).is_dir()
+                || self.root.join(RUNS_DIR).is_dir()
+                || ctf_has_root_runs);
         if self.layout == WorkspaceLayout::MinimalV068 && !has_leftovers && !ctf_needs_normalize {
             return Ok(WorkspaceMigrationReport {
                 migrated: false,
@@ -697,20 +810,50 @@ impl Workspace {
         for dir in required_dirs {
             fs::create_dir_all(&dir).map_err(|source| CoreError::Io { path: dir, source })?;
         }
-        if is_ctf {
-            for empty_src in [
-                self.root.join(ASSETS_DIR).join(TRAFFIC_DIR),
-                self.root.join(ASSETS_DIR),
-                self.root.join(REPORTS_DIR),
-                self.root.join(UPLOADS_DIR),
-                self.root.join(RUNS_DIR),
-            ] {
-                let _ = remove_dir_if_empty(&empty_src);
-            }
-        }
-
         let mut moved = Vec::new();
         let mut skipped = Vec::new();
+
+        if is_ctf {
+            for (src_name, dst_sub) in [
+                (ASSETS_DIR, "legacy_assets"),
+                (REPORTS_DIR, "legacy_reports"),
+                (UPLOADS_DIR, "legacy_uploads"),
+                (RUNS_DIR, RUNS_DIR),
+            ] {
+                let src = self.root.join(src_name);
+                if !src.is_dir() {
+                    continue;
+                }
+                if remove_dir_if_empty(&src).is_ok() {
+                    moved.push(format!("removed empty {src_name}/"));
+                } else {
+                    let dst = handler_dir.join(dst_sub);
+                    move_dir_fast(&src, &dst, src_name, &mut moved, &mut skipped)?;
+                    let _ = remove_dir_if_empty(&src);
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&self.root) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let name = ent.file_name().to_string_lossy().to_string();
+                    if p.is_dir() && name.starts_with("run_") && name.len() > 4 {
+                        let nested = p.join(&name);
+                        let target = handler_dir.join(RUNS_DIR).join(&name);
+                        if nested.is_dir() {
+                            move_dir_fast(
+                                &nested,
+                                &target,
+                                &format!("{name}/{name}"),
+                                &mut moved,
+                                &mut skipped,
+                            )?;
+                        }
+                        move_dir_fast(&p, &target, &name, &mut moved, &mut skipped)?;
+                        let _ = remove_dir_if_empty(&p);
+                    }
+                }
+            }
+        }
 
         // 1. Move root `project_meta.json` and `AGENTS.md` into `.handler/` (move `workspace.toml` last)
         for filename in [PROJECT_META_JSON, AGENTS_MD_FILE] {
@@ -830,7 +973,7 @@ impl Workspace {
         let meta_path = handler_dir.join(PROJECT_META_JSON);
         if !meta_path.exists() {
             let meta = serde_json::json!({
-                "layout_version": "0.7.0",
+                "layout_version": CURRENT_LAYOUT_VERSION,
                 "project_slug": self.config.project_slug,
                 "display_name": self.config.effective_display_name(),
                 "project_mode": self.config.project_mode.as_str(),
@@ -940,29 +1083,64 @@ impl Workspace {
         }
     }
 
-    /// Per-task working directory:
-    /// - In `ProjectMode::Ctf`, each run gets its own dedicated folder directly under the project root
-    ///   (e.g. `<project>/<run_id>/`) so challenges never pollute each other.
+    /// Per-task working directory (`v0.7.1` anti-double-write & anti-nesting):
+    /// - NEVER creates `<project>/run_<id>/` directly at the project root.
+    /// - NEVER nests `run_x/run_x/` when `root` or `runs_dir` already terminates at `run_<id>`.
+    /// - In `ProjectMode::Ctf`, uses `.handler/runs/<run_id>` (challenge files live under
+    ///   `challenges/<category>/<challenge_slug>/` via `challenge_dir()`).
     /// - In `ProjectMode::Src` / `Pentest` / `Audit`, all tasks share the project root.
     pub fn task_work_dir(&self, run_id: &str) -> PathBuf {
         if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
-            self.root.join(Self::sanitize_task_folder_name(run_id))
+            self.run_dir(run_id)
         } else {
             self.root.clone()
         }
     }
 
-    /// Ensure the task working directory (and its `attachments/`, `work/`, `artifacts/` directories
-    /// in CTF mode) exists on disk so each challenge stays strictly isolated.
+    /// Ensure the task working directory exists on disk without creating root `run_*` duplicates.
     pub fn ensure_task_work_dir(&self, run_id: &str) -> std::io::Result<PathBuf> {
         let dir = self.task_work_dir(run_id);
         fs::create_dir_all(&dir)?;
         if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
-            let _ = fs::create_dir_all(dir.join("attachments"));
-            let _ = fs::create_dir_all(dir.join("work"));
             let _ = fs::create_dir_all(dir.join(ARTIFACTS_DIR));
+            let _ = fs::create_dir_all(dir.join(SCRATCH_DIR));
         }
         Ok(dir)
+    }
+
+    /// Root `challenges/` directory for CTF one-challenge-one-folder layout.
+    pub fn challenges_dir(&self) -> PathBuf {
+        self.root.join(CHALLENGES_DIR)
+    }
+
+    /// Isolated per-challenge directory `<project>/challenges/<category>/<challenge_slug>/`.
+    pub fn challenge_dir(&self, category: &str, challenge_slug: &str) -> PathBuf {
+        let cat = normalize_ctf_category(category);
+        let slug = Self::sanitize_task_folder_name(challenge_slug);
+        self.challenges_dir().join(cat).join(slug)
+    }
+
+    /// Initializes `<project>/challenges/<category>/<challenge_slug>/{attachments,work,artifacts}`.
+    pub fn ensure_challenge_dir(
+        &self,
+        category: &str,
+        challenge_slug: &str,
+    ) -> std::io::Result<PathBuf> {
+        let dir = self.challenge_dir(category, challenge_slug);
+        fs::create_dir_all(dir.join(ATTACHMENTS_DIR))?;
+        fs::create_dir_all(dir.join(WORK_DIR))?;
+        fs::create_dir_all(dir.join(ARTIFACTS_DIR))?;
+        Ok(dir)
+    }
+
+    /// Path to the authoritative CTF ledger (`.handler/ctf_ledger.json`).
+    pub fn ctf_ledger_path(&self) -> PathBuf {
+        self.handler_dir().join(CTF_LEDGER_JSON)
+    }
+
+    /// Path to the append-only CTF submission receipt journal (`.handler/submissions.jsonl`).
+    pub fn ctf_submissions_path(&self) -> PathBuf {
+        self.handler_dir().join(CTF_SUBMISSIONS_JSONL)
     }
 
     pub fn artifacts_dir(&self) -> PathBuf {
@@ -973,12 +1151,9 @@ impl Workspace {
     }
 
     pub fn run_artifacts_dir(&self, run_id: &str) -> PathBuf {
-        if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
-            return self.task_work_dir(run_id).join(ARTIFACTS_DIR);
-        }
         match self.layout {
             WorkspaceLayout::MinimalV068 => self.run_dir(run_id).join(ARTIFACTS_DIR),
-            WorkspaceLayout::LegacyV067 => self.artifacts_dir().join(run_id),
+            WorkspaceLayout::LegacyV067 => self.artifacts_dir().join(Self::sanitize_task_folder_name(run_id)),
         }
     }
 
@@ -1010,11 +1185,33 @@ impl Workspace {
     }
 
     pub fn runs_dir(&self) -> PathBuf {
-        self.root.join(RUNS_DIR)
+        if self.config.project_mode == ProjectMode::Ctf && self.layout == WorkspaceLayout::MinimalV068
+        {
+            self.handler_dir().join(RUNS_DIR)
+        } else {
+            self.root.join(RUNS_DIR)
+        }
     }
 
     pub fn run_dir(&self, run_id: &str) -> PathBuf {
-        self.runs_dir().join(run_id)
+        let safe = Self::sanitize_task_folder_name(run_id);
+        let base = self.runs_dir();
+        if base
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == safe)
+        {
+            return base;
+        }
+        if self
+            .root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == safe)
+        {
+            return self.root.clone();
+        }
+        base.join(safe)
     }
 
     pub fn memory_dir(&self) -> PathBuf {

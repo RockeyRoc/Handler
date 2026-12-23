@@ -579,6 +579,43 @@ pub fn extract_wikilinks(body: &str) -> Vec<String> {
     out
 }
 
+/// Summary returned by `SharedMemoryEngine::clean_contaminated_memories()` (`handler doctor --clean-memory`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryCleanReport {
+    pub removed_everywhere_findings: usize,
+    pub removed_empty_or_fake_flags: usize,
+    pub preserved_lessons: usize,
+    pub total_remaining: usize,
+    pub removed_slugs: Vec<String>,
+}
+
+fn contains_flag_token_or_empty_flag(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    if low.contains("flag{}")
+        || low.contains("ctf{}")
+        || low.contains("ctf2{}")
+        || low.contains("example_flag_value")
+        || low.contains("your_flag_here")
+    {
+        return true;
+    }
+    handler_core::FlagSourceGuard::extract_valid_flag(text).is_some()
+}
+
+fn contains_empty_or_placeholder_flag(text: &str) -> bool {
+    static EMPTY_OR_PLACEHOLDER_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EMPTY_OR_PLACEHOLDER_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:flag|ctf\d*|tsec|tsecbench)\{([^}]{0,128})\}").unwrap()
+    });
+    for cap in re.captures_iter(text) {
+        let inner = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        if !handler_core::FlagSourceGuard::is_valid_flag_inner(inner) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Magpie + A-MEM Multi-Agent Shared Memory Engine.
 pub struct SharedMemoryEngine {
     memory_root: PathBuf,
@@ -653,6 +690,46 @@ impl SharedMemoryEngine {
         let mut effective_scope = req.scope;
         let mut gate_downgraded = false;
         let mut gate_note: Option<String> = None;
+
+        // v0.7.1 Hard Isolation Gate:
+        // 1. `MemoryScope::Everywhere` ONLY allows general `lesson_learned`, `user`, `feedback`, `reference`.
+        //    Writing ANY `finding` or `flag` into `everywhere` or with `project_id = NULL` is hard-rejected.
+        let has_flag_tag = req
+            .tags
+            .iter()
+            .any(|t| matches!(t.trim().to_ascii_lowercase().as_str(), "flag" | "ctf_flag" | "finding"));
+        let has_flag_payload = contains_flag_token_or_empty_flag(title)
+            || contains_flag_token_or_empty_flag(&req.body);
+        if effective_scope == MemoryScope::Everywhere
+            && (req.kind == MemoryKind::Finding || has_flag_tag || has_flag_payload)
+        {
+            return Err(BrainError::InvalidInput(
+                "memory isolation gate: MemoryScope::Everywhere strictly forbids finding/flag records (only lesson_learned, user_preference, and general cross-project techniques are allowed)"
+                    .to_string(),
+            ));
+        }
+        // Reject empty/placeholder flags (`flag{}`, `flag{example_flag_value}`) from entering Shared Memory at all.
+        if (req.kind == MemoryKind::Finding || has_flag_tag)
+            && (contains_empty_or_placeholder_flag(title)
+                || contains_empty_or_placeholder_flag(&req.body))
+            && handler_core::FlagSourceGuard::extract_valid_flag(&req.body).is_none()
+            && handler_core::FlagSourceGuard::extract_valid_flag(title).is_none()
+        {
+            return Err(BrainError::InvalidInput(
+                "FlagSourceGuard gate: empty or placeholder flag (e.g. flag{}, flag{example_flag_value}) cannot be written to Shared Memory"
+                    .to_string(),
+            ));
+        }
+        // Reject `finding` targeting `MemoryScope::Project` without a non-empty `project_id`.
+        if req.kind == MemoryKind::Finding
+            && effective_scope == MemoryScope::Project
+            && req.project_id.as_deref().map(str::trim).unwrap_or("").is_empty()
+        {
+            return Err(BrainError::InvalidInput(
+                "memory isolation gate: project-scoped finding requires a non-empty project_id"
+                    .to_string(),
+            ));
+        }
 
         // Anti-hallucination write gate (`design-v0-6.md` §7.1):
         // Findings targeting shared `project`/`everywhere` MUST be Confirmed with non-empty evidence_path or human_confirmed.
@@ -1109,6 +1186,12 @@ impl SharedMemoryEngine {
             }
             if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
                 match rec.scope {
+                    MemoryScope::Everywhere => {
+                        // v0.7.1: Never leak legacy `everywhere` findings into any project view
+                        if rec.kind == MemoryKind::Finding {
+                            continue;
+                        }
+                    }
                     MemoryScope::Project => {
                         if rec.project_id.as_deref() != Some(pid) {
                             continue;
@@ -1121,7 +1204,6 @@ impl SharedMemoryEngine {
                             continue;
                         }
                     }
-                    _ => {}
                 }
             }
             if rec.description.trim().is_empty() {
@@ -1380,6 +1462,12 @@ impl SharedMemoryEngine {
             }
             if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
                 match rec.scope {
+                    MemoryScope::Everywhere => {
+                        // v0.7.1: Never leak legacy `everywhere` findings into any project view
+                        if rec.kind == MemoryKind::Finding {
+                            continue;
+                        }
+                    }
                     MemoryScope::Project => {
                         if rec.project_id.as_deref() != Some(pid) {
                             continue;
@@ -1392,7 +1480,6 @@ impl SharedMemoryEngine {
                             continue;
                         }
                     }
-                    _ => {}
                 }
             }
             if !extracted_terms.is_empty() || !q_low.is_empty() {
@@ -1587,7 +1674,7 @@ impl SharedMemoryEngine {
         let mut used_chars = header.chars().count();
         for rec in records {
             let visible = match rec.scope {
-                MemoryScope::Everywhere => true,
+                MemoryScope::Everywhere => rec.kind != MemoryKind::Finding,
                 MemoryScope::Project => {
                     project_id.is_none() || rec.project_id.as_deref() == project_id
                 }
@@ -1934,6 +2021,122 @@ impl SharedMemoryEngine {
         );
         let _ = fs::write(&mirror_path, mirror_md);
         Ok((record, mirror_path))
+    }
+
+    /// v0.7.1: Startup digest for `ProjectMode::Ctf` — strictly excludes `global_assets.md` / `GlobalAsset`
+    /// and any legacy `everywhere` finding records so dynamic target IPs never cross-contaminate challenges.
+    pub fn build_project_startup_digest_ctf(
+        &self,
+        project_id: Option<&str>,
+        agent_id: Option<&str>,
+        max_tokens: usize,
+    ) -> BrainResult<String> {
+        let cap_tokens = if max_tokens == 0 {
+            1200
+        } else {
+            max_tokens.min(1200)
+        };
+        let cap_chars = cap_tokens * 3;
+        let header = format!("### Shared Memory Digest (CTF Isolated, <= {cap_tokens} tokens)\n");
+        let records = self.list_recent(None, project_id, 60)?;
+
+        let mut lines = Vec::new();
+        let mut used_chars = header.chars().count();
+        for rec in records {
+            if rec.kind == MemoryKind::GlobalAsset {
+                continue;
+            }
+            let visible = match rec.scope {
+                MemoryScope::Everywhere => rec.kind != MemoryKind::Finding,
+                MemoryScope::Project => {
+                    project_id.is_none() || rec.project_id.as_deref() == project_id
+                }
+                MemoryScope::Agent => {
+                    agent_id.is_some() && rec.agent_id.as_deref() == agent_id
+                }
+            };
+            if !visible {
+                continue;
+            }
+            let raw = fs::read_to_string(&rec.file_path).unwrap_or_default();
+            let first_line = strip_frontmatter(&raw)
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>();
+            let line = format!(
+                "- [{}|{}] **{}** (`{}`): {}",
+                rec.scope.as_str(),
+                rec.kind.as_str(),
+                rec.title,
+                rec.slug,
+                first_line
+            );
+            let line_len = line.chars().count() + 1;
+            if used_chars + line_len > cap_chars {
+                break;
+            }
+            used_chars += line_len;
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(format!("{}{}", header, lines.join("\n")))
+    }
+
+    /// v0.7.1 (`handler doctor --clean-memory`):
+    /// Precisely purges historical contaminated memories:
+    /// - Any `scope = 'everywhere'` record of `kind = 'finding'` (or `project_id IS NULL` finding)
+    /// - Any memory containing empty `flag{}` / `CTF2{}` or placeholder fake flags (`example_flag_value`, `your_flag_here`)
+    /// Strictly preserves valid `lesson_learned`, `user`, `feedback`, and clean project records.
+    pub fn clean_contaminated_memories(&self) -> BrainResult<MemoryCleanReport> {
+        let store = self.open_store()?;
+        let conn = store.conn();
+        let mut stmt = conn.prepare(
+            "SELECT slug, scope, project_id, agent_id, kind, title, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at, COALESCE(description, '')
+             FROM shared_memories",
+        )?;
+        let records: Vec<SharedMemoryRecord> = stmt
+            .query_map([], row_to_record)?
+            .flatten()
+            .collect();
+        drop(stmt);
+        drop(store);
+
+        let mut report = MemoryCleanReport::default();
+        for rec in &records {
+            let body = fs::read_to_string(&rec.file_path).unwrap_or_default();
+            let is_everywhere_finding = (rec.scope == MemoryScope::Everywhere
+                && (rec.kind == MemoryKind::Finding
+                    || contains_flag_token_or_empty_flag(&rec.title)
+                    || contains_flag_token_or_empty_flag(&body)))
+                || (rec.kind == MemoryKind::Finding
+                    && rec.project_id.as_deref().map(str::trim).unwrap_or("").is_empty());
+            let is_empty_or_fake_flag = (contains_empty_or_placeholder_flag(&rec.title)
+                || contains_empty_or_placeholder_flag(&body))
+                && handler_core::FlagSourceGuard::extract_valid_flag(&body).is_none()
+                && handler_core::FlagSourceGuard::extract_valid_flag(&rec.title).is_none();
+
+            if is_everywhere_finding {
+                if self.delete(&rec.slug).unwrap_or(false) {
+                    report.removed_everywhere_findings += 1;
+                    report.removed_slugs.push(rec.slug.clone());
+                }
+            } else if is_empty_or_fake_flag && rec.kind != MemoryKind::LessonLearned {
+                if self.delete(&rec.slug).unwrap_or(false) {
+                    report.removed_empty_or_fake_flags += 1;
+                    report.removed_slugs.push(rec.slug.clone());
+                }
+            } else if rec.kind == MemoryKind::LessonLearned {
+                report.preserved_lessons += 1;
+            }
+        }
+        report.total_remaining = self.total_records();
+        Ok(report)
     }
 
     /// v0.6.7: Builds a low-token startup digest (`<= 1200 tokens`) combining `scope.md` summary,

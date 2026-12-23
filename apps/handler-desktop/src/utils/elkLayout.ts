@@ -198,8 +198,19 @@ export async function layoutResearchGraph(
     return false;
   };
 
-  const normalizeDedupKey = (n: GraphNode) =>
-    `${n.node_type}:${(n.title || "")
+  const extractNormalizedFlagKey = (n: GraphNode): string | null => {
+    const hay = `${n.title || ""} ${n.summary || ""}`;
+    const m = hay.match(
+      /\b(?:flag|ctf\d*|tsec|tsecbench|[a-z0-9]{1,12}ctf|awdp|htb|thm)\{[A-Za-z0-9_\-!@#$%^&*+=:;.,?/]{4,128}\}/i,
+    );
+    return m ? `flag:${m[0].toLowerCase()}` : null;
+  };
+
+  const normalizeDedupKey = (n: GraphNode) => {
+    // v0.7.1: Merge all nodes (finding/verdict/capability/surface) carrying the same Flag into 1 single primary card
+    const flagKey = extractNormalizedFlagKey(n);
+    if (flagKey) return flagKey;
+    return `${n.node_type}:${(n.title || "")
       .replace(/^#\d+\s*/, "")
       .replace(/^\[[^\]]+\]\s*/, "")
       .replace(/^jev verdict \([^)]+\):\s*/i, "")
@@ -207,6 +218,7 @@ export async function layoutResearchGraph(
       .replace(/[^\p{L}\p{N}]+/gu, "")
       .toLowerCase()
       .slice(0, 22)}`;
+  };
 
   const verdictRank = (n: GraphNode) =>
     n.verdict_status === "confirmed"

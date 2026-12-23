@@ -3,8 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUNDLE_ROOT="${REPO_ROOT}/dist-bundle"
-STAGE_DIR="${BUNDLE_ROOT}/handler-v0.6.9-linux"
-TAR_PATH="${BUNDLE_ROOT}/handler-v0.6.9-linux.tar.gz"
+STAGE_DIR="${BUNDLE_ROOT}/handler-v0.7.1-linux"
+TAR_PATH="${BUNDLE_ROOT}/handler-v0.7.1-linux.tar.gz"
 SKIP_DESKTOP="${SKIP_DESKTOP:-0}"
 
 echo "[1/4] Preparing staging directory: ${STAGE_DIR}"
@@ -45,7 +45,7 @@ if [ -d "${REPO_ROOT}/weapons" ]; then
 fi
 
 cat > "${STAGE_DIR}/README.txt" <<'EOF'
-Handler v0.6.9 Standalone Bundle (Linux / WSL2)
+Handler v0.7.1 Standalone Bundle (Linux / WSL2)
 ===============================================
 1. Headless CLI:   ./handler --help
 2. Local Gateway:  ./handler serve --config ./handler.toml (default 127.0.0.1:6520)
@@ -54,5 +54,5 @@ Handler v0.6.9 Standalone Bundle (Linux / WSL2)
 EOF
 
 rm -f "${TAR_PATH}"
-tar -czf "${TAR_PATH}" -C "${BUNDLE_ROOT}" "handler-v0.6.9-linux"
+tar -czf "${TAR_PATH}" -C "${BUNDLE_ROOT}" "handler-v0.7.1-linux"
 echo "Bundle ready: ${TAR_PATH}"

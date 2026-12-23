@@ -259,6 +259,7 @@ export function App() {
   const [subagents, setSubagents] = useState<SubagentSummaryDto[]>([]);
   const [runBackgroundTasks, setRunBackgroundTasks] = useState<BackgroundTaskDto[]>([]);
   const [pendingInjections, setPendingInjections] = useState<InjectedUserMessageDto[]>([]);
+  const [stoppingRunIds, setStoppingRunIds] = useState<Set<string>>(() => new Set());
   const [sessionCapabilities, setSessionCapabilities] = useState<SessionCapabilityRecord[]>([]);
   const [executionSteps, setExecutionSteps] = useState<ExecutionStepRecord[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfileDto>({
@@ -1476,6 +1477,14 @@ export function App() {
         const wsPath = ev.workspace_path?.trim();
         const rid = ev.run_id?.trim();
         if (rid && typeof ev.running === "boolean") {
+          if (!ev.running) {
+            setStoppingRunIds((prev) => {
+              if (!prev.has(rid)) return prev;
+              const next = new Set(prev);
+              next.delete(rid);
+              return next;
+            });
+          }
           setLiveStreamsByRunId((prev) => {
             const cur = prev[rid];
             if (!ev.running) {
@@ -2073,6 +2082,7 @@ export function App() {
     setPrompt("");
     setTerminalOutput("");
     if (!continueExistingRun) {
+      selectedRunIdRef.current = effectiveRunId;
       setSelectedRunId(effectiveRunId);
       setChatMessages([]);
       setGraph(null);
@@ -2227,6 +2237,12 @@ export function App() {
       });
     } finally {
       launchingRunIdsRef.current.delete(effectiveRunId);
+      setStoppingRunIds((prev) => {
+        if (!prev.has(effectiveRunId)) return prev;
+        const next = new Set(prev);
+        next.delete(effectiveRunId);
+        return next;
+      });
       setLiveStreamsByRunId((prev) => {
         const cur = prev[effectiveRunId];
         if (!cur || !cur.running) return prev;
@@ -2238,9 +2254,9 @@ export function App() {
     }
   };
 
-  const handleInjectMessage = async () => {
-    const rid = selectedRunIdRef.current;
-    const text = promptRef.current.trim();
+  const handleInjectMessage = async (explicitText?: string) => {
+    const rid = selectedRunIdRef.current || selectedRunId;
+    const text = (explicitText ?? promptRef.current).trim();
     if (!rid || !text) return;
     setPrompt("");
     const wsPath = selectedWorkspaceRef.current || selectedWorkspace || "";
@@ -2249,17 +2265,79 @@ export function App() {
       setPendingInjections((prev) =>
         prev.some((p) => p.id === dto.id) ? prev : [...prev, dto],
       );
-      pushToast("已插入补充对话，Agent 将在下一步实时吸收");
+      // Immediately render the injected message as a user bubble in the active chat stream so it never vanishes!
+      const injectedBubble: ChatMessageRecord = {
+        id: dto.id,
+        run_id: rid,
+        role: "user",
+        content: dto.content,
+        model_used: "user_injection",
+        created_at: dto.created_at,
+      };
+      setLiveStreamsByRunId((prev) => {
+        const cur = prev[rid] ?? {
+          running: true,
+          events: [],
+          optimisticMessages: [],
+          basePersistedCount: 0,
+        };
+        if (cur.optimisticMessages.some((m) => m.id === dto.id)) return prev;
+        return {
+          ...prev,
+          [rid]: {
+            ...cur,
+            optimisticMessages: [...cur.optimisticMessages, injectedBubble],
+          },
+        };
+      });
+      pushToast("已插入补充对话，Agent 将立即实时吸收");
     } catch (e) {
+      setPrompt(text);
       pushToast(`插入对话失败: ${String(e)}`);
     }
   };
 
   const handleCancel = async () => {
-    const rid = selectedRunIdRef.current;
+    const rid = selectedRunIdRef.current || selectedRunId;
     if (!rid) return;
-    await cancelActiveTask(rid);
-    pushToast("正在安全中断并保存当前全部执行记录...");
+    setStoppingRunIds((prev) => {
+      const next = new Set(prev);
+      next.add(rid);
+      return next;
+    });
+    try {
+      const cancelled = await cancelActiveTask(rid);
+      if (cancelled) {
+        pushToast("正在安全中断并保存当前全部执行记录...");
+      } else if (!launchingRunIdsRef.current.has(rid)) {
+        // Backend already finished or has no active token — clear stale running state immediately.
+        setLiveStreamsByRunId((prev) => {
+          const cur = prev[rid];
+          if (!cur || !cur.running) return prev;
+          return {
+            ...prev,
+            [rid]: { ...cur, running: false },
+          };
+        });
+        setStoppingRunIds((prev) => {
+          if (!prev.has(rid)) return prev;
+          const next = new Set(prev);
+          next.delete(rid);
+          return next;
+        });
+        pushToast("当前会话已停止");
+      } else {
+        pushToast("已发送中断信号，正在停止会话...");
+      }
+    } catch (e) {
+      setStoppingRunIds((prev) => {
+        if (!prev.has(rid)) return prev;
+        const next = new Set(prev);
+        next.delete(rid);
+        return next;
+      });
+      pushToast(`停止会话失败: ${String(e)}`);
+    }
   };
 
   const activeWsObj = useMemo(
@@ -2489,7 +2567,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.7.0 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.7.1 工作台与 6520 本地路由网关...
       </div>
     );
   }
@@ -2587,8 +2665,9 @@ export function App() {
       skills={bootstrap.skills}
       graphNodes={graph?.nodes ?? []}
       running={running}
+      stopping={Boolean(selectedRunId && stoppingRunIds.has(selectedRunId))}
       onSend={(atts) => void handleLaunch(atts)}
-      onInjectMessage={() => void handleInjectMessage()}
+      onInjectMessage={(text) => void handleInjectMessage(text)}
       pendingInjections={pendingInjections}
       onCancel={() => void handleCancel()}
       onFileUploaded={handleComposerFileUploaded}

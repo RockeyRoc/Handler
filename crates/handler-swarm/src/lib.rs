@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod contest_scheduler;
 pub mod ctf_pipeline;
 pub mod error;
 pub mod orchestrator;
@@ -11,6 +12,12 @@ pub mod wsl_tmux_channel;
 pub use adapter::{
     build_adapters_from_config, parse_sapper_envelope, unified_gateway_env, AdapterExecContext,
     AgentAdapter, CyberStrikeAdapter, NativeStrataAdapter, PtyCliAdapter,
+};
+pub use contest_scheduler::{
+    ChallengeParadigm, ContainerHealthAction, ContestScheduler, EntropyCheckAction,
+    InstanceIdentity, ScheduledChallenge, ScheduledTaskState, SlotReleaseAction,
+    DEFAULT_REBUILD_ERROR_THRESHOLD, DEFAULT_WEB_STALL_THRESHOLD, MAX_LOCAL_BRUTE_TIMEOUT_SECS,
+    PHASE_LOCK_THRESHOLD_SECS,
 };
 pub use ctf_pipeline::{
     compose_ctf_writeup, export_to_kb_ctf_archive, run_parallel_solvers, run_triage,

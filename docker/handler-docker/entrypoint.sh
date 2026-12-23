@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Handler v0.7.0 — Smart Entrypoint for `handler-docker`
+# Handler v0.7.1 — Smart Entrypoint for `handler-docker`
 # 1. Explicit shell escape (`bash` / `sh`)
 if [ "${1:-}" = "bash" ] || [ "${1:-}" = "sh" ]; then
     exec "$@"
@@ -29,6 +29,6 @@ if [ -t 0 ] && [ -t 1 ]; then
 fi
 
 # 5. Non-TTY detached / Docker Desktop Run -> Stay alive serving JSON-RPC 2.0 App Server on :6525
-echo "[handler-docker] Starting Handler v0.7.0 App Server on 0.0.0.0:6525 (workspace=${HANDLER_WORKSPACE:-/workspace})"
+echo "[handler-docker] Starting Handler v0.7.1 App Server on 0.0.0.0:6525 (workspace=${HANDLER_WORKSPACE:-/workspace})"
 echo "[handler-docker] Attach interactive TUI anytime: docker exec -it <container> handler"
 exec /opt/handler/handler-cli --workspace "${HANDLER_WORKSPACE:-/workspace}" server --listen 0.0.0.0:6525

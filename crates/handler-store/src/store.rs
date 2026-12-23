@@ -315,7 +315,7 @@ impl GraphStore {
 
     pub fn create_run(&self, run: &RunRecord) -> StoreResult<()> {
         self.conn.execute(
-            "INSERT INTO runs (id, target, goal, mode, model_profile, status, created_at, title, pinned, sort_order, model_id, subagent_model_id, effort, context_tier, execution_mode, jev_guard_mode)
+            "INSERT OR IGNORE INTO runs (id, target, goal, mode, model_profile, status, created_at, title, pinned, sort_order, model_id, subagent_model_id, effort, context_tier, execution_mode, jev_guard_mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 run.id,
@@ -336,8 +336,86 @@ impl GraphStore {
                 run.jev_guard_mode.as_deref().unwrap_or("request_review"),
             ],
         )?;
+        // Immediately checkpoint WAL so newly spawned runs are durable even on abrupt exit/crash.
+        self.checkpoint_passive();
         self.emit(GraphEvent::RunCreated { run: run.clone() });
         Ok(())
+    }
+
+    /// Atomically guarantees `run` is persisted in `runs` (`INSERT OR IGNORE` + WAL checkpoint).
+    pub fn ensure_run_recorded(&self, run: &RunRecord) -> StoreResult<()> {
+        self.create_run(run)
+    }
+
+    /// Backfills any `run_id` present in `audit.jsonl` that is missing from SQLite `runs`,
+    /// guaranteeing 100% consistency between `audit.jsonl` and `handler.db`.
+    pub fn reconcile_runs_from_audit_jsonl(&self, audit_path: &Path) -> StoreResult<usize> {
+        let Ok(raw) = fs::read_to_string(audit_path) else {
+            return Ok(0);
+        };
+        let mut seen = HashSet::new();
+        let mut inserted = 0usize;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.starts_with('{') {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                continue;
+            };
+            let Some(rid) = val
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen.insert(rid.to_string()) {
+                continue;
+            }
+            let exists: Option<String> = self
+                .conn
+                .query_row("SELECT id FROM runs WHERE id = ?1", params![rid], |r| r.get(0))
+                .optional()?;
+            if exists.is_some() {
+                continue;
+            }
+            let created_at = val
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| Utc::now().to_rfc3339());
+            let mut rec = RunRecord::new(
+                val.get("cwd").and_then(|v| v.as_str()).unwrap_or("recovered"),
+                "Recovered from audit.jsonl",
+                RunMode::OfflineSolo,
+                "recovered",
+            );
+            rec.id = rid.to_string();
+            rec.created_at = created_at;
+            rec.status = RunStatus::Completed;
+            rec.title = Some(rid.to_string());
+            self.conn.execute(
+                "INSERT OR IGNORE INTO runs (id, target, goal, mode, model_profile, status, created_at, title, pinned, sort_order, model_id, subagent_model_id, effort, context_tier, execution_mode, jev_guard_mode)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, NULL, NULL, NULL, NULL, NULL, 'request_review')",
+                params![
+                    rec.id,
+                    rec.target,
+                    rec.goal,
+                    rec.mode.as_str(),
+                    rec.model_profile,
+                    rec.status.as_str(),
+                    rec.created_at,
+                    rec.title,
+                ],
+            )?;
+            inserted += 1;
+        }
+        if inserted > 0 {
+            self.checkpoint_passive();
+        }
+        Ok(inserted)
     }
 
     pub fn update_run_session_params(

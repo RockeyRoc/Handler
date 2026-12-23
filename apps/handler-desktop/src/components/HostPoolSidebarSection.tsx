@@ -541,7 +541,7 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
                       onClick={() => void handleStartWslHost(host)}
                       className="px-2 py-1 rounded-full whitespace-nowrap bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-emerald-400/50 hover:text-emerald-300 transition text-center"
                     >
-                      启动
+                      {running ? "已启动" : "启动"}
                     </button>
                     <button
                       type="button"

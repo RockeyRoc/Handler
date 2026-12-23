@@ -182,7 +182,16 @@ impl PersistentShellPool {
             .execute_raw(Some(&wsl_cwd), &req.command, req.timeout_secs)
             .await?;
 
-        let run_artifacts_dir = req.artifacts_dir.join(&req.run_id);
+        let run_artifacts_dir = if req
+            .artifacts_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == req.run_id)
+        {
+            req.artifacts_dir.clone()
+        } else {
+            req.artifacts_dir.join(&req.run_id)
+        };
         let log_filename = format!("{}.log", sanitize_filename(&req.action_id));
         let spill = spill_if_needed(
             &output,
@@ -206,7 +215,7 @@ impl PersistentShellPool {
             run_id: req.run_id.clone(),
             action_id: req.action_id.clone(),
             backend: backend_name.to_string(),
-            cwd: req.scratch_dir.display().to_string(),
+            cwd: wsl_cwd,
             command: req.command.clone(),
             exit_code,
             timed_out,

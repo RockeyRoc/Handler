@@ -80,7 +80,7 @@ impl LazyMcpBus {
         Self::core_first_turn_tools()
     }
 
-    /// The exact 12 high-SNR core primitives exposed on Turn 0.
+    /// The exact 12 high-SNR core primitives exposed on Turn 0 (Guided / full profile).
     pub fn core_first_turn_tools() -> Vec<Value> {
         vec![
             fn_tool(
@@ -144,6 +144,87 @@ impl LazyMcpBus {
                 json!({"type":"object","properties":{"qualified_name":{"type":"string"},"arguments":{"type":"object"}},"required":["qualified_name","arguments"]}),
             ),
         ]
+    }
+
+    /// Minimal-profile Turn-0 tools (compact surface: `run_shell`, `submit_flag`, `kb_search`,
+    /// plus optional 4 high-leverage RE inspection primitives when `include_re_primitives = true`).
+    pub fn minimal_first_turn_tools(include_re_primitives: bool) -> Vec<Value> {
+        let mut tools = vec![
+            fn_tool(
+                "run_shell",
+                "Execute a command in the native workspace/host shell (h.py preinstalled for multi-step HTTP).",
+                json!({"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_secs":{"type":"integer"}},"required":["command"]}),
+            ),
+            fn_tool(
+                "submit_flag",
+                "Atomically deduplicate and submit a verified flag, recording receipts to .handler/submissions.jsonl.",
+                json!({"type":"object","properties":{"challenge_id":{"type":"string"},"flag":{"type":"string"}},"required":["challenge_id","flag"]}),
+            ),
+            fn_tool(
+                "lookup_kb",
+                "Search local knowledge bases and prior writeups on demand.",
+                json!({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}),
+            ),
+        ];
+        if include_re_primitives {
+            tools.extend(Self::re_core_primitives());
+        }
+        tools
+    }
+
+    /// Pruned 4 core RE inspection primitives (replaces 229-tool eager RE schema dumps).
+    /// Exposes strictly `<= 5` tools (`list_functions`, `decompile_func`, `get_xrefs`, `find_strings`).
+    pub fn re_core_primitives() -> Vec<Value> {
+        vec![
+            fn_tool(
+                "list_functions",
+                "List functions (address, name, size) in the loaded binary.",
+                json!({"type":"object","properties":{"binary":{"type":"string"},"filter":{"type":"string"},"limit":{"type":"integer"}},"required":["binary"]}),
+            ),
+            fn_tool(
+                "decompile_func",
+                "Decompile a specific function by name or hex address into pseudocode.",
+                json!({"type":"object","properties":{"binary":{"type":"string"},"target":{"type":"string"}},"required":["binary","target"]}),
+            ),
+            fn_tool(
+                "get_xrefs",
+                "Retrieve cross-references (callers/callees/data refs) for a symbol or address.",
+                json!({"type":"object","properties":{"binary":{"type":"string"},"target":{"type":"string"}},"required":["binary","target"]}),
+            ),
+            fn_tool(
+                "find_strings",
+                "Search printable ASCII/UTF-16 strings and their addresses inside the binary.",
+                json!({"type":"object","properties":{"binary":{"type":"string"},"pattern":{"type":"string"},"limit":{"type":"integer"}},"required":["binary"]}),
+            ),
+        ]
+    }
+
+    /// Prunes any raw RE MCP tool list (e.g. 229 tools) down to strictly `<= 5` high-leverage primitives.
+    pub fn prune_re_tools(&self) -> Vec<Value> {
+        let allowed = [
+            "list_functions",
+            "decompile_func",
+            "decompile_function",
+            "get_xrefs",
+            "find_strings",
+            "gdb",
+        ];
+        let mut matched: Vec<Value> = self
+            .hub
+            .list_tools()
+            .into_iter()
+            .filter(|t| {
+                let tn = t.tool_name.to_ascii_lowercase();
+                allowed.iter().any(|a| tn == *a || tn.contains(a))
+            })
+            .take(5)
+            .map(namespaced_to_openai_tool)
+            .collect();
+        if matched.is_empty() {
+            matched = Self::re_core_primitives();
+        }
+        matched.truncate(5);
+        matched
     }
 
     /// Searches all connected MCP tools by keyword relevance and returns full schemas for top-k hits.

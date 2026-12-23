@@ -1,4 +1,4 @@
-//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.7.0).
+//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.7.1).
 //!
 //! Aligns CLI UX 1:1 with Handler Desktop:
 //! - Live streaming Thinking / Output feed
@@ -1571,7 +1571,7 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
     };
     let header = Paragraph::new(Line::from(vec![
         Span::styled(
-            " HANDLER v0.7.0 ",
+            " HANDLER v0.7.1 ",
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)

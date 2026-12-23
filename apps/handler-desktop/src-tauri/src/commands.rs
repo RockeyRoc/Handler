@@ -1830,10 +1830,17 @@ pub async fn disconnect_agent_gateway(
 pub async fn list_hosts(state: State<'_, DesktopState>) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || -> Vec<crate::hosts::HostOverviewDto> {
-    state.list_hosts()
-})
-        .await
-        .map_err(err_str)
+        let distro = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shell
+            .wsl_distro
+            .clone();
+        crate::hosts::list_hosts_overview_fresh(&state.handler_home(), &distro)
+    })
+    .await
+    .map_err(err_str)
 }
 
 #[tauri::command]
@@ -4473,6 +4480,52 @@ pub async fn hacker_browser_devtools_cdp(
         state
             .hacker_browser_devtools_cdp(&app, &method, params_json)
             .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+// ---- v0.7.1 Real-Data 7-Category CTF Board & Editable Prompt Profile Overlays ----
+
+#[tauri::command]
+pub async fn get_ctf_board_snapshot(
+    workspace_path: String,
+) -> Result<handler_core::CtfBoardSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = PathBuf::from(&workspace_path);
+        let mut ledger = handler_core::CtfLedger::load_or_default(&root);
+        ledger.sync_from_challenges_dir(&root);
+        Ok(ledger.build_board_snapshot())
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn get_prompt_profile_overlay(profile: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = handler_runtime::user_prompt_profiles_dir();
+        let _ = handler_runtime::ensure_editable_profile_files(&dir);
+        let p = match profile.trim().to_ascii_lowercase().as_str() {
+            "guided" | "small" | "引导" => handler_runtime::PromptProfile::Guided,
+            _ => handler_runtime::PromptProfile::Minimal,
+        };
+        Ok(handler_runtime::load_profile_overlay(&dir, p))
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn save_prompt_profile_overlay(profile: String, content: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = handler_runtime::user_prompt_profiles_dir();
+        let p = match profile.trim().to_ascii_lowercase().as_str() {
+            "guided" | "small" | "引导" => handler_runtime::PromptProfile::Guided,
+            _ => handler_runtime::PromptProfile::Minimal,
+        };
+        let saved = handler_runtime::save_profile_overlay(&dir, p, &content).map_err(err_str)?;
+        Ok(saved.display().to_string())
     })
     .await
     .map_err(err_str)?

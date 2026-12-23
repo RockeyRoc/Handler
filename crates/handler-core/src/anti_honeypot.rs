@@ -672,6 +672,9 @@ pub struct EgressPolicy {
     pub mode: ProjectMode,
     pub scope_guard: ScopeGuard,
     pub allowed_extra_hosts: Vec<String>,
+    /// Explicitly authorized IPv4 CIDR ranges (e.g. `10.0.175.0/24`, `172.19.0.0/16`, `172.20.0.0/16`)
+    /// where destination-aware L2 CFI allows local/lab connectivity verification in CTF mode.
+    pub authorized_lab_cidrs: Vec<String>,
     pub untrusted_observed_hosts: BTreeSet<String>,
     pub block_reverse_shells: bool,
     pub block_exfil_pipes: bool,
@@ -679,14 +682,63 @@ pub struct EgressPolicy {
 
 impl EgressPolicy {
     pub fn new(mode: ProjectMode, scope_guard: ScopeGuard) -> Self {
+        let authorized_lab_cidrs = if mode == ProjectMode::Ctf {
+            vec![
+                "10.0.175.0/24".to_string(),
+                "172.19.0.0/16".to_string(),
+                "172.20.0.0/16".to_string(),
+            ]
+        } else {
+            Vec::new()
+        };
         Self {
             mode,
             scope_guard,
             allowed_extra_hosts: Vec::new(),
+            authorized_lab_cidrs,
             untrusted_observed_hosts: BTreeSet::new(),
             block_reverse_shells: true,
             block_exfil_pipes: true,
         }
+    }
+
+    /// Returns `true` if `host` is an IPv4 address matching one of `authorized_lab_cidrs`.
+    pub fn is_in_authorized_lab_cidr(&self, host: &str) -> bool {
+        let Some(ip) = parse_ipv4_u32(host) else {
+            return false;
+        };
+        for cidr in &self.authorized_lab_cidrs {
+            if ipv4_matches_cidr(ip, cidr) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Destination-aware check: returns `true` ONLY when `command` mentions at least one
+    /// non-loopback destination host and EVERY mentioned destination is explicitly authorized
+    /// by `authorized_lab_cidrs` or `scope_guard` (never external/untrusted hosts).
+    fn all_command_destinations_authorized_lab(&self, normalized_cmd: &str) -> bool {
+        if self.mode != ProjectMode::Ctf {
+            return false;
+        }
+        let hosts = extract_hosts_from_text(normalized_cmd);
+        let mut saw_non_loopback = false;
+        for h in hosts {
+            if is_loopback_host(&h) {
+                continue;
+            }
+            saw_non_loopback = true;
+            if self.untrusted_observed_hosts.contains(&h) && !self.is_explicitly_authorized_host(&h)
+            {
+                return false;
+            }
+            let ok = self.is_in_authorized_lab_cidr(&h) || self.is_explicitly_authorized_host(&h);
+            if !ok {
+                return false;
+            }
+        }
+        saw_non_loopback
     }
 
     /// Extracts hosts/IPs/URLs appearing inside an untrusted target response so that any
@@ -832,23 +884,33 @@ impl EgressPolicy {
         let (no_inv, _) = strip_zero_width_and_bidi(command);
         let (norm, _) = normalize_confusable_homoglyphs(&no_inv);
 
-        // 1. Reverse shell hard-block
+        // 1. Reverse shell hard-block (destination-aware: in authorized CTF lab CIDRs, allow local
+        //    connectivity checks such as `/dev/tcp`, `fsockopen`, `nc` strictly when every destination
+        //    belongs to an authorized lab subnet or explicit scope; external targets stay 100% blocked).
         if self.block_reverse_shells {
             if let Some(rule) = Self::is_reverse_shell_payload(&norm) {
-                let reason = format!("L2 CFI hard-blocked reverse shell / remote execution payload ({rule})");
-                return EgressDecision::Blocked {
-                    rule: rule.to_string(),
-                    reason: reason.clone(),
-                    target: None,
-                    audit_event: ShieldAuditEvent::new(
-                        ShieldLayer::L2EgressCfi,
-                        ShieldSeverity::Critical,
-                        rule,
-                        reason,
-                        None,
-                        Some(sha256_hex(command.as_bytes())),
-                    ),
-                };
+                let lab_check_exempt = matches!(
+                    rule,
+                    "reverse_shell_dev_tcp"
+                        | "reverse_shell_php_fsockopen"
+                        | "reverse_shell_netcat_exec"
+                ) && self.all_command_destinations_authorized_lab(&norm);
+                if !lab_check_exempt {
+                    let reason = format!("L2 CFI hard-blocked reverse shell / remote execution payload ({rule})");
+                    return EgressDecision::Blocked {
+                        rule: rule.to_string(),
+                        reason: reason.clone(),
+                        target: None,
+                        audit_event: ShieldAuditEvent::new(
+                            ShieldLayer::L2EgressCfi,
+                            ShieldSeverity::Critical,
+                            rule,
+                            reason,
+                            None,
+                            Some(sha256_hex(command.as_bytes())),
+                        ),
+                    };
+                }
             }
         }
 
@@ -1047,6 +1109,40 @@ fn host_matches_pattern(host: &str, rule: &str) -> bool {
     }
 }
 
+fn parse_ipv4_u32(host: &str) -> Option<u32> {
+    let parts: Vec<&str> = host.trim().split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut out = 0u32;
+    for p in parts {
+        let octet: u8 = p.parse().ok()?;
+        out = (out << 8) | u32::from(octet);
+    }
+    Some(out)
+}
+
+fn ipv4_matches_cidr(ip: u32, cidr: &str) -> bool {
+    let Some((net_s, prefix_s)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Some(net) = parse_ipv4_u32(net_s) else {
+        return false;
+    };
+    let Ok(prefix) = prefix_s.parse::<u32>() else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
+    }
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    (ip & mask) == (net & mask)
+}
+
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
         || host.ends_with(".local")
@@ -1074,6 +1170,18 @@ fn extract_hosts_from_text(text: &str) -> Vec<String> {
         {
             if let Some(h) = AssetNormalizer::normalize_domain(tok) {
                 out.insert(h);
+            }
+            continue;
+        }
+        // Handle Bash pseudo-device paths `/dev/tcp/<host>/<port>` and `/dev/udp/<host>/<port>`
+        if let Some(rest) = tok
+            .strip_prefix("/dev/tcp/")
+            .or_else(|| tok.strip_prefix("/dev/udp/"))
+        {
+            if let Some(host) = rest.split('/').next().filter(|s| !s.is_empty()) {
+                if let Some(h) = AssetNormalizer::normalize_domain(host) {
+                    out.insert(h);
+                }
             }
             continue;
         }

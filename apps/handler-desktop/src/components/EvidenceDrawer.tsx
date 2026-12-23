@@ -139,6 +139,14 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
     };
   }, [node]);
 
+  const groupMemberNodes = useMemo(() => {
+    if (canvasMeta?.kind !== "group" || !canvasMeta.member_ids?.length) return [];
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+    return canvasMeta.member_ids
+      .map((id) => byId.get(id))
+      .filter((n): n is GraphNode => Boolean(n));
+  }, [canvasMeta, allNodes]);
+
   if (!node) return null;
 
   const status = node.verdict_status;
@@ -156,13 +164,6 @@ export const EvidenceDrawer: React.FC<EvidenceDrawerProps> = ({
   };
 
   const activeCodeTab = codeTabs.find((t) => t.key === codeTab) ?? codeTabs[0] ?? null;
-  const groupMemberNodes = useMemo(() => {
-    if (canvasMeta?.kind !== "group" || !canvasMeta.member_ids?.length) return [];
-    const byId = new Map(allNodes.map((n) => [n.id, n]));
-    return canvasMeta.member_ids
-      .map((id) => byId.get(id))
-      .filter((n): n is GraphNode => Boolean(n));
-  }, [canvasMeta, allNodes]);
   const isGroupExpanded =
     node && canvasMeta?.kind === "group"
       ? (groupExpandState?.[node.id] ?? canvasMeta.collapsed_default === false)

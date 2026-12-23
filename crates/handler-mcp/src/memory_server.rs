@@ -78,6 +78,32 @@ impl BuiltinMcpServer for MemoryMcpServer {
                 }),
             },
             McpToolInfo {
+                name: "memory_upsert".to_string(),
+                description:
+                    "Create or update a Shared Memory note (canonical alias for memory_upsert_entity / memory_write). Accepts title/name/key and body/content/text/value."
+                        .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "slug": { "type": "string" },
+                        "scope": { "type": "string", "enum": ["everywhere", "project", "agent"] },
+                        "kind": { "type": "string", "enum": ["user", "feedback", "project", "reference", "finding", "lesson_learned"] },
+                        "title": { "type": "string" },
+                        "name": { "type": "string" },
+                        "body": { "type": "string" },
+                        "content": { "type": "string" },
+                        "project_id": { "type": "string" },
+                        "agent_id": { "type": "string" },
+                        "tags": { "type": "array", "items": { "type": "string" } },
+                        "verdict": { "type": "string", "enum": ["Confirmed", "Draft"] },
+                        "evidence_path": { "type": "string" },
+                        "pinned": { "type": "boolean" },
+                        "human_confirmed": { "type": "boolean" }
+                    },
+                    "required": ["title", "body"]
+                }),
+            },
+            McpToolInfo {
                 name: "memory_upsert_entity".to_string(),
                 description:
                     "Create or update a Shared Memory entity/note (also aliased as memory_write). Confirmed findings targeting shared scope require Confirmed verdict + evidence_path."
@@ -335,7 +361,7 @@ impl BuiltinMcpServer for MemoryMcpServer {
                     Err(e) => Ok(text_err(format!("memory_read error: {e}"))),
                 }
             }
-            "memory_write" | "memory_upsert_entity" | "create_entities" => {
+            "memory_write" | "memory_upsert" | "memory_upsert_entity" | "create_entities" => {
                 // Support standard graph-memory batch format `entities: [{name, entityType, observations}]`
                 if let Some(arr) = arguments.get("entities").and_then(|v| v.as_array()) {
                     let mut created = Vec::new();
@@ -361,6 +387,7 @@ impl BuiltinMcpServer for MemoryMcpServer {
                             .unwrap_or_default();
                         let body = item
                             .get("body")
+                            .or_else(|| item.get("content"))
                             .and_then(|v| v.as_str())
                             .map(ToString::to_string)
                             .unwrap_or_else(|| {
@@ -393,38 +420,71 @@ impl BuiltinMcpServer for MemoryMcpServer {
                             created.push(rec);
                         }
                     }
-                    return Ok(text_ok(json!({ "count": created.len(), "entities": created })));
+                    return Ok(text_ok(json!({ "success": 1, "count": created.len(), "entities": created })));
                 }
+
+                let resolved_project_id = arguments
+                    .get("project_id")
+                    .or_else(|| arguments.get("project"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| self.default_project_id.clone());
 
                 let scope = match arguments.get("scope").and_then(|v| v.as_str()) {
                     Some(s) => match MemoryScope::parse(s) {
                         Some(v) => v,
                         None => return Ok(text_err(format!("invalid memory scope: {s}"))),
                     },
-                    None if local == "memory_upsert_entity" => MemoryScope::Project,
+                    None if matches!(local.as_str(), "memory_upsert" | "memory_upsert_entity") => {
+                        if resolved_project_id.is_some() {
+                            MemoryScope::Project
+                        } else {
+                            MemoryScope::Agent
+                        }
+                    }
                     None => return Ok(text_err("missing required field `scope`")),
                 };
-                let kind = match arguments.get("kind").and_then(|v| v.as_str()) {
+                let kind = match arguments
+                    .get("kind")
+                    .or_else(|| arguments.get("type"))
+                    .or_else(|| arguments.get("entity_type"))
+                    .and_then(|v| v.as_str())
+                {
                     Some(s) => match MemoryKind::parse(s) {
                         Some(v) => v,
                         None => return Ok(text_err(format!("invalid memory kind: {s}"))),
                     },
-                    None if local == "memory_upsert_entity" => MemoryKind::Project,
+                    None if matches!(local.as_str(), "memory_upsert" | "memory_upsert_entity") => {
+                        if scope == MemoryScope::Everywhere {
+                            MemoryKind::LessonLearned
+                        } else {
+                            MemoryKind::Project
+                        }
+                    }
                     None => return Ok(text_err("missing required field `kind`")),
                 };
                 let Some(title) = arguments
                     .get("title")
                     .or_else(|| arguments.get("name"))
+                    .or_else(|| arguments.get("key"))
+                    .or_else(|| arguments.get("slug"))
                     .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                 else {
-                    return Ok(text_err("missing required field `title`"));
+                    return Ok(text_err("missing required field `title` (aliases: name, key, slug)"));
                 };
                 let Some(body) = arguments
                     .get("body")
                     .or_else(|| arguments.get("content"))
+                    .or_else(|| arguments.get("text"))
+                    .or_else(|| arguments.get("value"))
+                    .or_else(|| arguments.get("summary"))
                     .and_then(|v| v.as_str())
                 else {
-                    return Ok(text_err("missing required field `body`"));
+                    return Ok(text_err("missing required field `body` (aliases: content, text, value, summary)"));
                 };
 
                 let tags = arguments
@@ -448,11 +508,7 @@ impl BuiltinMcpServer for MemoryMcpServer {
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
                     scope,
-                    project_id: arguments
-                        .get("project_id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .or_else(|| self.default_project_id.clone()),
+                    project_id: resolved_project_id,
                     agent_id: arguments
                         .get("agent_id")
                         .and_then(|v| v.as_str())
@@ -482,8 +538,15 @@ impl BuiltinMcpServer for MemoryMcpServer {
                 };
 
                 match self.engine.write(req) {
-                    Ok(rec) => Ok(text_ok(json!(rec))),
-                    Err(e) => Ok(text_err(format!("memory_write error: {e}"))),
+                    Ok(rec) => Ok(text_ok(json!({
+                        "success": 1,
+                        "ok": true,
+                        "slug": rec.slug,
+                        "scope": rec.scope,
+                        "kind": rec.kind,
+                        "record": rec,
+                    }))),
+                    Err(e) => Ok(text_err(format!("memory_upsert/write error: {e}"))),
                 }
             }
             "memory_delete" => {

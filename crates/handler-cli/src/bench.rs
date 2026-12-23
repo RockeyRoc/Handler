@@ -1,6 +1,6 @@
 //! Real 100x Performance Verification Suite (`handler bench`).
 //!
-//! Benchmarks every architectural optimization in Handler v0.7.0 CLI vs legacy cold-subprocess
+//! Benchmarks every architectural optimization in Handler v0.7.1 CLI vs legacy cold-subprocess
 //! / eager-MCP / serial execution:
 //! 1. Persistent warm `handler-execd` vs cold OS shell process spawn
 //! 2. Zero-subprocess native Rust FS (`read_file` / `grep_files` / `list_dir`) vs shell spawn

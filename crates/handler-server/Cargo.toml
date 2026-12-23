@@ -3,7 +3,7 @@ name = "handler-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Codex-paradigm duplex JSON-RPC 2.0 App Server for Handler v0.7.0 (stdio, WebSocket, local socket)"
+description = "Codex-paradigm duplex JSON-RPC 2.0 App Server for Handler v0.7.1 (stdio, WebSocket, local socket)"
 
 [lib]
 name = "handler_server"

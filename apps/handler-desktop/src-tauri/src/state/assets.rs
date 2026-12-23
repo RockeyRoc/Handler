@@ -323,8 +323,9 @@ impl DesktopState {
 
     /// Persists `assets/inventory.json` and syncs `memory/global_assets.md` + `SharedMemoryEngine`
     /// in a single read pass (no double SQLite scan).
+    /// v0.7.1: `ProjectMode::Ctf` disables `global_assets.md` writes to prevent dynamic target IP cross-contamination.
     pub fn refresh_asset_mirrors(&self, ws: &Workspace, store: &GraphStore) {
-        if ws.config().is_standalone {
+        if ws.config().is_standalone || ws.config().project_mode == handler_core::ProjectMode::Ctf {
             return;
         }
         let pid = &ws.config().project_slug;

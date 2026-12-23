@@ -1,5 +1,5 @@
 # ==============================================================================
-# Handler v0.7.0 — Unified Codex-Paradigm Container (`handler-docker`)
+# Handler v0.7.1 — Unified Codex-Paradigm Container (`handler-docker`)
 # 100% capability parity with Handler Desktop via unified `handler-runtime`:
 # - Interactive TTY (`docker run -it handler-docker`) -> Full-screen `ratatui` TUI
 # - Detached / Docker Desktop (`docker run -d -p 6525:6525 handler-docker`) -> App Server :6525
@@ -29,8 +29,8 @@ RUN cargo build --release -p handler-cli --bin handler-cli \
 FROM debian:bookworm-slim AS runtime
 
 LABEL org.opencontainers.image.title="Handler-docker" \
-      org.opencontainers.image.version="0.7.0" \
-      org.opencontainers.image.description="Handler v0.7.0 Autonomous Offensive Security Engine (Unified CLI x Desktop x Docker)"
+      org.opencontainers.image.version="0.7.1" \
+      org.opencontainers.image.description="Handler v0.7.1 Autonomous Offensive Security Engine (Unified CLI x Desktop x Docker)"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     HANDLER_HOME=/opt/handler \
