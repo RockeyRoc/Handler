@@ -1865,6 +1865,25 @@ pub async fn delete_ssh_host(
 }
 
 #[tauri::command]
+pub async fn clear_ssh_host_credentials(
+    state: State<'_, DesktopState>,
+    host_id: String,
+) -> Result<Vec<crate::hosts::HostOverviewDto>, String> {
+    state
+        .clear_ssh_host_credentials(&host_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn test_ssh_host(
+    state: State<'_, DesktopState>,
+    request: crate::hosts::UpsertSshHostRequest,
+) -> Result<crate::hosts::SshTestResultDto, String> {
+    Ok(state.test_ssh_host(request).await)
+}
+
+#[tauri::command]
 pub async fn set_default_host(
     state: State<'_, DesktopState>,
     host_id: String,
@@ -4493,9 +4512,7 @@ pub async fn get_ctf_board_snapshot(
 ) -> Result<handler_core::CtfBoardSnapshot, String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(&workspace_path);
-        let mut ledger = handler_core::CtfLedger::load_or_default(&root);
-        ledger.sync_from_challenges_dir(&root);
-        Ok(ledger.build_board_snapshot())
+        handler_core::CtfLedger::read_board_snapshot(&root).map_err(err_str)
     })
     .await
     .map_err(err_str)?

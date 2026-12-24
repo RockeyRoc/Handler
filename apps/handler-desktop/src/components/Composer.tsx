@@ -90,6 +90,8 @@ interface ComposerProps {
   onTargetChange: (val: string) => void;
   goal: string;
   onGoalChange: (val: string) => void;
+  goalModeEnabled?: boolean;
+  onToggleGoalMode?: (enabled: boolean) => void;
   workspaces: WorkspaceSummaryDto[];
   selectedWorkspace: string;
   onSelectWorkspace: (wsPath: string) => void;
@@ -227,6 +229,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   onTargetChange,
   goal,
   onGoalChange,
+  goalModeEnabled = false,
+  onToggleGoalMode,
   workspaces,
   selectedWorkspace,
   onSelectWorkspace,
@@ -393,7 +397,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     : undefined;
   const effectiveProjectMode: ProjectMode | undefined =
     projectMode ?? activeWs?.project_mode;
-  const goalAutoActive = Boolean(target.trim() || goal.trim());
+  // Goal autonomous mode is strictly opt-in (via explicit GOAL toggle or `/goal` command).
+  const goalAutoActive = Boolean(goalModeEnabled);
 
   // Unified `/` Slash Command Palette (Core Commands + Mode-filtered Skills)
   const slashQuery = useMemo(() => {
@@ -457,6 +462,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
 
     if (item.id === "goal") {
       setShowTargetMeta(true);
+      onToggleGoalMode?.(true);
     }
 
     if (fillOnly || item.needsArg) {
@@ -1297,17 +1303,27 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {goalAutoActive && (
-              <button
-                type="button"
-                onClick={() => setShowTargetMeta(true)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono font-semibold tracking-wide transition hover:bg-emerald-500/20"
-                title="已填入靶标/目标：发送时将自动进入 Goal 自主推进模式（点击编辑）"
-              >
-                <Target className="w-2.5 h-2.5" />
-                <span>GOAL</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !goalAutoActive;
+                onToggleGoalMode?.(next);
+                if (next) setShowTargetMeta(true);
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono font-semibold tracking-wide transition ${
+                goalAutoActive
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20"
+                  : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+              title={
+                goalAutoActive
+                  ? "Goal 自主推进模式已开启（点击关闭）"
+                  : "点击手动开启 Goal 自主推进模式（默认关闭，普通对话不会自动触发）"
+              }
+            >
+              <Target className="w-2.5 h-2.5" />
+              <span>GOAL</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowTargetMeta((v) => !v)}
@@ -1320,7 +1336,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           </div>
         </div>
 
-        {/* Optional Target & Goal row (filling either auto-activates Goal Autonomous Mode) */}
+        {/* Optional Target & Goal row (Goal Autonomous Mode requires explicit GOAL toggle or /goal) */}
         {showTargetMeta && (
           <div className="px-3.5 pt-2.5 space-y-1.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1333,7 +1349,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               <input
                 value={goal}
                 onChange={(e) => onGoalChange(e.target.value)}
-                placeholder="终极研究目标（填入后发送自动激活 Goal 自主模式）"
+                placeholder="可选任务目标（需手动点亮右上角 GOAL 或使用 /goal 才开启自主推进）"
                 className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
               />
             </div>
@@ -1342,18 +1358,19 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 <span className="inline-flex items-center gap-1 text-emerald-300">
                   <Target className="w-3 h-3" />
                   <span>
-                    Goal 自主推进已就绪：发送任务将持续探索直至 JEV 确认达成、命中红线或手动停止
+                    Goal 自主推进已开启：发送任务将持续探索直至 JEV 确认达成、命中红线或手动停止
                   </span>
                 </span>
                 <button
                   type="button"
                   onClick={() => {
+                    onToggleGoalMode?.(false);
                     onTargetChange("");
                     onGoalChange("");
                   }}
                   className="text-[10px] hover:text-[var(--text-primary)] underline shrink-0 ml-2"
                 >
-                  清空
+                  关闭并清空
                 </button>
               </div>
             )}

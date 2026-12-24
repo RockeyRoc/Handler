@@ -241,9 +241,32 @@ fn forbidden_title_id_regex() -> &'static Regex {
     })
 }
 
-/// Returns true if a memory title contains internal `run_id`, `session-xxx`, UUID, or random hash noise.
+fn strip_forbidden_title_ids_preserving_flags(text: &str) -> String {
+    static FLAG_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+    let flag_re = FLAG_TOKEN_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:flag|ctf\d*|tsec|tsecbench|[a-z0-9]{1,12}ctf|awdp|ctfshow|buuctf|xctf|qwb|ciscn|hgame|picoctf|htb|thm)\{[^}\r\n]{1,128}\}",
+        )
+        .unwrap()
+    });
+    // Temporarily mask valid `{...}` flag bodies so hex digests inside flags are NEVER gutted into `flag{}`.
+    let mut preserved: Vec<String> = Vec::new();
+    let masked = flag_re.replace_all(text, |caps: &regex::Captures<'_>| {
+        let idx = preserved.len();
+        preserved.push(caps[0].to_string());
+        format!("__HANDLER_FLAG_PRESERVE_{idx}__")
+    });
+    let mut cleaned = forbidden_title_id_regex().replace_all(&masked, "").into_owned();
+    for (idx, tok) in preserved.into_iter().enumerate() {
+        cleaned = cleaned.replace(&format!("__HANDLER_FLAG_PRESERVE_{idx}__"), &tok);
+    }
+    cleaned
+}
+
+/// Returns true if a memory title contains internal `run_id`, `session-xxx`, UUID, or random hash noise
+/// outside of preserved `flag{...}` tokens.
 pub fn has_forbidden_memory_title_noise(title: &str) -> bool {
-    forbidden_title_id_regex().is_match(title)
+    strip_forbidden_title_ids_preserving_flags(title) != title
 }
 
 /// Strips `run_id` / `session-xxx` / UUID / random hash fragments and produces a clean human-readable
@@ -258,7 +281,7 @@ pub fn generate_human_readable_memory_title(
             .trim()
             .trim_start_matches("https://")
             .trim_start_matches("http://");
-        let cleaned = forbidden_title_id_regex().replace_all(no_url, "");
+        let cleaned = strip_forbidden_title_ids_preserving_flags(no_url);
         let collapsed = cleaned
             .replace("[[", "")
             .replace("]]", "")
@@ -322,7 +345,7 @@ pub fn truncate_single_line_description(raw: &str) -> String {
     let without_links = Regex::new(r"\[\[([^\]]+)\]\]")
         .map(|re| re.replace_all(raw, "$1").to_string())
         .unwrap_or_else(|_| raw.to_string());
-    let cleaned = forbidden_title_id_regex().replace_all(&without_links, "");
+    let cleaned = strip_forbidden_title_ids_preserving_flags(&without_links);
     let single_line = cleaned
         .replace("**核心结论:**", "")
         .replace("**核心结论：**", "")
@@ -454,7 +477,12 @@ pub fn should_skip_empty_session_report(input: &SessionReportInput) -> bool {
     if !interrupted {
         return false;
     }
-    let has_assets = input.touched_assets.iter().any(|a| !a.trim().is_empty());
+    let target_norm = input.target.trim().to_ascii_lowercase();
+    let project_norm = input.project_id.trim().to_ascii_lowercase();
+    let has_assets = input.touched_assets.iter().any(|a| {
+        let norm = a.trim().to_ascii_lowercase();
+        !norm.is_empty() && norm != target_norm && norm != project_norm
+    });
     let has_jev = input.jev_findings_count > 0 || !is_empty_or_placeholder(&input.jev_summary);
     let has_lessons = input.actionable_lessons.iter().any(|l| !is_empty_or_placeholder(l))
         || !is_empty_or_placeholder(&input.open_leads);
@@ -631,6 +659,7 @@ impl SharedMemoryEngine {
         fs::create_dir_all(memory_root.join("agents"))?;
         let store = GraphStore::open(&db_path)?;
         ensure_shared_memory_v068_columns(store.conn());
+        store.conn().execute_batch(handler_store::schema::SHARED_MEMORY_LIST_INDEXES)?;
         Ok(Self {
             memory_root,
             db_path,
@@ -755,12 +784,30 @@ impl SharedMemoryEngine {
             }
         }
 
-        let slug = req
-            .slug
-            .as_deref()
-            .map(slugify_slug)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| slugify_slug(title));
+        // Slugs are global primary keys even though Markdown lives under per-owner folders.
+        // Existing explicit keys and their links stay intact; never re-key old rows on startup.
+        let slug = match req.slug.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(explicit) => {
+                let normalized = slugify_slug(explicit);
+                if normalized.is_empty() {
+                    return Err(BrainError::InvalidInput("invalid memory slug".into()));
+                }
+                normalized
+            }
+            None => {
+                let owner_agent = if effective_scope == MemoryScope::Agent {
+                    req.agent_id.as_deref()
+                } else {
+                    None
+                };
+                let key = serde_json::to_vec(&(
+                    effective_scope.as_str(), req.project_id.as_deref(), owner_agent, raw_title,
+                ))?;
+                let digest = handler_core::sha256_hex(&key);
+                let stem: String = slugify_slug(title).chars().take(48).collect();
+                format!("{}-{}", if stem.is_empty() { "note" } else { &stem }, &digest[..32])
+            }
+        };
 
         let scope_dir = match effective_scope {
             MemoryScope::Everywhere => self.memory_root.join("everywhere"),
@@ -782,8 +829,29 @@ impl SharedMemoryEngine {
 
         let _mu = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
         let _flock = DirWriteLock::acquire(&self.memory_root)?;
-        fs::create_dir_all(&scope_dir)?;
         let file_path = scope_dir.join(format!("{slug}.md"));
+        let store = self.open_store()?;
+        // Lock before checking ownership, including across two engines using different roots
+        // with the same database. Reject collisions before touching any note, FTS row or link.
+        let conn = rusqlite::Transaction::new_unchecked(
+            store.conn(), rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let owner = conn.query_row(
+            "SELECT scope, project_id, agent_id FROM shared_memories WHERE slug = ?1",
+            params![slug],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)),
+        ).optional()?;
+        if let Some((scope, project, agent)) = owner {
+            if MemoryScope::parse(&scope) != Some(effective_scope)
+                || project != req.project_id
+                || (effective_scope == MemoryScope::Agent && agent != req.agent_id)
+            {
+                return Err(BrainError::InvalidInput("memory slug belongs to another owner".into()));
+            }
+        } else if file_path.try_exists()? {
+            return Err(BrainError::InvalidInput("unindexed memory file already exists".into()));
+        }
+        fs::create_dir_all(&scope_dir)?;
 
         let now = Utc::now().timestamp();
         let links = extract_wikilinks(&req.body);
@@ -822,8 +890,6 @@ impl SharedMemoryEngine {
         let tags_space = req.tags.join(" ");
         let file_str = file_path.to_string_lossy().to_string();
 
-        let store = self.open_store()?;
-        let conn = store.conn();
         conn.execute(
             "INSERT INTO shared_memories
              (slug, scope, project_id, agent_id, kind, title, description, file_path, tags_json, verdict, evidence_path, pinned, strength, access_count, updated_at, last_accessed_at)
@@ -859,25 +925,26 @@ impl SharedMemoryEngine {
                 now,
             ],
         )?;
-        let _ = conn.execute("DELETE FROM shared_memories_fts WHERE slug = ?1", params![slug]);
+        conn.execute("DELETE FROM shared_memories_fts WHERE slug = ?1", params![slug])?;
         conn.execute(
             "INSERT INTO shared_memories_fts (slug, title, tags, body) VALUES (?1, ?2, ?3, ?4)",
             params![slug, title, tags_space, req.body],
         )?;
 
         // Update bidirectional [[slug]] links
-        let _ = conn.execute(
+        conn.execute(
             "DELETE FROM shared_memory_links WHERE from_slug = ?1",
             params![slug],
-        );
+        )?;
         for target in &links {
             if target != &slug {
-                let _ = conn.execute(
+                conn.execute(
                     "INSERT OR IGNORE INTO shared_memory_links (from_slug, to_slug) VALUES (?1, ?2)",
                     params![slug, target],
-                );
+                )?;
             }
         }
+        conn.commit()?;
 
         Ok(SharedMemoryRecord {
             slug,

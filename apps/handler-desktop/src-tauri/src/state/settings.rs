@@ -414,6 +414,33 @@ impl DesktopState {
         )
     }
 
+    pub async fn clear_ssh_host_credentials(
+        &self,
+        host_id: &str,
+    ) -> anyhow::Result<Vec<crate::hosts::HostOverviewDto>> {
+        self.ssh_pool.invalidate(host_id).await;
+        let _ = self.host_pty.close(host_id);
+        let distro = self.config.lock().unwrap_or_else(|e| e.into_inner()).shell.wsl_distro.clone();
+        crate::hosts::clear_ssh_host_credentials_in_dir(
+            &self.handler_home(),
+            self.gateway.secrets.as_ref(),
+            host_id,
+            &distro,
+        )
+    }
+
+    pub async fn test_ssh_host(
+        &self,
+        req: crate::hosts::UpsertSshHostRequest,
+    ) -> crate::hosts::SshTestResultDto {
+        crate::hosts::test_ssh_host_connection(
+            &self.handler_home(),
+            self.gateway.secrets.as_ref(),
+            req,
+        )
+        .await
+    }
+
     pub fn set_default_host(
         &self,
         host_id: &str,

@@ -273,6 +273,21 @@ fn infer_prompts_dir(skills_dir: &Path) -> PathBuf {
     PathBuf::from("prompts")
 }
 
+/// Canonical tool-name normalization shared between CLI (`HandlerRuntime`) and Desktop.
+pub fn normalize_runtime_tool_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "bash" | "sh" | "shell" | "exec" | "exec_command" | "execute_command"
+        | "execute_shell" | "run_command" | "terminal" | "cmd" | "powershell" => {
+            "run_shell".to_string()
+        }
+        "lookup_kb" | "search_kb" => "kb_search".to_string(),
+        "list_files" | "ls" => "list_dir".to_string(),
+        "search_files" | "grep_search" => "grep_files".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
 impl HandlerRuntime {
     /// Initializes a unified `HandlerRuntime` with all built-in Rust MCP servers,
     /// Lazy MCP Bus, Read-Only Tool Cache, and warm `handler-execd`.
@@ -317,16 +332,17 @@ impl HandlerRuntime {
             hub.register_builtin(Arc::new(DockerMcpServer::new(Arc::new(docker_engine))));
         }
 
-        let mem_dir = workspace.root().join("memory");
-        let _ = std::fs::create_dir_all(&mem_dir);
-        if let Ok(mem_engine) =
-            SharedMemoryEngine::open(mem_dir, runtime_meta_dir.join("memory.db"))
-        {
-            let mut mem_srv = MemoryMcpServer::new(Arc::new(mem_engine));
-            if let Some(ref kb) = kb_engine {
-                mem_srv = mem_srv.with_kb_fallback(kb.clone());
+        // A project-wide memory server cannot safely represent separate CTF topics.
+        if !workspace.is_ctf_project() {
+            let mem_dir = workspace.root().join("memory");
+            let _ = std::fs::create_dir_all(&mem_dir);
+            if let Ok(mem_engine) = SharedMemoryEngine::open(mem_dir, runtime_meta_dir.join("memory.db")) {
+                let mut mem_srv = MemoryMcpServer::new(Arc::new(mem_engine));
+                if let Some(ref kb) = kb_engine {
+                    mem_srv = mem_srv.with_kb_fallback(kb.clone());
+                }
+                hub.register_builtin(Arc::new(mem_srv));
             }
-            hub.register_builtin(Arc::new(mem_srv));
         }
 
         hub.register_builtin(Arc::new(AigMcpServer::new()));
@@ -455,8 +471,9 @@ impl HandlerRuntime {
     pub fn start_thread(&self, target: &str, goal: &str) -> Result<ThreadSummary> {
         let store = self.open_store()?;
         let run = RunRecord::new(target, goal, RunMode::OfflineSolo, "default");
+        self.workspace.register_local_topic(&run.id, goal)?;
+        self.workspace.ensure_task_work_dir(&run.id)?;
         store.create_run(&run)?;
-        let _ = self.workspace.ensure_task_work_dir(&run.id);
 
         let project_mode = self.workspace.config().project_mode;
         self.emit(RuntimeEvent::ThreadStarted {
@@ -553,6 +570,8 @@ impl HandlerRuntime {
         args: Value,
         target_scope: &str,
     ) -> Result<(String, bool)> {
+        let normalized_tool = normalize_runtime_tool_name(tool_name);
+        let tool_name = normalized_tool.as_str();
         // 1. Content-addressed idempotent read-only cache check (0ms hit)
         if let Some(hit) = self.tool_cache.get(tool_name, &args, target_scope) {
             return Ok((hit.output, true));
@@ -584,6 +603,8 @@ impl HandlerRuntime {
             "run_shell" => {
                 let cmd = args
                     .get("command")
+                    .or_else(|| args.get("cmd"))
+                    .or_else(|| args.get("script"))
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing command"))?;
                 let cwd = args
@@ -595,7 +616,24 @@ impl HandlerRuntime {
                 let resp = client
                     .execute(ExecdRequest::shell(cmd, Some(&cwd)))
                     .await?;
-                resp.output
+                if !ReadOnlyToolCache::is_cacheable(tool_name, &args) {
+                    self.tool_cache.bump_epoch(target_scope);
+                }
+                let mut out = resp.output;
+                if let Some(cve_cta) = crate::global_cve_auto_hint().format_hint_block(
+                    &out,
+                    |banner| {
+                        vec![format!(
+                            "[cve_auto_hint] 检测到 {} — 建议优先调用 `cve_search_latest(\"{}\")` 核查已知公告与默认配置基线。",
+                            banner.display_label(),
+                            banner.display_label()
+                        )]
+                    },
+                ) {
+                    out.push_str("\n\n");
+                    out.push_str(&cve_cta);
+                }
+                out
             }
             "read_file" | "Read" => {
                 let rel = args
@@ -663,7 +701,7 @@ impl HandlerRuntime {
             }
             "list_dir" | "ListDir" => {
                 let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-                let full = if rel == "." || rel.is_empty() {
+                let full = if !self.workspace.is_ctf_project() && (rel == "." || rel.is_empty()) {
                     self.workspace.root().to_path_buf()
                 } else {
                     self.resolve_scoped_path(run_id, rel)?
@@ -693,7 +731,7 @@ impl HandlerRuntime {
                     .ok_or_else(|| anyhow!("missing pattern"))?;
                 let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
                 let max_matches = args.get("max_matches").and_then(|v| v.as_u64()).unwrap_or(60) as usize;
-                let root = if rel == "." || rel.is_empty() {
+                let root = if !self.workspace.is_ctf_project() && (rel == "." || rel.is_empty()) {
                     self.workspace.root().to_path_buf()
                 } else {
                     self.resolve_scoped_path(run_id, rel)?
@@ -706,9 +744,10 @@ impl HandlerRuntime {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing evidence_path"))?;
                 let regex = args.get("expected_regex").and_then(|v| v.as_str());
-                let full = self
-                    .resolve_scoped_path(run_id, rel)
-                    .unwrap_or_else(|_| PathBuf::from(rel));
+                let full = match self.resolve_scoped_path(run_id, rel) {
+                    Err(err) if self.workspace.is_ctf_project() => return Err(err),
+                    scoped => scoped.unwrap_or_else(|_| PathBuf::from(rel)),
+                };
                 let report = self.verify_evidence_jev(&full, regex)?;
                 serde_json::to_string_pretty(&report)?
             }
@@ -846,6 +885,9 @@ impl HandlerRuntime {
     }
 
     fn resolve_scoped_path(&self, run_id: &str, rel: &str) -> Result<PathBuf> {
+        if self.workspace.is_ctf_project() {
+            return Ok(self.workspace.topic_file(run_id, Path::new(rel))?);
+        }
         let base = self.workspace.task_work_dir(run_id);
         let p = Path::new(rel);
         if p.is_absolute() {

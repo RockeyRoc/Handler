@@ -16,7 +16,8 @@ use base64::Engine;
 use handler_core::WindowsShellKind;
 use handler_gateway::SecretStore;
 use handler_runner::{
-    resolve_cmd_binary, resolve_git_bash_binary, resolve_powershell_binary,
+    resolve_cmd_binary, resolve_git_bash_binary, resolve_powershell_binary, EphemeralAskpass,
+    SshAuthMethod,
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,7 @@ struct HostPtySession {
     alive: Arc<AtomicBool>,
     scrollback: Arc<StdMutex<Vec<u8>>>,
     last_activity_secs: Arc<AtomicU64>,
+    _askpass_guard: Option<EphemeralAskpass>,
 }
 
 #[derive(Default)]
@@ -153,8 +155,9 @@ impl HostPtyManager {
             }
         }
 
-        let (shell_label, cmd) = if let Some(dargs) = docker_args {
-            build_docker_pty_command(&dargs)
+        let (shell_label, cmd, askpass_guard) = if let Some(dargs) = docker_args {
+            let (lbl, c) = build_docker_pty_command(&dargs);
+            (lbl, c, None)
         } else {
             build_pty_command(host_id, cwd, handler_home, secrets, wsl_distro)?
         };
@@ -196,6 +199,7 @@ impl HostPtyManager {
             alive: Arc::clone(&alive),
             scrollback: Arc::clone(&scrollback),
             last_activity_secs: Arc::clone(&last_activity_secs),
+            _askpass_guard: askpass_guard,
         });
 
         {
@@ -384,7 +388,7 @@ fn build_pty_command(
     handler_home: &Path,
     secrets: &dyn SecretStore,
     wsl_distro: &str,
-) -> anyhow::Result<(String, CommandBuilder)> {
+) -> anyhow::Result<(String, CommandBuilder, Option<EphemeralAskpass>)> {
     let disk = load_hosts_disk_state(handler_home);
     let valid_cwd = cwd.filter(|p| p.is_dir());
     if let Some(target_distro) = resolve_wsl_distro_for_host(&disk, host_id, wsl_distro) {
@@ -396,7 +400,7 @@ fn build_pty_command(
             }
             cmd.env("TERM", "xterm-256color");
             cmd.env("COLORTERM", "truecolor");
-            return Ok((format!("WSL2 {target_distro}"), cmd));
+            return Ok((format!("WSL2 {target_distro}"), cmd, None));
         }
         let mut cmd = CommandBuilder::new("/bin/bash");
         cmd.arg("-i");
@@ -405,7 +409,7 @@ fn build_pty_command(
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        return Ok(("Linux Bash PTY".to_string(), cmd));
+        return Ok(("Linux Bash PTY".to_string(), cmd, None));
     }
 
     let explicit_win_shell = match host_id {
@@ -433,7 +437,7 @@ fn build_pty_command(
                         cmd.cwd(dir);
                     }
                     cmd.env("TERM", "xterm-256color");
-                    return Ok(("ConPTY PowerShell".to_string(), cmd));
+                    return Ok(("ConPTY PowerShell".to_string(), cmd, None));
                 }
                 WindowsShellKind::Cmd => {
                     let bin = resolve_cmd_binary()
@@ -444,7 +448,7 @@ fn build_pty_command(
                         cmd.cwd(dir);
                     }
                     cmd.env("TERM", "xterm-256color");
-                    return Ok(("ConPTY CMD (UTF-8)".to_string(), cmd));
+                    return Ok(("ConPTY CMD (UTF-8)".to_string(), cmd, None));
                 }
                 WindowsShellKind::GitBash => {
                     let bin = resolve_git_bash_binary().ok_or_else(|| {
@@ -457,7 +461,7 @@ fn build_pty_command(
                     }
                     cmd.env("TERM", "xterm-256color");
                     cmd.env("LANG", "C.UTF-8");
-                    return Ok(("ConPTY Git Bash".to_string(), cmd));
+                    return Ok(("ConPTY Git Bash".to_string(), cmd, None));
                 }
             }
         }
@@ -468,7 +472,7 @@ fn build_pty_command(
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        return Ok(("Host Bash PTY".to_string(), cmd));
+        return Ok(("Host Bash PTY".to_string(), cmd, None));
     }
     let ssh_cfg = disk
         .ssh_hosts
@@ -487,12 +491,30 @@ fn build_pty_command(
         "-p",
         &spec.port.to_string(),
     ]);
-    if let Some(key_file) = spec.key_file {
+    let mut askpass_guard = None;
+    if spec.auth_method == SshAuthMethod::Password {
+        cmd.args([
+            "-o",
+            "PubkeyAuthentication=no",
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+        ]);
+        if let Some(ref pw) = spec.password {
+            if let Ok(guard) = EphemeralAskpass::create() {
+                cmd.args(["-o", "NumberOfPasswordPrompts=1"]);
+                cmd.env("SSH_ASKPASS", guard.script_path.to_string_lossy().to_string());
+                cmd.env("SSH_ASKPASS_REQUIRE", "force");
+                cmd.env("DISPLAY", "handler:0");
+                cmd.env("HANDLER_SSH_ASKPASS_SECRET", pw);
+                askpass_guard = Some(guard);
+            }
+        }
+    } else if let Some(key_file) = spec.key_file {
         cmd.arg("-i");
         cmd.arg(key_file);
     }
     cmd.arg(format!("{}@{}", spec.username, spec.host));
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    Ok((format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host), cmd))
+    Ok((format!("SSH {}@{}", ssh_cfg.username, ssh_cfg.host), cmd, askpass_guard))
 }

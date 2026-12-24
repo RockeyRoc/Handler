@@ -54,6 +54,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Print the same local, redacted CTF board as Desktop. No provider or connection required.
+    CtfBoard,
     /// Non-interactive headless execution on unified HandlerRuntime
     Exec(ExecArgs),
 
@@ -181,6 +183,13 @@ async fn async_main() -> Result<()> {
 
     let cli = Cli::parse();
     match cli.command {
+        Some(Commands::CtfBoard) => {
+            let root = cli.workspace.unwrap_or(std::env::current_dir()?);
+            anyhow::ensure!(root.is_dir(), "workspace directory not found");
+            let snapshot = handler_core::CtfLedger::read_board_snapshot(&root)?;
+            println!("{}", serde_json::to_string_pretty(&snapshot)?);
+            Ok(())
+        }
         None => {
             run_tui(TuiOptions {
                 workspace: cli.workspace,

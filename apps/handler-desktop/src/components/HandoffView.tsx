@@ -60,7 +60,16 @@ export const HandoffView: React.FC<HandoffViewProps> = ({
         host: sshForm.host.trim(),
         port: Math.max(1, Math.min(65535, Number(sshForm.port) || 22)),
         username: sshForm.username.trim() || "root",
-        private_key: sshForm.private_key.trim() ? sshForm.private_key : null,
+        auth_method: sshForm.auth_method,
+        private_key:
+          sshForm.auth_method === "private_key" && sshForm.private_key.trim()
+            ? sshForm.private_key
+            : null,
+        password:
+          sshForm.auth_method === "password" && sshForm.password
+            ? sshForm.password
+            : null,
+        remember_password: sshForm.remember_password,
         sync_ssh_config: sshForm.sync_ssh_config,
         notes: sshForm.notes,
       });

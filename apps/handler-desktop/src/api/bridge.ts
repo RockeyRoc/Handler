@@ -2792,7 +2792,14 @@ export async function upsertSshHost(
     port: request.port || 22,
     notes: request.notes,
     sync_ssh_config: request.sync_ssh_config,
-    has_private_key: Boolean(request.private_key?.trim()) || Boolean(existing?.has_private_key),
+    has_private_key: request.clear_private_key
+      ? false
+      : Boolean(request.private_key?.trim()) || Boolean(existing?.has_private_key),
+    auth_method: request.auth_method ?? existing?.auth_method ?? "agent",
+    has_password: request.clear_password
+      ? false
+      : Boolean(request.password && request.remember_password) || Boolean(existing?.has_password),
+    remember_password: Boolean(request.remember_password),
     status: "configured",
     latency_ms: 42,
     os_info: "SSH Linux Target",
@@ -2803,6 +2810,42 @@ export async function upsertSshHost(
     demoHostsStore.push(entry);
   }
   return structuredClone(demoHostsStore);
+}
+
+export async function clearSshHostCredentials(
+  hostId: string,
+): Promise<HostOverviewDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<HostOverviewDto[]>("clear_ssh_host_credentials", { hostId });
+  }
+  const idx = demoHostsStore.findIndex((h) => h.id === hostId);
+  if (idx >= 0) {
+    demoHostsStore[idx] = {
+      ...demoHostsStore[idx],
+      has_private_key: false,
+      has_password: false,
+      remember_password: false,
+      auth_method: "agent",
+    };
+  }
+  return structuredClone(demoHostsStore);
+}
+
+export async function testSshHost(
+  request: UpsertSshHostRequest,
+): Promise<{ ok: boolean; latency_ms: number; message: string; remote_info?: string | null }> {
+  if (isTauriRuntime()) {
+    return invoke<{ ok: boolean; latency_ms: number; message: string; remote_info?: string | null }>(
+      "test_ssh_host",
+      { request },
+    );
+  }
+  return {
+    ok: true,
+    latency_ms: 18,
+    message: "预览模式模拟测试成功（18ms）",
+    remote_info: "Linux demo 6.6",
+  };
 }
 
 export async function deleteSshHost(hostId: string): Promise<HostOverviewDto[]> {

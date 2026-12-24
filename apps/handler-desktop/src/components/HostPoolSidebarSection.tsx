@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  clearSshHostCredentials,
   deleteSshHost,
   deleteWslHost,
   listWslDistros,
@@ -24,7 +25,11 @@ import type {
   WindowsShellAvailability,
   WslProbeReport,
 } from "../types/handler";
-import { AddSshHostModal } from "./AddSshHostModal";
+import {
+  AddSshHostModal,
+  DEFAULT_SSH_HOST_FORM,
+  type SshHostFormState,
+} from "./AddSshHostModal";
 import { CapsuleSelect } from "./CapsuleSelect";
 import { CapsuleSwitch } from "./CapsuleSwitch";
 
@@ -65,15 +70,10 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
   const [showSshModal, setShowSshModal] = useState(false);
   const [editingHostId, setEditingHostId] = useState<string | null>(null);
   const [editingHasKey, setEditingHasKey] = useState(false);
+  const [editingHasPassword, setEditingHasPassword] = useState(false);
   const [savingHost, setSavingHost] = useState(false);
-  const [sshForm, setSshForm] = useState({
-    alias: "",
-    username: "root",
-    host: "",
-    port: 22,
-    private_key: "",
-    sync_ssh_config: true,
-    notes: "",
+  const [sshForm, setSshForm] = useState<SshHostFormState>({
+    ...DEFAULT_SSH_HOST_FORM,
   });
 
   const localWindowsHosts = useMemo(
@@ -208,16 +208,50 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
   const openAddSshModal = () => {
     setEditingHostId(null);
     setEditingHasKey(false);
+    setEditingHasPassword(false);
+    setSshForm({ ...DEFAULT_SSH_HOST_FORM });
+    setShowSshModal(true);
+  };
+
+  const openEditSshModal = (host: HostOverviewDto) => {
+    setEditingHostId(host.id);
+    setEditingHasKey(Boolean(host.has_private_key));
+    setEditingHasPassword(Boolean(host.has_password));
     setSshForm({
-      alias: "",
-      username: "root",
-      host: "",
-      port: 22,
+      alias: host.alias,
+      username: host.username || "root",
+      host: host.host || "",
+      port: host.port || 22,
+      auth_method:
+        host.auth_method ||
+        (host.has_password ? "password" : host.has_private_key ? "private_key" : "agent"),
       private_key: "",
-      sync_ssh_config: true,
-      notes: "",
+      password: "",
+      remember_password: host.remember_password ?? Boolean(host.has_password),
+      sync_ssh_config: Boolean(host.sync_ssh_config),
+      notes: host.notes || "",
     });
     setShowSshModal(true);
+  };
+
+  const handleClearSshCredentials = async () => {
+    if (!editingHostId) return;
+    try {
+      const updated = await clearSshHostCredentials(editingHostId);
+      onHostsUpdated(updated);
+      setEditingHasKey(false);
+      setEditingHasPassword(false);
+      setSshForm((prev) => ({
+        ...prev,
+        auth_method: "agent",
+        private_key: "",
+        password: "",
+        remember_password: false,
+      }));
+      onStatusToast("已清除该 SSH 主机在系统凭据库中的私钥与密码");
+    } catch (err) {
+      onStatusToast(`清除 SSH 凭据失败: ${String(err)}`);
+    }
   };
 
   const handleSaveSshHost = async (e: React.FormEvent) => {
@@ -234,7 +268,16 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
         username: sshForm.username.trim(),
         host: sshForm.host.trim(),
         port: Number(sshForm.port) || 22,
-        private_key: sshForm.private_key.trim() ? sshForm.private_key : null,
+        auth_method: sshForm.auth_method,
+        private_key:
+          sshForm.auth_method === "private_key" && sshForm.private_key.trim()
+            ? sshForm.private_key
+            : null,
+        password:
+          sshForm.auth_method === "password" && sshForm.password
+            ? sshForm.password
+            : null,
+        remember_password: sshForm.remember_password,
         sync_ssh_config: sshForm.sync_ssh_config,
         notes: sshForm.notes,
       };
@@ -422,6 +465,13 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
                 </div>
                 <div className="text-[10px] font-mono text-[var(--text-muted)] truncate pl-5">
                   {host.username}@{host.host}:{host.port || 22}
+                  {host.auth_method === "password"
+                    ? host.has_password
+                      ? " · 密码(已存)"
+                      : " · 密码"
+                    : host.has_private_key
+                      ? " · 私钥"
+                      : " · Agent"}
                 </div>
                 <div className="flex items-center gap-1.5 pt-1 pl-5">
                   <button
@@ -433,6 +483,16 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
                     className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-sky-300"
                   >
                     终端
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditSshModal(host);
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-secondary)] hover:text-emerald-300"
+                  >
+                    编辑
                   </button>
                   <button
                     type="button"
@@ -565,15 +625,17 @@ export const HostPoolSidebarSection: React.FC<HostPoolSidebarSectionProps> = Rea
         )}
       </div>
 
-      {/* Add SSH Host Modal */}
+      {/* Add / Edit SSH Host Modal */}
       {showSshModal && (
         <AddSshHostModal
           open={showSshModal}
           editingHostId={editingHostId}
           editingHasKey={editingHasKey}
+          editingHasPassword={editingHasPassword}
           saving={savingHost}
           form={sshForm}
           onChange={setSshForm}
+          onClearCredentials={handleClearSshCredentials}
           onSubmit={handleSaveSshHost}
           onClose={() => setShowSshModal(false)}
         />

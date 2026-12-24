@@ -1963,6 +1963,23 @@ fn resolve_task_file_path(
     if trimmed.is_empty() || trimmed == "." {
         return base;
     }
+    // Strict CTF one-challenge-one-folder isolation: never fall back to project root or other challenges.
+    if ws.is_ctf_project() && !run_id.trim().is_empty() {
+        let candidate = if trimmed.starts_with('/') {
+            resolve_host_path_for_os(trimmed, wsl_distro)
+        } else {
+            PathBuf::from(trimmed.strip_prefix("./").unwrap_or(trimmed))
+        };
+        if let Ok(scoped) = ws.topic_file(run_id, &candidate) {
+            return scoped;
+        }
+        return base.join(
+            candidate
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(trimmed.trim_start_matches("./"))),
+        );
+    }
     if let Some(rel) = trimmed.strip_prefix("./") {
         let in_task = base.join(rel);
         if for_write || in_task.exists() || base == ws.root() {
@@ -2720,6 +2737,62 @@ fn auto_phase_narration(calls: &[ParsedToolCall]) -> String {
     }
 }
 
+/// Timeline metadata only: a saved step must not depend on the currently selected host.
+/// Keep the original backend identifier and never attach SSH destinations or credentials.
+pub(crate) fn is_known_ctf_environment_host(host: &str) -> bool {
+    let low = host.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    [
+        ".ctf",
+        "ctf.",
+        "ctf-",
+        ".wetolink.com",
+        ".buuoj.cn",
+        ".ctfhub.com",
+        ".ctfshow.com",
+        ".hackthebox.",
+        ".tryhackme.",
+        ".ctfd.",
+        "node4.buuoj",
+        "challenge.",
+    ]
+    .iter()
+    .any(|pat| low.contains(pat))
+}
+
+fn normalize_external_mcp_tool_args(server_name: &str, tool_name: &str, mut args: Value) -> Value {
+    let srv_low = server_name.trim().to_ascii_lowercase();
+    let tool_low = tool_name.trim().to_ascii_lowercase();
+    if (srv_low.contains("github") || tool_low.starts_with("search_"))
+        && (tool_low.contains("search") || tool_low == "code_search")
+    {
+        if let Some(obj) = args.as_object_mut() {
+            if !obj.contains_key("q") {
+                for alias in ["query", "keyword", "keywords", "search", "term"] {
+                    if let Some(v) = obj.remove(alias) {
+                        if v.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                            obj.insert("q".to_string(), v);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    args
+}
+
+pub(crate) fn shell_step_kind(backend: &str, distro: &str, wsl_fallback: bool) -> String {
+    let prefix = if wsl_fallback { "shell:fallback" } else { "shell" };
+    if matches!(backend, "wsl_kali" | "wsl_kali_persistent") && !distro.trim().is_empty() {
+        format!("{prefix}:{backend}:{}", distro.trim())
+    } else {
+        format!("{prefix}:{backend}")
+    }
+}
+
 pub(crate) async fn execute_agent_tool(
     state: &DesktopState,
     ws: &Workspace,
@@ -2746,7 +2819,46 @@ pub(crate) async fn execute_agent_tool(
         normalized_name
     };
 
-    match effective_name.as_str() {
+    // Unified Runtime P3: Content-addressed 0ms Read-Only Tool Cache (strictly scoped per run_id).
+    let cache_scope = format!("{}::{}", ws.root().display(), run_id);
+    let cache_args = if effective_name == "run_shell" && args.get("command").is_none() {
+        let mut norm_args = args.clone();
+        if let Some(cmd_alias) = args
+            .get("cmd")
+            .or_else(|| args.get("script"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+        {
+            if let Some(obj) = norm_args.as_object_mut() {
+                obj.insert("command".to_string(), Value::String(cmd_alias));
+            }
+        }
+        norm_args
+    } else {
+        args.clone()
+    };
+    if let Some(hit) = state.tool_cache.get(&effective_name, &cache_args, &cache_scope) {
+        let step_kind = if effective_name == "run_shell" {
+            shell_step_kind("execd_bash", "", false)
+        } else {
+            effective_name.clone()
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: step_kind,
+            title: format!("缓存命中 (0ms): {}", effective_name),
+            detail: "ReadOnlyToolCache 0ms hit".to_string(),
+            status: Some("done".to_string()),
+            output_preview: Some(truncate_preview(&hit.output, 1800)),
+            exit_code: hit.exit_code.or(Some(0)),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(0),
+        };
+        return (hit.output, item);
+    }
+
+    let (result_output, result_item) = match effective_name.as_str() {
         "run_shell" => {
             let cmd_str = args
                 .get("command")
@@ -2897,28 +3009,77 @@ pub(crate) async fn execute_agent_tool(
             let art_dir = ws.artifacts_dir();
             let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
 
+            let step_output = |out: handler_runner::ExecutionOutput, distro: &str, fallback: bool| {
+                (
+                    out.exit_code,
+                    out.timed_out,
+                    out.inline_stdout_stderr,
+                    out.artifact_path,
+                    shell_step_kind(&out.backend, distro, fallback),
+                )
+            };
+            let mut error_kind = "shell";
             let exec_result = if cfg!(windows) && effective_host == "host_local" {
-                let win_exec = WindowsShellExecutor::new(disk.windows_shell);
-                win_exec
-                    .execute(&ExecutionRequest {
-                        run_id: run_id.to_string(),
-                        action_id: call.id.clone(),
-                        command: cmd_str.clone(),
-                        scratch_dir: work_dir,
-                        artifacts_dir: art_dir,
-                        timeout_secs: cmd_timeout,
-                        max_inline_bytes: cfg.runtime.max_inline_output_bytes,
-                    })
-                    .await
-                    .map(|out| {
-                        (
-                            out.exit_code,
-                            out.timed_out,
-                            out.inline_stdout_stderr,
-                            out.artifact_path,
-                        )
-                    })
-                    .map_err(|e| e.to_string())
+                if disk.windows_shell == handler_core::WindowsShellKind::PowerShell {
+                    // Unified Runtime P1: Warm persistent `handler-execd` worker (100x faster than cold spawn).
+                    let mut ereq = handler_execd::ExecdRequest::shell(&cmd_str, Some(&work_dir));
+                    ereq.timeout_secs = cmd_timeout;
+                    let client = handler_execd::ExecdClient::in_process(state.execd.clone());
+                    match client.execute(ereq).await {
+                        Ok(resp) => Ok((
+                            resp.exit_code,
+                            resp.timed_out,
+                            resp.output,
+                            None,
+                            shell_step_kind("execd_powershell", "", false),
+                        )),
+                        Err(_) => {
+                            let win_exec = WindowsShellExecutor::new(disk.windows_shell);
+                            win_exec
+                                .execute(&ExecutionRequest {
+                                    run_id: run_id.to_string(),
+                                    action_id: call.id.clone(),
+                                    command: cmd_str.clone(),
+                                    scratch_dir: work_dir,
+                                    artifacts_dir: art_dir,
+                                    timeout_secs: cmd_timeout,
+                                    max_inline_bytes: cfg.runtime.max_inline_output_bytes,
+                                })
+                                .await
+                                .map(|out| step_output(out, "", false))
+                                .map_err(|e| e.to_string())
+                        }
+                    }
+                } else {
+                    let win_exec = WindowsShellExecutor::new(disk.windows_shell);
+                    win_exec
+                        .execute(&ExecutionRequest {
+                            run_id: run_id.to_string(),
+                            action_id: call.id.clone(),
+                            command: cmd_str.clone(),
+                            scratch_dir: work_dir,
+                            artifacts_dir: art_dir,
+                            timeout_secs: cmd_timeout,
+                            max_inline_bytes: cfg.runtime.max_inline_output_bytes,
+                        })
+                        .await
+                        .map(|out| step_output(out, "", false))
+                        .map_err(|e| e.to_string())
+                }
+            } else if !cfg!(windows) && effective_host == "host_local" {
+                let mut ereq = handler_execd::ExecdRequest::shell(&cmd_str, Some(&work_dir));
+                ereq.timeout_secs = cmd_timeout;
+                let client = handler_execd::ExecdClient::in_process(state.execd.clone());
+                match client.execute(ereq).await {
+                    Ok(resp) => Ok((
+                        resp.exit_code,
+                        resp.timed_out,
+                        resp.output,
+                        None,
+                        shell_step_kind("execd_bash", "", false),
+                    )),
+                    Err(e) => Err(e.to_string()),
+                }
             } else if let Some(ssh_cfg) = disk
                 .ssh_hosts
                 .iter()
@@ -2933,7 +3094,9 @@ pub(crate) async fn execute_agent_tool(
                         .ssh_pool
                         .execute_on_ssh(&spec, None, &cmd_str, cmd_timeout)
                         .await
-                        .map(|(rc, to, out, _ms)| (rc, to, out, None))
+                        .map(|(rc, to, out, _ms)| {
+                            (rc, to, out, None, shell_step_kind("ssh_bash", "", false))
+                        })
                         .map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 }
@@ -2941,27 +3104,10 @@ pub(crate) async fn execute_agent_tool(
                 crate::hosts::resolve_wsl_distro_for_host(&disk, effective_host, &cfg.shell.wsl_distro)
             {
                 if cfg!(windows) && !is_wsl_distro_usable(&target_distro) {
-                    let win_exec = WindowsShellExecutor::new(disk.windows_shell);
-                    win_exec
-                        .execute(&ExecutionRequest {
-                            run_id: run_id.to_string(),
-                            action_id: call.id.clone(),
-                            command: cmd_str.clone(),
-                            scratch_dir: work_dir,
-                            artifacts_dir: art_dir,
-                            timeout_secs: cmd_timeout,
-                            max_inline_bytes: cfg.runtime.max_inline_output_bytes,
-                        })
-                        .await
-                        .map(|out| {
-                            (
-                                out.exit_code,
-                                out.timed_out,
-                                out.inline_stdout_stderr,
-                                out.artifact_path,
-                            )
-                        })
-                        .map_err(|e| e.to_string())
+                    error_kind = "shell:wsl_kali_persistent";
+                    Err(format!(
+                        "目标执行环境 WSL (`{target_distro}`) 当前未运行或不可用，已拒绝静默回退到 Windows 执行。请先在「执行主机池」启动该 WSL 发行版，或手动切换执行主机。"
+                    ))
                 } else {
                     state
                         .shell_pool
@@ -2979,14 +3125,7 @@ pub(crate) async fn execute_agent_tool(
                             },
                         )
                         .await
-                        .map(|out| {
-                            (
-                                out.exit_code,
-                                out.timed_out,
-                                out.inline_stdout_stderr,
-                                out.artifact_path,
-                            )
-                        })
+                        .map(|out| step_output(out, &target_distro, false))
                         .map_err(|e| e.to_string())
                 }
             } else {
@@ -3006,12 +3145,12 @@ pub(crate) async fn execute_agent_tool(
                         },
                     )
                     .await
-                    .map(|out| (out.exit_code, out.timed_out, out.inline_stdout_stderr, out.artifact_path))
+                    .map(|out| step_output(out, &cfg.shell.wsl_distro, false))
                     .map_err(|e| e.to_string())
             };
 
             match exec_result {
-                Ok((exit_code, timed_out, output, art_path)) => {
+                Ok((exit_code, timed_out, output, art_path, step_kind)) => {
                     let ev_path = match art_path {
                         Some(p) => p,
                         None => {
@@ -3056,7 +3195,7 @@ pub(crate) async fn execute_agent_tool(
                     let summary_line = output.lines().take(2).collect::<Vec<_>>().join(" ");
                     let item = StepStreamItem {
                         id: call.id.clone(),
-                        kind: "bash".to_string(),
+                        kind: step_kind,
                         title: format!("执行命令: {}", cmd_str.chars().take(68).collect::<String>()),
                         detail: if summary_line.is_empty() {
                             format!("exit={}", exit_code.unwrap_or(-1))
@@ -3095,7 +3234,7 @@ pub(crate) async fn execute_agent_tool(
                 Err(err) => {
                     let item = StepStreamItem {
                         id: call.id.clone(),
-                        kind: "bash".to_string(),
+                        kind: error_kind.to_string(),
                         title: format!("执行命令: {}", cmd_str.chars().take(68).collect::<String>()),
                         detail: err.clone(),
                         status: Some("error".to_string()),
@@ -4729,13 +4868,17 @@ pub(crate) async fn execute_agent_tool(
                 .trim();
             let raw_tool_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
             // Some models pass `arguments` as a stringified JSON string — normalize cleanly to Object.
-            let tool_args = match raw_tool_args {
-                Value::String(ref s) if s.trim().starts_with('{') => {
-                    serde_json::from_str::<Value>(s.trim()).unwrap_or_else(|_| json!({}))
-                }
-                Value::Null => json!({}),
-                other => other,
-            };
+            let tool_args = normalize_external_mcp_tool_args(
+                &server_name,
+                tool_name,
+                match raw_tool_args {
+                    Value::String(ref s) if s.trim().starts_with('{') => {
+                        serde_json::from_str::<Value>(s.trim()).unwrap_or_else(|_| json!({}))
+                    }
+                    Value::Null => json!({}),
+                    other => other,
+                },
+            );
 
             // Check whether user switched a dual-mode server (e.g. cyberchef-mcp) to external Docker/stdio in mcp_servers_v2
             let v2_record = state.load_mcp_v2_servers().into_iter().find(|s| {
@@ -4895,7 +5038,12 @@ pub(crate) async fn execute_agent_tool(
                                     )
                                     .await
                                 {
-                                    Ok((is_err, out_txt)) => {
+                                    Ok((is_err, mut out_txt)) => {
+                                        if server_name.to_ascii_lowercase().contains("tscan")
+                                            && out_txt.contains("未启用测绘引擎")
+                                        {
+                                            out_txt.push_str("\n[Handler 提示] TscanPlus 测绘引擎需要在 `C:\\Users\\roc\\.config\\TscanPlus\\config\\config.yaml` 的 `Engines` 中启用至少一个已配置 Key 的引擎（或启用免 Key 证书引擎 `certspotter`）。请勿重复调用 `cyber_search`，建议改用内置 `osint_*`、`kali_mcp` 或 `run_shell` 继续排查。");
+                                        }
                                         let elapsed = started.elapsed().as_millis() as i64;
                                         if let Ok(gs) = GraphStore::open(&state.orchestration_db_path()) {
                                             let _ = gs.record_mcp_call_log(
@@ -5292,7 +5440,29 @@ pub(crate) async fn execute_agent_tool(
             };
             (format!("Unknown tool `{other}`"), item)
         }
+    };
+
+    // Update unified ReadOnlyToolCache: memoize pure read-only hits or invalidate epoch on mutations.
+    let is_write_mutation = matches!(
+        effective_name.as_str(),
+        "write_file" | "Write" | "edit_file" | "Edit" | "delete_file"
+    ) || (effective_name == "run_shell"
+        && !handler_runtime::ReadOnlyToolCache::is_cacheable(&effective_name, &cache_args));
+    if is_write_mutation {
+        state.tool_cache.bump_epoch(&cache_scope);
+    } else if result_item.status.as_deref() == Some("done")
+        && result_item.exit_code.unwrap_or(0) == 0
+    {
+        let _ = state.tool_cache.put(
+            &effective_name,
+            &cache_args,
+            &cache_scope,
+            result_output.clone(),
+            result_item.exit_code,
+        );
     }
+
+    (result_output, result_item)
 }
 
 fn find_workspace_file_fallback(
@@ -5309,12 +5479,20 @@ fn find_workspace_file_fallback(
         return None;
     }
     let fname_low = fname.to_ascii_lowercase();
-    let roots = [
-        ws.run_artifacts_dir(run_id),
-        ws.artifacts_dir(),
-        ws.scratch_dir(),
-        ws.root().to_path_buf(),
-    ];
+    let roots: Vec<PathBuf> = if ws.is_ctf_project() && !run_id.trim().is_empty() {
+        let mut r = vec![ws.task_work_dir(run_id), ws.run_artifacts_dir(run_id)];
+        if let Ok(Some(topic)) = ws.local_topic(run_id) {
+            r.push(topic.join("attachments"));
+        }
+        r
+    } else {
+        vec![
+            ws.run_artifacts_dir(run_id),
+            ws.artifacts_dir(),
+            ws.scratch_dir(),
+            ws.root().to_path_buf(),
+        ]
+    };
     for base in &roots {
         let direct = base.join(fname);
         if direct.is_file() {
@@ -6493,10 +6671,7 @@ where
             if g.is_empty() { None } else { Some(g) }
         })
         .unwrap_or("");
-    let goal_auto_active = req.goal_auto_active
-        || !req.target.trim().is_empty()
-        || !effective_goal_text.is_empty()
-        || slash_goal_text.is_some();
+    let goal_auto_active = req.goal_auto_active || slash_goal_text.is_some();
     let plan_first = req.plan_first
         || trimmed_prompt.eq_ignore_ascii_case("/plan")
         || trimmed_prompt.starts_with("/plan ");
@@ -10093,6 +10268,12 @@ where
                                         evidence_path: Some(evp_owned),
                                     });
                                     let _ = store.lock().await.upsert_core_state_block(&core_state);
+                                    if ws.is_ctf_project() {
+                                        state.emit_app_event(
+                                            "handler://ctf-board-updated",
+                                            &json!({ "workspace_path": ws.root().display().to_string() }),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -10251,7 +10432,9 @@ where
                             };
                             if assessment.suspected_honeypot && assessment.should_pause_scan {
                                 let hp_reason = assessment.reasons.join("；");
-                                if ws.config().project_mode == ProjectMode::Ctf {
+                                if ws.config().project_mode == ProjectMode::Ctf
+                                    || is_known_ctf_environment_host(&host_key)
+                                {
                                     // v0.7.1 CTF mode: record observation tag without pausing the main solving loop
                                     tracing::info!(run_id = %run_id, host = %host_key, reason = %hp_reason, "ctf_l3_tarpit_tag_only");
                                     tool_output.push_str(&format!("\n\n[L3 观测标签] 主机 `{host_key}` 出现重复响应/焦油坑特征（{hp_reason}），建议核查信息熵并视情况切换路径。"));
@@ -11356,6 +11539,9 @@ fn sync_hints_to_asset_graph(
     relation: AssetAnchorRelation,
     touched_assets: &mut Vec<String>,
 ) -> Option<String> {
+    if ws.is_ctf_project() {
+        return None;
+    }
     let mut primary_asset_id: Option<String> = None;
     for hint in raw_hints {
         if hint.trim().is_empty() {
@@ -11399,6 +11585,34 @@ fn persist_conversation_memory_and_assets(
     final_content: &str,
     user_interrupted: bool,
 ) {
+    if ws.is_ctf_project() {
+        // Strict per-challenge memory isolation: CTF summaries stay in `<topic>/memory/notes.md`
+        // and NEVER write project-wide shared memory or asset mirrors.
+        if !user_interrupted || !core_state.confirmed_anchors.is_empty() {
+            if let Ok(Some(topic_dir)) = ws.local_topic(run_id) {
+                let summary_body = truncate_preview(final_content.trim(), 480);
+                if !summary_body.is_empty() && !handler_brain::is_user_interrupted_empty_boilerplate(&summary_body) {
+                    let notes_path = topic_dir.join("memory").join("notes.md");
+                    let _ = fs::create_dir_all(topic_dir.join("memory"));
+                    let block = format!(
+                        "\n## 阶段小结 ({})\n{}\n",
+                        chrono::Utc::now().to_rfc3339(),
+                        summary_body
+                    );
+                    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&notes_path) {
+                        use std::io::Write;
+                        let _ = f.write_all(block.as_bytes());
+                    }
+                }
+            }
+        }
+        state.emit_app_event(
+            "handler://ctf-board-updated",
+            &json!({ "workspace_path": ws.root().display().to_string() }),
+        );
+        return;
+    }
+
     let pid = &ws.config().project_slug;
     let scope = if ws.config().is_standalone {
         MemoryScope::Agent
@@ -11425,7 +11639,7 @@ fn persist_conversation_memory_and_assets(
             }
         }
     }
-    if all_assets.is_empty() && !target.trim().is_empty() {
+    if all_assets.is_empty() && !user_interrupted && !target.trim().is_empty() {
         all_assets.push(truncate_preview(target.trim(), 120));
     }
 

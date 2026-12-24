@@ -153,6 +153,8 @@ pub struct DesktopState {
     pub mirror_dirty: Arc<StdMutex<HashSet<PathBuf>>>,
     pub shutdown_started: Arc<AtomicBool>,
     pub persistent_mcp_hubs: Arc<Mutex<HashMap<String, PersistentMcpEntry>>>,
+    pub tool_cache: Arc<handler_runtime::ReadOnlyToolCache>,
+    pub execd: Arc<handler_execd::ExecdDaemon>,
 }
 
 
@@ -719,6 +721,8 @@ impl DesktopState {
             mirror_dirty: Arc::new(StdMutex::new(HashSet::new())),
             shutdown_started: Arc::new(AtomicBool::new(false)),
             persistent_mcp_hubs: Arc::new(Mutex::new(HashMap::new())),
+            tool_cache: Arc::new(handler_runtime::ReadOnlyToolCache::new()),
+            execd: handler_execd::ExecdDaemon::new(),
         };
         state.init_mcp_router_on_gateway();
         Ok(state)
@@ -801,9 +805,10 @@ impl DesktopState {
         }
         // 4. Close all interactive PTY sessions (OpenConsole.exe / PowerShell / WSL / Docker exec)
         let _ = self.host_pty.close_all();
-        // 5. Close persistent WSL & SSH shell pools
+        // 5. Close persistent WSL & SSH shell pools and clean ephemeral SSH key files
         self.shell_pool.try_close_all();
         self.ssh_pool.try_close_all();
+        crate::hosts::cleanup_ephemeral_ssh_keys(&self.handler_home(), None);
         // 6. Close managed browser / local proxy resources
         self.hacker_browser.shutdown();
         // 7. Checkpoint pooled SQLite WAL handles
@@ -2680,7 +2685,7 @@ impl DesktopState {
     /// returning `(run_id, workspace_path, title)`.
     pub async fn execute_interactive_task_with_result<FG, FS, FT>(
         &self,
-        req: LaunchTaskRequest,
+        mut req: LaunchTaskRequest,
         mut on_graph_event: FG,
         mut on_swarm_event: FS,
         mut on_stream_event: FT,
@@ -2815,6 +2820,7 @@ impl DesktopState {
                     },
                 ));
                 let id = rec.id.clone();
+                ws.register_local_topic(&id, &rec.goal)?;
                 store.lock().await.create_run(&rec)?;
                 if ws.config().is_standalone {
                     let ws_str = ws.root().display().to_string();
@@ -2841,6 +2847,13 @@ impl DesktopState {
                 id
             }
         };
+        if ws.is_ctf_project() {
+            ws.ensure_task_work_dir(&run_id)?;
+            ws.bind_local_attachments(&run_id, &mut req.attachments)?;
+            self.emit_app_event("handler://ctf-board-updated", serde_json::json!({
+                "workspace_path": ws.root().display().to_string()
+            }));
+        }
         self.set_session_jev_guard_mode(&run_id, effective_jev_mode);
         struct RunLifecycleCleanup {
             run_id: String,
@@ -3190,7 +3203,13 @@ impl DesktopState {
                 vec![
                     StepStreamItem {
                         id: action.id.clone(),
-                        kind: "bash".to_string(),
+                        kind: crate::agent::shell_step_kind(
+                            &exec_out.backend,
+                            &shell_cfg.wsl_distro,
+                            shell_cfg.backend == "auto"
+                                && shell_cfg.wsl_as_host_enabled
+                                && exec_out.backend.starts_with("windows_"),
+                        ),
                         title: action.title.clone(),
                         detail: action.summary.clone(),
                         status: Some(if exec_out.exit_code == Some(0) { "done" } else { "error" }.to_string()),

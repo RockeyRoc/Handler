@@ -1,3 +1,14 @@
+/// Applied on shared-memory startup, including databases already at schema 68.
+/// Ordinary workspace databases do not pay for indexes they never query.
+pub const SHARED_MEMORY_LIST_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_shared_mem_project_recent
+    ON shared_memories(lower(trim(scope)), project_id, pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shared_mem_recent
+    ON shared_memories(pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shared_memory_links_reverse
+    ON shared_memory_links(to_slug, from_slug);
+"#;
+
 /// SQLite schema for the Handler scientific research-flow graph (`design_v0_1.md` §3.3).
 pub const INIT_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS runs (

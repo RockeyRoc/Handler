@@ -11,6 +11,7 @@ pub mod secret;
 pub mod skills;
 pub mod trust;
 pub mod verdict;
+mod topic;
 pub mod workspace;
 
 pub use anti_honeypot::{

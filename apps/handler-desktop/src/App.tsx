@@ -157,7 +157,37 @@ import type {
   UserProfileDto,
   WindowsShellAvailability,
   WorkspaceFileDto,
+  WorkspaceSummaryDto,
 } from "./types/handler";
+
+// A workspace can belong to the team without appearing in the personal list.
+// Never borrow another project's mode, graph or settings while metadata loads.
+function resolveWorkspaceView(
+  bootstrap: DesktopBootstrapState | null,
+  path: string,
+  runId: string | null,
+) {
+  const personal = bootstrap?.workspaces.find((w) => path && w.path === path);
+  const shared = bootstrap?.team_status.shared_projects?.find((w) => path && w.path === path);
+  const mode = shared?.project_mode;
+  const workspace: WorkspaceSummaryDto | undefined = personal ?? (shared ? {
+    slug: shared.slug,
+    display_name: shared.display_name,
+    path: shared.path,
+    created_at: shared.published_at,
+    run_count: shared.run_count,
+    project_mode: mode === "ctf" || mode === "pentest" || mode === "src" || mode === "audit"
+      ? mode : undefined,
+  } : undefined);
+  const standalone = bootstrap?.standalone_runs?.some(
+    (item) => item.workspace_path === path && item.run.id === runId,
+  );
+  const showTaskGraph = workspace
+    ? Boolean(workspace.project_mode && workspace.project_mode !== "ctf")
+    : Boolean(standalone);
+  const showAssetGraph = Boolean(showTaskGraph && workspace && !workspace.is_standalone);
+  return { workspace, showTaskGraph, showAssetGraph };
+}
 
 function localGreeting(nickname?: string): string {
   const name = (nickname || "Operator").trim() || "Operator";
@@ -237,7 +267,7 @@ export function App() {
   const [teamManageOpen, setTeamManageOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
-  const [globalAssetGraphOpen, setGlobalAssetGraphOpen] = useState(false);
+  const [assetGraphPath, setAssetGraphPath] = useState<string | null>(null);
   const [unifiedCanvasOpen, setUnifiedCanvasOpen] = useState(false);
   const [canvasTabs, setCanvasTabs] = useState<CanvasTabItem[]>([]);
   const [activeCanvasTabId, setActiveCanvasTabId] = useState<string | null>(null);
@@ -349,6 +379,7 @@ export function App() {
   }, []);
   const [target, setTarget] = useState("");
   const [goal, setGoal] = useState("");
+  const [goalModeEnabled, setGoalModeEnabled] = useState(false);
   const [selectedHostEnv, setSelectedHostEnv] = useState("wsl_kali");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(
     savedGlobalSixDim.mode ?? "solo",
@@ -1068,6 +1099,7 @@ export function App() {
         getRunContextUsage(wsPath, targetRunId, maxCtx).catch(() => null),
         getRunObservability(wsPath, targetRunId).catch(() => null),
       ]);
+      if (wsRefreshSeqRef.current !== seq || selectedWorkspaceRef.current !== wsPath) return;
       setGraph(g);
       setCheckpoint(cp);
       setContextUsage(usage);
@@ -1143,6 +1175,7 @@ export function App() {
       getRunContextUsage(selectedWorkspace, selectedRunId, maxCtx).catch(() => null),
       getRunObservability(selectedWorkspace, selectedRunId).catch(() => null),
     ]);
+    if (selectedWorkspaceRef.current !== selectedWorkspace || selectedRunIdRef.current !== selectedRunId) return;
     setGraph(g);
     setCheckpoint(cp);
     if (files !== null) {
@@ -1613,8 +1646,8 @@ export function App() {
         runHint ??
         runsRef.current.find((r) => r.id === runId) ??
         bootstrapRef.current?.standalone_runs?.find((s) => s.run.id === runId)?.run;
-      const nextTarget = cachedDraft?.target ?? matchedRun?.target ?? "";
-      const nextGoal = cachedDraft?.goal ?? matchedRun?.goal ?? "";
+      const nextTarget = cachedDraft?.target ?? "";
+      const nextGoal = cachedDraft?.goal ?? "";
       const nextPrompt = cachedDraft?.prompt ?? "";
       runDraftsRef.current.set(runId, {
         target: nextTarget,
@@ -1660,6 +1693,7 @@ export function App() {
       setSelectedRunId(runId);
       setTarget(nextTarget);
       setGoal(nextGoal);
+      setGoalModeEnabled(false);
       setPrompt(nextPrompt);
       setSurface("task");
       setOpenTabs((prev) => {
@@ -1720,7 +1754,7 @@ export function App() {
         getRunObservability(wsPath, runId).catch(() => null),
         getProjectMeta(wsPath).catch(() => null),
       ]);
-      if (selectedRunIdRef.current && selectedRunIdRef.current !== runId) {
+      if (selectedWorkspaceRef.current !== wsPath || selectedRunIdRef.current !== runId) {
         return;
       }
       if (projMeta) {
@@ -1970,6 +2004,7 @@ export function App() {
           if (res.synced_goal_text) {
             setGoal(res.synced_goal_text);
           }
+          setGoalModeEnabled(true);
           pushToast(
             res.message || "已同步靶标栏并激活 Goal 自主推进模式，发送后将持续探索",
           );
@@ -2046,14 +2081,16 @@ export function App() {
     const effectiveWsPath = continueExistingRun ? selectedWorkspace : selectedWorkspace;
     const draftTarget = target.trim();
     const draftGoal = goal.trim();
-    const goalAutoActive = Boolean(draftTarget || draftGoal);
-    const effectiveGoal = draftGoal || trimmedPrompt.slice(0, 80);
+    const isExplicitSlashGoal = /^\/goal(\s|$)/i.test(trimmedPrompt);
+    const goalAutoActive = goalModeEnabled || isExplicitSlashGoal;
+    const effectiveGoal = goalAutoActive ? draftGoal || trimmedPrompt.slice(0, 80) : draftGoal;
+    const displayLabel = effectiveGoal || trimmedPrompt.slice(0, 80);
     const usePlanFirst = planFirstActive;
     if (usePlanFirst) setPlanFirstActive(false);
 
     runDraftsRef.current.set(effectiveRunId, {
       target: draftTarget,
-      goal: effectiveGoal,
+      goal: draftGoal,
       prompt: "",
     });
     streamEventIdsByRunRef.current.set(effectiveRunId, new Set());
@@ -2087,7 +2124,7 @@ export function App() {
       setChatMessages([]);
       setGraph(null);
       setContextUsage(null);
-      const tabLabel = effectiveGoal.slice(0, 18) || effectiveRunId.slice(0, 14);
+      const tabLabel = displayLabel.slice(0, 18) || effectiveRunId.slice(0, 14);
       setOpenTabs((prev) =>
         prev.some((t) => t.runId === effectiveRunId)
           ? prev
@@ -2106,9 +2143,9 @@ export function App() {
       if (!effectiveWsPath) {
         const optimisticStandaloneRun: RunRecord = {
           id: effectiveRunId,
-          target: draftTarget || effectiveGoal,
+          target: draftTarget || displayLabel,
           goal: effectiveGoal,
-          title: effectiveGoal.slice(0, 48),
+          title: displayLabel.slice(0, 48),
           mode: bootstrap.runtime_mode,
           status: "running",
           model_profile: selectedModelLabel,
@@ -2171,7 +2208,7 @@ export function App() {
         plan_first: usePlanFirst,
       });
       await refreshBootstrap();
-      const resolvedLabel = (res.title || effectiveGoal).slice(0, 18);
+      const resolvedLabel = (res.title || displayLabel).slice(0, 18);
       setOpenTabs((prev) =>
         prev.map((t) =>
           t.runId === res.run_id
@@ -2340,17 +2377,25 @@ export function App() {
     }
   };
 
-  const activeWsObj = useMemo(
-    () =>
-      bootstrap?.workspaces.find((w) => w.path === selectedWorkspace) ??
-      bootstrap?.workspaces[0] ?? {
-        slug: "",
-        path: selectedWorkspace || "",
-        created_at: new Date().toISOString(),
-        run_count: 0,
-      },
-    [bootstrap, selectedWorkspace],
+  const { workspace: activeWsObj, showTaskGraph, showAssetGraph } = useMemo(
+    () => resolveWorkspaceView(bootstrap, selectedWorkspace, selectedRunId),
+    [bootstrap, selectedWorkspace, selectedRunId],
   );
+  const globalAssetGraphOpen = showAssetGraph && assetGraphPath === selectedWorkspace;
+  const visibleCanvasTabs = useMemo(
+    () => canvasTabs.filter((tab) => {
+      if (tab.kind === "motivation_graph") return showTaskGraph;
+      return tab.workspacePath === selectedWorkspace && (tab.kind === "file" || showAssetGraph);
+    }),
+    [canvasTabs, selectedWorkspace, showTaskGraph, showAssetGraph],
+  );
+
+  useEffect(() => {
+    if (!globalAssetGraphOpen) setAssetGraphPath(null);
+    if (unifiedCanvasOpen && !visibleCanvasTabs.some((t) => t.id === activeCanvasTabId)) {
+      setUnifiedCanvasOpen(false);
+    }
+  }, [globalAssetGraphOpen, unifiedCanvasOpen, visibleCanvasTabs, activeCanvasTabId]);
 
   const handleComposerFileUploaded = useCallback((f: WorkspaceFileDto) => {
     setWorkspaceFiles((prev) => {
@@ -2445,6 +2490,7 @@ export function App() {
   const handleResetDrawerWidth = useCallback(() => setRightDrawerWidth(440), []);
 
   const handleOpenDrawerTabStable = useCallback((t: DrawerTab) => {
+    if (t === "graph" && !showTaskGraph) return;
     if (t === "terminal") {
       setBottomTerminalOpen(true);
       setBottomTerminalTab("terminal");
@@ -2452,7 +2498,7 @@ export function App() {
     }
     setRightDrawerOpen(true);
     setDrawerTab(t);
-  }, []);
+  }, [showTaskGraph]);
 
   const handleStartToolInstall = useCallback(
     async (tool: SecurityToolStatus, channel: "auto" | "docker_slot" = "auto") => {
@@ -2590,6 +2636,8 @@ export function App() {
       onTargetChange={setTarget}
       goal={goal}
       onGoalChange={setGoal}
+      goalModeEnabled={goalModeEnabled}
+      onToggleGoalMode={setGoalModeEnabled}
       workspaces={bootstrap.workspaces.filter((w) => !w.is_standalone)}
       selectedWorkspace={selectedWorkspace}
       onSelectWorkspace={(wsPath) => {
@@ -2600,6 +2648,7 @@ export function App() {
         setContextUsage(null);
         setTarget("");
         setGoal("");
+        setGoalModeEnabled(false);
         if (wsPath) {
           void refreshWorkspaceData(wsPath, null);
         } else {
@@ -2663,7 +2712,7 @@ export function App() {
       }}
       externalAgents={bootstrap.external_agents}
       skills={bootstrap.skills}
-      graphNodes={graph?.nodes ?? []}
+      graphNodes={showTaskGraph ? graph?.nodes ?? [] : []}
       running={running}
       stopping={Boolean(selectedRunId && stoppingRunIds.has(selectedRunId))}
       onSend={(atts) => void handleLaunch(atts)}
@@ -2745,6 +2794,7 @@ export function App() {
         onToggleBottomTerminal={() => setBottomTerminalOpen((v) => !v)}
         hasActiveInstall={Boolean(activeToolInstall?.running)}
         onOpenDrawerTab={(t) => {
+          if (t === "graph" && !showTaskGraph) return;
           if (t === "terminal") {
             setBottomTerminalOpen(true);
             setBottomTerminalTab("terminal");
@@ -2780,15 +2830,9 @@ export function App() {
           setRightDrawerOpen(true);
           setDrawerTab("background_tasks");
         }}
-        canOpenAssetGraph={Boolean(
-          activeWsObj.path && !activeWsObj.is_standalone && activeWsObj.project_mode !== "ctf",
-        )}
+        canOpenAssetGraph={showAssetGraph}
         onOpenAssetGraph={() => {
-          if (!activeWsObj.path) {
-            pushToast("请先选择或创建一个项目工作区以查看全局态势图");
-            return;
-          }
-          setGlobalAssetGraphOpen(true);
+          if (showAssetGraph) setAssetGraphPath(selectedWorkspace);
         }}
         onStatusToast={pushToast}
         teamStatus={bootstrap.team_status}
@@ -3254,9 +3298,17 @@ export function App() {
             />
           )}
 
-          {surface === "project" && (
+          {surface === "project" && !activeWsObj && (
+            <div className="flex-1 flex items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
+              未加载当前项目，请刷新或重新选择项目。
+              <button type="button" onClick={() => void refreshBootstrap()}>刷新</button>
+            </div>
+          )}
+          {surface === "project" && activeWsObj && (
             <ProjectOverview
+              key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode])}
               workspace={activeWsObj}
+              showAssetGraph={showAssetGraph}
               runs={runs}
               workspaceFiles={workspaceFiles}
               showHiddenFiles={showHiddenHandlerDir}
@@ -3277,11 +3329,9 @@ export function App() {
                 setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
                 pushToast(`已将 ${assetTarget} 设为当前靶标`);
               }}
-              onOpenProjectGraph={() => {
-                openMotivationGraphInCanvas();
-              }}
+              onOpenProjectGraph={showTaskGraph ? openMotivationGraphInCanvas : undefined}
               onOpenSituationCanvas={() => {
-                if (activeWsObj.path) setGlobalAssetGraphOpen(true);
+                if (showAssetGraph) setAssetGraphPath(activeWsObj.path);
               }}
               onOpenProjectSettings={(tab = "basics", memorySlug = null) => {
                 setProjectSettingsTab(tab);
@@ -3305,6 +3355,7 @@ export function App() {
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载任务工作台...</div>}>
             <TaskWorkbenchView
               workspacePath={selectedWorkspace}
+              showTaskGraph={showTaskGraph}
               runId={selectedRunId}
               selectedHostEnv={selectedHostEnv}
               openTabs={openTabs}
@@ -3356,7 +3407,7 @@ export function App() {
               drawerWidth={rightDrawerWidth}
               onDrawerWidthChange={setRightDrawerWidth}
               onResetDrawerWidth={handleResetDrawerWidth}
-              drawerTab={drawerTab}
+              drawerTab={!showTaskGraph && drawerTab === "graph" ? "overview" : drawerTab}
               onSelectDrawerTab={setDrawerTab}
               onOpenDrawerTab={handleOpenDrawerTabStable}
               teamStatus={bootstrap.team_status}
@@ -3587,10 +3638,10 @@ export function App() {
 
         {/* Unified Lightweight Built-in Canvas Workbench (CodeMirror 6 + HTML5 Canvas 2D Graphs) */}
         <UnifiedCanvasPane
-          open={unifiedCanvasOpen}
-          tabs={canvasTabs}
+          open={unifiedCanvasOpen && visibleCanvasTabs.length > 0}
+          tabs={visibleCanvasTabs}
           activeTabId={activeCanvasTabId}
-          researchGraph={graph}
+          researchGraph={showTaskGraph && unifiedCanvasOpen ? graph : null}
           teamStatus={bootstrap.team_status}
           onSelectTab={setActiveCanvasTabId}
           onCloseTab={(tabId) => {
@@ -3624,7 +3675,7 @@ export function App() {
           runs={runs}
           standaloneRuns={bootstrap.standalone_runs ?? []}
           selectedWorkspace={selectedWorkspace}
-          nodes={graph?.nodes ?? []}
+          nodes={showTaskGraph ? graph?.nodes ?? [] : []}
           skills={bootstrap.skills}
           onSelectWorkspace={(wsPath) => {
             setSelectedWorkspace(wsPath);
@@ -3636,6 +3687,7 @@ export function App() {
             void openTaskSurface(wsPath || selectedWorkspace, runId);
           }}
           onSelectNode={(node) => {
+            if (!showTaskGraph) return;
             void openTaskSurface(selectedWorkspace, node.run_id);
             setRightDrawerOpen(true);
             setDrawerTab("graph");
@@ -3679,7 +3731,7 @@ export function App() {
       )}
 
       {/* ClawsGO Project Settings Modal (conditionally mounted) */}
-      {projectSettingsOpen && activeWsObj.path && (
+      {projectSettingsOpen && activeWsObj?.path && (
         <ProjectSettingsModal
           open={projectSettingsOpen}
           initialTab={projectSettingsTab}
@@ -3782,7 +3834,7 @@ export function App() {
       )}
 
       {/* Global Situation Map Workbench Modal (accessible from TitleBar on any screen) */}
-      {globalAssetGraphOpen && activeWsObj.path && (
+      {globalAssetGraphOpen && activeWsObj?.path && (
         <Suspense
           fallback={
             <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 backdrop-blur-xs">
@@ -3795,13 +3847,13 @@ export function App() {
           <AssetGraphModal
             open={globalAssetGraphOpen}
             workspace={activeWsObj}
-            onClose={() => setGlobalAssetGraphOpen(false)}
+            onClose={() => setAssetGraphPath(null)}
             onJumpToRun={(runId) => {
-              setGlobalAssetGraphOpen(false);
+              setAssetGraphPath(null);
               void openTaskSurface(activeWsObj.path, runId);
             }}
             onLaunchWithTarget={(t) => {
-              setGlobalAssetGraphOpen(false);
+              setAssetGraphPath(null);
               setSelectedWorkspace(activeWsObj.path);
               setTarget(t);
               setSurface("welcome");

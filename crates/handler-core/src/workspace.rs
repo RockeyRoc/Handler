@@ -1086,12 +1086,16 @@ impl Workspace {
     /// Per-task working directory (`v0.7.1` anti-double-write & anti-nesting):
     /// - NEVER creates `<project>/run_<id>/` directly at the project root.
     /// - NEVER nests `run_x/run_x/` when `root` or `runs_dir` already terminates at `run_<id>`.
-    /// - In `ProjectMode::Ctf`, uses `.handler/runs/<run_id>` (challenge files live under
-    ///   `challenges/<category>/<challenge_slug>/` via `challenge_dir()`).
+    /// - Registered CTF conversations use their private work folder; old runs retain their layout.
     /// - In `ProjectMode::Src` / `Pentest` / `Audit`, all tasks share the project root.
     pub fn task_work_dir(&self, run_id: &str) -> PathBuf {
         if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
-            self.run_dir(run_id)
+            match self.local_topic(run_id) {
+                Ok(Some(topic)) => topic.join(WORK_DIR),
+                // Fail closed to the non-shared legacy data location. The fallible
+                // ensure_task_work_dir and topic_file APIs propagate invalid bindings.
+                _ => self.run_dir(run_id),
+            }
         } else {
             self.root.clone()
         }
@@ -1099,6 +1103,11 @@ impl Workspace {
 
     /// Ensure the task working directory exists on disk without creating root `run_*` duplicates.
     pub fn ensure_task_work_dir(&self, run_id: &str) -> std::io::Result<PathBuf> {
+        if self.is_ctf_project() && !run_id.trim().is_empty() && self.local_topic(run_id)?.is_some() {
+            let work = self.topic_file(run_id, Path::new("."))?;
+            fs::create_dir_all(&work)?;
+            return Ok(work);
+        }
         let dir = self.task_work_dir(run_id);
         fs::create_dir_all(&dir)?;
         if self.config.project_mode == ProjectMode::Ctf && !run_id.trim().is_empty() {
@@ -1151,6 +1160,11 @@ impl Workspace {
     }
 
     pub fn run_artifacts_dir(&self, run_id: &str) -> PathBuf {
+        if self.is_ctf_project() && !run_id.trim().is_empty() {
+            if let Ok(Some(topic)) = self.local_topic(run_id) {
+                return topic.join(ARTIFACTS_DIR);
+            }
+        }
         match self.layout {
             WorkspaceLayout::MinimalV068 => self.run_dir(run_id).join(ARTIFACTS_DIR),
             WorkspaceLayout::LegacyV067 => self.artifacts_dir().join(Self::sanitize_task_folder_name(run_id)),

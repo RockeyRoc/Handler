@@ -19,7 +19,8 @@ pub use guard::{
 };
 pub use path_bridge::{win_to_wsl_path, wsl_to_win_path};
 pub use persistent_shell::{
-    PersistentShellPool, PersistentSshShell, PersistentWslShell, SshConnectionSpec, SshShellPool,
+    EphemeralAskpass, PersistentShellPool, PersistentSshShell, PersistentWslShell, SshAuthMethod,
+    SshConnectionSpec, SshShellPool,
 };
 pub use process::{
     apply_host_exec_isolation, configure_isolated_process_group, hidden_command,

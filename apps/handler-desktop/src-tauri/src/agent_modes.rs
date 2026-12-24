@@ -433,11 +433,12 @@ pub async fn auto_extract_capabilities_and_findings(
             if !core_state.capabilities.contains(&summary_tag) {
                 core_state.capabilities.push(summary_tag);
             }
-            // High-value NEW Verify-state findings (RCE / /etc/passwd / Flag) trigger Track-A JEV validation once
+            // High-value NEW Verify-state findings (RCE / /etc/passwd) trigger Track-A JEV validation once.
+            // Flags are validated exclusively by JEV Trigger ① in `agent.rs` so each flag is verified & recorded ONCE.
             if was_new
                 && trust_state.allowed_in_jev_queue()
-                && (matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
-                    || label.starts_with("Flag:"))
+                && matches!(kind, CapabilityKind::Rce | CapabilityKind::FileRead)
+                && !label.starts_with("Flag:")
             {
                 let _ = run_jev_finding_validation(
                     state,
@@ -916,46 +917,71 @@ pub async fn run_jev_finding_validation_bound(
             }
         }
     }
-    // v0.6.6 §2.3 A-MEM auto write-back: ONLY write JEV-confirmed findings to Shared Memory!
-    // Unverified `Raw` guesses are strictly forbidden from entering long-term memory.
+    // v0.6.6 §2.3 A-MEM auto write-back: ONLY write JEV-confirmed findings!
+    // In CTF projects, findings stay strictly isolated inside the challenge's private `memory/notes.md`
+    // and NEVER leak into project-wide or global shared memory.
     if verdict.is_confirmed() {
-        let mem = Arc::clone(&state.shared_memory);
-        let mem_title = format!("已核验战果: {}", truncate_preview(hypothesis, 72));
-        let mem_path = evidence_path.to_string();
-        let mem_attack = format!("通过 `{command}` 验证命中：{hypothesis}");
-        let mem_payload = truncate_preview(&clean_summary, 320);
-        let mem_lessons = format!(
-            "经 {} 独立裁决确认（verdict_id={}，sha256={}）。后续遇到同类技术栈可优先复现该路径。",
-            binding.judge_source,
-            binding.jev_verdict_id,
-            &binding.evidence_sha256[..binding.evidence_sha256.len().min(12)]
-        );
-        let tech_tags: Vec<String> = handler_brain::extract_query_terms(hypothesis)
-            .into_iter()
-            .take(5)
-            .collect();
-        let mem_project_id: Option<String> = if ws.config().is_standalone {
-            Some(format!("standalone:{run_id}"))
+        if ws.is_ctf_project() {
+            if let Ok(Some(topic_dir)) = ws.local_topic(run_id) {
+                let notes_path = topic_dir.join("memory").join("notes.md");
+                let _ = std::fs::create_dir_all(topic_dir.join("memory"));
+                let entry = format!(
+                    "\n## 已核验发现 ({})\n- **结论**: {}\n- **命令**: `{}`\n- **证据**: `{}` (`sha256={}`)\n- **摘要**: {}\n",
+                    chrono::Utc::now().to_rfc3339(),
+                    truncate_preview(hypothesis, 120),
+                    truncate_preview(command, 160),
+                    evidence_path,
+                    &binding.evidence_sha256[..binding.evidence_sha256.len().min(12)],
+                    truncate_preview(&clean_summary, 320),
+                );
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&notes_path)
+                {
+                    use std::io::Write;
+                    let _ = f.write_all(entry.as_bytes());
+                }
+            }
         } else {
-            let slug = ws.config().project_slug.trim();
-            if slug.is_empty() {
+            let mem = Arc::clone(&state.shared_memory);
+            let mem_title = format!("已核验战果: {}", truncate_preview(hypothesis, 72));
+            let mem_path = evidence_path.to_string();
+            let mem_attack = format!("通过 `{command}` 验证命中：{hypothesis}");
+            let mem_payload = truncate_preview(&clean_summary, 320);
+            let mem_lessons = format!(
+                "经 {} 独立裁决确认（verdict_id={}，sha256={}）。后续遇到同类技术栈可优先复现该路径。",
+                binding.judge_source,
+                binding.jev_verdict_id,
+                &binding.evidence_sha256[..binding.evidence_sha256.len().min(12)]
+            );
+            let tech_tags: Vec<String> = handler_brain::extract_query_terms(hypothesis)
+                .into_iter()
+                .take(5)
+                .collect();
+            let mem_project_id: Option<String> = if ws.config().is_standalone {
                 Some(format!("standalone:{run_id}"))
             } else {
-                Some(slug.to_string())
-            }
-        };
-        tokio::spawn(async move {
-            let _ = mem.record_verified_finding(
-                mem_project_id.as_deref(),
-                &mem_title,
-                &tech_tags,
-                &mem_attack,
-                &mem_payload,
-                &mem_lessons,
-                &mem_path,
-                &[],
-            );
-        });
+                let slug = ws.config().project_slug.trim();
+                if slug.is_empty() {
+                    Some(format!("standalone:{run_id}"))
+                } else {
+                    Some(slug.to_string())
+                }
+            };
+            tokio::spawn(async move {
+                let _ = mem.record_verified_finding(
+                    mem_project_id.as_deref(),
+                    &mem_title,
+                    &tech_tags,
+                    &mem_attack,
+                    &mem_payload,
+                    &mem_lessons,
+                    &mem_path,
+                    &[],
+                );
+            });
+        }
     }
 
     Some((verdict, binding))

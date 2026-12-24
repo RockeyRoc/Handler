@@ -9,7 +9,8 @@ use handler_gateway::SecretStore;
 use handler_runner::{
     detect_windows_shells, probe_wsl_distros, resolve_cmd_binary,
     resolve_git_bash_binary, resolve_powershell_binary, should_connect_on_launch,
-    PersistentShellPool, SshConnectionSpec, SshShellPool, WindowsShellAvailability, WslProbeReport,
+    PersistentShellPool, SshAuthMethod, SshConnectionSpec, SshShellPool, WindowsShellAvailability,
+    WslProbeReport,
 };
 use handler_store::{GraphStore, WslHostRecord};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,10 @@ fn encode_powershell_utf16le_base64(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+fn default_ssh_auth_method() -> String {
+    "agent".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHostConfig {
     pub id: String,
@@ -40,13 +45,38 @@ pub struct SshHostConfig {
     pub username: String,
     pub host: String,
     pub port: u16,
+    #[serde(default = "default_ssh_auth_method")]
+    pub auth_method: String,
     #[serde(default)]
     pub private_key_secret_ref: Option<String>,
+    #[serde(default)]
+    pub password_secret_ref: Option<String>,
+    #[serde(default)]
+    pub remember_password: bool,
     #[serde(default)]
     pub sync_ssh_config: bool,
     #[serde(default)]
     pub notes: String,
     pub created_at: String,
+}
+
+impl SshHostConfig {
+    pub fn effective_auth_method(&self) -> SshAuthMethod {
+        match self.auth_method.trim().to_ascii_lowercase().as_str() {
+            "password" => SshAuthMethod::Password,
+            "private_key" => SshAuthMethod::PrivateKey,
+            "agent" => {
+                if self.password_secret_ref.is_some() && self.private_key_secret_ref.is_none() {
+                    SshAuthMethod::Password
+                } else if self.private_key_secret_ref.is_some() {
+                    SshAuthMethod::PrivateKey
+                } else {
+                    SshAuthMethod::Agent
+                }
+            }
+            _ => SshAuthMethod::Agent,
+        }
+    }
 }
 
 fn default_true_host() -> bool {
@@ -104,6 +134,12 @@ pub struct HostOverviewDto {
     pub notes: String,
     pub sync_ssh_config: bool,
     pub has_private_key: bool,
+    #[serde(default)]
+    pub auth_method: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub remember_password: bool,
     pub status: String,
     pub latency_ms: Option<u64>,
     pub os_info: String,
@@ -377,11 +413,29 @@ pub struct UpsertSshHostRequest {
     #[serde(default = "default_ssh_port")]
     pub port: u16,
     #[serde(default)]
+    pub auth_method: Option<String>,
+    #[serde(default)]
     pub private_key: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub remember_password: bool,
+    #[serde(default)]
+    pub clear_password: bool,
+    #[serde(default)]
+    pub clear_private_key: bool,
     #[serde(default)]
     pub sync_ssh_config: bool,
     #[serde(default)]
     pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshTestResultDto {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub message: String,
+    pub remote_info: Option<String>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -592,6 +646,9 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
             notes: format!("Windows 本机宿主环境（当前默认：{shell_label}）"),
             sync_ssh_config: false,
             has_private_key: false,
+            auth_method: None,
+            has_password: false,
+            remember_password: false,
             status: "ready".to_string(),
             latency_ms: None,
             os_info: format!("Windows 11 / {shell_label}"),
@@ -624,6 +681,9 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
                 },
                 sync_ssh_config: false,
                 has_private_key: false,
+                auth_method: None,
+                has_password: false,
+                remember_password: false,
                 status: if running { "running" } else { "stopped" }.to_string(),
                 latency_ms: None,
                 os_info: format!("WSL2 Linux ({})", rec.distro_name),
@@ -659,6 +719,9 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
                 notes: "WSL2 Linux 默认渗透执行环境".to_string(),
                 sync_ssh_config: false,
                 has_private_key: false,
+                auth_method: None,
+                has_password: false,
+                remember_password: false,
                 status: if running { "running" } else { "stopped" }.to_string(),
                 latency_ms: None,
                 os_info: format!("WSL2 Linux ({wsl_distro})"),
@@ -681,6 +744,9 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
             notes: "本机 Linux 默认执行环境（持久 Bash 会话池）".to_string(),
             sync_ssh_config: false,
             has_private_key: false,
+            auth_method: None,
+            has_password: false,
+            remember_password: false,
             status: "ready".to_string(),
             latency_ms: None,
             os_info: "Linux Native Bash".to_string(),
@@ -692,6 +758,7 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
     }
 
     for ssh in &disk.ssh_hosts {
+        let effective_auth = ssh.effective_auth_method();
         out.push(HostOverviewDto {
             id: ssh.id.clone(),
             alias: ssh.alias.clone(),
@@ -704,6 +771,9 @@ pub fn list_hosts_overview(handler_home: &Path, wsl_distro: &str) -> Vec<HostOve
             notes: ssh.notes.clone(),
             sync_ssh_config: ssh.sync_ssh_config,
             has_private_key: ssh.private_key_secret_ref.is_some(),
+            auth_method: Some(effective_auth.as_str().to_string()),
+            has_password: ssh.password_secret_ref.is_some(),
+            remember_password: ssh.remember_password,
             status: "configured".to_string(),
             latency_ms: None,
             os_info: format!("SSH {}@{}:{}", ssh.username, ssh.host, ssh.port),
@@ -858,27 +928,71 @@ pub fn upsert_ssh_host_in_dir(
         .unwrap_or_else(|| format!("ssh_{alias}"));
 
     let mut disk = load_hosts_disk_state(handler_home);
-    let prev_ref = disk
-        .ssh_hosts
-        .iter()
-        .find(|h| h.id == host_id)
-        .and_then(|h| h.private_key_secret_ref.clone());
+    let existing_host = disk.ssh_hosts.iter().find(|h| h.id == host_id).cloned();
+    let prev_key_ref = existing_host.as_ref().and_then(|h| h.private_key_secret_ref.clone());
+    let prev_pw_ref = existing_host.as_ref().and_then(|h| h.password_secret_ref.clone());
 
-    let secret_ref = if let Some(raw_key) = req.private_key.as_deref().map(str::trim) {
+    let key_name = ssh_key_secret_name(&alias);
+    let pw_name = ssh_password_secret_name(&alias);
+
+    let secret_ref = if req.clear_private_key {
+        let _ = secrets.delete_secret(&key_name);
+        cleanup_ephemeral_ssh_keys(handler_home, Some(&alias));
+        None
+    } else if let Some(raw_key) = req.private_key.as_deref().map(str::trim) {
         if !raw_key.is_empty() {
-            let key_name = ssh_key_secret_name(&alias);
             let mut normalized_key = raw_key.replace("\r\n", "\n");
             if !normalized_key.ends_with('\n') {
                 normalized_key.push('\n');
             }
             secrets.set_secret(&key_name, &normalized_key)?;
+            cleanup_ephemeral_ssh_keys(handler_home, Some(&alias));
             Some(format!("secret://{key_name}"))
         } else {
-            prev_ref
+            prev_key_ref
         }
     } else {
-        prev_ref
+        prev_key_ref
     };
+
+    let password_ref = if req.clear_password {
+        let _ = secrets.delete_secret(&pw_name);
+        None
+    } else if let Some(raw_pw) = req.password.as_deref() {
+        if !raw_pw.is_empty() {
+            if req.remember_password {
+                secrets.set_secret(&pw_name, raw_pw)?;
+                Some(format!("secret://{pw_name}"))
+            } else {
+                let _ = secrets.delete_secret(&pw_name);
+                None
+            }
+        } else if !req.remember_password {
+            let _ = secrets.delete_secret(&pw_name);
+            None
+        } else {
+            prev_pw_ref
+        }
+    } else if !req.remember_password && req.auth_method.as_deref() == Some("password") {
+        let _ = secrets.delete_secret(&pw_name);
+        None
+    } else {
+        prev_pw_ref
+    };
+
+    let effective_auth_method = req
+        .auth_method
+        .as_deref()
+        .map(SshAuthMethod::parse)
+        .unwrap_or_else(|| {
+            if password_ref.is_some() && secret_ref.is_none() {
+                SshAuthMethod::Password
+            } else if secret_ref.is_some() {
+                SshAuthMethod::PrivateKey
+            } else {
+                SshAuthMethod::Agent
+            }
+        });
 
     let item = SshHostConfig {
         id: host_id.clone(),
@@ -886,7 +1000,10 @@ pub fn upsert_ssh_host_in_dir(
         username: username.clone(),
         host: host.clone(),
         port,
+        auth_method: effective_auth_method.as_str().to_string(),
         private_key_secret_ref: secret_ref,
+        password_secret_ref: password_ref,
+        remember_password: req.remember_password && effective_auth_method == SshAuthMethod::Password,
         sync_ssh_config: req.sync_ssh_config,
         notes: req.notes.trim().to_string(),
         created_at: Utc::now().to_rfc3339(),
@@ -918,7 +1035,10 @@ pub fn delete_ssh_host_in_dir(
     let mut disk = load_hosts_disk_state(handler_home);
     if let Some(removed) = disk.ssh_hosts.iter().find(|h| h.id == host_id).cloned() {
         let key_name = ssh_key_secret_name(&removed.alias);
+        let pw_name = ssh_password_secret_name(&removed.alias);
         let _ = secrets.delete_secret(&key_name);
+        let _ = secrets.delete_secret(&pw_name);
+        cleanup_ephemeral_ssh_keys(handler_home, Some(&removed.alias));
         let _ = remove_ssh_config_block(user_home, &removed.alias);
     }
     disk.ssh_hosts.retain(|h| h.id != host_id);
@@ -931,6 +1051,57 @@ pub fn delete_ssh_host_in_dir(
     }
     save_hosts_disk_state(handler_home, &disk)?;
     Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn clear_ssh_host_credentials_in_dir(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    host_id: &str,
+    wsl_distro: &str,
+) -> anyhow::Result<Vec<HostOverviewDto>> {
+    let mut disk = load_hosts_disk_state(handler_home);
+    let host = disk
+        .ssh_hosts
+        .iter_mut()
+        .find(|h| h.id == host_id)
+        .ok_or_else(|| anyhow::anyhow!("未找到 SSH 主机 `{host_id}`"))?;
+    let key_name = ssh_key_secret_name(&host.alias);
+    let pw_name = ssh_password_secret_name(&host.alias);
+    let _ = secrets.delete_secret(&key_name);
+    let _ = secrets.delete_secret(&pw_name);
+    cleanup_ephemeral_ssh_keys(handler_home, Some(&host.alias));
+    host.private_key_secret_ref = None;
+    host.password_secret_ref = None;
+    host.remember_password = false;
+    if host.auth_method != "agent" {
+        host.auth_method = "agent".to_string();
+    }
+    save_hosts_disk_state(handler_home, &disk)?;
+    Ok(list_hosts_overview(handler_home, wsl_distro))
+}
+
+pub fn ssh_password_secret_name(alias: &str) -> String {
+    format!("ssh_password_{}", sanitize_alias(alias))
+}
+
+/// Removes temporary materialized `.pem` files under `<handler_home>/ssh_keys_ephemeral/`.
+/// When `alias` is `None`, cleans every temporary key file in that directory (safe on exit).
+pub fn cleanup_ephemeral_ssh_keys(handler_home: &Path, alias: Option<&str>) {
+    let keys_dir = handler_home.join("ssh_keys_ephemeral");
+    if !keys_dir.is_dir() {
+        return;
+    }
+    if let Some(a) = alias {
+        let p = keys_dir.join(format!("{}.pem", sanitize_alias(a)));
+        let _ = fs::remove_file(p);
+    } else if let Ok(rd) = fs::read_dir(&keys_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("pem") {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
 }
 
 pub fn set_default_host_in_dir(
@@ -1021,19 +1192,38 @@ pub fn materialize_ssh_spec(
     secrets: &dyn SecretStore,
     cfg: &SshHostConfig,
 ) -> anyhow::Result<SshConnectionSpec> {
-    let key_file = if let Some(ref sref) = cfg.private_key_secret_ref {
-        if let Some(secret_name) = sref.strip_prefix("secret://") {
-            if let Ok(Some(key_pem)) = secrets.get_secret(secret_name) {
-                let keys_dir = handler_home.join("ssh_keys_ephemeral");
-                fs::create_dir_all(&keys_dir)?;
-                let key_path = keys_dir.join(format!("{}.pem", sanitize_alias(&cfg.alias)));
-                fs::write(&key_path, key_pem.as_bytes())?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    let auth_method = cfg.effective_auth_method();
+    let key_file = if auth_method == SshAuthMethod::PrivateKey {
+        if let Some(ref sref) = cfg.private_key_secret_ref {
+            if let Some(secret_name) = sref.strip_prefix("secret://") {
+                if let Ok(Some(key_pem)) = secrets.get_secret(secret_name) {
+                    let keys_dir = handler_home.join("ssh_keys_ephemeral");
+                    fs::create_dir_all(&keys_dir)?;
+                    let key_path = keys_dir.join(format!("{}.pem", sanitize_alias(&cfg.alias)));
+                    fs::write(&key_path, key_pem.as_bytes())?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+                    }
+                    Some(key_path)
+                } else {
+                    None
                 }
-                Some(key_path)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let password = if auth_method == SshAuthMethod::Password {
+        if let Some(ref pref) = cfg.password_secret_ref {
+            if let Some(secret_name) = pref.strip_prefix("secret://") {
+                secrets.get_secret(secret_name).ok().flatten()
             } else {
                 None
             }
@@ -1050,8 +1240,159 @@ pub fn materialize_ssh_spec(
         username: cfg.username.clone(),
         host: cfg.host.clone(),
         port: cfg.port,
+        auth_method,
         key_file,
+        password,
     })
+}
+
+pub async fn test_ssh_host_connection(
+    handler_home: &Path,
+    secrets: &dyn SecretStore,
+    req: UpsertSshHostRequest,
+) -> SshTestResultDto {
+    let started = Instant::now();
+    let host = req.host.trim().to_string();
+    let username = req.username.trim().to_string();
+    if host.is_empty() || username.is_empty() {
+        return SshTestResultDto {
+            ok: false,
+            latency_ms: 0,
+            message: "请先填写主机地址与用户名".to_string(),
+            remote_info: None,
+        };
+    }
+    let port = if req.port == 0 { 22 } else { req.port };
+    let alias = if req.alias.trim().is_empty() {
+        "ssh-test".to_string()
+    } else {
+        sanitize_alias(&req.alias)
+    };
+    let disk = load_hosts_disk_state(handler_home);
+    let existing = req
+        .id
+        .as_deref()
+        .and_then(|id| disk.ssh_hosts.iter().find(|h| h.id == id))
+        .cloned();
+
+    let auth_method = req
+        .auth_method
+        .as_deref()
+        .map(SshAuthMethod::parse)
+        .unwrap_or_else(|| {
+            if req.password.as_deref().is_some_and(|s| !s.is_empty()) {
+                SshAuthMethod::Password
+            } else if req.private_key.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                SshAuthMethod::PrivateKey
+            } else if let Some(ref ex) = existing {
+                ex.effective_auth_method()
+            } else {
+                SshAuthMethod::Agent
+            }
+        });
+
+    let mut temp_key_path: Option<PathBuf> = None;
+    let key_file = if auth_method == SshAuthMethod::PrivateKey {
+        if let Some(raw_key) = req.private_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let dir = std::env::temp_dir().join("handler_ssh_test");
+            let _ = fs::create_dir_all(&dir);
+            let p = dir.join(format!("test_{}.pem", uuid::Uuid::new_v4().simple()));
+            let mut normalized = raw_key.replace("\r\n", "\n");
+            if !normalized.ends_with('\n') {
+                normalized.push('\n');
+            }
+            if fs::write(&p, normalized.as_bytes()).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+                }
+                temp_key_path = Some(p.clone());
+                Some(p)
+            } else {
+                None
+            }
+        } else if let Some(ref ex) = existing {
+            materialize_ssh_spec(handler_home, secrets, ex).ok().and_then(|s| s.key_file)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let password = if auth_method == SshAuthMethod::Password {
+        if let Some(pw) = req.password.as_deref().filter(|s| !s.is_empty()) {
+            Some(pw.to_string())
+        } else if let Some(ref ex) = existing {
+            ex.password_secret_ref
+                .as_deref()
+                .and_then(|r| r.strip_prefix("secret://"))
+                .and_then(|name| secrets.get_secret(name).ok().flatten())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let spec = SshConnectionSpec {
+        id: format!("test_{}", uuid::Uuid::new_v4().simple()),
+        alias,
+        username,
+        host,
+        port,
+        auth_method,
+        key_file,
+        password,
+    };
+
+    let pool = SshShellPool::new();
+    let probe = pool
+        .execute_on_ssh(&spec, None, "echo HANDLER_SSH_OK && uname -sr", 10)
+        .await;
+    pool.invalidate(&spec.id).await;
+    if let Some(p) = temp_key_path {
+        let _ = fs::remove_file(p);
+    }
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match probe {
+        Ok((rc, timed_out, out, _ms)) if !timed_out && rc == Some(0) && out.contains("HANDLER_SSH_OK") => {
+            let remote = out
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.contains("HANDLER_SSH_OK"))
+                .map(ToString::to_string);
+            SshTestResultDto {
+                ok: true,
+                latency_ms,
+                message: format!("连接成功（{}ms）", latency_ms),
+                remote_info: remote,
+            }
+        }
+        Ok((rc, timed_out, out, _ms)) => SshTestResultDto {
+            ok: false,
+            latency_ms,
+            message: if timed_out {
+                "SSH 连接超时（10s），请检查主机地址、端口、认证方式或防火墙".to_string()
+            } else {
+                let preview = out.lines().take(2).collect::<Vec<_>>().join(" ");
+                format!(
+                    "SSH 认证或握手失败（exit={:?}）{}",
+                    rc,
+                    if preview.is_empty() { String::new() } else { format!(": {preview}") }
+                )
+            },
+            remote_info: None,
+        },
+        Err(e) => SshTestResultDto {
+            ok: false,
+            latency_ms,
+            message: format!("SSH 连接失败: {e}"),
+            remote_info: None,
+        },
+    }
 }
 
 const LINUX_TELEMETRY_CMD: &str = r#"uname -sr; uptime -p 2>/dev/null || uptime; awk '/cpu /{u=$2+$4; t=$2+$4+$5; if(t>0) printf "CPU:%.1f\n", u*100/t}' /proc/stat 2>/dev/null; free -m 2>/dev/null | awk '/Mem:/{printf "MEM:%s:%s\n", $3, $2}'; df -BG / 2>/dev/null | awk 'NR==2{gsub(/G/,"",$3); gsub(/G/,"",$2); printf "DISK:%s:%s\n", $3, $2}'; awk '{r+=$6; w+=$10} END{printf "DISKIO:%.0f\n", (r+w)*512}' /proc/diskstats 2>/dev/null"#;

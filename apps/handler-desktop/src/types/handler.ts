@@ -685,6 +685,8 @@ export interface UpsertWslHostRequest {
   enabled: boolean;
 }
 
+export type SshAuthMethod = "agent" | "private_key" | "password";
+
 export interface HostOverviewDto {
   id: string;
   alias: string;
@@ -697,6 +699,9 @@ export interface HostOverviewDto {
   notes: string;
   sync_ssh_config: boolean;
   has_private_key: boolean;
+  auth_method?: SshAuthMethod | null;
+  has_password?: boolean;
+  remember_password?: boolean;
   status: string;
   latency_ms?: number | null;
   os_info: string;
@@ -761,7 +766,12 @@ export interface UpsertSshHostRequest {
   username: string;
   host: string;
   port: number;
+  auth_method?: SshAuthMethod | null;
   private_key?: string | null;
+  password?: string | null;
+  remember_password?: boolean;
+  clear_password?: boolean;
+  clear_private_key?: boolean;
   sync_ssh_config: boolean;
   notes: string;
 }

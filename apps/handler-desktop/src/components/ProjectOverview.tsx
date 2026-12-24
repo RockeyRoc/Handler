@@ -66,6 +66,7 @@ import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
 interface ProjectOverviewProps {
   workspace: WorkspaceSummaryDto;
+  showAssetGraph: boolean;
   runs: RunRecord[];
   workspaceFiles: WorkspaceFileDto[];
   showHiddenFiles?: boolean;
@@ -161,6 +162,7 @@ function buildFileTree(
 
 export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   workspace,
+  showAssetGraph,
   runs,
   workspaceFiles,
   showHiddenFiles,
@@ -297,26 +299,30 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     };
   }, []);
 
+  const isCtf = workspace.project_mode === "ctf";
   const loadOverviewMeta = useCallback(async () => {
     try {
       const m = await getProjectMeta(workspace.path);
       setMeta({
         scope: m.scope || "",
         custom_prompt: m.custom_prompt || "",
-        memory_summary: m.memory_summary || "",
+        memory_summary: isCtf ? "" : m.memory_summary || "",
         goal_url: m.goal_url || "",
         goal_prompt: m.goal_prompt || "",
       });
     } catch {
       // ignore
     }
+    // Legacy project records can span multiple challenges. Only the explicit
+    // management dialog may fetch these records in a CTF workspace.
+    if (isCtf || !workspace.project_mode) return;
     try {
       const list = await memoryList("project", workspace.slug, 40);
       setMemories(list);
     } catch {
       setMemories([]);
     }
-    if (workspace.project_mode !== "ctf") {
+    if (showAssetGraph) {
       try {
         const sum = await assetGraphSummary(workspace.path);
         setAssetSummary(sum);
@@ -326,7 +332,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     } else {
       setAssetSummary(null);
     }
-  }, [workspace.path, workspace.slug, workspace.project_mode]);
+  }, [workspace.path, workspace.slug, workspace.project_mode, isCtf, showAssetGraph]);
 
   useEffect(() => {
     setOpenEditorFiles([]);
@@ -338,6 +344,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   }, [loadOverviewMeta, metaRefreshNonce]);
 
   useEffect(() => {
+    if (isCtf || !workspace.project_mode) return;
     let disposed = false;
     let unlistenAssets: (() => void) | undefined;
     let unlistenMemory: (() => void) | undefined;
@@ -374,7 +381,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       unlistenAssets?.();
       unlistenMemory?.();
     };
-  }, [workspace.slug, loadOverviewMeta]);
+  }, [workspace.slug, workspace.project_mode, isCtf, loadOverviewMeta]);
 
   const safeRuns = Array.isArray(runs) ? runs : [];
   const safeFiles = useMemo(() => {
@@ -943,13 +950,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             </div>
 
             {/* Card 2.5 (v0.7.1): 真实数据驱动 7 大类 CTF 赛题进度看板 vs 非 CTF 全局态势图 */}
-            {workspace.project_mode === "ctf" ? (
+            {isCtf ? (
               <CtfBoardPanel
                 workspacePath={workspace.path}
                 onSelectRun={onSelectRun}
                 onStatusToast={onStatusToast}
               />
-            ) : (
+            ) : showAssetGraph && (
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -1069,10 +1076,12 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
                   <Brain className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                  <span>记忆</span>
-                  <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
-                    {memories.length}
-                  </span>
+                  <span>{isCtf ? "历史项目记忆（不自动载入）" : "记忆"}</span>
+                  {!isCtf && (
+                    <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
+                      {memories.length}
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -1084,7 +1093,12 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </button>
               </div>
 
-              {memories.length === 0 ? (
+              {isCtf ? (
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  本题新笔记位于 <code className="break-all">{"challenges/<分类>/<会话ID>/memory/"}</code>。
+                  点击「管理」可查看历史项目记忆。
+                </p>
+              ) : memories.length === 0 ? (
                 <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                   暂无项目记忆，点击「管理」可新增或编辑跨智能体共享记忆。
                 </p>
@@ -1168,13 +1182,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             </div>
       </div>
       <MemoryEditorModal
-        open={Boolean(editingMemory)}
+        open={!isCtf && Boolean(editingMemory)}
         initialDraft={editingMemory}
         saving={savingMemory}
         onClose={() => setEditingMemory(null)}
         onSave={handleSaveMemoryModal}
       />
-      {assetGraphModalOpen && (
+      {showAssetGraph && assetGraphModalOpen && (
         <Suspense
           fallback={
             <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 backdrop-blur-xs">

@@ -55,6 +55,7 @@ import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
 interface TaskWorkbenchViewProps {
   workspacePath: string;
+  showTaskGraph: boolean;
   runId?: string | null;
   selectedHostEnv?: string;
   openTabs?: OpenTabItem[];
@@ -100,6 +101,58 @@ interface TaskWorkbenchViewProps {
   bottomTerminalElement?: React.ReactNode;
 }
 
+function isShellStep(kind: string): boolean {
+  return kind === "bash" || kind === "shell" || kind.startsWith("shell:");
+}
+
+// New rows use shell:[fallback:]<runner backend>[:<WSL distro>]. Old "bash"
+// rows also covered Windows/SSH commands, so don't infer their environment.
+function shellStepBadge(item: StepStreamItem) {
+  const parts = item.kind.trim().split(":");
+  const fallback = parts[1] === "fallback";
+  const index = fallback ? 2 : 1;
+  const backend = parts[index];
+  let environment: string;
+  switch (backend) {
+    case "wsl_kali":
+    case "wsl_kali_persistent": {
+      const distro = parts.slice(index + 1).join(":").trim();
+      environment = distro ? `WSL · ${distro} · Bash` : "WSL · Bash";
+      break;
+    }
+    case "linux_bash":
+    case "linux_bash_persistent":
+      environment = "Linux · Bash";
+      break;
+    case "ssh_bash":
+      environment = "SSH · Bash";
+      break;
+    case "windows_powershell":
+      environment = "Windows · PowerShell";
+      break;
+    case "windows_cmd":
+      environment = "Windows · CMD";
+      break;
+    case "windows_git_bash":
+      environment = "Windows · Git Bash";
+      break;
+    case "execd_bash":
+      environment = "Execd · Bash";
+      break;
+    case "execd_powershell":
+      environment = "Windows · PowerShell (Execd)";
+      break;
+    default:
+      environment = item.status === "running" ? "执行环境待确认" : "执行环境未知";
+  }
+  return {
+    label: fallback ? `WSL 不可用，已尝试回退 · ${environment}` : environment,
+    tone: fallback
+      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+      : "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
+  };
+}
+
 function inferStepCategory(item?: StepStreamItem): {
   category: string;
   label: string;
@@ -108,7 +161,7 @@ function inferStepCategory(item?: StepStreamItem): {
   if (kind === "read_file" || kind === "list_dir") {
     return { category: "explore", label: "探索文件" };
   }
-  if (kind === "bash" || kind === "guard") {
+  if (isShellStep(kind) || kind === "guard") {
     return { category: "command", label: "执行命令" };
   }
   if (kind === "write_file") {
@@ -319,6 +372,7 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode {
 
 export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   workspacePath,
+  showTaskGraph,
   runId: propRunId,
   selectedHostEnv = "host_local",
   openTabs = [],
@@ -847,12 +901,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         subagentKind: "specialist",
       };
     }
-    if (kl === "bash" || kl === "shell") {
-      return {
-        label: "工具 · Shell",
-        tone: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
-      };
-    }
+    if (isShellStep(kl)) return shellStepBadge(item);
     if (kl === "knowledge") {
       return {
         label: "知识库",
@@ -894,7 +943,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     const isRunning = item.status === "running";
     const isBlocked = item.status === "blocked" || item.verdict_status === "rejected";
     const isError = item.status === "error" || (item.exit_code !== null && item.exit_code !== undefined && item.exit_code !== 0);
-    const isCommand = item.kind === "bash" || item.kind === "guard";
+    const isCommand = isShellStep(item.kind) || item.kind === "guard";
     const capBadge = describeCapabilityBadge(item);
 
     return (
@@ -922,7 +971,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             )}
             {capBadge && (
               <span
-                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono shrink-0 ${capBadge.tone}`}
+                title={capBadge.label}
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono shrink-0 truncate max-w-[70%] ${capBadge.tone}`}
               >
                 {capBadge.label}
               </span>
@@ -1314,14 +1364,16 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           )}
           {openTabs.length === 0 && <div className="flex-1" />}
 
-          <button
-            type="button"
-            onClick={() => onOpenDrawerTab("graph")}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
-          >
-            <GitBranch className="w-3 h-3 text-emerald-500" />
-            <span>动机流程图 ({nodes.length})</span>
-          </button>
+          {showTaskGraph && (
+            <button
+              type="button"
+              onClick={() => onOpenDrawerTab("graph")}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+            >
+              <GitBranch className="w-3 h-3 text-emerald-500" />
+              <span>动机流程图 ({nodes.length})</span>
+            </button>
+          )}
         </div>
 
         {/* Conversational Thread + Live Streaming */}
@@ -1551,7 +1603,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>历史图谱取证记录</span>
+                    <span>{showTaskGraph ? "历史图谱取证记录" : "历史会话记录"}</span>
                   </span>
                   <button
                     type="button"
@@ -1716,7 +1768,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         sessionCapabilities={sessionCapabilities}
         executionSteps={executionSteps}
         focusedNodeId={focusedNodeId}
-        onFocusGraphNode={handleFocusGraphNode}
+        onFocusGraphNode={showTaskGraph ? handleFocusGraphNode : undefined}
         teamStatus={teamStatus}
         operatorName={operatorName}
         onRefreshGraph={onRefreshGraph}

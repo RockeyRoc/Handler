@@ -393,6 +393,8 @@ pub fn run() {
             commands::list_hosts,
             commands::upsert_ssh_host,
             commands::delete_ssh_host,
+            commands::clear_ssh_host_credentials,
+            commands::test_ssh_host,
             commands::set_default_host,
             commands::get_host_telemetry,
             commands::get_host_environment,
@@ -1905,10 +1907,15 @@ mod tests {
                 username: "secops".to_string(),
                 host: "10.20.30.40".to_string(),
                 port: 2222,
+                auth_method: Some("private_key".to_string()),
                 private_key: Some(
                     "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET_LAB_KEY_BODY\n-----END OPENSSH PRIVATE KEY-----\n"
                         .to_string(),
                 ),
+                password: None,
+                remember_password: false,
+                clear_password: false,
+                clear_private_key: false,
                 sync_ssh_config: true,
                 notes: "HK lab range host".to_string(),
             })
@@ -1936,6 +1943,51 @@ mod tests {
             .set_default_host(&added.id)
             .expect("set default host");
         assert!(after_default.iter().find(|h| h.id == added.id).unwrap().is_default);
+
+        // Materialize PEM file, verify it exists, then verify clear_ssh_host_credentials deletes it
+        let disk_before = crate::hosts::load_hosts_disk_state(&state.handler_home());
+        let ssh_rec = disk_before.ssh_hosts.iter().find(|h| h.id == added.id).unwrap();
+        let spec = crate::hosts::materialize_ssh_spec(
+            &state.handler_home(),
+            state.gateway.secrets.as_ref(),
+            ssh_rec,
+        )
+        .expect("materialize ssh spec");
+        let pem_path = spec.key_file.expect("ephemeral pem created");
+        assert!(pem_path.is_file());
+
+        let after_clear = state
+            .clear_ssh_host_credentials(&added.id)
+            .await
+            .expect("clear credentials");
+        let cleared = after_clear.iter().find(|h| h.id == added.id).unwrap();
+        assert!(!cleared.has_private_key);
+        assert!(!cleared.has_password);
+        assert!(!pem_path.exists(), "ephemeral pem must be deleted on clear_credentials");
+
+        // Password auth: encrypted in SecretStore, NEVER plaintext in hosts.json
+        let after_pw = state
+            .upsert_ssh_host(crate::hosts::UpsertSshHostRequest {
+                id: Some(added.id.clone()),
+                alias: "kali-hk-lab".to_string(),
+                username: "secops".to_string(),
+                host: "10.20.30.40".to_string(),
+                port: 2222,
+                auth_method: Some("password".to_string()),
+                private_key: None,
+                password: Some("UltraSecretSshPass!99".to_string()),
+                remember_password: true,
+                clear_password: false,
+                clear_private_key: false,
+                sync_ssh_config: true,
+                notes: "HK lab range host".to_string(),
+            })
+            .expect("upsert password ssh host");
+        let pw_host = after_pw.iter().find(|h| h.id == added.id).unwrap();
+        assert!(pw_host.has_password);
+        assert_eq!(pw_host.auth_method.as_deref(), Some("password"));
+        let hosts_json_pw = std::fs::read_to_string(state.handler_home().join("hosts.json")).unwrap();
+        assert!(!hosts_json_pw.contains("UltraSecretSshPass!99"));
 
         // Delete removes host & cleans ~/.ssh/config block
         let after_del = state.delete_ssh_host(&added.id).await.expect("delete host");

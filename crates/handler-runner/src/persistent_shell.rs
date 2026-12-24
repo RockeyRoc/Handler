@@ -22,6 +22,7 @@ struct PersistentShellInner {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     initialized: bool,
+    _askpass_guard: Option<EphemeralAskpass>,
 }
 
 impl PersistentShellInner {
@@ -35,15 +36,103 @@ impl PersistentShellInner {
     }
 }
 
+/// Authentication strategy for a remote SSH host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SshAuthMethod {
+    #[default]
+    Agent,
+    PrivateKey,
+    Password,
+}
+
+impl SshAuthMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::PrivateKey => "private_key",
+            Self::Password => "password",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "private_key" | "key" | "pem" => Self::PrivateKey,
+            "password" | "pass" | "pwd" => Self::Password,
+            _ => Self::Agent,
+        }
+    }
+}
+
+/// Ephemeral `SSH_ASKPASS` helper script whose file is deleted automatically on `Drop`.
+/// The password itself is NEVER written to disk — it is passed only through the child's
+/// `HANDLER_SSH_ASKPASS_SECRET` environment variable.
+pub struct EphemeralAskpass {
+    pub script_path: PathBuf,
+}
+
+impl EphemeralAskpass {
+    pub fn create() -> RunnerResult<Self> {
+        let dir = std::env::temp_dir().join("handler_ssh_askpass");
+        std::fs::create_dir_all(&dir).map_err(|source| RunnerError::SpawnFailed {
+            command: "create_askpass_dir".to_string(),
+            source,
+        })?;
+        let uid = Uuid::new_v4().simple();
+        #[cfg(windows)]
+        let (script_path, content) = (
+            dir.join(format!("askpass_{uid}.cmd")),
+            "@echo off\r\npowershell.exe -NoProfile -NonInteractive -Command \"[Console]::Out.WriteLine($env:HANDLER_SSH_ASKPASS_SECRET)\"\r\n",
+        );
+        #[cfg(not(windows))]
+        let (script_path, content) = (
+            dir.join(format!("askpass_{uid}.sh")),
+            "#!/bin/sh\nprintf '%s\\n' \"$HANDLER_SSH_ASKPASS_SECRET\"\n",
+        );
+        std::fs::write(&script_path, content).map_err(|source| RunnerError::SpawnFailed {
+            command: "write_askpass_helper".to_string(),
+            source,
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(Self { script_path })
+    }
+}
+
+impl Drop for EphemeralAskpass {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.script_path);
+    }
+}
+
 /// Connection specification for a remote SSH host in `SshShellPool`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SshConnectionSpec {
     pub id: String,
     pub alias: String,
     pub username: String,
     pub host: String,
     pub port: u16,
+    pub auth_method: SshAuthMethod,
     pub key_file: Option<PathBuf>,
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for SshConnectionSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshConnectionSpec")
+            .field("id", &self.id)
+            .field("alias", &self.alias)
+            .field("username", &self.username)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("auth_method", &self.auth_method)
+            .field("key_file", &self.key_file)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl SshConnectionSpec {
@@ -362,21 +451,42 @@ fn spawn_wsl_or_bash(distro: &str) -> RunnerResult<PersistentShellInner> {
         stdin,
         stdout: BufReader::new(stdout),
         initialized: false,
+        _askpass_guard: None,
     })
 }
 
 fn spawn_ssh(spec: &SshConnectionSpec) -> RunnerResult<PersistentShellInner> {
     let mut cmd = hidden_command("ssh");
     cmd.arg("-T")
-        .args(["-o", "BatchMode=yes"])
         .args(["-o", "StrictHostKeyChecking=accept-new"])
         .args(["-o", "ConnectTimeout=8"])
         .args(["-o", "ServerAliveInterval=15"]);
+    let askpass_guard = if spec.auth_method == SshAuthMethod::Password {
+        if let Some(ref pw) = spec.password {
+            let guard = EphemeralAskpass::create()?;
+            cmd.args(["-o", "BatchMode=no"])
+                .args(["-o", "PubkeyAuthentication=no"])
+                .args(["-o", "PreferredAuthentications=password,keyboard-interactive"])
+                .args(["-o", "NumberOfPasswordPrompts=1"])
+                .env("SSH_ASKPASS", &guard.script_path)
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env("DISPLAY", "handler:0")
+                .env("HANDLER_SSH_ASKPASS_SECRET", pw);
+            Some(guard)
+        } else {
+            return Err(RunnerError::InvalidBackend(
+                "SSH 密码认证模式缺少密码凭据，请在主机设置中重新输入密码。".to_string(),
+            ));
+        }
+    } else {
+        cmd.args(["-o", "BatchMode=yes"]);
+        if let Some(ref key_path) = spec.key_file {
+            cmd.arg("-i").arg(key_path);
+        }
+        None
+    };
     if spec.port > 0 && spec.port != 22 {
         cmd.arg("-p").arg(spec.port.to_string());
-    }
-    if let Some(ref key_path) = spec.key_file {
-        cmd.arg("-i").arg(key_path);
     }
     cmd.arg(spec.destination())
         .arg("bash")
@@ -405,6 +515,7 @@ fn spawn_ssh(spec: &SshConnectionSpec) -> RunnerResult<PersistentShellInner> {
         stdin,
         stdout: BufReader::new(stdout),
         initialized: false,
+        _askpass_guard: askpass_guard,
     })
 }
 
@@ -439,15 +550,25 @@ where
         }
         if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
             let escaped = dir.replace('\'', "'\\''");
-            payload.push_str(&format!("cd '{escaped}' 2>/dev/null || true\n"));
+            payload.push_str(&format!(
+                "if ! cd '{escaped}'; then\n  printf '[handler] ERROR: failed to enter working directory: %s\\n' '{escaped}' >&2\n  __handler_rc=1\nelse\n"
+            ));
+            let mut norm = command.replace("\r\n", "\n");
+            if !norm.ends_with('\n') {
+                norm.push('\n');
+            }
+            payload.push_str(&norm);
+            payload.push_str("__handler_rc=$?\nfi\n");
+        } else {
+            let mut norm = command.replace("\r\n", "\n");
+            if !norm.ends_with('\n') {
+                norm.push('\n');
+            }
+            payload.push_str(&norm);
+            payload.push_str("__handler_rc=$?\n");
         }
-        let mut norm = command.replace("\r\n", "\n");
-        if !norm.ends_with('\n') {
-            norm.push('\n');
-        }
-        payload.push_str(&norm);
         payload.push_str(&format!(
-            "__handler_rc=$?\nprintf '\\n{marker}%d\\n' \"$__handler_rc\"\n"
+            "printf '\\n{marker}%d\\n' \"$__handler_rc\"\n"
         ));
 
         if inner.stdin.write_all(payload.as_bytes()).await.is_err()

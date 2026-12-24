@@ -12,8 +12,9 @@ pub use cve_auto_hint::{
     MAX_HINT_LINES,
 };
 pub use engine::{
-    ApprovalDecision, HandlerRuntime, JevCheckReport, PromptProfile, RuntimeCapabilityManifest,
-    RuntimeClientSurface, RuntimeEvent, ThreadSummary, TurnOutcome, TurnRequest,
+    normalize_runtime_tool_name, ApprovalDecision, HandlerRuntime, JevCheckReport, PromptProfile,
+    RuntimeCapabilityManifest, RuntimeClientSurface, RuntimeEvent, ThreadSummary, TurnOutcome,
+    TurnRequest,
 };
 pub use lazy_mcp::{estimate_schema_tokens, LazyMcpBus, LazyMcpMetrics, SchemaSearchHit};
 pub use prompt_assembler::{

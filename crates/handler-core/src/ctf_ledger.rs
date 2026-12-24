@@ -326,6 +326,46 @@ fn default_max_containers() -> usize {
     3
 }
 
+/// Missing board components are normal for new projects. Other errors must be
+/// surfaced, and a link must not silently import data from another project.
+fn board_path_exists(path: &Path, expected: fn(&fs::Metadata) -> bool) -> CoreResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if expected(&meta) && !meta.is_symlink() => Ok(true),
+        Ok(_) => Err(CoreError::InvalidConfig(format!(
+            "赛题路径类型无效或为链接：{}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(CoreError::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+/// Optional local conversation binding, not a source of titles or completion.
+fn board_topic_run(dir: &Path, slug: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Topic {
+        id: String,
+    }
+    if !slug.starts_with("run_")
+        || slug.len() <= 4
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    let path = dir.join(".topic.json");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return None;
+    }
+    let topic: Topic = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (topic.id == slug).then_some(topic.id)
+}
+
 impl Default for CtfLedger {
     fn default() -> Self {
         Self {
@@ -578,38 +618,128 @@ impl CtfLedger {
         })
     }
 
-    /// Scans `challenges/<cat>/<slug>` directories on disk and merges them into the ledger
-    /// without fabricating flags or solved status from generic `completed` runs.
+    /// Shared CLI / desktop read model. Never opens (or migrates) a Workspace,
+    /// rewrites the ledger, or treats an unreadable project as an empty contest.
+    pub fn read_board_snapshot(workspace_root: &Path) -> CoreResult<CtfBoardSnapshot> {
+        if !workspace_root.is_dir() {
+            return Err(CoreError::WorkspaceNotFound(workspace_root.to_owned()));
+        }
+        let internal = workspace_root.join(".handler");
+        let path = internal.join("ctf_ledger.json");
+        let mut ledger = if board_path_exists(&internal, fs::Metadata::is_dir)?
+            && board_path_exists(&path, fs::Metadata::is_file)?
+        {
+            let raw = fs::read(&path).map_err(|source| CoreError::Io { path, source })?;
+            // Do not echo an invalid field's raw value (possibly a secret) to the UI.
+            serde_json::from_slice::<Self>(&raw).map_err(|err| {
+                CoreError::InvalidConfig(format!(
+                    "赛题账本 ctf_ledger.json 格式无效（第 {} 行，第 {} 列）",
+                    err.line(),
+                    err.column()
+                ))
+            })?
+        } else {
+            Self::default()
+        };
+        for entry in ledger.challenges.values_mut() {
+            entry.category = normalize_ctf_category(&entry.category).to_owned();
+        }
+        let visible_dirs = ledger.merge_board_directories(workspace_root)?;
+        for entry in ledger.challenges.values_mut() {
+            // Keep array lengths for existing consumers, never their contents.
+            for secret in entry
+                .verified_flags
+                .iter()
+                .chain(&entry.submitted_flags)
+                .chain(entry.container_addr.iter())
+            {
+                if !secret.is_empty() && entry.title.contains(secret) {
+                    entry.title = entry.title.replace(secret, "[已隐藏]");
+                }
+            }
+            entry.container_addr = None;
+            entry.verified_flags.fill("[已隐藏]".into());
+            entry.submitted_flags.fill("[已隐藏]".into());
+            // Only allow the UI to open relative directories actually enumerated below.
+            entry.challenge_dir = entry
+                .challenge_dir
+                .take()
+                .map(|dir| dir.replace('\\', "/"))
+                .filter(|dir| visible_dirs.contains(dir));
+        }
+        Ok(ledger.build_board_snapshot())
+    }
+
+    /// Backward-compatible best-effort, in-memory merge for existing callers.
     pub fn sync_from_challenges_dir(&mut self, workspace_root: &Path) {
+        let _ = self.merge_board_directories(workspace_root);
+    }
+
+    fn merge_board_directories(&mut self, workspace_root: &Path) -> CoreResult<HashSet<String>> {
+        let mut visible_dirs = HashSet::new();
         let root = workspace_root.join("challenges");
-        if !root.is_dir() {
-            return;
+        if !board_path_exists(&root, fs::Metadata::is_dir)? {
+            return Ok(visible_dirs);
+        }
+        // A legacy platform ID need not equal its folder name. Existing explicit
+        // bindings have priority over category + ID matching.
+        let mut claimed = HashSet::new();
+        let mut unbound = BTreeMap::new();
+        let mut reserved = HashSet::new();
+        for (key, entry) in &self.challenges {
+            reserved.insert(entry.challenge_id.clone());
+            if let Some(dir) = &entry.challenge_dir {
+                claimed.insert(dir.replace('\\', "/"));
+            } else {
+                let cat = normalize_ctf_category(&entry.category);
+                unbound.insert(
+                    format!("challenges/{cat}/{}", entry.challenge_id),
+                    key.clone(),
+                );
+            }
         }
         for &cat in &CTF_STANDARD_CATEGORIES {
             let cat_dir = root.join(cat);
-            let Ok(entries) = fs::read_dir(&cat_dir) else {
+            if !board_path_exists(&cat_dir, fs::Metadata::is_dir)? {
                 continue;
+            }
+            let io_error = |source| CoreError::Io {
+                path: cat_dir.clone(),
+                source,
             };
-            for ent in entries.flatten() {
-                if !ent.path().is_dir() {
+            for item in fs::read_dir(&cat_dir).map_err(io_error)? {
+                let ent = item.map_err(io_error)?;
+                if !ent.file_type().map_err(io_error)?.is_dir() {
                     continue;
                 }
-                let slug = ent.file_name().to_string_lossy().to_string();
-                if slug.starts_with('.') {
+                let Ok(slug) = ent.file_name().into_string() else {
+                    continue;
+                };
+                if slug.starts_with('.') || slug.contains(['\\', ':']) {
                     continue;
                 }
                 let rel_dir = format!("challenges/{cat}/{slug}");
-                self.challenges
-                    .entry(slug.clone())
-                    .and_modify(|e| {
-                        e.category = cat.to_string();
-                        if e.challenge_dir.is_none() {
-                            e.challenge_dir = Some(rel_dir.clone());
-                        }
-                    })
-                    .or_insert_with(|| CtfChallengeLedgerEntry {
-                        challenge_id: slug.clone(),
-                        title: slug.clone(),
+                visible_dirs.insert(rel_dir.clone());
+                if claimed.contains(&rel_dir) {
+                    continue;
+                }
+                if let Some(existing) = unbound
+                    .get(&rel_dir)
+                    .and_then(|key| self.challenges.get_mut(key))
+                {
+                    existing.challenge_dir = Some(rel_dir);
+                    continue;
+                }
+                let mut id = format!("local:{cat}/{slug}");
+                while self.challenges.contains_key(&id) || reserved.contains(&id) {
+                    id.insert_str(0, "local:");
+                }
+                let run_id = board_topic_run(&ent.path(), &slug);
+                self.challenges.insert(
+                    id.clone(),
+                    CtfChallengeLedgerEntry {
+                        challenge_id: id,
+                        title: slug,
                         category: cat.to_string(),
                         score: 0,
                         total_flags: 1,
@@ -619,11 +749,14 @@ impl CtfLedger {
                         container_state: CtfContainerState::Stopped,
                         container_addr: None,
                         challenge_dir: Some(rel_dir),
-                        run_id: None,
-                        updated_at: Utc::now().to_rfc3339(),
-                    });
+                        run_id,
+                        // Do not fabricate a new update on every refresh.
+                        updated_at: String::new(),
+                    },
+                );
             }
         }
+        Ok(visible_dirs)
     }
 
     /// Produces a real-data-driven 7-category CTF board snapshot (never fabricates denominator,

@@ -912,7 +912,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const tabs: { id: DrawerTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "overview", label: "总览", icon: <Activity className="w-3.5 h-3.5" /> },
     { id: "files", label: "文件", icon: <FolderOpen className="w-3.5 h-3.5" /> },
-    { id: "graph", label: "攻击图", icon: <GitBranch className="w-3.5 h-3.5" /> },
+    ...(onFocusGraphNode
+      ? [{ id: "graph" as const, label: "攻击图", icon: <GitBranch className="w-3.5 h-3.5" /> }]
+      : []),
     { id: "browser", label: "浏览器", icon: <Globe className="w-3.5 h-3.5" /> },
     {
       id: "subagents",
@@ -1697,7 +1699,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                             ? "bg-zinc-500/40 text-zinc-100 ring-1 ring-zinc-400"
                             : "bg-zinc-500/15 text-zinc-300 hover:bg-zinc-500/25"
                         }`}
-                        title="点击筛选：原始线索 (Raw · 不进入动机图与 JEV)"
+                        title={onFocusGraphNode ? "点击筛选：原始线索 (Raw · 不进入动机图与 JEV)" : "点击筛选：原始线索"}
                       >
                         原始线索 {trustCounts.raw}
                       </button>
@@ -1782,8 +1784,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                                     key={it.id}
                                     type="button"
                                     onClick={() => {
-                                      if (it.linkedNodeId && it.state !== "raw") {
-                                        onFocusGraphNode?.(it.linkedNodeId);
+                                      if (onFocusGraphNode && it.linkedNodeId && it.state !== "raw") {
+                                        onFocusGraphNode(it.linkedNodeId);
                                       } else if (it.evidencePath) {
                                         onOpenWorkspaceFile?.(it.evidencePath);
                                       }
@@ -1854,9 +1856,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                               >
                                 <button
                                   type="button"
+                                    disabled={!onFocusGraphNode}
                                   onClick={() => onFocusGraphNode?.(c.id)}
                                   className="min-w-0 flex-1 text-left"
-                                  title="点击同步高亮攻击图节点"
+                                    title={onFocusGraphNode ? "点击同步高亮攻击图节点" : undefined}
                                 >
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <span className="text-[11.5px] font-semibold text-emerald-200 truncate">
@@ -2204,7 +2207,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               </div>
             )}
 
-            {activeTab === "graph" && (
+            {onFocusGraphNode && activeTab === "graph" && (
               <ResearchGraphView
                 workspacePath={workspacePath}
                 graph={graph}
