@@ -270,6 +270,7 @@ pub struct TuiInteractiveView {
     pub sidebar_scroll: usize,
     pub picker: Option<PickerViewModel>,
     pub provider_form: Option<ProviderFormViewModel>,
+    pub delete_confirm: Option<(String, String)>,
     pub shortcuts_help_open: bool,
     pub spinner_tick: usize,
     pub slash_selected: usize,
@@ -402,6 +403,11 @@ pub fn draw_v072_ui_interactive(
     // 7. Permission Approval Modal
     if let Some((ref tool_name, ref summary)) = model.pending_approval {
         draw_approval_modal(f, main_rect, tool_name, summary);
+    }
+
+    // 8. Delete Task / Project Confirmation Modal
+    if let Some((ref title, ref detail)) = extra.delete_confirm {
+        draw_delete_confirm_modal(f, main_rect, title, detail);
     }
 
     hit
@@ -837,8 +843,13 @@ fn draw_left_sidebar(
     }
     f.render_widget(Paragraph::new(rendered_lines), chunks[1]);
 
+    let footer_hint = if inner.width >= 30 {
+        " d/Del 删 · Tab 滤 · ^G 组 · → 聊"
+    } else {
+        " d/Del 删 · ^G 组 · → 聊"
+    };
     let footer = Paragraph::new(Line::from(Span::styled(
-        " Tab filter · ^G group · → chat",
+        footer_hint,
         Style::default().fg(COLOR_TEXT_MUTED),
     )));
     f.render_widget(footer, chunks[2]);
@@ -1271,6 +1282,7 @@ fn draw_composer_and_footer(
     let composer_has_focus = !extra.sidebar_focused
         && extra.picker.is_none()
         && extra.provider_form.is_none()
+        && extra.delete_confirm.is_none()
         && !extra.shortcuts_help_open
         && model.pending_approval.is_none();
     if composer_has_focus && chunks[0].width > 3 && chunks[0].height >= 2 {
@@ -1292,6 +1304,11 @@ fn draw_composer_and_footer(
     } else {
         extra.cwd_display.as_str()
     };
+    let host_short = if model.host_label.trim().is_empty() {
+        "local"
+    } else {
+        model.host_label.as_str()
+    };
     let status_line = if w >= 100 {
         Line::from(vec![
             Span::styled(
@@ -1299,7 +1316,10 @@ fn draw_composer_and_footer(
                 Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{} · {} · {} ", extra.effort_label, model.mode_label, extra.context_label),
+                format!(
+                    "{} · {} · {} · {} ",
+                    extra.effort_label, model.mode_label, extra.context_label, host_short
+                ),
                 Style::default().fg(COLOR_TEXT_SECONDARY),
             ),
             Span::styled(format!("· {cwd_short} "), Style::default().fg(COLOR_TEXT_MUTED)),
@@ -1315,7 +1335,7 @@ fn draw_composer_and_footer(
                 Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("{ring}{}% · {}", model.context_pct, model.mode_label),
+                format!("{ring}{}% · {} · {}", model.context_pct, model.mode_label, host_short),
                 Style::default().fg(COLOR_TEXT_SECONDARY),
             ),
         ])
@@ -1442,6 +1462,11 @@ fn draw_provider_form(f: &mut Frame, area: Rect, form: &ProviderFormViewModel) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    let subtitle_hint = if form.title.contains("SSH") {
+        "  (SSH 密码自动加密存入系统 Keyring，同步写入 Desktop hosts.json)"
+    } else {
+        "  (API Key 自动安全存入系统 Keyring / DPAPI，不落盘明文)"
+    };
     let mut lines = vec![
         Line::from(vec![
             Span::styled(
@@ -1451,10 +1476,7 @@ fn draw_provider_form(f: &mut Frame, area: Rect, form: &ProviderFormViewModel) {
                     .bg(COLOR_GREEN_SOLID)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                "  (API Key 自动安全存入系统 Keyring / DPAPI，不落盘明文)",
-                Style::default().fg(COLOR_TEXT_MUTED),
-            ),
+            Span::styled(subtitle_hint, Style::default().fg(COLOR_TEXT_MUTED)),
         ]),
         Line::from(""),
     ];
@@ -1581,8 +1603,8 @@ fn draw_side_chat_overlay(f: &mut Frame, area: Rect, model: &TuiRenderModel, sho
 }
 
 fn draw_shortcuts_overlay(f: &mut Frame, area: Rect) {
-    let box_w = area.width.saturating_sub(6).min(66).max(36);
-    let box_h = 13.min(area.height.saturating_sub(2));
+    let box_w = area.width.saturating_sub(6).min(70).max(36);
+    let box_h = 15.min(area.height.saturating_sub(2));
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(box_w)) / 2,
         area.y + (area.height.saturating_sub(box_h)) / 2,
@@ -1596,12 +1618,20 @@ fn draw_shortcuts_overlay(f: &mut Frame, area: Rect) {
             Span::raw("打开/聚焦左侧项目与任务面板（支持鼠标点击切换）"),
         ]),
         Line::from(vec![
+            Span::styled(" d / Del     ", Style::default().fg(COLOR_ROSE).add_modifier(Modifier::BOLD)),
+            Span::raw("侧边栏删除选中任务或移除项目（带安全确认，保留源码）"),
+        ]),
+        Line::from(vec![
             Span::styled(" → / Esc     ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
             Span::raw("返回主对话输入 / 关闭浮层 / 取消运行"),
         ]),
         Line::from(vec![
             Span::styled(" /model      ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
             Span::raw("四步交互配置：模型 → 模式 → 推理强度 → 上下文"),
+        ]),
+        Line::from(vec![
+            Span::styled(" /host       ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::raw("两步交互切换：选择主机（本机/WSL/SSH/+添加）→ 选项/范围"),
         ]),
         Line::from(vec![
             Span::styled(" /provider   ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
@@ -1774,6 +1804,47 @@ fn draw_approval_modal(f: &mut Frame, area: Rect, tool_name: &str, summary: &str
             .border_style(Style::default().fg(COLOR_EMERALD))
             .style(Style::default().bg(COLOR_SURFACE))
             .title(" Permission Approval "),
+    );
+    f.render_widget(body, box_area);
+}
+
+fn draw_delete_confirm_modal(f: &mut Frame, area: Rect, title: &str, detail: &str) {
+    let box_w = area.width.saturating_sub(6).min(64).max(32);
+    let box_h = 8.min(area.height.saturating_sub(2));
+    let box_area = Rect::new(
+        area.x + (area.width.saturating_sub(box_w)) / 2,
+        area.y + (area.height.saturating_sub(box_h)) / 2,
+        box_w,
+        box_h,
+    );
+    f.render_widget(Clear, box_area);
+    let body = Paragraph::new(vec![
+        Line::from(Span::styled(
+            title,
+            Style::default().fg(COLOR_ROSE).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(detail, Style::default().fg(COLOR_TEXT_PRIMARY))),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "[Y / Enter] 确认删除",
+                Style::default().fg(COLOR_ROSE).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ·   ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled(
+                "[N / Esc] 取消",
+                Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+    ])
+    .wrap(Wrap { trim: true })
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(COLOR_ROSE))
+            .style(Style::default().bg(COLOR_SURFACE))
+            .title(" 删除确认 "),
     );
     f.render_widget(body, box_area);
 }

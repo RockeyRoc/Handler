@@ -69,10 +69,10 @@
   - **多级交互式配置菜单**：
     - `/model`：依次串联选择 **模型 → 模式 → 推理强度 → 上下文**（上下文按 `16K / 32K / 128K / 256K / 512K / 1M` 排序，默认 `256K`）。
     - `/provider`：内置交互式**添加模型供应商**表单（支持名称、协议、Base URL、API Key、默认模型）。
-    - `/host`：内置交互式**执行主机选择**弹窗（支持本机、WSL 各发行版、SSH 主机即时切换）。
-- **仿 Codex CLI 侧边栏与极速工作区切换**：
-  - 明确区分**独立对话（`~`）**与**项目分组**，项目支持展开/折叠查看历史任务，支持**左右方向键与鼠标点击**快速切换项目和任务。
-  - 修复此前 CLI 打开项目无响应/报错的问题，新增 `HandlerRuntime::with_workspace`，切换项目耗时 `<2ms`。
+    - `/host`：升级为与 `/model` 完全一致的**两步交互式主机向导**（Step 1 选择本机 / WSL / SSH / `+ Add SSH Host...` 表单，Step 2 选择本机终端或生效范围：当前会话 / 当前项目默认 / 全局默认，双向同步写入 `workspace.toml` / `handler.toml` / `hosts.json`），当前主机常驻底部状态栏。
+- **仿 Codex CLI 侧边栏、Desktop 100% 项目同步与安全删除快捷键**：
+  - 明确区分**独立对话（`~`）**与**项目分组**，离线扫描对齐 Desktop 三源发现（`workspace_root` + `default_work_dir`含 WSL 路径 + `workspace_registry.json` + `hidden`/`sort_order`），确保 Desktop 开关状态下项目与独立任务列表均 100% 一致。
+  - 支持左右方向键与鼠标点击切换项目与任务（`HandlerRuntime::with_workspace` `<2ms` 瞬切）；侧边栏新增 **`d` / `Delete`** 删除快捷键（带居中二次确认框：删除任务清理 SQLite 及空独立目录；移除项目同步隐藏并注销且 100% 保留本地源码）。
 - **修复卡死与中文输入法（CJK IME）定位问题**：
   - 根除事件循环阻塞导致的 CLI 卡死问题，实现 60fps 流畅流式渲染。
   - 引入 `set_cursor_position` + `unicode_display_width` 精确同步终端硬件光标位置，修复输入中文时输入法候选框错位与遮挡问题。

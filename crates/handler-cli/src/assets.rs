@@ -198,6 +198,12 @@ pub struct DesktopWorkspaceItem {
     #[serde(default)]
     pub default_host: Option<String>,
     #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
     pub is_standalone: bool,
     #[serde(default)]
     pub threads: Vec<CachedThreadItem>,
@@ -358,13 +364,21 @@ pub async fn is_desktop_running() -> bool {
 }
 
 /// Hydrates lightweight thread summaries for each discovered workspace (bounded to keep startup instant).
-fn hydrate_workspace_threads(items: &mut [DesktopWorkspaceItem]) {
+fn hydrate_workspace_threads(items: &mut Vec<DesktopWorkspaceItem>) {
+    items.retain(|it| !it.hidden);
     for item in items.iter_mut() {
         let ws_path = PathBuf::from(&item.path);
         let Ok(ws) = Workspace::open(&ws_path) else {
             continue;
         };
-        if ws.config().is_standalone || item.slug.eq_ignore_ascii_case("handler_tui") || item.slug.eq_ignore_ascii_case("standalone") {
+        if ws.config().hidden {
+            item.hidden = true;
+            continue;
+        }
+        if ws.config().is_standalone
+            || item.slug.eq_ignore_ascii_case("handler_tui")
+            || item.slug.eq_ignore_ascii_case("standalone")
+        {
             item.is_standalone = true;
         }
         let Ok(store) = handler_store::GraphStore::open(&ws.graph_db_path()) else {
@@ -375,7 +389,7 @@ fn hydrate_workspace_threads(items: &mut [DesktopWorkspaceItem]) {
         };
         item.threads = runs
             .into_iter()
-            .take(12)
+            .take(20)
             .map(|r| {
                 let title = if !handler_core::is_placeholder_title(r.title.as_deref()) {
                     r.title.unwrap_or_default().trim().to_string()
@@ -394,6 +408,352 @@ fn hydrate_workspace_threads(items: &mut [DesktopWorkspaceItem]) {
             })
             .collect();
     }
+    items.retain(|it| !it.hidden);
+}
+
+fn registry_file_paths() -> Vec<PathBuf> {
+    let mut paths = vec![handler_core::handler_home_dir().join("workspace_registry.json")];
+    let cfg_path = resolve_config_path(None);
+    if let Some(parent) = cfg_path.parent() {
+        let alt = parent.join("workspace_registry.json");
+        if !paths.iter().any(|p| p == &alt) {
+            paths.push(alt);
+        }
+    }
+    paths
+}
+
+fn load_desktop_workspace_registry() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for reg_path in registry_file_paths() {
+        if let Ok(raw) = std::fs::read_to_string(&reg_path) {
+            if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                for item in list {
+                    let key = item.trim().to_ascii_lowercase();
+                    if !key.is_empty() && seen.insert(key) {
+                        out.push(item);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn normalize_registry_key(raw: &str) -> String {
+    raw.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn unregister_desktop_workspace_path(ws_path: &str, wsl_distro: &str) {
+    let target_key = normalize_registry_key(ws_path);
+    if target_key.is_empty() {
+        return;
+    }
+    let resolved_target_key = normalize_registry_key(
+        &handler_core::resolve_host_path_for_os(ws_path, wsl_distro)
+            .display()
+            .to_string(),
+    );
+    for reg_path in registry_file_paths() {
+        let Ok(raw) = std::fs::read_to_string(&reg_path) else {
+            continue;
+        };
+        let Ok(mut list) = serde_json::from_str::<Vec<String>>(&raw) else {
+            continue;
+        };
+        let before = list.len();
+        list.retain(|x| {
+            let k = normalize_registry_key(x);
+            if k == target_key || k == resolved_target_key {
+                return false;
+            }
+            let rk = normalize_registry_key(
+                &handler_core::resolve_host_path_for_os(x, wsl_distro)
+                    .display()
+                    .to_string(),
+            );
+            rk != target_key && rk != resolved_target_key
+        });
+        if list.len() != before {
+            if let Ok(serialized) = serde_json::to_string_pretty(&list) {
+                let _ = std::fs::write(&reg_path, serialized);
+            }
+        }
+    }
+}
+
+/// Scans the exact same 3 workspace sources as Handler Desktop (`list_workspaces`):
+/// 1. `cfg.workspace_root_path()` (`~/.handler/workspaces`)
+/// 2. `cfg.default_work_dir_resolved()` (e.g. `\\wsl.localhost\kali-linux\home\roc\handler-work`)
+/// 3. `~/.handler/workspace_registry.json` (WSL & custom project folders)
+fn scan_desktop_parity_workspaces() -> Vec<DesktopWorkspaceItem> {
+    let cfg = GlobalConfig::load_or_default(&resolve_config_path(None));
+    let wsl_distro = cfg.shell.wsl_distro.clone();
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+
+    for scan_root in [
+        cfg.workspace_root_path(),
+        cfg.default_work_dir_resolved(),
+        Workspace::default_workspaces_root(),
+    ] {
+        if scan_root.exists() {
+            if let Ok(rd) = std::fs::read_dir(&scan_root) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() && Workspace::is_workspace_dir(&p) {
+                        candidate_dirs.push(p);
+                    }
+                }
+            }
+        }
+    }
+    for reg_raw in load_desktop_workspace_registry() {
+        let p = handler_core::resolve_host_path_for_os(&reg_raw, &wsl_distro);
+        if p.is_dir() && Workspace::is_workspace_dir(&p) {
+            candidate_dirs.push(p);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in candidate_dirs {
+        let key = p.display().to_string().to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Ok(ws) = Workspace::open(&p) {
+            if ws.config().hidden {
+                continue;
+            }
+            out.push(DesktopWorkspaceItem {
+                slug: ws.config().project_slug.clone(),
+                display_name: ws.config().effective_display_name().to_string(),
+                path: ws.root().display().to_string(),
+                project_mode: ws.config().project_mode.as_str().to_string(),
+                default_host: ws.config().default_host.clone(),
+                hidden: ws.config().hidden,
+                sort_order: ws.config().sort_order,
+                created_at: ws.config().created_at.clone(),
+                is_standalone: ws.config().is_standalone,
+                threads: Vec::new(),
+            });
+        }
+    }
+    hydrate_workspace_threads(&mut out);
+    out.sort_by(|a, b| {
+        a.sort_order
+            .cmp(&b.sort_order)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    out
+}
+
+/// Safely deletes a task/run from shared SQLite (matching Handler Desktop's `delete_run`).
+/// If the workspace is a per-task managed standalone folder with zero remaining runs, unregisters
+/// and cleans up the empty standalone folder while never touching user project folders.
+pub fn delete_cli_task(workspace_path: &Path, thread_id: &str, wsl_distro: &str) -> Result<String> {
+    let ws = Workspace::open(workspace_path)
+        .with_context(|| format!("open workspace {}", workspace_path.display()))?;
+    let ws_root = ws.root().to_path_buf();
+    let is_standalone = ws.config().is_standalone;
+    let remaining = {
+        let store = handler_store::GraphStore::open(&ws.graph_db_path())?;
+        store.delete_run(thread_id)?;
+        store.list_runs()?.len()
+    };
+
+    if is_standalone && remaining == 0 {
+        let shared_standalone = Workspace::default_workspaces_root().join("standalone");
+        let is_shared_root = ws_root
+            .display()
+            .to_string()
+            .eq_ignore_ascii_case(&shared_standalone.display().to_string());
+        if !is_shared_root {
+            unregister_desktop_workspace_path(&ws_root.display().to_string(), wsl_distro);
+            let _ = std::fs::remove_dir_all(&ws_root);
+        }
+    }
+    Ok(format!("已删除任务 {}", crate::tui_v072::short_thread_code(thread_id)))
+}
+
+/// Unregisters & hides a project workspace in sync with Handler Desktop (`workspace_registry.json` +
+/// `workspace.toml` `hidden = true`), preserving all user source files safely.
+pub fn delete_cli_project(workspace_path: &Path, wsl_distro: &str) -> Result<String> {
+    let display = Workspace::open(workspace_path)
+        .ok()
+        .map(|w| w.config().effective_display_name().to_string())
+        .unwrap_or_else(|| workspace_path.display().to_string());
+
+    unregister_desktop_workspace_path(&workspace_path.display().to_string(), wsl_distro);
+    if let Ok(mut ws) = Workspace::open(workspace_path) {
+        unregister_desktop_workspace_path(&ws.root().display().to_string(), wsl_distro);
+        let _ = ws.update_metadata(None, None, None, Some(true));
+    }
+    Ok(format!("已移除项目「{display}」（源码目录已保留）"))
+}
+
+/// Saves a newly added SSH host directly into Desktop's `~/.handler/hosts.json`
+/// (encrypting password via OS Keyring / DPAPI when provided, never plaintext on disk).
+pub fn save_cli_ssh_host(
+    alias: &str,
+    host: &str,
+    port: u16,
+    username: &str,
+    auth_input: &str,
+) -> Result<CliHostOption> {
+    let clean_host = host.trim();
+    if clean_host.is_empty() {
+        return Err(anyhow!("Host / IP 不能为空"));
+    }
+    let clean_alias = if alias.trim().is_empty() {
+        clean_host.to_string()
+    } else {
+        alias.trim().to_string()
+    };
+    let clean_user = if username.trim().is_empty() {
+        "root".to_string()
+    } else {
+        username.trim().to_string()
+    };
+    let safe_slug: String = clean_alias
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let raw_id = format!(
+        "ssh_{}_{}",
+        safe_slug.trim_matches('_'),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 100000)
+            .unwrap_or(1)
+    );
+
+    let auth_trimmed = auth_input.trim();
+    let (auth_method, key_path, password_ref) = if auth_trimmed.is_empty() {
+        ("agent", String::new(), None)
+    } else if auth_trimmed.contains('/')
+        || auth_trimmed.contains('\\')
+        || auth_trimmed.starts_with('~')
+        || auth_trimmed.ends_with(".pem")
+        || auth_trimmed.ends_with(".key")
+    {
+        ("key", auth_trimmed.to_string(), None)
+    } else {
+        let secret_key = format!("ssh_host_pw_{raw_id}");
+        let store = handler_gateway::build_secret_store("os_keyring");
+        store
+            .set_secret(&secret_key, auth_trimmed)
+            .context("写入系统 Keyring 保存 SSH 密码失败")?;
+        ("password", String::new(), Some(format!("secret://{secret_key}")))
+    };
+
+    let hosts_path = handler_core::handler_home_dir().join("hosts.json");
+    if let Some(parent) = hosts_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut root_val: Value = std::fs::read_to_string(&hosts_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "ssh_hosts": [], "wsl_hosts": [] }));
+    if !root_val.is_object() {
+        root_val = json!({ "ssh_hosts": [], "wsl_hosts": [] });
+    }
+    let arr = root_val
+        .as_object_mut()
+        .unwrap()
+        .entry("ssh_hosts")
+        .or_insert_with(|| json!([]));
+    if let Some(vec) = arr.as_array_mut() {
+        vec.push(json!({
+            "id": raw_id,
+            "alias": clean_alias,
+            "host": clean_host,
+            "port": port,
+            "username": clean_user,
+            "auth_method": auth_method,
+            "key_path": key_path,
+            "password_ref": password_ref,
+        }));
+    }
+    std::fs::write(&hosts_path, serde_json::to_string_pretty(&root_val)?)?;
+
+    Ok(CliHostOption {
+        id: format!("ssh:{raw_id}"),
+        label: format!("{clean_alias} (SSH)"),
+        kind: "ssh".to_string(),
+        detail: format!("{clean_user}@{clean_host}:{port}"),
+        wsl_distro: None,
+        ssh_target: Some(format!("{clean_user}@{clean_host}")),
+        ssh_port: Some(port),
+    })
+}
+
+/// Persists host selection to current project (`workspace.toml`) or global Desktop+CLI config
+/// (`handler.toml` + `~/.handler/hosts.json`) when chosen in `/host` Step 2.
+pub fn persist_host_selection(
+    config_path: &Path,
+    workspace_path: &Path,
+    host: &CliHostOption,
+    windows_shell: Option<&str>,
+    scope: &str,
+) -> Result<String> {
+    if scope == "project" {
+        if let Ok(mut ws) = Workspace::open(workspace_path) {
+            let host_val = if host.kind == "wsl" {
+                "wsl_kali".to_string()
+            } else {
+                host.id.clone()
+            };
+            ws.update_metadata(None, None, Some(host_val), None)?;
+        }
+        return Ok("已设为当前项目默认主机（已同步 Desktop）".to_string());
+    }
+    if scope == "global" {
+        let mut cfg = GlobalConfig::load_or_default(config_path);
+        if let Some(ref distro) = host.wsl_distro {
+            cfg.shell.wsl_distro = distro.clone();
+        }
+        if let Some(sh) = windows_shell {
+            cfg.shell.windows_shell = match sh {
+                "cmd" => handler_core::WindowsShellKind::Cmd,
+                "git_bash" => handler_core::WindowsShellKind::GitBash,
+                _ => handler_core::WindowsShellKind::PowerShell,
+            };
+        }
+        if let Ok(serialized) = toml::to_string_pretty(&cfg) {
+            let _ = std::fs::write(config_path, serialized);
+        }
+        let hosts_path = handler_core::handler_home_dir().join("hosts.json");
+        let mut root_val: Value = std::fs::read_to_string(&hosts_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({}));
+        if let Some(obj) = root_val.as_object_mut() {
+            let mapped_id = if host.kind == "wsl" {
+                host.wsl_distro
+                    .as_deref()
+                    .map(|d| format!("host_wsl:{d}"))
+                    .unwrap_or_else(|| host.id.clone())
+            } else if let Some(stripped) = host.id.strip_prefix("ssh:") {
+                stripped.to_string()
+            } else {
+                host.id.clone()
+            };
+            obj.insert("default_host_id".into(), json!(mapped_id));
+            if let Some(sh) = windows_shell {
+                obj.insert("windows_shell".into(), json!(sh));
+            }
+            if let Ok(s) = serde_json::to_string_pretty(&root_val) {
+                let _ = std::fs::write(&hosts_path, s);
+            }
+        }
+        return Ok("已设为全局默认主机（已同步 Desktop）".to_string());
+    }
+    Ok("仅当前 CLI 会话生效".to_string())
 }
 
 /// Opens or initializes the unified standalone workspace (`~/.handler/workspaces/standalone`)
@@ -422,10 +782,11 @@ pub fn open_or_init_standalone_workspace() -> Result<Workspace> {
 }
 
 /// Fetches registered workspaces from the running Handler Desktop instance (`GET /api/workspaces`),
-/// falling back to scanning `~/.handler/workspaces` if Desktop is offline.
+/// falling back to Desktop-parity 3-source disk scanning (`workspace_root` + `default_work_dir` +
+/// `workspace_registry.json`) if Desktop is offline.
 pub async fn fetch_all_workspaces() -> (bool, Vec<DesktopWorkspaceItem>) {
     let url = format!("{}/api/workspaces", desktop_control_base_url());
-    if let Ok(resp) = fast_loopback_client(600).get(&url).send().await {
+    if let Ok(resp) = fast_loopback_client(2000).get(&url).send().await {
         if resp.status().is_success() {
             if let Ok(val) = resp.json::<Value>().await {
                 if let Some(arr) = val.get("workspaces").and_then(|v| v.as_array()) {
@@ -447,34 +808,10 @@ pub async fn fetch_all_workspaces() -> (bool, Vec<DesktopWorkspaceItem>) {
         }
     }
 
-    // Offline fallback: scan ~/.handler/workspaces off the async runtime
-    let local = tokio::task::spawn_blocking(|| {
-        let mut local = Vec::new();
-        let ws_root = Workspace::default_workspaces_root();
-        if let Ok(rd) = std::fs::read_dir(&ws_root) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if p.is_dir() && Workspace::is_workspace_dir(&p) {
-                    if let Ok(ws) = Workspace::open(&p) {
-                        local.push(DesktopWorkspaceItem {
-                            slug: ws.config().project_slug.clone(),
-                            display_name: ws.config().effective_display_name().to_string(),
-                            path: ws.root().display().to_string(),
-                            project_mode: ws.config().project_mode.as_str().to_string(),
-                            default_host: ws.config().default_host.clone(),
-                            is_standalone: ws.config().is_standalone,
-                            threads: Vec::new(),
-                        });
-                    }
-                }
-            }
-        }
-        hydrate_workspace_threads(&mut local);
-        local.sort_by(|a, b| a.display_name.cmp(&b.display_name));
-        local
-    })
-    .await
-    .unwrap_or_default();
+    // Offline fallback: 100% Desktop-parity 3-source discovery (workspace_root + default_work_dir + workspace_registry.json)
+    let local = tokio::task::spawn_blocking(scan_desktop_parity_workspaces)
+        .await
+        .unwrap_or_default();
     (false, local)
 }
 

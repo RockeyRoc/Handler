@@ -8,8 +8,9 @@
 //! - Bottom Status Bar (active model, token usage, context ring %, prompt profile, Lazy MCP status)
 
 use crate::assets::{
-    discover_cli_hosts, fetch_all_workspaces, focus_desktop_session,
-    open_or_init_standalone_workspace, open_unified_runtime, CliHostOption, DesktopWorkspaceItem,
+    delete_cli_project, delete_cli_task, discover_cli_hosts, fetch_all_workspaces,
+    focus_desktop_session, open_or_init_standalone_workspace, open_unified_runtime,
+    persist_host_selection, save_cli_ssh_host, CliHostOption, DesktopWorkspaceItem,
 };
 use anyhow::Result;
 use crossterm::{
@@ -95,10 +96,30 @@ struct ProviderWizardState {
 }
 
 #[derive(Debug, Clone)]
+enum HostWizardStep {
+    SelectHost,
+    SelectHostConfig { chosen_host: CliHostOption },
+}
+
+#[derive(Debug, Clone)]
 struct HostWizardState {
+    step: HostWizardStep,
     selected: usize,
     options: Vec<PickerOption>,
     hosts: Vec<CliHostOption>,
+}
+
+#[derive(Debug, Clone)]
+enum PendingDeleteTarget {
+    Task {
+        workspace_path: PathBuf,
+        thread_id: String,
+        label: String,
+    },
+    Project {
+        workspace_path: PathBuf,
+        label: String,
+    },
 }
 
 enum BgHydrationMsg {
@@ -177,6 +198,8 @@ struct TuiState {
     model_wizard: Option<ModelWizardState>,
     host_wizard: Option<HostWizardState>,
     provider_wizard: Option<ProviderWizardState>,
+    ssh_host_wizard: Option<ProviderWizardState>,
+    pending_delete: Option<PendingDeleteTarget>,
     available_hosts: Vec<CliHostOption>,
     active_host_id: String,
     active_host_label: String,
@@ -324,6 +347,8 @@ impl TuiState {
             model_wizard: None,
             host_wizard: None,
             provider_wizard: None,
+            ssh_host_wizard: None,
+            pending_delete: None,
             available_hosts: Vec::new(),
             active_host_id,
             active_host_label,
@@ -902,6 +927,7 @@ impl TuiState {
     fn open_host_wizard(&mut self) {
         self.model_wizard = None;
         self.provider_wizard = None;
+        self.ssh_host_wizard = None;
         self.command_palette_open = false;
 
         if self.available_hosts.is_empty() {
@@ -909,7 +935,7 @@ impl TuiState {
             self.available_hosts = discover_cli_hosts(&cfg);
         }
 
-        let options: Vec<PickerOption> = self
+        let mut options: Vec<PickerOption> = self
             .available_hosts
             .iter()
             .map(|h| PickerOption {
@@ -919,8 +945,15 @@ impl TuiState {
                 is_current: h.id == self.active_host_id,
             })
             .collect();
+        options.push(PickerOption {
+            id: "__ADD_SSH_HOST__".into(),
+            label: "+ Add SSH Host...".into(),
+            description: "添加新 SSH 远程主机（密码加密存系统 Keyring，同步 Desktop）".into(),
+            is_current: false,
+        });
         let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
         self.host_wizard = Some(HostWizardState {
+            step: HostWizardStep::SelectHost,
             selected,
             options,
             hosts: self.available_hosts.clone(),
@@ -928,26 +961,318 @@ impl TuiState {
         self.dirty = true;
     }
 
-    fn confirm_host_wizard(&mut self) {
-        let Some(wiz) = self.host_wizard.take() else {
+    fn open_ssh_host_wizard(&mut self) {
+        self.host_wizard = None;
+        self.model_wizard = None;
+        self.provider_wizard = None;
+        self.command_palette_open = false;
+        self.ssh_host_wizard = Some(ProviderWizardState {
+            fields: vec![
+                ProviderFormField {
+                    label: "Host Alias".into(),
+                    value: String::new(),
+                    placeholder: "e.g. prod-kali / ctf-box".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Host / IP".into(),
+                    value: String::new(),
+                    placeholder: "e.g. 192.168.1.50 or box.example.com".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Port".into(),
+                    value: "22".into(),
+                    placeholder: "22".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Username".into(),
+                    value: "root".into(),
+                    placeholder: "root / ubuntu / kali".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Password / Key".into(),
+                    value: String::new(),
+                    placeholder: "密码 / 私钥路径(~/.ssh/id_ed25519) / 留空走 SSH Agent".into(),
+                    is_secret: true,
+                },
+            ],
+            active_field: 0,
+            error: None,
+        });
+        self.dirty = true;
+    }
+
+    fn save_ssh_host_wizard(&mut self) {
+        let Some(mut form) = self.ssh_host_wizard.clone() else {
             return;
         };
-        let Some(chosen) = wiz.hosts.get(wiz.selected) else {
-            return;
-        };
-        self.active_host_id = chosen.id.clone();
-        self.active_host_label = chosen.label.clone();
-        if let Some(ref distro) = chosen.wsl_distro {
-            self.runtime = self.runtime.with_wsl_distro(distro.clone());
-            self.events_rx = self.runtime.subscribe();
+        let alias = form.fields[0].value.trim().to_string();
+        let host = form.fields[1].value.trim().to_string();
+        let port: u16 = form.fields[2].value.trim().parse().unwrap_or(22);
+        let user = form.fields[3].value.trim().to_string();
+        let auth = form.fields[4].value.trim().to_string();
+
+        match save_cli_ssh_host(&alias, &host, port, &user, &auth) {
+            Ok(created) => {
+                self.ssh_host_wizard = None;
+                self.available_hosts.push(created.clone());
+                self.active_host_id = created.id.clone();
+                self.active_host_label = created.label.clone();
+                let msg = format!(
+                    "• Added SSH host `{}` ({}) -> synced to Desktop hosts.json",
+                    created.label, created.detail
+                );
+                self.status_hint = msg.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: msg,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+            Err(e) => {
+                form.error = Some(format!("保存 SSH 主机失败: {e}"));
+                self.ssh_host_wizard = Some(form);
+            }
         }
-        let msg = format!("• Execution host switched to {} ({})", chosen.label, chosen.detail);
-        self.status_hint = msg.clone();
-        self.feed.push(FeedEntry {
-            role: "SYSTEM".into(),
-            body: msg,
-            is_thought: false,
-            meta_footer: None,
+        self.dirty = true;
+    }
+
+    fn advance_host_wizard(&mut self) {
+        let Some(wiz) = self.host_wizard.clone() else {
+            return;
+        };
+        let Some(chosen_opt) = wiz.options.get(wiz.selected) else {
+            return;
+        };
+
+        match wiz.step {
+            HostWizardStep::SelectHost => {
+                if chosen_opt.id == "__ADD_SSH_HOST__" {
+                    self.open_ssh_host_wizard();
+                    return;
+                }
+                let Some(chosen_host) = wiz.hosts.iter().find(|h| h.id == chosen_opt.id).cloned()
+                else {
+                    self.host_wizard = None;
+                    return;
+                };
+                let step2_opts = if chosen_host.kind == "local" && cfg!(windows) {
+                    vec![
+                        PickerOption {
+                            id: "session:power_shell".into(),
+                            label: "PowerShell · 当前会话".into(),
+                            description: "本机 Windows PowerShell 执行（仅本次 CLI 会话）".into(),
+                            is_current: true,
+                        },
+                        PickerOption {
+                            id: "global:power_shell".into(),
+                            label: "PowerShell · 设为全局默认".into(),
+                            description: "写入 handler.toml 与 hosts.json，与 Desktop 同步".into(),
+                            is_current: false,
+                        },
+                        PickerOption {
+                            id: "session:cmd".into(),
+                            label: "CMD (UTF-8) · 当前会话".into(),
+                            description: "使用命令提示符执行本地命令".into(),
+                            is_current: false,
+                        },
+                        PickerOption {
+                            id: "session:git_bash".into(),
+                            label: "Git Bash · 当前会话".into(),
+                            description: "使用 Git Bash POSIX 环境执行本地命令".into(),
+                            is_current: false,
+                        },
+                    ]
+                } else {
+                    vec![
+                        PickerOption {
+                            id: "session".into(),
+                            label: "仅当前会话生效".into(),
+                            description: format!("本次 CLI 会话立即切换到 {}", chosen_host.label),
+                            is_current: true,
+                        },
+                        PickerOption {
+                            id: "project".into(),
+                            label: "设为当前项目默认主机".into(),
+                            description: "写入当前项目 workspace.toml，与 Desktop 同步".into(),
+                            is_current: false,
+                        },
+                        PickerOption {
+                            id: "global".into(),
+                            label: "设为全局默认主机".into(),
+                            description: "写入 handler.toml 与 hosts.json，Desktop 与 CLI 同步生效".into(),
+                            is_current: false,
+                        },
+                    ]
+                };
+                self.host_wizard = Some(HostWizardState {
+                    step: HostWizardStep::SelectHostConfig { chosen_host },
+                    selected: 0,
+                    options: step2_opts,
+                    hosts: wiz.hosts,
+                });
+            }
+            HostWizardStep::SelectHostConfig { chosen_host } => {
+                let (scope, shell_opt) = match chosen_opt.id.split_once(':') {
+                    Some((sc, sh)) => (sc, Some(sh)),
+                    None => (chosen_opt.id.as_str(), None),
+                };
+                self.active_host_id = chosen_host.id.clone();
+                self.active_host_label = if let Some(sh) = shell_opt {
+                    let sh_name = match sh {
+                        "cmd" => "CMD",
+                        "git_bash" => "Git Bash",
+                        _ => "PowerShell",
+                    };
+                    format!("本机 Windows ({sh_name})")
+                } else {
+                    chosen_host.label.clone()
+                };
+                if let Some(ref distro) = chosen_host.wsl_distro {
+                    self.runtime = self.runtime.with_wsl_distro(distro.clone());
+                    self.events_rx = self.runtime.subscribe();
+                }
+                let persist_note = persist_host_selection(
+                    &self.config_path,
+                    self.runtime.workspace.root(),
+                    &chosen_host,
+                    shell_opt,
+                    scope,
+                )
+                .unwrap_or_else(|e| format!("会话已切换（持久化提示: {e}）"));
+                self.host_wizard = None;
+                let msg = format!(
+                    "• Execution host switched to {} · {}",
+                    self.active_host_label, persist_note
+                );
+                self.status_hint = msg.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: msg,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn step_back_host_wizard(&mut self) {
+        let Some(wiz) = self.host_wizard.clone() else {
+            return;
+        };
+        match wiz.step {
+            HostWizardStep::SelectHost => {
+                self.host_wizard = None;
+            }
+            HostWizardStep::SelectHostConfig { .. } => {
+                self.open_host_wizard();
+            }
+        }
+        self.dirty = true;
+    }
+
+    async fn execute_pending_delete(&mut self, target: PendingDeleteTarget) {
+        let wsl_distro = self.runtime.config.shell.wsl_distro.clone();
+        let current_ws = self.runtime.workspace.root().to_string_lossy().to_string();
+        match target {
+            PendingDeleteTarget::Task {
+                workspace_path,
+                thread_id,
+                label,
+            } => {
+                let ws_clone = workspace_path.clone();
+                let tid_clone = thread_id.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    delete_cli_task(&ws_clone, &tid_clone, &wsl_distro)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                match res {
+                    Ok(msg) => {
+                        for p in &mut self.cached_projects {
+                            p.threads.retain(|t| t.thread_id != thread_id);
+                        }
+                        self.cached_projects.retain(|p| {
+                            !(p.is_standalone
+                                && p.path.eq_ignore_ascii_case(&workspace_path.to_string_lossy())
+                                && p.threads.is_empty())
+                        });
+                        if self.thread_id == thread_id {
+                            if let Ok(new_t) = self.runtime.start_thread("", "Interactive TUI Session") {
+                                self.thread_id = new_t.thread_id;
+                                self.active_title.clear();
+                                self.feed.clear();
+                                set_terminal_window_title("");
+                            }
+                        }
+                        self.rebuild_sidebar_rows();
+                        let full = format!("• {msg}（{label}）");
+                        self.status_hint = full.clone();
+                        self.feed.push(FeedEntry {
+                            role: "SYSTEM".into(),
+                            body: full,
+                            is_thought: false,
+                            meta_footer: None,
+                        });
+                    }
+                    Err(e) => {
+                        self.status_hint = format!("删除任务失败: {e}");
+                    }
+                }
+            }
+            PendingDeleteTarget::Project {
+                workspace_path,
+                label,
+            } => {
+                let ws_clone = workspace_path.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    delete_cli_project(&ws_clone, &wsl_distro)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+                match res {
+                    Ok(msg) => {
+                        let target_str = workspace_path.to_string_lossy().to_string();
+                        self.cached_projects
+                            .retain(|p| !p.path.eq_ignore_ascii_case(&target_str));
+                        self.expanded_projects.remove(&target_str.to_ascii_lowercase());
+                        if current_ws.eq_ignore_ascii_case(&target_str) {
+                            if let Ok(standalone) = open_or_init_standalone_workspace() {
+                                self.switch_workspace_to_thread(
+                                    standalone.root().to_path_buf(),
+                                    None,
+                                    false,
+                                )
+                                .await;
+                            }
+                        }
+                        self.rebuild_sidebar_rows();
+                        let full = format!("• {msg}（{label}）");
+                        self.status_hint = full.clone();
+                        self.feed.push(FeedEntry {
+                            role: "SYSTEM".into(),
+                            body: full,
+                            is_thought: false,
+                            meta_footer: None,
+                        });
+                    }
+                    Err(e) => {
+                        self.status_hint = format!("移除项目失败: {e}");
+                    }
+                }
+            }
+        }
+        // Re-sync workspace list in background so Desktop & CLI stay 100% identical
+        let bg_tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            let (linked, items) = fetch_all_workspaces().await;
+            let _ = bg_tx.send(BgHydrationMsg::DesktopLinked(linked));
+            let _ = bg_tx.send(BgHydrationMsg::WorkspacesLoaded(items));
         });
         self.dirty = true;
     }
@@ -2135,7 +2460,7 @@ impl TuiState {
                         if let Some(ref mut wiz) = self.host_wizard {
                             wiz.selected = idx;
                         }
-                        self.confirm_host_wizard();
+                        self.advance_host_wizard();
                     } else {
                         self.open_host_wizard();
                     }
@@ -3214,7 +3539,7 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                             } else if let Some(ref mut wiz) = state.host_wizard {
                                 if idx < wiz.options.len() {
                                     wiz.selected = idx;
-                                    state.confirm_host_wizard();
+                                    state.advance_host_wizard();
                                 }
                             }
                         }
@@ -3407,6 +3732,22 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                 return;
             }
 
+            // 1b. Delete Task / Project Confirmation modal
+            if let Some(target) = state.pending_delete.clone() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
+                        state.pending_delete = None;
+                        state.execute_pending_delete(target).await;
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        state.pending_delete = None;
+                        state.status_hint = "已取消删除".into();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
             // 2. `?` Shortcuts Help overlay
             if state.shortcuts_help_open {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter) {
@@ -3462,6 +3803,45 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                 return;
             }
 
+            // 3b. Interactive Add SSH Host Form (`+ Add SSH Host...` inside `/host`)
+            if let Some(ref mut form) = state.ssh_host_wizard {
+                let total_fields = form.fields.len();
+                match key.code {
+                    KeyCode::Esc => {
+                        state.ssh_host_wizard = None;
+                        state.open_host_wizard();
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        form.active_field = (form.active_field + 1) % total_fields;
+                        form.error = None;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        form.active_field = if form.active_field == 0 {
+                            total_fields - 1
+                        } else {
+                            form.active_field - 1
+                        };
+                        form.error = None;
+                    }
+                    KeyCode::Enter => {
+                        if form.active_field + 1 < total_fields {
+                            form.active_field += 1;
+                            form.error = None;
+                        } else {
+                            state.save_ssh_host_wizard();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        form.fields[form.active_field].value.pop();
+                    }
+                    KeyCode::Char(c) => {
+                        form.fields[form.active_field].value.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
             // 4. Interactive 4-Step `/model` Picker (Model -> Mode -> Effort -> Context)
             if state.model_wizard.is_some() {
                 match key.code {
@@ -3501,7 +3881,7 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                 return;
             }
 
-            // 4b. Interactive `/host` Selector (Local / WSL / SSH)
+            // 4b. Interactive 2-Step `/host` Picker (Host -> Shell/Scope, matching `/model` UX!)
             if state.host_wizard.is_some() {
                 match key.code {
                     KeyCode::Up => {
@@ -3517,10 +3897,10 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                         }
                     }
                     KeyCode::Enter => {
-                        state.confirm_host_wizard();
+                        state.advance_host_wizard();
                     }
                     KeyCode::Esc => {
-                        state.host_wizard = None;
+                        state.step_back_host_wizard();
                     }
                     KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                         let idx = (c as usize) - ('1' as usize);
@@ -3532,7 +3912,7 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                             if let Some(ref mut wiz) = state.host_wizard {
                                 wiz.selected = idx;
                             }
-                            state.confirm_host_wizard();
+                            state.advance_host_wizard();
                         }
                     }
                     _ => {}
@@ -3559,6 +3939,43 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                     KeyCode::Enter => {
                         let sel = state.sidebar_selected;
                         state.activate_sidebar_row(sel).await;
+                        return;
+                    }
+                    KeyCode::Delete | KeyCode::Char('d') | KeyCode::Char('D') => {
+                        if let Some(row) = state.sidebar_rows.get(state.sidebar_selected).cloned() {
+                            match row.kind {
+                                SidebarRowKind::TaskItem {
+                                    workspace_path,
+                                    thread_id,
+                                    ..
+                                } => {
+                                    state.pending_delete = Some(PendingDeleteTarget::Task {
+                                        workspace_path: PathBuf::from(workspace_path),
+                                        thread_id,
+                                        label: row.label,
+                                    });
+                                }
+                                SidebarRowKind::ProjectHeader {
+                                    workspace_path,
+                                    is_standalone,
+                                    ..
+                                } => {
+                                    if is_standalone {
+                                        state.status_hint =
+                                            "独立对话分组 ~ 不可整体删除，请选中单条任务按 d / Del 删除"
+                                                .into();
+                                    } else {
+                                        state.pending_delete = Some(PendingDeleteTarget::Project {
+                                            workspace_path: PathBuf::from(workspace_path),
+                                            label: row.label,
+                                        });
+                                    }
+                                }
+                                SidebarRowKind::NewTaskAction { .. } => {
+                                    state.status_hint = "请选中具体任务或项目后再按 d / Del 删除".into();
+                                }
+                            }
+                        }
                         return;
                     }
                     KeyCode::Tab => {
@@ -3788,19 +4205,55 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
             selected: w.selected,
         })
     } else {
-        state.host_wizard.as_ref().map(|h| PickerViewModel {
-            title: "Select Execution Host".to_string(),
-            subtitle: "本机 / WSL 发行版 / Desktop SSH 主机池".to_string(),
-            options: h.options.clone(),
-            selected: h.selected,
+        state.host_wizard.as_ref().map(|h| {
+            let (title, subtitle) = match &h.step {
+                HostWizardStep::SelectHost => (
+                    "Select Execution Host".to_string(),
+                    "Step 1/2 · 选择执行主机（本机 / WSL / SSH / + 添加 SSH）".to_string(),
+                ),
+                HostWizardStep::SelectHostConfig { chosen_host } => (
+                    format!("Configure Host: {}", chosen_host.label),
+                    if chosen_host.kind == "local" && cfg!(windows) {
+                        "Step 2/2 · 选择本机终端与作用范围".to_string()
+                    } else {
+                        "Step 2/2 · 选择生效范围（当前会话 / 项目默认 / 全局默认）".to_string()
+                    },
+                ),
+            };
+            PickerViewModel {
+                title,
+                subtitle,
+                options: h.options.clone(),
+                selected: h.selected,
+            }
         })
     };
 
-    let provider_vm = state.provider_wizard.as_ref().map(|p| ProviderFormViewModel {
-        title: "Add Model Provider".to_string(),
-        fields: p.fields.clone(),
-        active_field: p.active_field,
-        error: p.error.clone(),
+    let provider_vm = if let Some(ref p) = state.provider_wizard {
+        Some(ProviderFormViewModel {
+            title: "Add Model Provider".to_string(),
+            fields: p.fields.clone(),
+            active_field: p.active_field,
+            error: p.error.clone(),
+        })
+    } else {
+        state.ssh_host_wizard.as_ref().map(|s| ProviderFormViewModel {
+            title: "Add SSH Host".to_string(),
+            fields: s.fields.clone(),
+            active_field: s.active_field,
+            error: s.error.clone(),
+        })
+    };
+
+    let delete_confirm_vm = state.pending_delete.as_ref().map(|t| match t {
+        PendingDeleteTarget::Task { label, .. } => (
+            format!("确认删除任务「{label}」？"),
+            "将从共享 SQLite 移除该对话记录；若为独立单任务空目录将安全清理。".to_string(),
+        ),
+        PendingDeleteTarget::Project { label, .. } => (
+            format!("确认移除项目「{label}」？"),
+            "将同步从 Desktop 与 CLI 项目列表移除并隐藏，您的项目源码文件将 100% 保留。".to_string(),
+        ),
     });
 
     let is_standalone_ws = state.runtime.workspace.config().is_standalone
@@ -3835,6 +4288,7 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
         sidebar_scroll: state.sidebar_scroll,
         picker: picker_vm,
         provider_form: provider_vm,
+        delete_confirm: delete_confirm_vm,
         shortcuts_help_open: state.shortcuts_help_open,
         spinner_tick: state.spinner_tick,
         slash_selected: state.slash_selected,
