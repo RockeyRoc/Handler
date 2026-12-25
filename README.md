@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.7.0.md"><img src="https://img.shields.io/badge/Release-v0.7.1%20T36--T44-22c55e.svg" alt="Release v0.7.1" /></a>
+    <a href="docs/RELEASE_v0.7.1.md"><img src="https://img.shields.io/badge/Release-v0.7.1%20T36--T50-22c55e.svg" alt="Release v0.7.1" /></a>
   </p>
 </div>
 
@@ -25,11 +25,13 @@
 
 ### v0.7.1 Key Highlights | 最新核心升级
 
-* **WSL Native Paths, Anti-Double-Write & Zero Lost Runs** (`T36`): Native Linux POSIX paths for `wsl_kali` hosts, `.handler/runs/<run_id>` isolation (no root `run_*` duplicates or nested `run_x/run_x/`), NTFS ADS filtering (`:WPSSyncID` / `:Zone.Identifier`), and atomic `INSERT OR IGNORE` + WAL checkpoint + `audit.jsonl` reconciliation.
-* **Memory Hard Isolation & `FlagSourceGuard`** (`T38`, `T44`): `MemoryScope::Everywhere` hard-rejects `finding`/`flag`, standalone runs bind `standalone:<run_id>`, CTF disables `global_assets.md`, `FlagSourceGuard` blocks memory/writeup/report/ledger/transcript recursion and empty/placeholder flags, `memory_upsert` fixed (`success=1`), and `handler doctor --clean-memory`.
-* **Orthogonal `4 Modes × 2 Editable Profiles`, RE 4-Primitive Pruning, CVE Auto-Hint & `h.py`** (`T37`, `T43`): Editable `~/.handler/prompts/profiles/{minimal,guided}.md` appended orthogonally to `Fast | Solo | MasterWorker | Swarm`, RE pruned to `<=5` core primitives, `<2ms` version-banner→CVE hook (15-min TTL cache, `<=3` lines), and built-in `scripts/lib/h.py`.
-* **Real-Data 7-Category CTF Board & Unified `submit_flag()` Atomic Ledger** (`T39`, `T40`): Removed the `status === "completed"` fake green badge, added `CtfBoardPanel` (`Web / Pwn / Reverse / Crypto / Misc / AI / 其他`) with dynamic denominators, `0ms` local dedup against `.handler/ctf_ledger.json`, append-only `.handler/submissions.jsonl`, and auto-`closed` on `409 invalid_state`.
-* **`ContestScheduler` & Destination-Aware L2 CFI** (`T41`, `T42`): Dynamic `score × (remaining_flags / total_flags)` queue, 45-min hard slot locking (2 chains + 1 RE/firmware), auto `close_container()`, `(challenge_id, ip, title_hash)` guard, 3×500 rebuild, 15-probe circuit breaker, `<=30s` local brute-force timeout, and destination-aware lab CIDR allowlisting.
+* **Strict CTF One-Challenge-One-Folder & File/Shell Isolation (`topic.rs`, `workspace.rs`, `persistent_shell.rs`, `T36`, `T45`)**: Every CTF challenge binds its own `challenges/<category>/<run_id>/{attachments,work,artifacts,memory,writeups}` directory (with SHA-256 attachment snapshots, no symlink escape, no project-root fallback), persistent shell `cd` failures error loudly instead of running in a previous challenge's directory, plus WSL native POSIX paths, NTFS ADS filtering, and atomic `runs` reconciliation.
+* **Real Execution Environment Display & Zero Silent WSL Fallback (`agent.rs`, `TaskWorkbenchView.tsx`, `hosts.rs`)**: Step timelines display the true backend (`WSL · kali-linux · Bash`, `Windows · PowerShell (Execd)`, `Execd · Bash`, `SSH · Bash`), explicitly selected WSL distros never silently fall back to Windows when stopped, WSL running status refreshes live (5s TTL), and `seccomp-tools` detection is fixed.
+* **Per-Challenge Memory Isolation, `FlagSourceGuard` & Dedup (`shared_memory.rs`, `agent_modes.rs`, `T38`, `T44`, `T46`)**: `MemoryScope::Everywhere` hard-rejects `finding`/`flag`; ownership-scoped slug keys + SQLite transactions prevent cross-project overwrites; `flag{...}` hex bodies are preserved intact during title sanitization; interrupted empty runs no longer write false `Confirmed` session reports; CTF notes stay strictly private to each challenge; and `handler doctor --clean-memory` cleans contaminated rows while preserving lessons.
+* **Real-Time 7-Category CTF Board & Situation/Attack Graph Hidden in CTF (`ctf_ledger.rs`, `CtfBoardPanel.tsx`, `App.tsx`, `RightDrawer.tsx`, `T39`, `T40`)**: Unified read-only `CtfLedger::read_board_snapshot()` across Desktop & `handler-cli ctf-board` with cross-category same-name isolation, live `handler://ctf-board-updated` sync, atomic `.handler/submissions.jsonl` receipts (`0ms` local dedup + auto-`closed` on `409 invalid_state`), and CTF-mode hiding of Global Situation / Attack Graphs.
+* **SSH Password Auth, Encrypted Keyring Persistence, Test Connection & PEM Cleanup (`hosts.rs`, `host_pty.rs`, `persistent_shell.rs`, `AddSshHostModal.tsx`, `T47`)**: Supports System SSH Agent, Private Key, and Password auth with "Remember Password" encrypted in OS DPAPI/Keyring (never plaintext in `hosts.json`), zero-disk-password `EphemeralAskpass` for both background SSH pools and interactive PTY, live Test Connection, Clear Credentials, and automatic `ssh_keys_ephemeral/*.pem` cleanup on delete/clear/exit.
+* **Explicit-Only Goal Mode, External MCP/L3 Hardening & Tool Alias Parity (`Composer.tsx`, `App.tsx`, `agent.rs`)**: Goal autonomous mode requires an explicit `GOAL` toggle or `/goal` command (never auto-triggered by normal chat URLs); `github-mcp` search tools auto-normalize `query`→`q`; `Bash`/`sh`/`powershell`/`lookup_kb` aliases unify seamlessly; and L3 anti-honeypot tags without pausing CTF platform targets.
+* **CLI × Desktop 100× Runtime Parity, `ContestScheduler`, Orthogonal Prompts & CVE Auto-Hint (`state/mod.rs`, `engine.rs`, `contest_scheduler.rs`, `T37`, `T41–T43`, `T48–T49`)**: Desktop directly integrates `handler-execd` warm workers and `ReadOnlyToolCache` (`0ms` SHA-256 hits, **226.8× composite / 10,178.7× peak speedup**), shares `normalize_runtime_tool_name()` + `CveAutoHintHook` with CLI, and ships `ContestScheduler`, editable `4 Modes × 2 Profiles` (`minimal.md`/`guided.md`), RE 4-primitive pruning, destination-aware L2 CFI, and `scripts/lib/h.py`.
 
 ### v0.7.0 Key Highlights | 既往核心升级
 
@@ -256,9 +258,10 @@ handler-cli resume --last
 handler-cli exec "Audit ./app for auth bypass" --mode pentest --json
 handler-cli exec "Analyze target" --via-desktop
 
-# Focus running Handler Desktop live on current workspace & run 100x microbenchmarks
+# Focus running Handler Desktop live on current workspace & inspect CTF board / bench
 handler-cli desktop
-handler-cli doctor
+handler-cli ctf-board
+handler-cli doctor --clean-memory
 handler-cli bench
 
 # Build & run unified handler-docker container (1.5 GB)
@@ -271,6 +274,7 @@ docker run -d -p 6525:6525 -v ${PWD}:/workspace handler-docker:latest
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
+* **v0.7.1 Release Notes**: [docs/RELEASE_v0.7.1.md](docs/RELEASE_v0.7.1.md)
 * **v0.7.0 Release Notes**: [docs/RELEASE_v0.7.0.md](docs/RELEASE_v0.7.0.md)
 * **v0.6.9 Release Notes**: [docs/RELEASE_v0.6.9.md](docs/RELEASE_v0.6.9.md)
 * **v0.6.8 Release Notes**: [docs/RELEASE_v0.6.8.md](docs/RELEASE_v0.6.8.md)

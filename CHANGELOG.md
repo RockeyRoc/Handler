@@ -1,5 +1,26 @@
 # Changelog
 
+## [v0.7.1] - 2026-12-24
+
+### Strict CTF One-Challenge-One-Folder Isolation, Real Execution Env & Zero Silent Fallback, Per-Challenge Memory Isolation & `FlagSourceGuard`, Real-Time 7-Category CTF Board, SSH Password Keyring & PEM Cleanup, Explicit Goal Mode, External MCP/L3 Hardening & CLI × Desktop 100× Runtime Parity
+- **Strict CTF Topic Isolation & Anti-Cross-Challenge Leakage (`crates/handler-core/src/topic.rs`, `workspace.rs`, `persistent_shell.rs`, `agent.rs`)**:
+  - Auto-creates isolated `challenges/<category>/<run_id>/{attachments,work,artifacts,memory,writeups}` per CTF conversation with SHA-256 attachment snapshots and symlink/reparse-point rejection; eliminates root `run_*` duplicates and NTFS ADS artifacts (`:WPSSyncID` / `:Zone.Identifier`).
+  - Blocks project-root/other-challenge file fallbacks in CTF mode; makes persistent shell `cd` fail loudly instead of silently executing in a previous challenge's working directory.
+- **Real Execution Environment Display & Zero Silent WSL Fallback (`agent.rs`, `TaskWorkbenchView.tsx`, `hosts.rs`, `tools_store.rs`)**:
+  - Encodes true execution backend metadata (`shell:<backend>[:<distro>]`) on every command step (`WSL · kali-linux · Bash`, `Windows · PowerShell (Execd)`, `Execd · Bash`, `SSH · Bash`).
+  - Rejects silent fallback to Windows when an explicitly selected WSL distro is stopped/unavailable; adds 5s-TTL live WSL online probing (`list_hosts_overview_fresh`) and fixes `seccomp-tools` detection.
+- **Memory Isolation, `FlagSourceGuard`, Title Preservation & Dedup (`shared_memory.rs`, `agent_modes.rs`, `schema.rs`, `doctor.rs`)**:
+  - Hard-rejects `finding`/`flag` in `MemoryScope::Everywhere`, scopes auto-generated slugs by `(scope, project_id, agent_id, raw_title)` with transactional ownership checks, preserves hex bodies inside `flag{...}` titles, and filters empty interrupted session reports.
+  - Deduplicates flag JEV write-backs, keeps CTF findings/summaries strictly inside each challenge's private `memory/notes.md`, and adds `handler doctor --clean-memory`.
+- **Real-Time 7-Category CTF Board & Hidden Situation/Attack Graph in CTF (`ctf_ledger.rs`, `CtfBoardPanel.tsx`, `App.tsx`, `RightDrawer.tsx`, `ProjectOverview.tsx`, `main.rs`)**:
+  - Unifies Desktop & `handler-cli ctf-board` on read-only `CtfLedger::read_board_snapshot()` with cross-category same-name isolation, redacted flag counts, live `handler://ctf-board-updated` sync, atomic `.handler/submissions.jsonl` receipts (`0ms` dedup + auto-`closed` on `409`), and CTF-mode hiding of Global Situation & Attack Graphs.
+- **SSH Password Login, Encrypted OS Keyring, Test Connection & PEM Cleanup (`hosts.rs`, `host_pty.rs`, `persistent_shell.rs`, `AddSshHostModal.tsx`, `HostPoolSidebarSection.tsx`)**:
+  - Adds System SSH Agent / Private Key / Password auth modes with OS DPAPI/Keyring encrypted password storage (never plaintext in `hosts.json`), zero-disk-password `EphemeralAskpass` for both background `SshShellPool` and interactive PTY, `test_ssh_host`, `clear_ssh_host_credentials`, and automatic `ssh_keys_ephemeral/*.pem` cleanup on delete/clear/shutdown.
+- **Explicit Goal Mode, External MCP/L3 Hardening & CLI × Desktop 100× Parity (`Composer.tsx`, `App.tsx`, `state/mod.rs`, `engine.rs`, `contest_scheduler.rs`, `prompt_assembler.rs`, `cve_auto_hint.rs`)**:
+  - Requires explicit `GOAL` toggle or `/goal` command to activate Goal autonomous mode; auto-maps `github-mcp` search `query`→`q`; unifies shell/KB tool aliases (`Bash`→`run_shell`, `lookup_kb`→`kb_search`); tags without pausing CTF platform L3 alerts.
+  - Embeds `handler-execd` and `ReadOnlyToolCache` directly in Desktop (`DesktopState`) for `0ms` read-only cache hits and **226.8× composite / 10,178.7× peak speedup** (`handler-cli bench`), alongside `ContestScheduler`, editable `4 Modes × 2 Profiles`, RE 4-primitive pruning, destination-aware L2 CFI, and `CveAutoHintHook`.
+- **Verification**: Full regression matrix `T29–T50` (`regression_t29_t35` 7/7, `regression_t36_t44` 8/8, `regression_t45_t50` 4/4), `board_read_model` 4/4, `local_topics_isolate` 1/1, desktop SSH/alias unit tests, and `tsc --noEmit && vite build` all PASS. See [docs/RELEASE_v0.7.1.md](docs/RELEASE_v0.7.1.md).
+
 ## [v0.7.0] - 2026-12-19
 
 ### Codex-Paradigm Unified Runtime (CLI × Desktop × Docker), 100× Performance Engine, `handler-docker` Container, Minimalist CTF Mode, Operator Profile & LAN Red Team, Multi-Format File Preview & Zero-Copy Native/Drag-Drop Upload
