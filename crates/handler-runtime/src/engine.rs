@@ -6,7 +6,12 @@
 //! Anti-Honeypot L1-L5, 5 KBs, Lazy MCP Bus, Read-Only Tool Cache, and `handler-execd`
 //! stay 100% identical across every client.
 
+use crate::code_mode::CodeModeEngine;
+use crate::enrichers::{AgenticPlanCache, AssetHitTracker, ZeroTurnEnricherChain};
 use crate::lazy_mcp::{LazyMcpBus, LazyMcpMetrics};
+use crate::mcp_shield::McpFaultShield;
+use crate::side_chat::SideChatEngine;
+use crate::speculative::SpeculativeScheduler;
 use crate::tool_cache::{ReadOnlyToolCache, ToolCacheStats};
 use anyhow::{anyhow, Context, Result};
 use dashmap::DashMap;
@@ -177,6 +182,8 @@ pub struct ThreadSummary {
     pub project_mode: ProjectMode,
     pub target: String,
     pub goal: String,
+    #[serde(default)]
+    pub title: Option<String>,
     pub status: String,
     pub created_at: String,
 }
@@ -238,6 +245,12 @@ pub struct HandlerRuntime {
     pub lazy_mcp: Arc<LazyMcpBus>,
     pub tool_cache: Arc<ReadOnlyToolCache>,
     pub execd: Arc<ExecdDaemon>,
+    pub code_mode: Arc<CodeModeEngine>,
+    pub speculative: Arc<SpeculativeScheduler>,
+    pub mcp_shield: Arc<McpFaultShield>,
+    pub side_chat: Arc<SideChatEngine>,
+    pub plan_cache: Arc<AgenticPlanCache>,
+    pub asset_tracker: Arc<AssetHitTracker>,
     pub http: reqwest::Client,
     pub skills_dir: PathBuf,
     pub kb_dir: PathBuf,
@@ -355,14 +368,25 @@ impl HandlerRuntime {
         let lazy_mcp = Arc::new(LazyMcpBus::new(Arc::new(hub)));
         let (events_tx, _) = broadcast::channel(512);
         let prompts_dir = infer_prompts_dir(&resolved_skills);
+        let tool_cache = Arc::new(ReadOnlyToolCache::new());
+        let http = build_pooled_http_client();
+        let sdk_dir = runtime_meta_dir.join("sdk");
+        let code_mode = Arc::new(CodeModeEngine::new(sdk_dir, "http://127.0.0.1:6522"));
+        let speculative = Arc::new(SpeculativeScheduler::new(tool_cache.clone(), http.clone()));
 
         Ok(Arc::new(Self {
             config,
             workspace,
             lazy_mcp,
-            tool_cache: Arc::new(ReadOnlyToolCache::new()),
+            tool_cache,
             execd: ExecdDaemon::new(),
-            http: build_pooled_http_client(),
+            code_mode,
+            speculative,
+            mcp_shield: Arc::new(McpFaultShield::new()),
+            side_chat: Arc::new(SideChatEngine::new()),
+            plan_cache: Arc::new(AgenticPlanCache::new()),
+            asset_tracker: Arc::new(AssetHitTracker::new()),
+            http,
             skills_dir: resolved_skills,
             kb_dir: resolved_kb,
             prompts_dir,
@@ -383,13 +407,24 @@ impl HandlerRuntime {
     ) -> Arc<Self> {
         let (events_tx, _) = broadcast::channel(512);
         let prompts_dir = infer_prompts_dir(&skills_dir);
+        let tool_cache = Arc::new(ReadOnlyToolCache::new());
+        let http = build_pooled_http_client();
+        let sdk_dir = workspace.root().join(".handler").join("sdk");
+        let code_mode = Arc::new(CodeModeEngine::new(sdk_dir, "http://127.0.0.1:6522"));
+        let speculative = Arc::new(SpeculativeScheduler::new(tool_cache.clone(), http.clone()));
         Arc::new(Self {
             config,
             workspace,
             lazy_mcp: Arc::new(LazyMcpBus::new(hub)),
-            tool_cache: Arc::new(ReadOnlyToolCache::new()),
+            tool_cache,
             execd: ExecdDaemon::new(),
-            http: build_pooled_http_client(),
+            code_mode,
+            speculative,
+            mcp_shield: Arc::new(McpFaultShield::new()),
+            side_chat: Arc::new(SideChatEngine::new()),
+            plan_cache: Arc::new(AgenticPlanCache::new()),
+            asset_tracker: Arc::new(AssetHitTracker::new()),
+            http,
             skills_dir,
             kb_dir,
             prompts_dir,
@@ -400,6 +435,21 @@ impl HandlerRuntime {
         })
     }
 
+    /// Zero-cost instant workspace switch (<2ms): reuses already-warm KB, LazyMcpBus,
+    /// ExecdDaemon, ToolCache, HTTP client, SideChat, and skills without rebuilding FTS5/MCP!
+    pub fn with_workspace(&self, workspace: Workspace) -> Arc<Self> {
+        let mut next = self.clone_lightweight_handles();
+        next.workspace = workspace;
+        Arc::new(next)
+    }
+
+    /// Updates the active WSL distro on a lightweight runtime handle clone (<1ms).
+    pub fn with_wsl_distro(&self, distro: String) -> Arc<Self> {
+        let mut next = self.clone_lightweight_handles();
+        next.config.shell.wsl_distro = distro;
+        Arc::new(next)
+    }
+
     /// Clones only lightweight `Arc` handles for zero-cost parallel tool execution in `JoinSet`.
     pub fn clone_lightweight_handles(&self) -> Self {
         Self {
@@ -408,6 +458,12 @@ impl HandlerRuntime {
             lazy_mcp: self.lazy_mcp.clone(),
             tool_cache: self.tool_cache.clone(),
             execd: self.execd.clone(),
+            code_mode: self.code_mode.clone(),
+            speculative: self.speculative.clone(),
+            mcp_shield: self.mcp_shield.clone(),
+            side_chat: self.side_chat.clone(),
+            plan_cache: self.plan_cache.clone(),
+            asset_tracker: self.asset_tracker.clone(),
             http: self.http.clone(),
             skills_dir: self.skills_dir.clone(),
             kb_dir: self.kb_dir.clone(),
@@ -488,6 +544,7 @@ impl HandlerRuntime {
             project_mode,
             target: run.target,
             goal: run.goal,
+            title: run.title,
             status: format!("{:?}", run.status).to_lowercase(),
             created_at: run.created_at,
         })
@@ -505,9 +562,21 @@ impl HandlerRuntime {
             project_mode: self.workspace.config().project_mode,
             target: run.target,
             goal: run.goal,
+            title: run.title,
             status: format!("{:?}", run.status).to_lowercase(),
             created_at: run.created_at,
         })
+    }
+
+    /// Renames a thread's display title in SQLite `GraphStore`.
+    pub fn rename_thread(&self, thread_id: &str, title: &str) -> Result<()> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        let store = self.open_store()?;
+        store.rename_run(thread_id, clean)?;
+        Ok(())
     }
 
     /// Lists recent threads from SQLite `GraphStore`.
@@ -524,6 +593,7 @@ impl HandlerRuntime {
                 project_mode,
                 target: r.target,
                 goal: r.goal,
+                title: r.title,
                 status: format!("{:?}", r.status).to_lowercase(),
                 created_at: r.created_at,
             })
@@ -600,6 +670,27 @@ impl HandlerRuntime {
                     .await?;
                 res.inline_text
             }
+            "code_mode" | "run_python" => {
+                let code = args
+                    .get("code")
+                    .or_else(|| args.get("script"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow!("missing code"))?;
+                let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(30);
+                let cwd = self.workspace.task_work_dir(run_id);
+                let _ = std::fs::create_dir_all(&cwd);
+                let res = self.code_mode.execute(code, Some(&cwd), timeout_secs, 12 * 1024).await?;
+                let mut out = if res.stderr.trim().is_empty() {
+                    res.stdout
+                } else {
+                    format!("{}\n[stderr]\n{}", res.stdout, res.stderr)
+                };
+                if let Some(enrich_block) = ZeroTurnEnricherChain::enrich(&out).format_block() {
+                    out.push_str("\n\n");
+                    out.push_str(&enrich_block);
+                }
+                out
+            }
             "run_shell" => {
                 let cmd = args
                     .get("command")
@@ -620,18 +711,10 @@ impl HandlerRuntime {
                     self.tool_cache.bump_epoch(target_scope);
                 }
                 let mut out = resp.output;
-                if let Some(cve_cta) = crate::global_cve_auto_hint().format_hint_block(
-                    &out,
-                    |banner| {
-                        vec![format!(
-                            "[cve_auto_hint] 检测到 {} — 建议优先调用 `cve_search_latest(\"{}\")` 核查已知公告与默认配置基线。",
-                            banner.display_label(),
-                            banner.display_label()
-                        )]
-                    },
-                ) {
+                // L3 Zero-Turn Enricher chain (<5ms): CVE banner + JWT/HTTP framework + Binary quick triage
+                if let Some(enrich_block) = ZeroTurnEnricherChain::enrich(&out).format_block() {
                     out.push_str("\n\n");
-                    out.push_str(&cve_cta);
+                    out.push_str(&enrich_block);
                 }
                 out
             }
@@ -865,6 +948,17 @@ impl HandlerRuntime {
     pub async fn run_turn(&self, req: TurnRequest) -> Result<TurnOutcome> {
         let turn_id = format!("turn_{}", &Uuid::new_v4().simple().to_string()[..8]);
         let cancel = CancellationToken::new();
+        // Tier-1 adaptive conversation naming on first prompt if title is empty/placeholder
+        if let Ok(store) = self.open_store() {
+            let needs_title = store
+                .get_run(&req.thread_id)
+                .ok()
+                .is_none_or(|r| handler_core::is_placeholder_title(r.title.as_deref()));
+            if needs_title {
+                let adaptive = handler_core::derive_adaptive_title(&req.prompt);
+                let _ = store.rename_run(&req.thread_id, &adaptive);
+            }
+        }
         self.active_cancels
             .insert(req.thread_id.clone(), cancel.clone());
 

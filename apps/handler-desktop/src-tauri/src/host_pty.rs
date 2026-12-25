@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -219,7 +219,8 @@ impl HostPtyManager {
         std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
-                let mut buf = [0u8; 4096];
+                // 16KB read buffer -> 4x fewer base64 + Tauri IPC events under heavy CLI/TUI bursts
+                let mut buf = [0u8; 16384];
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
@@ -410,6 +411,193 @@ fn build_pty_command(
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         return Ok(("Linux Bash PTY".to_string(), cmd, None));
+    }
+
+fn parse_wsl_unc_path(p: &Path) -> Option<(String, String)> {
+    let raw = p.to_string_lossy();
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("\\\\wsl.localhost\\")
+        .or_else(|| trimmed.strip_prefix("\\\\wsl$\\"))?;
+    let mut parts = rest.splitn(2, '\\');
+    let distro = parts.next()?.trim().to_string();
+    if distro.is_empty() {
+        return None;
+    }
+    let tail = parts.next().unwrap_or("").replace('\\', "/");
+    let posix = if tail.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", tail.trim_start_matches('/'))
+    };
+    Some((distro, posix))
+}
+
+fn to_wsl_posix_path(p: &Path) -> Option<String> {
+    if let Some((_, posix)) = parse_wsl_unc_path(p) {
+        return Some(posix);
+    }
+    let s = p.to_string_lossy();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = s[2..].replace('\\', "/");
+        return Some(format!("/mnt/{drive}{rest}"));
+    }
+    None
+}
+
+fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    // Single source of truth shared with Arsenal detection (handles PATH, .exe/.ps1 preference over .cmd,
+    // Codex Desktop/IDE bundled binaries, Antigravity magpie-agy-cli, OpenClaw node_modules entrypoints, etc.)
+    crate::state::arsenal::resolve_cli_binary_path(program)
+}
+
+    // Direct external CLI PTY launcher (`cli:<binary>[@<bound_host>]`) with env_isolated
+    if let Some(cli_spec_raw) = host_id.strip_prefix("cli:") {
+        let (cli_bin_raw, bound_host_opt) = match cli_spec_raw.split_once('@') {
+            Some((b, h)) => (b.trim(), Some(h.trim())),
+            None => (cli_spec_raw.trim(), None),
+        };
+        let program = if cli_bin_raw.is_empty() { "codex" } else { cli_bin_raw };
+        let force_wsl = bound_host_opt.is_some_and(|h| h == "wsl_kali" || h.starts_with("wsl:"));
+        let mut cmd = if cfg!(windows) {
+            let win_bin_opt = if force_wsl {
+                None
+            } else {
+                resolve_windows_cli_program(program)
+            };
+            if let Some(win_bin) = win_bin_opt {
+                let ext = win_bin
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_unc_cwd = valid_cwd.is_some_and(|d| parse_wsl_unc_path(d).is_some());
+                // Fallback when a CLI only provides `.cmd`/`.bat` (no sibling `.ps1`) on a WSL UNC workspace:
+                // start cmd.exe from a local dir and `pushd` the UNC path so CMD maps a temp drive cleanly
+                // without printing "UNC paths are not supported. Defaulting to Windows directory."
+                if (ext == "cmd" || ext == "bat") && is_unc_cwd {
+                    let cmd_bin = resolve_cmd_binary()
+                        .unwrap_or_else(|| PathBuf::from("cmd.exe"));
+                    let mut c = CommandBuilder::new(cmd_bin);
+                    if let Ok(home) = std::env::var("USERPROFILE") {
+                        let hp = PathBuf::from(home);
+                        if hp.is_dir() {
+                            c.cwd(hp);
+                        }
+                    }
+                    let unc_dir = valid_cwd.unwrap().to_string_lossy();
+                    let bin_str = win_bin.to_string_lossy();
+                    c.args([
+                        "/D",
+                        "/Q",
+                        "/K",
+                        &format!("chcp 65001 >nul && pushd \"{unc_dir}\" && call \"{bin_str}\""),
+                    ]);
+                    c
+                } else {
+                    // Launch via PowerShell (-ExecutionPolicy Bypass) for `.exe`, `.ps1`, and `.mjs`/`.js`
+                    // so npm `.ps1` shims (OpenCode, CyberStrike, etc.) execute natively with zero CMD.EXE UNC errors.
+                    let ps_bin = resolve_powershell_binary()
+                        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+                    let mut c = CommandBuilder::new(ps_bin);
+                    let escaped_bin = win_bin.to_string_lossy().replace('\'', "''");
+                    let invoke_expr = if ext == "mjs" || ext == "js" || ext == "cjs" {
+                        format!("& 'node' '{escaped_bin}'")
+                    } else {
+                        format!("& '{escaped_bin}'")
+                    };
+                    let utf8_init = "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
+                    if let Some(dir) = valid_cwd {
+                        if is_unc_cwd {
+                            let escaped_dir = dir.to_string_lossy().replace('\'', "''");
+                            c.args([
+                                "-NoLogo",
+                                "-NoExit",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-Command",
+                                &format!("{utf8_init}; Set-Location -LiteralPath '{escaped_dir}'; {invoke_expr}"),
+                            ]);
+                        } else {
+                            c.args([
+                                "-NoLogo",
+                                "-NoExit",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-Command",
+                                &format!("{utf8_init}; {invoke_expr}"),
+                            ]);
+                            c.cwd(dir);
+                        }
+                    } else {
+                        c.args([
+                            "-NoLogo",
+                            "-NoExit",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-Command",
+                            &format!("{utf8_init}; {invoke_expr}"),
+                        ]);
+                    }
+                    c
+                }
+            } else {
+                // Binary lives in WSL (or explicitly bound to WSL) -> launch inside WSL directly!
+                let target_distro = bound_host_opt
+                    .and_then(|h| h.strip_prefix("wsl:"))
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        valid_cwd
+                            .and_then(parse_wsl_unc_path)
+                            .map(|(d, _)| d)
+                            .filter(|d| !d.is_empty())
+                    })
+                    .or_else(|| {
+                        let d = wsl_distro.trim();
+                        if d.is_empty() { None } else { Some(d.to_string()) }
+                    })
+                    .unwrap_or_else(|| "kali-linux".to_string());
+                let mut c = CommandBuilder::new("wsl.exe");
+                c.args(["-d", &target_distro]);
+                if let Some(posix_dir) = valid_cwd.and_then(to_wsl_posix_path) {
+                    c.args(["--cd", &posix_dir]);
+                }
+                c.args([
+                    "--",
+                    "bash",
+                    "-lic",
+                    &format!("if command -v '{program}' >/dev/null 2>&1; then exec '{program}'; else echo '[Handler] 未在 Windows 或 WSL({target_distro}) 中找到 {program}，请确认已安装或调整绑定主机。'; exec bash -i; fi"),
+                ]);
+                c.env(
+                    "WSLENV",
+                    "OPENAI_BASE_URL/u:OPENAI_API_KEY/u:ANTHROPIC_BASE_URL/u:ANTHROPIC_API_KEY/u:HANDLER_GATEWAY_URL/u:HANDLER_MCP_ENDPOINT/u:HANDLER_ARMORY_PROJECTION/u",
+                );
+                c
+            }
+        } else {
+            let mut c = CommandBuilder::new(program);
+            if let Some(dir) = valid_cwd {
+                c.cwd(dir);
+            }
+            c
+        };
+        cmd.env("OPENAI_BASE_URL", "http://127.0.0.1:6520/v1");
+        cmd.env("OPENAI_API_KEY", "handler-local-gateway");
+        cmd.env("ANTHROPIC_BASE_URL", "http://127.0.0.1:6520");
+        cmd.env("ANTHROPIC_API_KEY", "handler-local-gateway");
+        cmd.env("HANDLER_GATEWAY_URL", "http://127.0.0.1:6520");
+        cmd.env("HANDLER_MCP_ENDPOINT", "http://127.0.0.1:6522/mcp");
+        cmd.env("HANDLER_ARMORY_PROJECTION", "1");
+        cmd.env("HANDLER_AUTH_STATUS", "网关代理就绪");
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        return Ok((format!("CLI · {program}"), cmd, None));
     }
 
     let explicit_win_shell = match host_id {

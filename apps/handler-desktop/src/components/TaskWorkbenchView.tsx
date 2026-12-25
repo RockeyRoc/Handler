@@ -99,6 +99,12 @@ interface TaskWorkbenchViewProps {
   onOpenBrowserSettings?: () => void;
   composerElement: React.ReactNode;
   bottomTerminalElement?: React.ReactNode;
+  pendingSideChatQuestion?: string | null;
+  onConsumePendingSideChatQuestion?: () => void;
+  providers?: import("../types/handler").ProviderSummaryDto[];
+  routingGroups?: import("../types/handler").GroupTelemetry[];
+  activeModelLabel?: string;
+  activePromptProfile?: import("../types/handler").PromptProfile;
 }
 
 function isShellStep(kind: string): boolean {
@@ -416,6 +422,12 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   onOpenBrowserSettings,
   composerElement,
   bottomTerminalElement,
+  pendingSideChatQuestion,
+  onConsumePendingSideChatQuestion,
+  providers,
+  routingGroups,
+  activeModelLabel,
+  activePromptProfile,
 }) => {
   const nodes = graph?.nodes ?? [];
   const runId = propRunId ?? graph?.run.id ?? null;
@@ -1773,6 +1785,12 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         operatorName={operatorName}
         onRefreshGraph={onRefreshGraph}
         onRefreshFiles={onRefreshFiles}
+        pendingSideChatQuestion={pendingSideChatQuestion}
+        onConsumePendingSideChatQuestion={onConsumePendingSideChatQuestion}
+        providers={providers}
+        routingGroups={routingGroups}
+        activeModelLabel={activeModelLabel}
+        activePromptProfile={activePromptProfile}
         onStatusToast={onStatusToast}
       />
 

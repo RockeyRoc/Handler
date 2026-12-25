@@ -635,6 +635,11 @@ export interface ExternalAgentStatusDto {
   config_path?: string | null;
   install_command?: string | null;
   capability_matrix?: ExternalAgentCapabilityMatrix | null;
+  role_affinity?: Array<"commander" | "soldier" | "reviewer">;
+  max_concurrency?: number;
+  bound_host?: string;
+  armory_projection?: boolean;
+  prompt_profile?: "minimal" | "guided";
 }
 
 export interface ConfigureAgentGatewayRequest {
@@ -1312,12 +1317,41 @@ export interface KbRebuildReport {
 
 export type DrawerTab =
   | "overview"
+  | "side_chat"
   | "files"
   | "graph"
   | "terminal"
   | "browser"
   | "subagents"
   | "background_tasks";
+
+export interface SideChatMessageDto {
+  id: string;
+  thread_id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  model_used: string;
+  created_at: string;
+  steered_to_main?: boolean;
+  pinned_to_blackboard?: boolean;
+}
+
+export interface BlackboardFactDto {
+  id: string;
+  thread_id: string;
+  fact: string;
+  source: string;
+  evidence_path?: string | null;
+  created_at: string;
+}
+
+export interface SteeringDirectiveDto {
+  id: string;
+  thread_id: string;
+  source: string;
+  directive: string;
+  created_at: string;
+}
 
 export interface HackerBrowserCookieDto {
   name: string;

@@ -1,19 +1,34 @@
-//! Orthogonal 4-Mode × 2-Profile Prompt Assembler (v0.7.1).
+//! Orthogonal 4-Mode × 2-Profile Prompt Assembler with Byte-Level Frozen KV-Cache Prefix (v0.7.2).
 //!
 //! Computes:
-//! `FinalSystemPrompt = ModePrompt(Fast | Solo | MasterWorker | Swarm) ⊕ ProfileOverlay(Minimal | Guided)`
+//! `FrozenPrefix = ModePrompt(Fast | Solo | MasterWorker | Swarm) ⊕ ProfileOverlay(Minimal | Guided) ⊕ FrozenBaseTools`
+//! `FinalContext = FrozenPrefix ⊕ DynamicTailInjection(BlackboardDelta | [AUTO-HINT] | [REVIEWER] | /btw Steering)`
 //!
-//! - Zero modification to any of the 4 existing execution mode schedulers (`Fast`, `Solo`, `MasterWorker`, `Swarm`).
-//! - Editable overlay files live in `~/.handler/prompts/profiles/{minimal,guided}.md` (seeded from repo `prompts/profiles/`),
-//!   appended at the tail of the mode prompt to preserve KV-Cache prefix stability.
+//! - Byte-identical `FrozenPrefix` across turns guarantees maximum LLM KV-Cache hits.
+//! - All dynamic increments strictly append at the tail and are compacted to stay `< 16K` tokens.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use handler_core::{handler_home_dir, ExecutionMode};
+use handler_core::{handler_home_dir, sha256_hex, ExecutionMode};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::PromptProfile;
+
+/// Maximum token budget for the compacted State-Delta context window (`v0.7.2`).
+pub const MAX_STATE_DELTA_TOKENS: usize = 15_500;
+
+/// KV-Cache stable prompt assembly separating the byte-frozen prefix from dynamic tail deltas.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KvStablePromptAssembly {
+    pub profile: PromptProfile,
+    pub mode: ExecutionMode,
+    pub frozen_prefix: String,
+    pub frozen_prefix_sha256: String,
+    pub dynamic_tail: String,
+    pub estimated_total_tokens: usize,
+}
 
 pub const DEFAULT_MINIMAL_OVERLAY: &str = include_str!("../../../prompts/profiles/minimal.md");
 pub const DEFAULT_GUIDED_OVERLAY: &str = include_str!("../../../prompts/profiles/guided.md");
@@ -110,4 +125,76 @@ pub fn compose_orthogonal_system_prompt(
         .unwrap_or_else(|| mode_base_prompt(mode));
     let overlay = load_profile_overlay(profiles_dir, profile);
     format!("{base}\n\n{}\n", overlay.trim())
+}
+
+/// Estimates token count conservatively (~3.5 chars per token for mixed Chinese/English technical text).
+pub fn estimate_tokens_conservative(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    ((text.chars().count() as f64) / 3.2).ceil() as usize
+}
+
+/// Compacts dynamic State-Delta entries (blackboard updates, enricher hints, reviewer hypotheses,
+/// `/btw` steering directives) to fit strictly within `max_tokens` while keeping newest & highest-priority items.
+pub fn compact_state_delta_context(deltas: &[String], max_tokens: usize) -> String {
+    if deltas.is_empty() || max_tokens == 0 {
+        return String::new();
+    }
+    let char_budget = (max_tokens as f64 * 3.0) as usize;
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0usize;
+
+    // Walk newest-first so latest verified state & steering directives always survive.
+    for raw in deltas.iter().rev() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let item_len = trimmed.chars().count() + 4;
+        if used + item_len > char_budget {
+            let remaining = char_budget.saturating_sub(used);
+            if remaining > 64 {
+                let clipped: String = trimmed.chars().take(remaining.saturating_sub(24)).collect();
+                kept.push(format!("{clipped}...[delta_compacted]"));
+            }
+            break;
+        }
+        used += item_len;
+        kept.push(trimmed.to_string());
+    }
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// Assembles a byte-frozen KV-Cache prefix (`ModePrompt ⊕ ProfileOverlay ⊕ FrozenBaseTools`)
+/// paired with a strictly tail-injected `< 16K` State-Delta suffix.
+pub fn assemble_kv_stable_prompt(
+    mode: ExecutionMode,
+    mode_prompt_override: Option<&str>,
+    profile: PromptProfile,
+    profiles_dir: &Path,
+    frozen_tool_contract: &str,
+    dynamic_deltas: &[String],
+) -> KvStablePromptAssembly {
+    let sys = compose_orthogonal_system_prompt(mode, mode_prompt_override, profile, profiles_dir);
+    let frozen_prefix = if frozen_tool_contract.trim().is_empty() {
+        sys
+    } else {
+        format!("{}\n## Base Tool Contract\n{}\n", sys.trim_end(), frozen_tool_contract.trim())
+    };
+    let frozen_prefix_sha256 = sha256_hex(frozen_prefix.as_bytes());
+    let prefix_tokens = estimate_tokens_conservative(&frozen_prefix);
+    let tail_budget = MAX_STATE_DELTA_TOKENS.saturating_sub(prefix_tokens).max(512);
+    let dynamic_tail = compact_state_delta_context(dynamic_deltas, tail_budget);
+    let estimated_total_tokens = prefix_tokens + estimate_tokens_conservative(&dynamic_tail);
+
+    KvStablePromptAssembly {
+        profile,
+        mode,
+        frozen_prefix,
+        frozen_prefix_sha256,
+        dynamic_tail,
+        estimated_total_tokens,
+    }
 }

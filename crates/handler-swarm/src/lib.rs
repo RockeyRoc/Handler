@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod cluster_control;
 pub mod contest_scheduler;
 pub mod ctf_pipeline;
 pub mod error;
@@ -12,6 +13,12 @@ pub mod wsl_tmux_channel;
 pub use adapter::{
     build_adapters_from_config, parse_sapper_envelope, unified_gateway_env, AdapterExecContext,
     AgentAdapter, CyberStrikeAdapter, NativeStrataAdapter, PtyCliAdapter,
+};
+pub use cluster_control::{
+    ChallengeBlackboardState, ClusterControlPlane, ExecutorOrigin, GroupBudgetLedger,
+    ModeExecutorPolicy, RemoteRunnerKind, RemoteRunnerNode, RemoteRunnerStatus,
+    ReviewerInvocation, RunnerRegistrationToken, SapperBlackboardRelay, StagnationTracker,
+    StallReviewerDispatcher, ZeroTrustRunnerPool, MAX_RUNNER_TOKEN_TTL_SECS,
 };
 pub use contest_scheduler::{
     ChallengeParadigm, ContainerHealthAction, ContestScheduler, EntropyCheckAction,

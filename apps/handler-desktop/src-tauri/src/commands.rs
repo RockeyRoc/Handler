@@ -4547,3 +4547,525 @@ pub async fn save_prompt_profile_overlay(profile: String, content: String) -> Re
     .await
     .map_err(err_str)?
 }
+
+// ---- v0.7.2 /btw Companion Side Chat, Cluster Control, Two-Level Browser State & Human Writeup ----
+
+fn truncate_utf8_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str("…(truncated)");
+    out
+}
+
+fn load_matching_skills_for_side_chat(
+    state: &DesktopState,
+    question: &str,
+) -> Vec<(String, String)> {
+    let q_low = question.to_ascii_lowercase();
+    let mut candidate_dirs: Vec<PathBuf> = vec![
+        state.user_skills_dir.clone(),
+        state.skills_dir.clone(),
+        state.skills_dir.join("builtin"),
+        state.handler_home().join("skills"),
+        state.handler_home().join("skills").join("builtin"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidate_dirs.push(dir.join("skills"));
+            candidate_dirs.push(dir.join("skills").join("builtin"));
+        }
+    }
+
+    let wants_wp = q_low.contains("wp")
+        || q_low.contains("writeup")
+        || question.contains("人工")
+        || question.contains("报告")
+        || question.contains("复现");
+
+    let mut loaded: Vec<(String, String)> = Vec::new();
+    let mut seen_slugs = std::collections::HashSet::new();
+
+    for root in candidate_dirs {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let path = ent.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let slug = ent.file_name().to_string_lossy().to_string();
+            let slug_low = slug.to_ascii_lowercase();
+            if seen_slugs.contains(&slug_low) {
+                continue;
+            }
+            let skill_md = path.join("SKILL.md");
+            if !skill_md.is_file() {
+                continue;
+            }
+            let matched = (wants_wp && slug_low == "writeup-human-craft")
+                || q_low.contains(&slug_low)
+                || q_low.contains(&slug_low.replace('-', " "));
+            if matched {
+                if let Ok(text) = std::fs::read_to_string(&skill_md) {
+                    seen_slugs.insert(slug_low);
+                    loaded.push((slug, truncate_utf8_chars(&text, 10_000)));
+                    if loaded.len() >= 2 {
+                        return loaded;
+                    }
+                }
+            }
+        }
+    }
+    loaded
+}
+
+fn read_mentioned_workspace_files(ws_root: &Path, question: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let Ok(canon_root) = std::fs::canonicalize(ws_root) else {
+        return out;
+    };
+    for token in question.split(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '，' | ']' | ')' | ';' | '"' | '\'')
+    }) {
+        let Some(raw_rel) = token.strip_prefix('@') else {
+            continue;
+        };
+        let rel = raw_rel.trim_matches(|c: char| matches!(c, '`' | '.' | ':' | '[' | '('));
+        if rel.is_empty() || seen.contains(rel) {
+            continue;
+        }
+        let cand = ws_root.join(rel);
+        if !cand.is_file() {
+            continue;
+        }
+        if let Ok(canon_file) = std::fs::canonicalize(&cand) {
+            if !canon_file.starts_with(&canon_root) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&canon_file) {
+                let text = String::from_utf8_lossy(&bytes);
+                seen.insert(rel.to_string());
+                out.push((rel.to_string(), truncate_utf8_chars(&text, 14_000)));
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn side_chat_ask(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: String,
+    question: String,
+    model: Option<String>,
+    plan_summary: Option<String>,
+    execution_mode: Option<String>,
+    reasoning_effort: Option<String>,
+    context_budget: Option<String>,
+    prompt_profile: Option<String>,
+) -> Result<handler_runtime::SideChatMessage, String> {
+    let clean_question = question.trim().to_string();
+    if clean_question.is_empty() {
+        return Err("侧聊问题不能为空".to_string());
+    }
+
+    // Strip any accidental metadata suffix like " (solo/xhigh/1M/minimal)" from model label
+    let clean_model = model
+        .as_deref()
+        .map(|s| s.split(" (").next().unwrap_or(s).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let effort = match reasoning_effort
+        .as_deref()
+        .unwrap_or("high")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "low" => handler_core::ReasoningEffort::Low,
+        "medium" => handler_core::ReasoningEffort::Medium,
+        "xhigh" => handler_core::ReasoningEffort::XHigh,
+        "max" => handler_core::ReasoningEffort::Max,
+        _ => handler_core::ReasoningEffort::High,
+    };
+
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let default_group = cfg
+        .agent_groups
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| "offline_solo".to_string());
+    let req = LaunchTaskRequest {
+        workspace_path: workspace_path.clone(),
+        group_name: default_group,
+        tier: "tier1".to_string(),
+        model_label: clean_model.clone(),
+        ..Default::default()
+    };
+    let target = crate::agent::resolve_llm_target(&state, &cfg, &req, effort)?;
+
+    // Gather read-only workspace / main-thread / blackboard / skill / attachment context off the async worker
+    let st_bg = state.clone_lightweight_for_swarm();
+    let ws_bg = workspace_path.clone();
+    let run_bg = run_id.clone();
+    let q_bg = clean_question.clone();
+    let plan_bg = plan_summary.clone().unwrap_or_default();
+    let side_chat = state.side_chat.clone();
+    let side_chat_bg = side_chat.clone();
+
+    let (snap, main_transcript, attached_files, matched_skills, prior_side_history) =
+        tokio::task::spawn_blocking(move || {
+            let mut artifact_paths = Vec::new();
+            let mut attached = Vec::new();
+            let ws_path_ref = Path::new(&ws_bg);
+            if let Ok(ws) = handler_core::Workspace::open(ws_path_ref) {
+                let dir = ws.run_artifacts_dir(&run_bg);
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for entry in rd.flatten().take(24) {
+                        if entry.path().is_file() {
+                            if let Ok(rel) = entry.path().strip_prefix(ws.root()) {
+                                artifact_paths.push(rel.to_string_lossy().replace('\\', "/"));
+                            }
+                        }
+                    }
+                }
+                attached = read_mentioned_workspace_files(ws.root(), &q_bg);
+            }
+
+            let main_msgs = st_bg
+                .list_chat_messages(ws_path_ref, &run_bg)
+                .unwrap_or_default();
+            let mut transcript_parts = Vec::new();
+            let mut total_chars = 0usize;
+            for m in main_msgs.iter().rev().take(12).rev() {
+                if total_chars >= 18_000 {
+                    break;
+                }
+                let role = if m.role == "user" { "用户" } else { "主Agent" };
+                let snippet = truncate_utf8_chars(m.content.trim(), 2_200);
+                if snippet.is_empty() {
+                    continue;
+                }
+                total_chars += snippet.chars().count();
+                transcript_parts.push(format!("[{role}]\n{snippet}"));
+            }
+
+            let blackboard_facts: Vec<String> = side_chat_bg
+                .list_blackboard(&run_bg)
+                .into_iter()
+                .map(|f| f.fact)
+                .collect();
+            let skills = load_matching_skills_for_side_chat(&st_bg, &q_bg);
+            let prior = side_chat_bg.list_messages(&run_bg);
+
+            let snap = handler_runtime::SideChatContextSnapshot {
+                thread_id: run_bg,
+                blackboard_facts,
+                plan_summary: plan_bg,
+                artifact_paths,
+                active_model: clean_model.clone(),
+            };
+            (snap, transcript_parts.join("\n\n---\n\n"), attached, skills, prior)
+        })
+        .await
+        .map_err(err_str)?;
+
+    // Assemble system prompt with read-only main context + skills + attachments (ZERO main-thread pollution)
+    let profile_note = if prompt_profile.as_deref() == Some("guided") {
+        "当前提示词档位：引导模式（请分步骤清晰说明推理依据、关键验证点与可执行结论）。"
+    } else {
+        "当前提示词档位：精简模式（直接切入核心，精准高效、高质量输出，避免废话与模板套话）。"
+    };
+    let mode_note = execution_mode
+        .as_deref()
+        .map(|m| format!("侧聊执行模式：{m}"))
+        .unwrap_or_else(|| "侧聊执行模式：solo".to_string());
+    let ctx_note = context_budget
+        .as_deref()
+        .map(|c| format!("上下文窗口：{c}"))
+        .unwrap_or_default();
+
+    let mut sys_sections = vec![format!(
+        "你是 Handler 的独立侧聊伴随助手（/btw Companion），与主对话共享只读上下文但不打断、不污染主对话历史。\n\
+        请使用与用户一致的语言直接、专业、完整地回答用户问题或完成写作/分析任务，绝对不要敷衍或返回固定模板。\n\
+        {profile_note} {mode_note} {ctx_note}"
+    )];
+
+    if !matched_skills.is_empty() {
+        let mut sk_block = String::from("## 已自动加载的技能规范（请严格遵循）\n");
+        for (slug, body) in &matched_skills {
+            sk_block.push_str(&format!("\n### Skill: {slug}\n{body}\n"));
+        }
+        sys_sections.push(sk_block);
+    }
+
+    if !snap.blackboard_facts.is_empty() {
+        let mut bb = String::from("## 共享黑板核实事实\n");
+        for f in snap.blackboard_facts.iter().take(16) {
+            bb.push_str(&format!("- {f}\n"));
+        }
+        sys_sections.push(bb);
+    }
+
+    if !snap.plan_summary.trim().is_empty() {
+        sys_sections.push(format!("## 当前主线计划\n{}", snap.plan_summary.trim()));
+    }
+
+    if !main_transcript.trim().is_empty() {
+        sys_sections.push(format!(
+            "## 主对话只读上下文（用于引用事实、漏洞细节、证据与交付物）\n{main_transcript}"
+        ));
+    }
+
+    if !snap.artifact_paths.is_empty() {
+        sys_sections.push(format!(
+            "## 当前运行交付物列表\n{}",
+            snap.artifact_paths
+                .iter()
+                .map(|p| format!("- `{p}`"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+
+    if !attached_files.is_empty() {
+        let mut att_block = String::from("## 用户引用的工作区文件内容\n");
+        for (path, content) in &attached_files {
+            att_block.push_str(&format!("\n### `{path}`\n```\n{content}\n```\n"));
+        }
+        sys_sections.push(att_block);
+    }
+
+    let mut messages: Vec<serde_json::Value> = vec![serde_json::json!({
+        "role": "system",
+        "content": sys_sections.join("\n\n"),
+    })];
+
+    for m in prior_side_history.iter().rev().take(16).rev() {
+        messages.push(serde_json::json!({
+            "role": if m.role == "user" { "user" } else { "assistant" },
+            "content": truncate_utf8_chars(&m.content, 6_000),
+        }));
+    }
+
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": clean_question,
+    }));
+
+    let http = state.shared_http.clone();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let started = std::time::Instant::now();
+    let stream_run_id = format!("sidechat_{run_id}");
+    let emit_run_id = run_id.clone();
+    let app_for_stream = app.clone();
+
+    let mut on_stream_event = move |ev: TaskStreamEvent| match ev {
+        TaskStreamEvent::ContentDelta { text, .. } if !text.is_empty() => {
+            let _ = app_for_stream.emit(
+                "handler://side-chat-delta",
+                serde_json::json!({
+                    "run_id": emit_run_id,
+                    "kind": "content",
+                    "text": text,
+                }),
+            );
+        }
+        TaskStreamEvent::ThoughtDelta { text, .. } if !text.is_empty() => {
+            let _ = app_for_stream.emit(
+                "handler://side-chat-delta",
+                serde_json::json!({
+                    "run_id": emit_run_id,
+                    "kind": "thought",
+                    "text": text,
+                }),
+            );
+        }
+        _ => {}
+    };
+
+    let out = crate::agent::call_openai_compat_stream(
+        &http,
+        &target,
+        &messages,
+        None,
+        None,
+        &stream_run_id,
+        started,
+        &cancel,
+        &mut on_stream_event,
+    )
+    .await?;
+
+    let final_answer = if !out.content.trim().is_empty() {
+        out.content.trim().to_string()
+    } else if !out.thinking.trim().is_empty() {
+        out.thinking.trim().to_string()
+    } else {
+        return Err("侧聊模型未返回有效内容，请检查当前所选模型状态或重试。".to_string());
+    };
+
+    let used_model_label = format!("{}/{}", target.provider_id, target.model);
+    let msg = side_chat.ask(
+        &snap,
+        &clean_question,
+        Some(&used_model_label),
+        Some(final_answer),
+    );
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn side_chat_list(
+    state: State<'_, DesktopState>,
+    run_id: String,
+) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "messages": state.side_chat.list_messages(&run_id),
+        "blackboard": state.side_chat.list_blackboard(&run_id),
+        "pending_steering": state.side_chat.pending_steering_directives(&run_id),
+    }))
+}
+
+#[tauri::command]
+pub async fn side_chat_steer_main(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    directive: String,
+    message_id: Option<String>,
+) -> Result<handler_runtime::SteeringDirective, String> {
+    let steered = state
+        .side_chat
+        .steer_main(&run_id, &directive, message_id.as_deref());
+    // Also mirror into Desktop's live user-injection queue if the run is active!
+    if let Some(ws_path) = state
+        .active_run_workspaces
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&run_id).cloned())
+    {
+        let _ = state.inject_run_user_message(
+            &ws_path,
+            &run_id,
+            &format!("[/btw STEERING] {directive}"),
+        );
+    }
+    Ok(steered)
+}
+
+#[tauri::command]
+pub async fn side_chat_pin_blackboard(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    fact: String,
+    evidence_path: Option<String>,
+    message_id: Option<String>,
+) -> Result<handler_runtime::BlackboardFact, String> {
+    let pinned = state.side_chat.pin_blackboard(
+        &run_id,
+        &fact,
+        "side_chat_btw",
+        evidence_path,
+        message_id.as_deref(),
+    );
+    state.cluster_control.upsert_challenge_fact(&run_id, &fact);
+    Ok(pinned)
+}
+
+#[tauri::command]
+pub async fn cluster_freeze_worker(
+    state: State<'_, DesktopState>,
+    worker_id: String,
+    freeze: bool,
+) -> Result<bool, String> {
+    if freeze {
+        state.cluster_control.freeze_worker(&worker_id);
+    } else {
+        state.cluster_control.unfreeze_worker(&worker_id);
+    }
+    Ok(state.cluster_control.is_worker_frozen(&worker_id))
+}
+
+#[tauri::command]
+pub async fn cluster_pty_takeover_set(
+    state: State<'_, DesktopState>,
+    session_id: String,
+    human_owned: bool,
+) -> Result<bool, String> {
+    state.cluster_control.set_pty_takeover(&session_id, human_owned);
+    Ok(state.cluster_control.is_pty_human_owned(&session_id))
+}
+
+#[tauri::command]
+pub async fn browser_snapshot_save(
+    workspace_path: String,
+    mut snapshot: handler_core::ThreadBrowserSnapshot,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        let ws = handler_core::Workspace::open(Path::new(&workspace_path)).map_err(err_str)?;
+        let saved =
+            handler_core::BrowserStateManager::save_thread_snapshot(&ws, &mut snapshot)
+                .map_err(err_str)?;
+        Ok(saved.display().to_string())
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn browser_snapshot_restore(
+    workspace_path: String,
+    run_id: String,
+) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || {
+        let ws = handler_core::Workspace::open(Path::new(&workspace_path)).map_err(err_str)?;
+        let snapshot =
+            handler_core::BrowserStateManager::restore_thread_snapshot(&ws, &run_id)
+                .map_err(err_str)?;
+        let effective_cookies =
+            handler_core::BrowserStateManager::effective_cookies_for_thread(&ws, &run_id)
+                .map_err(err_str)?;
+        Ok(serde_json::json!({
+            "snapshot": snapshot,
+            "effective_cookies": effective_cookies,
+        }))
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn generate_human_writeup(
+    workspace_path: String,
+    run_id: String,
+    input: handler_core::WriteupInput,
+    export_zip: Option<bool>,
+) -> Result<handler_core::WriteupReproPack, String> {
+    tokio::task::spawn_blocking(move || {
+        let ws = handler_core::Workspace::open(Path::new(&workspace_path)).map_err(err_str)?;
+        let out_dir = ws.run_artifacts_dir(&run_id).join("writeup");
+        handler_core::HumanWriteupEngine::generate_and_verify(
+            ws.root(),
+            &out_dir,
+            &input,
+            export_zip.unwrap_or(true),
+        )
+        .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}

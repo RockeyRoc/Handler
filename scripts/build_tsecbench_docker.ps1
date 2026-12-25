@@ -1,5 +1,5 @@
 param(
-    [string]$Tag = "handler-tsecbench:v0.7.1",
+    [string]$Tag = "handler-tsecbench:v0.7.2",
     [double]$MaxSizeGb = 3.0,
     [switch]$SkipSmokeRun
 )
@@ -12,7 +12,7 @@ if (-not (Test-Path $Dockerfile)) {
     throw "Dockerfile not found at $Dockerfile"
 }
 
-Write-Host "[1/3] Building Handler v0.7.1 TSecBench hosted container ($Tag)..." -ForegroundColor Cyan
+Write-Host "[1/3] Building Handler v0.7.2 TSecBench hosted container ($Tag)..." -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
     docker build -f $Dockerfile -t $Tag .

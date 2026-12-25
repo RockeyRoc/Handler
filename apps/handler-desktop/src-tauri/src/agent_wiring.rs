@@ -206,7 +206,14 @@ pub fn native_config_path_for_agent(agent_id: &str, user_home: &Path) -> Option<
             Some(user_home.join(".gemini").join("antigravity").join("settings.json"))
         }
         "grok" | "gork" => Some(user_home.join(".grok").join("config.toml")),
-        "openclaw" => Some(user_home.join(".openclaw").join("config.json")),
+        "openclaw" => {
+            let primary = user_home.join(".openclaw").join("openclaw.json");
+            if primary.is_file() {
+                Some(primary)
+            } else {
+                Some(user_home.join(".openclaw").join("config.json"))
+            }
+        }
         "cyberstrike" => Some(user_home.join(".cyberstrike").join("config.toml")),
         "vscode" | "code" => Some(user_home.join(".vscode").join("handler_gateway.json")),
         "pi" => Some(user_home.join(".pi").join("agent").join("settings.json")),

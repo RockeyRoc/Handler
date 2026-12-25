@@ -266,6 +266,7 @@ impl DesktopState {
             display_name: None,
             is_builtin,
             members,
+            ..Default::default()
         };
         let mut next_cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         next_cfg

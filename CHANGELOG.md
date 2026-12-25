@@ -1,5 +1,33 @@
 # Changelog
 
+## [v0.7.2] - 2026-12-25
+
+### Native Fused Cluster & Armory Projection, Bottom PTY External CLI Takeover, Real `/btw` Companion Side Chat, Authoritative App-Server (`:6522`), Modern Ratatui Brand TUI, L1–L4 Tool Engine with Dual-Profile KV-Cache Stability, Human-Craft Reproducible Writeups & Two-Level Browser State Persistence
+- **Native Fused Cluster, Armory Projection, Reviewer & Zero-Trust Remote Runners (`crates/handler-swarm/src/cluster_control.rs`, `crates/handler-gateway/src/worker_launcher.rs`, `crates/handler-core/src/config.rs`, `ArsenalView.tsx`)**:
+  - Enforces strict `MasterWorker` (internal preset subagents only) vs `Swarm` (internal + enabled external CLIs + remote runners) execution boundary (`ModeExecutorPolicy`).
+  - Adds Armory Projection (`:6520/v1` + `:6522/mcp` + `minimal.md`/`guided.md` `AGENTS.md`/`CLAUDE.md` + `h.py`), role affinity (`Commander`/`Soldier`/`Reviewer`), concurrency/host bindings, and `网关代理就绪` status badge.
+  - Adds stagnation-triggered zero-baggage `Reviewer` (auto-borrowing `judge` group), `SapperBlackboardRelay` for single-turn CLIs (Codex/Grok), `Freeze`/`Unfreeze`, false-positive Flag reopening preserving blackboard evidence, per-group cost budget circuit breakers, and `ZeroTrustRunnerPool` (15-min single-use registration tokens, CA fingerprint, Drain/Resume/Rotate/Revoke).
+- **Bottom PTY External CLI Launcher & Live Takeover (`host_pty.rs`, `BottomTerminalPanel.tsx`)**:
+  - Lists enabled external CLIs in the bottom terminal `+` / dropdown menu, launches in isolated `:6520/v1` + `:6522/mcp` workspace PTY tabs, and adds live `接管输入 / 交还集群` and `Freeze / Unfreeze` controls.
+- **Real Zero-Pollution `/btw` Companion Side Chat (`side_chat.rs`, `SideChatPanel.tsx`, `RightDrawer.tsx`, `App.tsx`, `tui_v072.rs`)**:
+  - Intercepts `/btw <question>` without queueing behind or interrupting active main turns; opens a single-session monochrome Desktop `侧聊` drawer tab aligned to the main Composer (`153px` height, drag-and-drop & `+` upload, two-level cascading config popover with Mode/Model/Reasoning/Context, prompt presets, context usage ring) or CLI `Ctrl+B` overlay with zero main-history mutation.
+  - Streams real LLM responses (`side_chat_ask` + `handler://side-chat-delta`) with read-only main context + auto-matched local skills (e.g. `writeup-human-craft`) and 1-click `注入主线指令` (Steer) & `沉淀到黑板` (Pin).
+- **Codex App-Server Single-Core (`handler-server` `:6522`), Modern Ratatui Brand TUI & Adaptive Title Naming (`tui_v072.rs`, `tui.rs`, `main.rs`, `title.rs`)**:
+  - Unifies `/rpc`, `/ws/rpc`, and L4 fault-shielded `/mcp` on `127.0.0.1:6522` with `thread/attach` (6-char `#short_id`), `side_chat/*`, `cluster/*`, `browser/*`, `writeup/generate`, and `flag/mark_false_positive`; adds `handler attach <short_id>`.
+  - Redesigns `handler-cli` Ratatui TUI in green-black theme with centered Handler logo, interactive `/model` (model → mode → reasoning → context, 256K default), `/provider` (add custom provider), `/host` picker, Codex-style expandable Project vs Independent (`~`) sidebar with keyboard/mouse navigation and `<2ms` workspace switching (`HandlerRuntime::with_workspace`), CJK IME hardware cursor alignment (`set_cursor_position` + `unicode_display_width`), user highlight strip, and AGY-style collapsible thinking (`Ctrl+T`) & tool calls (`Ctrl+O`).
+  - Adds two-tier adaptive conversation naming (`crates/handler-core/src/title.rs`) shared across Desktop & CLI.
+- **Desktop Capsule Polish, 100× Terminal Performance & External CLI Detection/PTY Fixes (`ArsenalView.tsx`, `TeamManageModal.tsx`, `BottomTerminalPanel.tsx`, `InteractivePtyTerminal.tsx`, `BrandIcons.tsx`, `arsenal.rs`, `host_pty.rs`, `agent_wiring.rs`)**:
+  - Converts all Desktop controls to capsule styling, removes internal suffixes (`(Sapper-v2)`, `Armory Projection · v0.7.2`), removes `VS Code` option, and renders real official brand logos in bottom terminal tabs/dropdowns.
+  - Upgrades bottom terminal switching to `0ms` CSS keep-mounted tabs with rAF-batched `xterm` writes, debounced resize, `React.memo`, and 16KB PTY read buffer.
+  - Unifies CLI binary resolution (`resolve_cli_binary_path`) preferring `.exe` → `.ps1` → `.cmd` with PowerShell `-ExecutionPolicy Bypass` (eliminating `CMD.EXE` UNC errors for `OpenCode` and `CyberStrike`, plus `pushd` fallback for pure `.cmd`), adds Codex Desktop/IDE bundled discovery, detects `Antigravity CLI` (`%LOCALAPPDATA%\magpie-agy-cli\agy.exe`) and `OpenClaw` (`node_modules/openclaw/openclaw.mjs` & `~/.openclaw/gateway.cmd` launched via `node`), and refactors `Agent 网关` into fixed-height independently scrollable `已安装` (`310px`) and `未安装` (`220px`) windows with a refresh button.
+- **Four-Layer Tool Engine (L1–L4) & Dual-Profile KV-Cache Stability (`code_mode.rs`, `speculative.rs`, `enrichers.rs`, `mcp_shield.rs`, `prompt_assembler.rs`, `prompts/profiles/{minimal,guided}.md`, `scripts/lib/h.py`)**:
+  - Upgrades `minimal.md` & `guided.md` with byte-identical frozen KV-Cache prefixes and `<16K` State-Delta dynamic tail injection.
+  - Ships warm Python L1 Code Mode (`h.http`, `h.re`, `h.mcp.*`, `h.submit_flag`, `h.blackboard`), zero-side-effect L2 PASTE read-only speculative prefetch, `<5ms` L3 Zero-Turn Enrichers + `AgenticPlanCache` + `AssetHitTracker`, and L4 `McpFaultShield` (param healing, transient retry, 3-failure circuit breaker).
+- **Human-Craft Reproducible Writeups & Two-Level Browser State Persistence (`writeup.rs`, `skills/writeup-human-craft/SKILL.md`, `browser_state.rs`)**:
+  - Ships `writeup-human-craft` skill & `HumanWriteupEngine` (SRC & CTF templates, `:6521` Raw HTTP + `<-- [修改点]` highlights, credential/PII redaction, scratch-noise filtering, SHA-256 Repro Gate, and `writeup_bundle.zip` export).
+  - Ships `BrowserStateManager` combining project-level login profiles (`.handler/browser_profile/`) with thread-level snapshots (`browser_state.json`) and isolated per-challenge CTF Cookie Jars.
+- **Verification**: Full `T51–T68` acceptance & A/B ablation suite (18/18 PASS), full workspace Rust tests, Tauri backend check, and Desktop `tsc --noEmit && vite build` all PASS. See [docs/RELEASE_v0.7.2.md](docs/RELEASE_v0.7.2.md).
+
 ## [v0.7.1] - 2026-12-24
 
 ### Strict CTF One-Challenge-One-Folder Isolation, Real Execution Env & Zero Silent Fallback, Per-Challenge Memory Isolation & `FlagSourceGuard`, Real-Time 7-Category CTF Board, SSH Password Keyring & PEM Cleanup, Explicit Goal Mode, External MCP/L3 Hardening & CLI × Desktop 100× Runtime Parity

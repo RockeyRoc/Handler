@@ -242,6 +242,7 @@ export function App() {
   const sidebarAsideRef = useRef<HTMLElement | null>(null);
   const [spaceMode, setSpaceMode] = useState<SpaceMode>("personal");
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const [pendingSideChatQuestion, setPendingSideChatQuestion] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("graph");
   const [bottomTerminalOpen, setBottomTerminalOpen] = useState(false);
   const [bottomTerminalHeight, setBottomTerminalHeight] = useState(240);
@@ -2062,6 +2063,18 @@ export function App() {
     const trimmedPrompt =
       livePrompt.trim() ||
       `请分析附带的 ${attachments!.length} 个文件：${attachments!.map((a) => a.name).join(", ")}`;
+    // v0.7.2: `/btw <question>` bypasses main-thread queue & opens zero-pollution Side Chat immediately
+    if (/^\/btw(\s|$)/i.test(trimmedPrompt)) {
+      const sideQ = trimmedPrompt.replace(/^\/btw\s*/i, "").trim();
+      setPrompt("");
+      setRightDrawerOpen(true);
+      setDrawerTab("side_chat");
+      if (sideQ) {
+        setPendingSideChatQuestion(sideQ);
+      }
+      pushToast("已切换至 /btw 侧聊伴随（不中断主线 · 0 上下文污染）");
+      return;
+    }
     const continueExistingRun = Boolean(
       surface === "task" && selectedRunId && selectedWorkspace,
     );
@@ -2613,7 +2626,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.7.1 工作台与 6520 本地路由网关...
+        正在初始化 Handler v0.7.2 工作台与 6522 单核引擎 / 6520 路由网关...
       </div>
     );
   }
@@ -3420,6 +3433,12 @@ export function App() {
                 )
               }
               onStatusToast={pushToast}
+              pendingSideChatQuestion={pendingSideChatQuestion}
+              onConsumePendingSideChatQuestion={() => setPendingSideChatQuestion(null)}
+              providers={bootstrap.providers}
+              routingGroups={bootstrap.routing_groups}
+              activeModelLabel={selectedModelLabel}
+              activePromptProfile={promptProfile}
               composerElement={composerElement}
               bottomTerminalElement={
                 <BottomTerminalPanel
@@ -3433,6 +3452,7 @@ export function App() {
                   wslAsHostEnabled={hostPoolCfg.wsl_as_host_enabled}
                   defaultWindowsShell={hostPoolCfg.windows_shell}
                   hosts={hostsList}
+                  externalAgents={bootstrap.external_agents}
                   windowsShells={windowsShells}
                   workspacePath={selectedWorkspace}
                   terminalOutput={terminalOutput}
@@ -3624,6 +3644,7 @@ export function App() {
             wslAsHostEnabled={hostPoolCfg.wsl_as_host_enabled}
             defaultWindowsShell={hostPoolCfg.windows_shell}
             hosts={hostsList}
+            externalAgents={bootstrap.external_agents}
             windowsShells={windowsShells}
             workspacePath={selectedWorkspace}
             terminalOutput={terminalOutput}

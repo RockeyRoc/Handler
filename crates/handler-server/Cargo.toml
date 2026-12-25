@@ -3,7 +3,7 @@ name = "handler-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Codex-paradigm duplex JSON-RPC 2.0 App Server for Handler v0.7.1 (stdio, WebSocket, local socket)"
+description = "Codex-paradigm duplex JSON-RPC 2.0 App Server for Handler v0.7.2 (stdio, WebSocket, local socket)"
 
 [lib]
 name = "handler_server"
@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 handler-core = { path = "../handler-core" }
 handler-runtime = { path = "../handler-runtime" }
+handler-swarm = { path = "../handler-swarm" }
 anyhow.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 chrono.workspace = true

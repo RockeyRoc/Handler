@@ -67,7 +67,7 @@ function stripReplayQueries(bytes: Uint8Array): Uint8Array {
   return new TextEncoder().encode(cleaned);
 }
 
-export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
+export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = React.memo(({
   sessionKey,
   mode,
   hostId = "host_local",
@@ -135,6 +135,30 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
     let disposed = false;
     let unlistenOut: (() => void) | null = null;
     let unlistenExit: (() => void) | null = null;
+    // Coalesce burst PTY output chunks per animation frame (60fps smooth under heavy CLI output)
+    let pendingChunks: Uint8Array[] = [];
+    let writeRafId = 0;
+    const flushPendingWrites = () => {
+      writeRafId = 0;
+      if (disposed || pendingChunks.length === 0) {
+        pendingChunks = [];
+        return;
+      }
+      if (pendingChunks.length === 1) {
+        term.write(pendingChunks[0]);
+      } else {
+        let total = 0;
+        for (const c of pendingChunks) total += c.length;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of pendingChunks) {
+          merged.set(c, offset);
+          offset += c.length;
+        }
+        term.write(merged);
+      }
+      pendingChunks = [];
+    };
 
     const dataSub = term.onData((chunk) => {
       const filtered = filterTerminalAutoResponses(chunk);
@@ -151,7 +175,10 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
           if (disposed || ev.host_id !== sessionKey) return;
           const bytes = decodeBase64ToBytes(ev.data_b64);
           if (bytes.length > 0) {
-            term.write(bytes);
+            pendingChunks.push(bytes);
+            if (!writeRafId) {
+              writeRafId = window.requestAnimationFrame(flushPendingWrites);
+            }
           }
         });
         if (disposed) uo();
@@ -219,21 +246,37 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
 
     void connect();
 
+    let resizeRafId = 0;
+    let lastSentCols = 0;
+    let lastSentRows = 0;
     const ro = new ResizeObserver(() => {
-      if (disposed) return;
-      try {
-        fit.fit();
-        if (term.cols >= 40 && term.rows >= 12) {
-          void resizeHostPty(sessionKey, term.cols, term.rows).catch(() => {});
+      if (disposed || resizeRafId) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (disposed || el.clientWidth === 0 || el.clientHeight === 0) return;
+        try {
+          fit.fit();
+          if (
+            term.cols >= 40 &&
+            term.rows >= 12 &&
+            (term.cols !== lastSentCols || term.rows !== lastSentRows)
+          ) {
+            lastSentCols = term.cols;
+            lastSentRows = term.rows;
+            void resizeHostPty(sessionKey, term.cols, term.rows).catch(() => {});
+          }
+        } catch {
+          // ignore hidden container resize
         }
-      } catch {
-        // ignore hidden container resize
-      }
+      });
     });
     ro.observe(el);
 
     return () => {
       disposed = true;
+      if (writeRafId) window.cancelAnimationFrame(writeRafId);
+      if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
+      pendingChunks = [];
       ro.disconnect();
       dataSub.dispose();
       unlistenOut?.();
@@ -383,4 +426,6 @@ export const InteractivePtyTerminal: React.FC<InteractivePtyTerminalProps> = ({
       )}
     </div>
   );
-};
+});
+
+InteractivePtyTerminal.displayName = "InteractivePtyTerminal";

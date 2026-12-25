@@ -1,7 +1,7 @@
 {
-  "version": "0.7.0",
+  "version": "0.7.2",
   "license": "Apache-2.0",
-  "count": 55,
+  "count": 56,
   "skills": [
     {
       "slug": "sqli-boolean-time-gate",
@@ -2867,6 +2867,37 @@
       "examples": [
         "本地 ./vuln 用 Debian GLIBC 2.42 的 libc 打通，远端 leak puts=0x7f3a2c0c8be0：低 12 位 0xbe0 与本地 puts 偏移 0x80be0 吻合，base=0x7f3a2c048000 页对齐 → 同一个 libc；换成 0x80bf0 立刻不吻合，说明低 12 位是最便宜的指纹",
         "52 字节栈溢出的 canary 爆破：fork 服务下 8 字节 canary 平均 8×128=1024 次连接，`\\x00` 首字节 1 次命中，每字节失败判据是 SIGABRT(-6)/stack smashing，成功是 exit 0；部分覆盖只猜低 12 位页内偏移，256 个候选、期望 128 次，重连成本决定 THREADS 上限"
+      ]
+    },
+    {
+      "slug": "writeup-human-craft",
+      "name": "人工级全流程可复现 Writeup 写作",
+      "category": "reporting",
+      "requires_bins": [],
+      "triggers": [
+        "writeup",
+        "wp",
+        "src",
+        "漏洞报告",
+        "/writeup"
+      ],
+      "description": "面向 SRC 漏洞提交、授权渗透报告与 CTF 赛题复盘的人工级全流程可复现 Writeup 写作技能，优先使用浏览器交互步骤、:6521 抓包原始 HTTP 报文、关键改包高亮、脱敏截图与 SHA-256 校验。",
+      "path": "writeup-human-craft/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "reporting",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "Handler",
+      "version": "0.7.2",
+      "examples": [
+        "生成 SRC 漏洞提交报告：自动提取 :6521 Raw HTTP 报文、标注篡改参数、对 Cookie/手机号脱敏并附 SHA-256 附件校验表",
+        "生成 CTF 官方级 WP：剔除探索期废脚本，仅保留最短清晰攻击链与最小独立 exp.py"
       ]
     }
   ]

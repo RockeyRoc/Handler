@@ -155,6 +155,8 @@ pub struct DesktopState {
     pub persistent_mcp_hubs: Arc<Mutex<HashMap<String, PersistentMcpEntry>>>,
     pub tool_cache: Arc<handler_runtime::ReadOnlyToolCache>,
     pub execd: Arc<handler_execd::ExecdDaemon>,
+    pub side_chat: Arc<handler_runtime::SideChatEngine>,
+    pub cluster_control: Arc<handler_swarm::ClusterControlPlane>,
 }
 
 
@@ -323,12 +325,12 @@ pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usiz
     let reg_path = skills_root.join("registry.json");
     let refresh_reg = !reg_path.is_file()
         || fs::read_to_string(&reg_path)
-            .map(|r| !r.contains("\"version\": \"0.7.1\""))
+            .map(|r| !r.contains("\"version\": \"0.7.2\""))
             .unwrap_or(true);
     if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
-    let _ = fs::write(&md_stamp, b"0.7.1");
+    let _ = fs::write(&md_stamp, b"0.7.2");
 
     Ok(written)
 }
@@ -502,7 +504,7 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.7.1")
+                    !existing.contains("v0.7.2")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -723,6 +725,8 @@ impl DesktopState {
             persistent_mcp_hubs: Arc::new(Mutex::new(HashMap::new())),
             tool_cache: Arc::new(handler_runtime::ReadOnlyToolCache::new()),
             execd: handler_execd::ExecdDaemon::new(),
+            side_chat: Arc::new(handler_runtime::SideChatEngine::new()),
+            cluster_control: Arc::new(handler_swarm::ClusterControlPlane::new()),
         };
         state.init_mcp_router_on_gateway();
         Ok(state)

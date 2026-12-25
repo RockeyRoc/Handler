@@ -629,22 +629,6 @@ let demoState: DesktopBootstrapState = {
       version: null,
       is_custom: false,
     },
-    {
-      id: "vscode",
-      label: "VS Code",
-      binary: "code",
-      installed: true,
-      enabled: false,
-      exec_env: "host",
-      specialties: ["editor"],
-      gateway_capability: "unsupported",
-      gateway_bound: false,
-      bound_model: null,
-      gateway_endpoint: "http://127.0.0.1:6520/v1",
-      config_snippet: "# Not gateway configurable",
-      version: null,
-      is_custom: false,
-    },
   ],
   general_settings: {
     gateway_port: 6520,
@@ -3589,7 +3573,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.7.1",
+    version: "0.7.2",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3622,7 +3606,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.7.1",
+      current_version: "0.7.2",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3634,13 +3618,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.7.1",
-    latest_version: "0.7.1",
-    release_notes: "当前已是最新稳定版本 v0.7.1。",
+    current_version: "0.7.2",
+    latest_version: "0.7.2",
+    release_notes: "当前已是最新稳定版本 v0.7.2。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.7.1)。",
+    message: "已是最新版本 (v0.7.2)。",
   };
 }
 
@@ -5705,7 +5689,7 @@ export async function migrateProjectToV068(
     already_v068: false,
     moved_entries: [],
     warnings: [],
-    layout_version: "v0.7.1",
+    layout_version: "v0.7.2",
   };
 }
 
@@ -5719,7 +5703,7 @@ export async function getProjectLayoutStatus(
   }
   return {
     workspace_path: workspacePath,
-    layout_version: "v0.7.1",
+    layout_version: "v0.7.2",
     is_legacy: false,
     has_hidden_handler_dir: true,
     has_policy_json: false,
@@ -6165,4 +6149,183 @@ export async function subscribeCliFocusSession(
       handler(ev.payload ?? {});
     },
   );
+}
+
+// ---- v0.7.2 /btw Companion Side Chat, Cluster PTY Takeover, Browser Snapshots & Human Writeup ----
+
+const demoSideChatStore = new Map<
+  string,
+  {
+    messages: import("../types/handler").SideChatMessageDto[];
+    blackboard: import("../types/handler").BlackboardFactDto[];
+    pending_steering: import("../types/handler").SteeringDirectiveDto[];
+  }
+>();
+
+function getDemoSideBucket(runId: string) {
+  let b = demoSideChatStore.get(runId);
+  if (!b) {
+    b = { messages: [], blackboard: [], pending_steering: [] };
+    demoSideChatStore.set(runId, b);
+  }
+  return b;
+}
+
+export interface SideChatDeltaEvent {
+  run_id: string;
+  kind: "content" | "thought";
+  text: string;
+}
+
+export async function subscribeSideChatDelta(
+  handler: (ev: SideChatDeltaEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<SideChatDeltaEvent>("handler://side-chat-delta", (e) =>
+      handler(e.payload),
+    );
+  }
+  return () => {};
+}
+
+export async function sideChatAsk(params: {
+  workspacePath: string;
+  runId: string;
+  question: string;
+  model?: string;
+  planSummary?: string;
+  executionMode?: string;
+  reasoningEffort?: string;
+  contextBudget?: string;
+  promptProfile?: string;
+}): Promise<import("../types/handler").SideChatMessageDto> {
+  if (isTauriRuntime()) {
+    return invoke<import("../types/handler").SideChatMessageDto>("side_chat_ask", {
+      workspacePath: params.workspacePath,
+      runId: params.runId,
+      question: params.question,
+      model: params.model ?? null,
+      planSummary: params.planSummary ?? null,
+      executionMode: params.executionMode ?? null,
+      reasoningEffort: params.reasoningEffort ?? null,
+      contextBudget: params.contextBudget ?? null,
+      promptProfile: params.promptProfile ?? null,
+    });
+  }
+  const bucket = getDemoSideBucket(params.runId);
+  const now = new Date().toISOString();
+  const model = params.model || "judge/fast";
+  bucket.messages.push({
+    id: `btw_u_${Date.now()}`,
+    thread_id: params.runId,
+    role: "user",
+    content: params.question,
+    model_used: model,
+    created_at: now,
+  });
+  const reply: import("../types/handler").SideChatMessageDto = {
+    id: `btw_a_${Date.now() + 1}`,
+    thread_id: params.runId,
+    role: "assistant",
+    content: `针对「${params.question}」的只读黑板快照回复（0 主线污染）。可点击下方按钮注入主线指令或沉淀到黑板。`,
+    model_used: model,
+    created_at: now,
+  };
+  bucket.messages.push(reply);
+  return reply;
+}
+
+export async function sideChatList(runId: string): Promise<{
+  messages: import("../types/handler").SideChatMessageDto[];
+  blackboard: import("../types/handler").BlackboardFactDto[];
+  pending_steering: import("../types/handler").SteeringDirectiveDto[];
+}> {
+  if (isTauriRuntime()) {
+    return invoke("side_chat_list", { runId });
+  }
+  const b = getDemoSideBucket(runId);
+  return {
+    messages: [...b.messages],
+    blackboard: [...b.blackboard],
+    pending_steering: [...b.pending_steering],
+  };
+}
+
+export async function sideChatSteerMain(
+  runId: string,
+  directive: string,
+  messageId?: string,
+): Promise<import("../types/handler").SteeringDirectiveDto> {
+  if (isTauriRuntime()) {
+    return invoke("side_chat_steer_main", {
+      runId,
+      directive,
+      messageId: messageId ?? null,
+    });
+  }
+  const b = getDemoSideBucket(runId);
+  const item: import("../types/handler").SteeringDirectiveDto = {
+    id: `steer_${Date.now()}`,
+    thread_id: runId,
+    source: "side_chat_btw",
+    directive,
+    created_at: new Date().toISOString(),
+  };
+  b.pending_steering.push(item);
+  if (messageId) {
+    const m = b.messages.find((x) => x.id === messageId);
+    if (m) m.steered_to_main = true;
+  }
+  return item;
+}
+
+export async function sideChatPinBlackboard(
+  runId: string,
+  fact: string,
+  evidencePath?: string,
+  messageId?: string,
+): Promise<import("../types/handler").BlackboardFactDto> {
+  if (isTauriRuntime()) {
+    return invoke("side_chat_pin_blackboard", {
+      runId,
+      fact,
+      evidencePath: evidencePath ?? null,
+      messageId: messageId ?? null,
+    });
+  }
+  const b = getDemoSideBucket(runId);
+  const item: import("../types/handler").BlackboardFactDto = {
+    id: `bb_${Date.now()}`,
+    thread_id: runId,
+    fact,
+    source: "side_chat_btw",
+    evidence_path: evidencePath ?? null,
+    created_at: new Date().toISOString(),
+  };
+  b.blackboard.push(item);
+  if (messageId) {
+    const m = b.messages.find((x) => x.id === messageId);
+    if (m) m.pinned_to_blackboard = true;
+  }
+  return item;
+}
+
+export async function clusterFreezeWorker(
+  workerId: string,
+  freeze: boolean,
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("cluster_freeze_worker", { workerId, freeze });
+  }
+  return freeze;
+}
+
+export async function clusterPtyTakeoverSet(
+  sessionId: string,
+  humanOwned: boolean,
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("cluster_pty_takeover_set", { sessionId, humanOwned });
+  }
+  return humanOwned;
 }

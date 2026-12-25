@@ -303,6 +303,21 @@ pub fn build_core_tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "code_mode",
+                "description": "L1 Programmatic Code Mode: run a Python script in the warm worker with preloaded `h` SDK (`h.http`, `h.re`, `h.mcp.<server>.<tool>()`, `h.submit_flag()`, `h.blackboard`) to execute >2 probes concurrently and filter noise locally.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": { "type": "string", "description": "Python script using preloaded `h` SDK" },
+                        "timeout_secs": { "type": "integer", "default": 30 }
+                    },
+                    "required": ["code"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "record_finding",
                 "description": "Persist a verified security finding or milestone into the shared SQLite GraphStore (synced live with Handler Desktop).",
                 "parameters": {
@@ -336,13 +351,36 @@ fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> String
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            "You are Handler v0.7.1, an autonomous offensive security & engineering agent. \
+            "You are Handler v0.7.2, an autonomous offensive security & engineering agent. \
              Be concise, evidence-driven, and verify claims against real tool outputs and disk artifacts. \
              Never fabricate findings, flags, or tool outputs (Zero-Schrödinger Verification)."
                 .to_string()
         });
 
-    let mut sections = vec![base_prompt];
+    let profiles_dir = runtime.prompts_dir.join("profiles");
+    let mut dynamic_deltas: Vec<String> = Vec::new();
+    for fact in runtime.side_chat.list_blackboard(&req.thread_id) {
+        dynamic_deltas.push(format!("[BLACKBOARD][{}] {}", fact.source, fact.fact));
+    }
+    for steer in runtime.side_chat.drain_steering_directives(&req.thread_id) {
+        dynamic_deltas.push(format!("[STEERING][HIGH-PRIORITY] {}", steer.directive));
+    }
+
+    let kv_assembled = crate::prompt_assembler::assemble_kv_stable_prompt(
+        mode,
+        Some(&base_prompt),
+        req.prompt_profile,
+        &profiles_dir,
+        "",
+        &dynamic_deltas,
+    );
+    let mut sections = vec![kv_assembled.frozen_prefix];
+    if !kv_assembled.dynamic_tail.trim().is_empty() {
+        sections.push(format!(
+            "## Dynamic State-Delta & Steering Tail\n{}",
+            kv_assembled.dynamic_tail
+        ));
+    }
 
     let project_mode = runtime.workspace.config().project_mode;
     sections.push(format!(

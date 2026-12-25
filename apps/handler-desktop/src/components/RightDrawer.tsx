@@ -22,6 +22,7 @@ import {
   GitBranch,
   Globe,
   Layers,
+  MessageSquare,
   Minimize2,
   RefreshCw,
   X,
@@ -46,6 +47,9 @@ import type {
   DrawerTab,
   ExecutionStepRecord,
   ExternalAgentStatusDto,
+  GroupTelemetry,
+  PromptProfile,
+  ProviderSummaryDto,
   ResearchGraph,
   RunContextUsage,
   SessionCapabilityRecord,
@@ -60,6 +64,7 @@ import {
   type BackgroundTaskItem,
 } from "./BackgroundTasksDrawer";
 import { AgentBrandIcon } from "./BrandIcons";
+import { SideChatPanel } from "./SideChatPanel";
 import { SubagentsDockedPanel } from "./SubagentDrawer";
 
 const HackerBrowserPane = React.lazy(() =>
@@ -112,6 +117,12 @@ interface RightDrawerProps {
   onRefreshGraph: () => Promise<void>;
   onRefreshFiles: () => Promise<void>;
   onStatusToast: (msg: string) => void;
+  pendingSideChatQuestion?: string | null;
+  onConsumePendingSideChatQuestion?: () => void;
+  providers?: ProviderSummaryDto[];
+  routingGroups?: GroupTelemetry[];
+  activeModelLabel?: string;
+  activePromptProfile?: PromptProfile;
 }
 
 type OverviewSection = "usage" | "results" | "steps" | "deliverables" | "subagents";
@@ -441,6 +452,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   onRefreshGraph,
   onRefreshFiles,
   onStatusToast,
+  pendingSideChatQuestion,
+  onConsumePendingSideChatQuestion,
+  providers = [],
+  routingGroups = [],
+  activeModelLabel,
+  activePromptProfile,
 }) => {
   const [openSections, setOpenSections] = useState<Record<OverviewSection, boolean>>({
     usage: true,
@@ -911,6 +928,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const tabs: { id: DrawerTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "overview", label: "总览", icon: <Activity className="w-3.5 h-3.5" /> },
+    { id: "side_chat", label: "侧聊", icon: <MessageSquare className="w-3.5 h-3.5" /> },
     { id: "files", label: "文件", icon: <FolderOpen className="w-3.5 h-3.5" /> },
     ...(onFocusGraphNode
       ? [{ id: "graph" as const, label: "攻击图", icon: <GitBranch className="w-3.5 h-3.5" /> }]
@@ -1275,6 +1293,20 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 </div>
               }
             >
+            {activeTab === "side_chat" && (
+              <SideChatPanel
+                workspacePath={workspacePath}
+                runId={runId}
+                workspaceFiles={workspaceFiles}
+                providers={providers}
+                routingGroups={routingGroups}
+                defaultModel={activeModelLabel}
+                defaultPromptProfile={activePromptProfile}
+                pendingQuestion={pendingSideChatQuestion}
+                onConsumePendingQuestion={onConsumePendingSideChatQuestion}
+                onStatusToast={onStatusToast}
+              />
+            )}
             {activeTab === "overview" && (
               <div className="h-full overflow-y-auto overflow-x-hidden p-3.5 space-y-2.5 text-xs min-w-0 max-w-full break-words">
                 {/* 1. 步骤 (Antigravity Step-by-Step Plan Mode) */}

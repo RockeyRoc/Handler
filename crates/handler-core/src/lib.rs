@@ -1,5 +1,6 @@
 pub mod anti_honeypot;
 pub mod assets;
+pub mod browser_state;
 pub mod config;
 pub mod ctf_ledger;
 pub mod error;
@@ -9,10 +10,12 @@ pub mod process;
 pub mod scoring_policy;
 pub mod secret;
 pub mod skills;
+pub mod title;
 pub mod trust;
 pub mod verdict;
 mod topic;
 pub mod workspace;
+pub mod writeup;
 
 pub use anti_honeypot::{
     normalize_confusable_homoglyphs, scan_and_sanitize_l1, strip_zero_width_and_bidi,
@@ -29,16 +32,20 @@ pub use assets::{
     ImportedAssetItem, ImportedTrafficItem, ProjectMode, ReproStep, ScopeConfig, ScopeDecision,
     ScopeGuard, TrafficEvidenceRecord, VulnSeverity,
 };
+pub use browser_state::{
+    BrowserCookieEntry, BrowserStateManager, BrowserTabSnapshot, ProjectBrowserProfile,
+    ThreadBrowserSnapshot,
+};
 pub use config::{
     default_builtin_route_group, expand_tilde, expand_tilde_with_handler_home, handler_home_dir,
     is_builtin_route_group, is_loopback_url, is_wsl_unc_path, migrate_legacy_route_groups_v065,
     resolve_host_path_for_os, AgentGroupConfig, AgentMemberConfig, BrainConfig, ContextBudget,
-    ContextTier, ExecutionMode, GatewayConfig, GlobalConfig, JevGuardMode, JudgeBackendConfig,
-    JudgeChainEntry, JudgeConfig, LocalJudgeProtocol, McpServerConfig, ProviderConfig,
-    ReasoningEffort, RouteGroup, RouteGroupMember, RouteMemberRole, RoutingStrategy, RuntimeConfig,
-    ShellConfig, SkillsConfig, TaskLaunchParams, TeamProfile, TeamRole, WindowsShellKind,
-    BUILTIN_ROUTE_GROUP_IDS, DEFAULT_GATEWAY_PORT, GATEWAY_PORT_PROBE_MAX,
-    LEGACY_ROUTE_PRESET_IDS,
+    ContextTier, ExecutionMode, ExternalCliArmoryConfig, GatewayConfig, GlobalConfig,
+    JevGuardMode, JudgeBackendConfig, JudgeChainEntry, JudgeConfig, LocalJudgeProtocol,
+    McpServerConfig, ProviderConfig, ReasoningEffort, RouteGroup, RouteGroupMember,
+    RouteMemberRole, RoutingStrategy, RuntimeConfig, ShellConfig, SkillsConfig, TaskLaunchParams,
+    TeamProfile, TeamRole, WindowsShellKind, BUILTIN_ROUTE_GROUP_IDS, DEFAULT_GATEWAY_PORT,
+    GATEWAY_PORT_PROBE_MAX, LEGACY_ROUTE_PRESET_IDS,
 };
 pub use ctf_ledger::{
     format_challenge_switch_boundary, CtfBoardChallengeStatus, CtfBoardSnapshot,
@@ -68,6 +75,7 @@ pub use skills::{
     NormalizedSkillBundleReport, SkillBundleNormalizer, SkillIndexEntry, SkillMetadata,
     SkillRegistry, SkillRouter, SkillTriggerSpec,
 };
+pub use title::{derive_adaptive_title, is_placeholder_title, sanitize_llm_generated_title};
 pub use trust::{
     build_allowlisted_env, classify_tool_action_category, enforce_anti_bias_fork_policy,
     evaluate_verification_state, is_path_within_workspace, redact_sensitive_for_log, sha256_bytes,
@@ -83,4 +91,9 @@ pub use verdict::{JudgeSource, PolicyGradedVerdict, Verdict, VerdictStatus};
 pub use workspace::{
     is_ntfs_ads_name, normalize_ctf_category, strip_ntfs_ads_suffix, Workspace, WorkspaceConfig,
     WorkspaceLayout, WorkspaceMigrationReport, CTF_STANDARD_CATEGORIES, CURRENT_LAYOUT_VERSION,
+};
+pub use writeup::{
+    annotate_modified_param, is_noisy_scratch_path, redact_http_and_pii, HumanWriteupEngine,
+    RawHttpExchange, WriteupArtifactHash, WriteupInput, WriteupReproPack, WriteupScreenshotRef,
+    WriteupTemplateKind, WRITEUP_HUMAN_CRAFT_SKILL_MD,
 };

@@ -29,6 +29,7 @@ import type {
   TeamSharedProject,
   WorkspaceSummaryDto,
 } from "../types/handler";
+import { CapsuleSelect } from "./CapsuleSelect";
 
 type ManageSection = "general" | "members" | "projects" | "hidden";
 
@@ -494,18 +495,20 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
                       value={newProjName}
                       onChange={(e) => setNewProjName(e.target.value)}
                       placeholder="共享项目名称（如 Corp-RedTeam-Q4）"
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                      className="flex-1 px-3.5 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] outline-none"
                     />
-                    <select
+                    <CapsuleSelect
+                      size="xs"
                       value={newProjMode}
-                      onChange={(e) => setNewProjMode(e.target.value as ProjectMode)}
-                      className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
-                    >
-                      <option value="pentest">渗透</option>
-                      <option value="src">SRC</option>
-                      <option value="ctf">CTF</option>
-                      <option value="audit">代码审计</option>
-                    </select>
+                      onChange={(v) => setNewProjMode(v as ProjectMode)}
+                      options={[
+                        { value: "pentest", label: "渗透" },
+                        { value: "src", label: "SRC" },
+                        { value: "ctf", label: "CTF" },
+                        { value: "audit", label: "代码审计" },
+                      ]}
+                      className="min-w-[92px]"
+                    />
                     <button
                       type="button"
                       disabled={busy || !newProjName.trim()}

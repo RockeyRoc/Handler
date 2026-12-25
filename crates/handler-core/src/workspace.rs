@@ -33,8 +33,8 @@ const WRITEUPS_DIR: &str = "writeups";
 const CTF_LEDGER_JSON: &str = "ctf_ledger.json";
 const CTF_SUBMISSIONS_JSONL: &str = "submissions.jsonl";
 
-/// Current workspace layout version tag (`v0.7.1`).
-pub const CURRENT_LAYOUT_VERSION: &str = "v0.7.1";
+/// Current workspace layout version tag (`v0.7.2`).
+pub const CURRENT_LAYOUT_VERSION: &str = "v0.7.2";
 
 /// Canonical 7 CTF categories (including dedicated `ai` security track).
 pub const CTF_STANDARD_CATEGORIES: [&str; 7] = [
@@ -408,6 +408,26 @@ impl Workspace {
 
         let config = WorkspaceConfig::new(project_slug);
         Self::create_minimal_v068_at(root, config)
+    }
+
+    /// Opens an existing workspace at `root` or initializes `root` directly in place
+    /// (never appends `<slug>/<slug>`). Safe to call repeatedly across restarts.
+    pub fn init_at_dir(root: &Path, display_name: &str) -> CoreResult<Self> {
+        if Self::is_workspace_dir(root) {
+            return Self::open(root);
+        }
+        let trimmed = display_name.trim();
+        let slug = if !trimmed.is_empty() && Self::validate_slug(trimmed).is_ok() {
+            trimmed.to_string()
+        } else {
+            let fallback = if trimmed.is_empty() { "project" } else { trimmed };
+            Self::slugify_project_name(fallback)
+        };
+        let mut config = WorkspaceConfig::new(&slug);
+        if !trimmed.is_empty() && trimmed != slug {
+            config.display_name = Some(trimmed.to_string());
+        }
+        Self::create_minimal_v068_at(root.to_path_buf(), config)
     }
 
     fn create_minimal_v068_at(root: PathBuf, config: WorkspaceConfig) -> CoreResult<Self> {

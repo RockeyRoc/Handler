@@ -1,9 +1,19 @@
-//! `handler-server` — Duplex JSON-RPC 2.0 App Server (Codex Paradigm, Handler v0.7.1).
+//! `handler-server` — Authoritative Single-Core Codex App Server (Handler v0.7.2).
 //!
-//! Exposes the standard lifecycle over `stdio`, `WebSocket` (`/ws/rpc`), HTTP (`/rpc`),
-//! and local socket IPC:
-//! `initialize` -> `thread/start|resume|list` -> `turn/start|interrupt` ->
-//! `item/started|delta|completed` -> `approval/request|respond`.
+//! Default bind: `127.0.0.1:6522`
+//! - `GET  /health`  — liveness & protocol version
+//! - `POST /rpc`     — HTTP JSON-RPC 2.0
+//! - `GET  /ws/rpc`  — Duplex WebSocket JSON-RPC 2.0 (live event broadcast + commands)
+//! - `POST /mcp`     — L4 Fault-Shielded Aggregated MCP Gateway (consumed by `h.mcp.*` & Armory Projection)
+//!
+//! Full v0.7.2 JSON-RPC 2.0 protocol family:
+//! - `thread/{create, start, list, attach, resume}`
+//! - `turn/{submit, start, cancel, interrupt, steer}`
+//! - `side_chat/{ask, list, steer_main, pin_blackboard}`
+//! - `cluster/{freeze, unfreeze, pty_attach, runner_issue_token, runner_register, runner_drain, runner_resume, runner_revoke, budget_status, validate_mode}`
+//! - `browser/{snapshot_save, snapshot_restore}`
+//! - `writeup/generate`
+//! - `flag/mark_false_positive`
 
 use anyhow::Result;
 use axum::{
@@ -15,8 +25,16 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use handler_core::{
+    BrowserStateManager, ExecutionMode, HumanWriteupEngine, ThreadBrowserSnapshot, WriteupInput,
+};
 use handler_runtime::{
-    ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface, TurnRequest,
+    ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface,
+    SideChatContextSnapshot, TurnRequest,
+};
+use handler_swarm::{
+    ClusterControlPlane, ExecutorOrigin, ModeExecutorPolicy, RemoteRunnerKind,
+    ZeroTrustRunnerPool,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,6 +42,9 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+pub const DEFAULT_APP_SERVER_ADDR: &str = "127.0.0.1:6522";
 
 /// JSON-RPC 2.0 incoming request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,18 +106,48 @@ impl RpcResponse {
     }
 }
 
-/// Core JSON-RPC 2.0 dispatcher shared across stdio, WebSocket, HTTP, and local IPC transports.
+/// Authoritative single-core JSON-RPC 2.0 dispatcher shared across stdio, WebSocket, HTTP, and MCP.
 #[derive(Clone)]
 pub struct AppServer {
     pub runtime: Arc<HandlerRuntime>,
+    pub cluster: Arc<ClusterControlPlane>,
+    pub runners: Arc<ZeroTrustRunnerPool>,
 }
 
 impl AppServer {
     pub fn new(runtime: Arc<HandlerRuntime>) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            cluster: Arc::new(ClusterControlPlane::new()),
+            runners: Arc::new(ZeroTrustRunnerPool::new()),
+        }
     }
 
-    /// Dispatches a single JSON-RPC 2.0 request to `HandlerRuntime`.
+    fn resolve_thread_id(&self, id_or_short: &str) -> Result<String, String> {
+        let needle = id_or_short.trim().trim_start_matches('#');
+        if needle.is_empty() {
+            return Err("missing params.thread_id".to_string());
+        }
+        let threads = self.runtime.list_threads().map_err(|e| e.to_string())?;
+        if let Some(exact) = threads.iter().find(|t| t.thread_id == needle) {
+            return Ok(exact.thread_id.clone());
+        }
+        if let Some(prefixed) = threads.iter().find(|t| {
+            let stripped = t
+                .thread_id
+                .strip_prefix("run_")
+                .or_else(|| t.thread_id.strip_prefix("thread_"))
+                .unwrap_or(&t.thread_id);
+            t.thread_id.starts_with(needle)
+                || stripped.starts_with(needle)
+                || t.thread_id.ends_with(needle)
+        }) {
+            return Ok(prefixed.thread_id.clone());
+        }
+        Err(format!("thread `{id_or_short}` not found"))
+    }
+
+    /// Dispatches a single JSON-RPC 2.0 request to the authoritative `HandlerRuntime` + Cluster plane.
     pub async fn dispatch(&self, req: RpcRequest) -> RpcResponse {
         let id = req.id.clone().unwrap_or(Value::Null);
         match req.method.as_str() {
@@ -113,6 +164,7 @@ impl AppServer {
                     json!({
                         "protocol": "handler-app-server/2.0",
                         "server_version": env!("CARGO_PKG_VERSION"),
+                        "default_addr": DEFAULT_APP_SERVER_ADDR,
                         "capabilities": manifest,
                     }),
                 )
@@ -130,7 +182,7 @@ impl AppServer {
                         .unwrap_or(Value::Null),
                 )
             }
-            "thread/start" => {
+            "thread/create" | "thread/start" => {
                 let target = req
                     .params
                     .get("target")
@@ -149,15 +201,37 @@ impl AppServer {
                     Err(e) => RpcResponse::err(id, -32000, e.to_string()),
                 }
             }
-            "thread/resume" => {
-                let Some(thread_id) = req.params.get("thread_id").and_then(|v| v.as_str()) else {
-                    return RpcResponse::err(id, -32602, "missing params.thread_id");
+            "thread/attach" | "thread/resume" => {
+                let raw = req
+                    .params
+                    .get("thread_id")
+                    .or_else(|| req.params.get("short_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let resolved = match self.resolve_thread_id(raw) {
+                    Ok(tid) => tid,
+                    Err(e) => return RpcResponse::err(id, -32004, e),
                 };
-                match self.runtime.resume_thread(thread_id) {
-                    Ok(summary) => RpcResponse::ok(
-                        id,
-                        serde_json::to_value(summary).unwrap_or(Value::Null),
-                    ),
+                match self.runtime.resume_thread(&resolved) {
+                    Ok(summary) => {
+                        let messages = self
+                            .runtime
+                            .open_store()
+                            .ok()
+                            .and_then(|s| s.list_chat_messages(&resolved).ok())
+                            .unwrap_or_default();
+                        let blackboard = self.runtime.side_chat.list_blackboard(&resolved);
+                        let side_chat = self.runtime.side_chat.list_messages(&resolved);
+                        RpcResponse::ok(
+                            id,
+                            json!({
+                                "thread": summary,
+                                "messages": messages,
+                                "blackboard": blackboard,
+                                "side_chat": side_chat,
+                            }),
+                        )
+                    }
                     Err(e) => RpcResponse::err(id, -32004, e.to_string()),
                 }
             }
@@ -165,7 +239,7 @@ impl AppServer {
                 Ok(list) => RpcResponse::ok(id, json!({ "threads": list })),
                 Err(e) => RpcResponse::err(id, -32000, e.to_string()),
             },
-            "turn/start" => {
+            "turn/submit" | "turn/start" => {
                 let thread_id = req
                     .params
                     .get("thread_id")
@@ -185,6 +259,11 @@ impl AppServer {
                     Some("guided") => PromptProfile::Guided,
                     _ => PromptProfile::Minimal,
                 };
+                let execution_mode = req
+                    .params
+                    .get("execution_mode")
+                    .and_then(|v| v.as_str())
+                    .and_then(ExecutionMode::parse);
                 let turn_req = TurnRequest {
                     thread_id,
                     prompt,
@@ -193,7 +272,7 @@ impl AppServer {
                         .get("target")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
-                    execution_mode: None,
+                    execution_mode,
                     reasoning_effort: None,
                     prompt_profile: profile,
                     evidence_path: req
@@ -225,7 +304,7 @@ impl AppServer {
                     Err(e) => RpcResponse::err(id, -32000, e.to_string()),
                 }
             }
-            "turn/interrupt" => {
+            "turn/cancel" | "turn/interrupt" => {
                 let thread_id = req
                     .params
                     .get("thread_id")
@@ -238,6 +317,363 @@ impl AppServer {
                     .unwrap_or("user_requested");
                 let interrupted = self.runtime.interrupt_turn(thread_id, reason);
                 RpcResponse::ok(id, json!({ "interrupted": interrupted }))
+            }
+            "turn/steer" | "side_chat/steer_main" => {
+                let thread_id = req
+                    .params
+                    .get("thread_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let directive = req
+                    .params
+                    .get("directive")
+                    .or_else(|| req.params.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if thread_id.is_empty() || directive.trim().is_empty() {
+                    return RpcResponse::err(id, -32602, "missing thread_id or directive");
+                }
+                let msg_id = req.params.get("message_id").and_then(|v| v.as_str());
+                let steered = self
+                    .runtime
+                    .side_chat
+                    .steer_main(thread_id, directive, msg_id);
+                RpcResponse::ok(id, serde_json::to_value(steered).unwrap_or(Value::Null))
+            }
+            "side_chat/ask" => {
+                let thread_id = req
+                    .params
+                    .get("thread_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
+                let question = req
+                    .params
+                    .get("question")
+                    .or_else(|| req.params.get("prompt"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if question.trim().is_empty() {
+                    return RpcResponse::err(id, -32602, "missing params.question");
+                }
+                let model = req.params.get("model").and_then(|v| v.as_str());
+                let plan_summary = req
+                    .params
+                    .get("plan_summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let artifact_paths = collect_run_artifacts(&self.runtime, thread_id);
+                let blackboard_facts = self
+                    .runtime
+                    .side_chat
+                    .list_blackboard(thread_id)
+                    .into_iter()
+                    .map(|f| f.fact)
+                    .collect();
+                let snap = SideChatContextSnapshot {
+                    thread_id: thread_id.to_string(),
+                    blackboard_facts,
+                    plan_summary,
+                    artifact_paths,
+                    active_model: model.map(str::to_string),
+                };
+                let reply = self.runtime.side_chat.ask(&snap, question, model, None);
+                RpcResponse::ok(id, serde_json::to_value(reply).unwrap_or(Value::Null))
+            }
+            "side_chat/list" => {
+                let thread_id = req
+                    .params
+                    .get("thread_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
+                RpcResponse::ok(
+                    id,
+                    json!({
+                        "messages": self.runtime.side_chat.list_messages(thread_id),
+                        "blackboard": self.runtime.side_chat.list_blackboard(thread_id),
+                        "pending_steering": self.runtime.side_chat.pending_steering_directives(thread_id),
+                    }),
+                )
+            }
+            "side_chat/pin_blackboard" => {
+                let thread_id = req
+                    .params
+                    .get("thread_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let fact = req
+                    .params
+                    .get("fact")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if thread_id.is_empty() || fact.trim().is_empty() {
+                    return RpcResponse::err(id, -32602, "missing thread_id or fact");
+                }
+                let evidence_path = req
+                    .params
+                    .get("evidence_path")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let msg_id = req.params.get("message_id").and_then(|v| v.as_str());
+                let pinned = self.runtime.side_chat.pin_blackboard(
+                    thread_id,
+                    fact,
+                    "side_chat_btw",
+                    evidence_path,
+                    msg_id,
+                );
+                self.cluster.upsert_challenge_fact(thread_id, fact);
+                RpcResponse::ok(id, serde_json::to_value(pinned).unwrap_or(Value::Null))
+            }
+            "cluster/freeze" => {
+                let worker_id = req
+                    .params
+                    .get("worker_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all");
+                self.cluster.freeze_worker(worker_id);
+                RpcResponse::ok(id, json!({ "worker_id": worker_id, "frozen": true }))
+            }
+            "cluster/unfreeze" => {
+                let worker_id = req
+                    .params
+                    .get("worker_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("all");
+                self.cluster.unfreeze_worker(worker_id);
+                RpcResponse::ok(id, json!({ "worker_id": worker_id, "frozen": false }))
+            }
+            "cluster/pty_attach" => {
+                let session_id = req
+                    .params
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
+                let human_owned = req
+                    .params
+                    .get("human_owned")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                self.cluster.set_pty_takeover(session_id, human_owned);
+                RpcResponse::ok(
+                    id,
+                    json!({ "session_id": session_id, "human_owned": human_owned }),
+                )
+            }
+            "cluster/runner_issue_token" => {
+                let kind = match req.params.get("kind").and_then(|v| v.as_str()) {
+                    Some("ssh") => RemoteRunnerKind::Ssh,
+                    Some("wsl") => RemoteRunnerKind::Wsl,
+                    Some("docker") => RemoteRunnerKind::Docker,
+                    _ => RemoteRunnerKind::Execd,
+                };
+                let ca_fp = req
+                    .params
+                    .get("ca_fingerprint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("sha256:handler-local-ca");
+                let ttl = req
+                    .params
+                    .get("ttl_secs")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(900);
+                let tok = self.runners.issue_token(kind, ca_fp, ttl);
+                RpcResponse::ok(id, serde_json::to_value(tok).unwrap_or(Value::Null))
+            }
+            "cluster/runner_register" => {
+                let token = req
+                    .params
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let ca_fp = req
+                    .params
+                    .get("ca_fingerprint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let endpoint = req
+                    .params
+                    .get("endpoint")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("127.0.0.1:6531");
+                let label = req
+                    .params
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("remote-runner");
+                match self.runners.register(token, ca_fp, endpoint, label) {
+                    Ok((node, cred)) => {
+                        RpcResponse::ok(id, json!({ "runner": node, "credential": cred }))
+                    }
+                    Err(e) => RpcResponse::err(id, -32003, e),
+                }
+            }
+            "cluster/runner_drain" => {
+                let runner_id = req
+                    .params
+                    .get("runner_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match self.runners.drain(runner_id) {
+                    Ok(node) => RpcResponse::ok(id, serde_json::to_value(node).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32004, e),
+                }
+            }
+            "cluster/runner_resume" => {
+                let runner_id = req
+                    .params
+                    .get("runner_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match self.runners.resume(runner_id) {
+                    Ok(node) => RpcResponse::ok(id, serde_json::to_value(node).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32004, e),
+                }
+            }
+            "cluster/runner_revoke" => {
+                let runner_id = req
+                    .params
+                    .get("runner_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match self.runners.revoke(runner_id) {
+                    Ok(node) => RpcResponse::ok(id, serde_json::to_value(node).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32004, e),
+                }
+            }
+            "cluster/budget_status" => {
+                let group_id = req
+                    .params
+                    .get("group_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("legion");
+                RpcResponse::ok(
+                    id,
+                    json!({
+                        "group_id": group_id,
+                        "budget": self.cluster.budget_status(group_id),
+                        "frozen": self.cluster.is_worker_frozen(group_id),
+                    }),
+                )
+            }
+            "cluster/validate_mode" => {
+                let mode = req
+                    .params
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .and_then(ExecutionMode::parse)
+                    .unwrap_or(ExecutionMode::MasterWorker);
+                let origin: ExecutorOrigin = match serde_json::from_value(
+                    req.params.get("origin").cloned().unwrap_or(Value::Null),
+                ) {
+                    Ok(o) => o,
+                    Err(e) => return RpcResponse::err(id, -32602, format!("invalid origin: {e}")),
+                };
+                match ModeExecutorPolicy::validate_dispatch(mode, &origin) {
+                    Ok(()) => RpcResponse::ok(id, json!({ "allowed": true })),
+                    Err(reason) => RpcResponse::ok(id, json!({ "allowed": false, "reason": reason })),
+                }
+            }
+            "browser/snapshot_save" => {
+                let mut snap: ThreadBrowserSnapshot = match serde_json::from_value(req.params) {
+                    Ok(s) => s,
+                    Err(e) => return RpcResponse::err(id, -32602, format!("invalid snapshot: {e}")),
+                };
+                match BrowserStateManager::save_thread_snapshot(&self.runtime.workspace, &mut snap) {
+                    Ok(path) => RpcResponse::ok(
+                        id,
+                        json!({
+                            "saved": true,
+                            "path": path.display().to_string(),
+                            "snapshot": snap,
+                        }),
+                    ),
+                    Err(e) => RpcResponse::err(id, -32000, e.to_string()),
+                }
+            }
+            "browser/snapshot_restore" => {
+                let run_id = req
+                    .params
+                    .get("run_id")
+                    .or_else(|| req.params.get("thread_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if run_id.is_empty() {
+                    return RpcResponse::err(id, -32602, "missing params.run_id");
+                }
+                match BrowserStateManager::restore_thread_snapshot(&self.runtime.workspace, run_id) {
+                    Ok(snap) => {
+                        let cookies = BrowserStateManager::effective_cookies_for_thread(
+                            &self.runtime.workspace,
+                            run_id,
+                        )
+                        .unwrap_or_default();
+                        RpcResponse::ok(
+                            id,
+                            json!({
+                                "snapshot": snap,
+                                "effective_cookies": cookies,
+                            }),
+                        )
+                    }
+                    Err(e) => RpcResponse::err(id, -32000, e.to_string()),
+                }
+            }
+            "writeup/generate" => {
+                let run_id = req
+                    .params
+                    .get("run_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("default");
+                let export_zip = req
+                    .params
+                    .get("export_zip")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let input: WriteupInput = match serde_json::from_value(
+                    req.params
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| req.params.clone()),
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return RpcResponse::err(id, -32602, format!("invalid writeup input: {e}")),
+                };
+                let out_dir = self.runtime.workspace.run_artifacts_dir(run_id).join("writeup");
+                match HumanWriteupEngine::generate_and_verify(
+                    self.runtime.workspace.root(),
+                    &out_dir,
+                    &input,
+                    export_zip,
+                ) {
+                    Ok(pack) => RpcResponse::ok(id, serde_json::to_value(pack).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32000, e.to_string()),
+                }
+            }
+            "flag/mark_false_positive" => {
+                let challenge_id = req
+                    .params
+                    .get("challenge_id")
+                    .or_else(|| req.params.get("thread_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let flag = req
+                    .params
+                    .get("flag")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let reason = req
+                    .params
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("platform_rejected_false_positive");
+                if challenge_id.is_empty() || flag.is_empty() {
+                    return RpcResponse::err(id, -32602, "missing challenge_id or flag");
+                }
+                let state = self
+                    .cluster
+                    .mark_false_positive_flag(challenge_id, flag, reason);
+                RpcResponse::ok(id, serde_json::to_value(state).unwrap_or(Value::Null))
             }
             "approval/respond" => {
                 let approval_id = req
@@ -280,20 +716,70 @@ impl AppServer {
                     "metrics": self.runtime.lazy_mcp.metrics(),
                 }),
             ),
+            "tools/list" => {
+                let hits = self.runtime.lazy_mcp.search_schema("", 64);
+                RpcResponse::ok(id, json!({ "tools": hits }))
+            }
+            "tools/call" | "mcp/call_shielded" => {
+                let qn = req
+                    .params
+                    .get("name")
+                    .or_else(|| req.params.get("qualified_name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if qn.is_empty() {
+                    return RpcResponse::err(id, -32602, "missing params.name");
+                }
+                let args = req
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let run_id = req
+                    .params
+                    .get("run_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("mcp_gw")
+                    .to_string();
+                let lazy_mcp = self.runtime.lazy_mcp.clone();
+                let artifacts_dir = self.runtime.workspace.run_artifacts_dir(&run_id);
+                let _ = std::fs::create_dir_all(&artifacts_dir);
+                let qn_owned = qn.to_string();
+                let outcome = self
+                    .runtime
+                    .mcp_shield
+                    .invoke_shielded(qn, args, &[], move |healed_args| {
+                        let lazy = lazy_mcp.clone();
+                        let q = qn_owned.clone();
+                        let r = run_id.clone();
+                        let art = artifacts_dir.clone();
+                        async move {
+                            let aid = format!("mcp_{}", &Uuid::new_v4().simple().to_string()[..8]);
+                            lazy.call_warm(&q, healed_args, &r, &aid, &art, 16 * 1024)
+                                .await
+                                .map(|(res, _)| res.inline_text)
+                                .map_err(|e| e.to_string())
+                        }
+                    })
+                    .await;
+                RpcResponse::ok(id, serde_json::to_value(outcome).unwrap_or(Value::Null))
+            }
             other => RpcResponse::err(id, -32601, format!("method not found: {other}")),
         }
     }
 
-    /// Builds an Axum router serving `/health`, HTTP JSON-RPC `/rpc`, and duplex WebSocket `/ws/rpc`.
+    /// Builds an Axum router serving `/health`, HTTP JSON-RPC `/rpc`, duplex WS `/ws/rpc`,
+    /// and L4 fault-shielded aggregated MCP gateway `/mcp`.
     pub fn router(self) -> Router {
         Router::new()
             .route("/health", get(handle_health))
             .route("/rpc", post(handle_http_rpc))
             .route("/ws/rpc", get(handle_ws_upgrade))
+            .route("/mcp", post(handle_http_rpc))
             .with_state(self)
     }
 
-    /// Starts the HTTP + WebSocket App Server on `bind_addr` (e.g. `127.0.0.1:0` or `127.0.0.1:6525`).
+    /// Starts the HTTP + WebSocket + MCP App Server on `bind_addr` (default `127.0.0.1:6522`).
     pub async fn start_tcp(self, bind_addr: &str) -> Result<(String, CancellationToken)> {
         let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?.to_string();
@@ -360,11 +846,28 @@ impl AppServer {
     }
 }
 
+fn collect_run_artifacts(runtime: &HandlerRuntime, run_id: &str) -> Vec<String> {
+    let dir = runtime.workspace.run_artifacts_dir(run_id);
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten().take(24) {
+            if entry.path().is_file() {
+                if let Ok(rel) = entry.path().strip_prefix(runtime.workspace.root()) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 async fn handle_health() -> impl IntoResponse {
     Json(json!({
         "ok": true,
         "protocol": "handler-app-server/2.0",
         "version": env!("CARGO_PKG_VERSION"),
+        "endpoints": ["/rpc", "/ws/rpc", "/mcp"],
     }))
 }
 

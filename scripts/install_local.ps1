@@ -10,11 +10,11 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "Handler"
 $DesktopDir = Join-Path $RepoRoot "apps\handler-desktop"
 $TauriDir = Join-Path $DesktopDir "src-tauri"
 
-Write-Host "[1/5] Building headless handler-cli (release)..."
+Write-Host "[1/5] Building headless handler-cli & handler-server (release)..."
 Push-Location $RepoRoot
 try {
-    cargo build --release -p handler-cli
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release -p handler-cli failed" }
+    cargo build --release -p handler-cli -p handler-server
+    if ($LASTEXITCODE -ne 0) { throw "cargo build --release -p handler-cli -p handler-server failed" }
 } finally {
     Pop-Location
 }
@@ -43,13 +43,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "logs") | Out-N
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir "icons") | Out-Null
 
 $CliExe = Join-Path $RepoRoot "target\release\handler.exe"
+$ServerExe = Join-Path $RepoRoot "target\release\handler-server.exe"
 $DesktopExe = Join-Path $TauriDir "target\release\handler-desktop.exe"
 if (-not (Test-Path $CliExe)) { throw "Missing CLI binary: $CliExe" }
 if (-not (Test-Path $DesktopExe)) { throw "Missing Desktop binary: $DesktopExe" }
 
-# Stop any running Handler / handler-cli instances under $InstallDir before replacing binaries
+# Stop any running Handler / handler-cli / handler-server instances under $InstallDir before replacing binaries
 $runningProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli"))
+    ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli", "handler-server"))
 }
 if ($runningProcs) {
     Write-Host "Stopping running Handler process(es) before upgrade..."
@@ -57,7 +58,7 @@ if ($runningProcs) {
     for ($i = 0; $i -lt 20; $i++) {
         Start-Sleep -Milliseconds 250
         $still = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli"))
+            ($_.Path -and $_.Path -like "$InstallDir\*") -or ($_.ProcessName -in @("Handler", "handler", "handler-cli", "handler-server"))
         }
         if (-not $still) { break }
     }
@@ -70,8 +71,12 @@ if ($legacyEntry -and $legacyEntry.Name -ceq "handler.exe") {
 }
 
 $InstalledCli = Join-Path $InstallDir "handler-cli.exe"
+$InstalledServer = Join-Path $InstallDir "handler-server.exe"
 $InstalledDesktop = Join-Path $InstallDir "Handler.exe"
 Copy-Item -Force $CliExe $InstalledCli
+if (Test-Path $ServerExe) {
+    Copy-Item -Force $ServerExe $InstalledServer
+}
 Copy-Item -Force $DesktopExe $InstalledDesktop
 if (-not (Test-Path $InstalledCli)) { throw "Failed to deploy $InstalledCli" }
 if (-not (Test-Path $InstalledDesktop)) { throw "Failed to deploy $InstalledDesktop" }
@@ -127,4 +132,4 @@ if (-not $SkipShortcuts) {
     Write-Host "[5/5] Skipping shortcut creation (-SkipShortcuts set)."
 }
 
-Write-Host "Standalone Handler v0.7.1 installed cleanly at: $InstallDir"
+Write-Host "Standalone Handler v0.7.2 installed cleanly at: $InstallDir"

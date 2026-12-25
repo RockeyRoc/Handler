@@ -337,6 +337,24 @@ impl GatewayRouter {
         let specialty = match role {
             RouteMemberRole::Commander => Some("commander"),
             RouteMemberRole::Soldier => Some("soldier"),
+            RouteMemberRole::Reviewer => {
+                let direct = self.select_candidates(group_name, Some("reviewer"), block_egress);
+                if let Ok(ref list) = direct {
+                    if list.iter().any(|m| {
+                        m.specialties
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case("reviewer"))
+                    }) {
+                        return direct;
+                    }
+                }
+                if let Ok(judge_list) = self.select_candidates("judge", None, block_egress) {
+                    if !judge_list.is_empty() {
+                        return Ok(judge_list);
+                    }
+                }
+                return direct;
+            }
             RouteMemberRole::General => None,
         };
         self.select_candidates(group_name, specialty, block_egress)

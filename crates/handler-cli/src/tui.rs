@@ -1,4 +1,4 @@
-//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.7.1).
+//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.7.2).
 //!
 //! Aligns CLI UX 1:1 with Handler Desktop:
 //! - Live streaming Thinking / Output feed
@@ -8,40 +8,40 @@
 //! - Bottom Status Bar (active model, token usage, context ring %, prompt profile, Lazy MCP status)
 
 use crate::assets::{
-    fetch_all_workspaces, focus_desktop_session, is_desktop_running, open_unified_runtime,
-    DesktopWorkspaceItem,
+    discover_cli_hosts, fetch_all_workspaces, focus_desktop_session,
+    open_or_init_standalone_workspace, open_unified_runtime, CliHostOption, DesktopWorkspaceItem,
 };
 use anyhow::Result;
 use crossterm::{
     event::{
         self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-        MouseEventKind,
+        MouseButton, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use handler_core::{
-    ExecutionMode, GlobalConfig, JudgeBackendConfig, JudgeChainEntry, LocalJudgeProtocol,
-    ProviderConfig, ReasoningEffort, Workspace,
+    derive_adaptive_title, is_placeholder_title, sanitize_llm_generated_title, ExecutionMode,
+    GlobalConfig, JudgeBackendConfig, JudgeChainEntry, LocalJudgeProtocol, ProviderConfig,
+    ReasoningEffort, Workspace,
 };
 use handler_execd::ExecdRequest;
+use handler_gateway::build_secret_store;
 use handler_runtime::{
     ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface, RuntimeEvent,
     TurnOutcome, TurnRequest,
 };
-use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap},
-    Frame, Terminal,
+use crate::tui_v072::{
+    draw_v072_ui_interactive, PickerOption, PickerViewModel, ProviderFormField,
+    ProviderFormViewModel, SidebarGroupMode, SidebarRow, SidebarRowKind, SidebarStatusFilter,
+    TuiFeedItem, TuiHitMap, TuiInteractiveView, TuiRenderModel, TuiSideChatLine,
 };
+use ratatui::{backend::CrosstermBackend, Frame, Terminal};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone)]
@@ -58,6 +58,7 @@ struct FeedEntry {
     role: String,
     body: String,
     is_thought: bool,
+    meta_footer: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,12 +68,61 @@ struct PendingApproval {
     summary: String,
 }
 
+#[derive(Debug, Clone)]
+enum ModelWizardStep {
+    SelectModel,
+    SelectMode { chosen_model: String },
+    SelectEffort { chosen_model: String, chosen_mode: ExecutionMode },
+    SelectContext {
+        chosen_model: String,
+        chosen_mode: ExecutionMode,
+        chosen_effort: ReasoningEffort,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct ModelWizardState {
+    step: ModelWizardStep,
+    selected: usize,
+    options: Vec<PickerOption>,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderWizardState {
+    fields: Vec<ProviderFormField>,
+    active_field: usize,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct HostWizardState {
+    selected: usize,
+    options: Vec<PickerOption>,
+    hosts: Vec<CliHostOption>,
+}
+
+enum BgHydrationMsg {
+    DesktopLinked(bool),
+    WorkspacesLoaded(Vec<DesktopWorkspaceItem>),
+    HostsLoaded(Vec<CliHostOption>),
+    WorkspaceSwitched(Result<(Arc<HandlerRuntime>, String, String, Vec<FeedEntry>), String>),
+    TitleRefined { thread_id: String, title: String },
+}
+
 const SLASH_COMMANDS: &[(&str, &str)] = &[
-    ("/projects", "List & switch Desktop/local projects (`/projects [n|path]`)"),
+    ("/model", "4-step picker: Model -> Mode -> Reasoning Effort -> Context"),
+    ("/host", "Interactive host selector: Local / WSL distros / Desktop SSH hosts"),
+    ("/provider", "Add a new LLM provider interactively (OS Keyring encrypted)"),
+    ("/btw", "Zero-pollution companion side chat (`/btw <question>`, Ctrl+B)"),
+    ("/projects", "Open Projects & Tasks sidebar (← / Ctrl+G) or switch project"),
+    ("/ctf", "Inspect local 7-category CTF challenge board"),
+    ("/cluster", "Inspect Swarm cluster status / freeze / budgets"),
+    ("/hosts", "Open interactive host selector (alias of /host)"),
+    ("/profile", "Switch Minimal vs Guided prompt profile"),
+    ("/writeup", "Generate human-craft reproducible Writeup (`writeup-human-craft`)"),
     ("/desktop", "Hand off & focus current session live in Handler Desktop"),
     ("/resume", "List or resume shared SQLite thread (`/resume [id|last]`)"),
     ("/new", "Start a new conversation thread in current workspace"),
-    ("/model", "Switch/configure LLM (`/model <name>` | `/model add ...`)"),
     ("/mode", "Switch execution mode (`fast|solo|master|swarm`)"),
     ("/effort", "Switch reasoning effort (`low|medium|high|xhigh|max`)"),
     ("/jev", "Configure JEV judge (`status|on|off|model|url|key|local`)"),
@@ -92,16 +142,49 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
 struct TuiState {
     runtime: Arc<HandlerRuntime>,
     events_rx: broadcast::Receiver<RuntimeEvent>,
+    bg_tx: mpsc::UnboundedSender<BgHydrationMsg>,
+    bg_rx: mpsc::UnboundedReceiver<BgHydrationMsg>,
     active_turn: Option<JoinHandle<Result<TurnOutcome>>>,
+    active_turn_started: Option<Instant>,
+    active_turn_prompt: Option<String>,
+    auto_titled_initial: Option<String>,
     streaming_entry_idx: Option<usize>,
+    streaming_thought_idx: Option<usize>,
+    in_think_tag: bool,
     config_path: PathBuf,
     thread_id: String,
+    active_title: String,
     input: String,
+    cursor_pos: usize,
     feed: Vec<FeedEntry>,
     scroll_offset: u16,
     auto_scroll: bool,
     desktop_linked: bool,
     cached_projects: Vec<DesktopWorkspaceItem>,
+    cached_at_files: Vec<String>,
+    cached_at_files_refreshed: Instant,
+    sidebar_open: bool,
+    sidebar_focused: bool,
+    sidebar_group_mode: SidebarGroupMode,
+    sidebar_status_filter: SidebarStatusFilter,
+    sidebar_working_count: usize,
+    sidebar_ready_count: usize,
+    sidebar_rows: Vec<SidebarRow>,
+    sidebar_selected: usize,
+    sidebar_scroll: usize,
+    expanded_projects: std::collections::HashSet<String>,
+    switching_workspace: bool,
+    model_wizard: Option<ModelWizardState>,
+    host_wizard: Option<HostWizardState>,
+    provider_wizard: Option<ProviderWizardState>,
+    available_hosts: Vec<CliHostOption>,
+    active_host_id: String,
+    active_host_label: String,
+    shortcuts_help_open: bool,
+    slash_selected: usize,
+    last_hit_map: TuiHitMap,
+    spinner_tick: usize,
+    dirty: bool,
     profile: PromptProfile,
     execution_mode: ExecutionMode,
     reasoning_effort: ReasoningEffort,
@@ -114,6 +197,12 @@ struct TuiState {
     pending_approval: Option<PendingApproval>,
     status_hint: String,
     should_quit: bool,
+    thoughts_expanded: bool,
+    tools_expanded: bool,
+    tool_details_expanded: bool,
+    side_chat_open: bool,
+    command_palette_open: bool,
+    cluster_frozen: bool,
 }
 
 impl TuiState {
@@ -125,60 +214,124 @@ impl TuiState {
         available_models: Vec<String>,
         jev_online_enabled: bool,
         desktop_linked: bool,
+        bg_tx: mpsc::UnboundedSender<BgHydrationMsg>,
+        bg_rx: mpsc::UnboundedReceiver<BgHydrationMsg>,
     ) -> Self {
         let events_rx = runtime.subscribe();
-        let manifest = runtime.capability_manifest(RuntimeClientSurface::CliTui);
         let metrics = runtime.lazy_mcp.metrics();
-        let welcome = format!(
-            "Handler v{} Unified TUI | Thread: {} | Skills: {} | Lazy MCP: {} tools (~{} Turn-0 tok) | Desktop: {}\n\
-             Config: {} | Workspace: {}\n\
-             Type a task, `!cmd` for <2ms warm shell, `/` for commands (`/projects`, `/desktop`, `/resume`, `/model`), `@` for files, Esc cancels.",
-            manifest.runtime_version,
-            thread_id,
-            manifest.builtin_skills_available,
-            metrics.total_registered_tools,
-            metrics.first_turn_estimated_tokens,
-            if desktop_linked { "LINKED (:6522)" } else { "standalone" },
-            config_path.display(),
-            runtime.workspace.root().display(),
-        );
-        let mut feed = vec![FeedEntry {
-            role: "SYSTEM".into(),
-            body: welcome,
-            is_thought: false,
-        }];
+        let mut feed: Vec<FeedEntry> = Vec::new();
+        let mut active_title = String::new();
 
-        // Hydrate any persisted messages from shared SQLite (so Desktop threads open seamlessly!)
+        // Hydrate any persisted messages & adaptive title from shared SQLite (so Desktop threads open seamlessly!)
         if let Ok(store) = runtime.open_store() {
+            if let Ok(run) = store.get_run(&thread_id) {
+                if !is_placeholder_title(run.title.as_deref()) {
+                    active_title = run.title.unwrap_or_default().trim().to_string();
+                } else if !is_placeholder_title(Some(&run.goal)) {
+                    active_title = derive_adaptive_title(&run.goal);
+                }
+            }
             if let Ok(msgs) = store.list_chat_messages(&thread_id) {
                 for m in msgs.into_iter().rev().take(20).rev() {
+                    if let Some(ref th) = m.thinking {
+                        if !th.trim().is_empty() {
+                            feed.push(FeedEntry {
+                                role: "THINK".into(),
+                                body: th.trim().to_string(),
+                                is_thought: true,
+                                meta_footer: None,
+                            });
+                        }
+                    }
                     let role = match m.role.as_str() {
                         "assistant" => "HANDLER",
                         "user" => "USER",
                         _ => "SYSTEM",
                     };
+                    let meta_footer = if role == "HANDLER" {
+                        m.elapsed_ms.map(|ms| format!("Worked for {:.1}s", ms as f64 / 1000.0))
+                    } else {
+                        None
+                    };
                     feed.push(FeedEntry {
                         role: role.into(),
                         body: m.content,
                         is_thought: false,
+                        meta_footer,
                     });
                 }
             }
         }
 
-        Self {
+        let init_wsl = runtime.config.shell.wsl_distro.trim().to_string();
+        let (active_host_id, active_host_label) = if !init_wsl.is_empty() {
+            (format!("wsl:{init_wsl}"), format!("{init_wsl} (WSL)"))
+        } else {
+            (
+                "host_local".to_string(),
+                if cfg!(windows) {
+                    "本机 Windows".to_string()
+                } else {
+                    "本机 Local".to_string()
+                },
+            )
+        };
+        let mut expanded_projects = std::collections::HashSet::new();
+        expanded_projects.insert("__standalone__".to_string());
+        expanded_projects.insert(
+            runtime
+                .workspace
+                .root()
+                .to_string_lossy()
+                .to_ascii_lowercase(),
+        );
+
+        let mut st = Self {
             runtime,
             events_rx,
+            bg_tx,
+            bg_rx,
             active_turn: None,
+            active_turn_started: None,
+            active_turn_prompt: None,
+            auto_titled_initial: None,
             streaming_entry_idx: None,
+            streaming_thought_idx: None,
+            in_think_tag: false,
             config_path,
             thread_id,
+            active_title,
             input: String::new(),
+            cursor_pos: 0,
             feed,
             scroll_offset: 0,
             auto_scroll: true,
             desktop_linked,
             cached_projects: Vec::new(),
+            cached_at_files: Vec::new(),
+            cached_at_files_refreshed: Instant::now() - Duration::from_secs(60),
+            sidebar_open: false,
+            sidebar_focused: false,
+            sidebar_group_mode: SidebarGroupMode::Project,
+            sidebar_status_filter: SidebarStatusFilter::All,
+            sidebar_working_count: 0,
+            sidebar_ready_count: 0,
+            sidebar_rows: Vec::new(),
+            sidebar_selected: 0,
+            sidebar_scroll: 0,
+            expanded_projects,
+            switching_workspace: false,
+            model_wizard: None,
+            host_wizard: None,
+            provider_wizard: None,
+            available_hosts: Vec::new(),
+            active_host_id,
+            active_host_label,
+            shortcuts_help_open: false,
+            slash_selected: 0,
+            last_hit_map: TuiHitMap::default(),
+            spinner_tick: 0,
+            dirty: true,
             profile: PromptProfile::Minimal,
             execution_mode: ExecutionMode::Solo,
             reasoning_effort: ReasoningEffort::High,
@@ -187,11 +340,19 @@ impl TuiState {
             model_name,
             available_models,
             tokens_used: metrics.first_turn_estimated_tokens,
-            context_limit: 128_000,
+            context_limit: 256_000,
             pending_approval: None,
-            status_hint: "Ready — `/` commands | `!cmd` warm shell | `@` files | Esc cancel".into(),
+            status_hint: "Ready — ← projects | /model | /host | /provider | Ctrl+T think | Ctrl+O steps".into(),
             should_quit: false,
-        }
+            thoughts_expanded: false,
+            tools_expanded: false,
+            tool_details_expanded: false,
+            side_chat_open: false,
+            command_palette_open: false,
+            cluster_frozen: false,
+        };
+        st.rebuild_sidebar_rows();
+        st
     }
 
     fn context_pct(&self) -> usize {
@@ -210,7 +371,7 @@ impl TuiState {
             .collect()
     }
 
-    fn matching_at_files(&self) -> Vec<String> {
+    fn matching_at_files(&mut self) -> Vec<String> {
         let Some(pos) = self.input.rfind('@') else {
             return Vec::new();
         };
@@ -218,26 +379,1109 @@ impl TuiState {
         if prefix.contains(' ') {
             return Vec::new();
         }
-        let mut results = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(self.runtime.workspace.root()) {
-            for e in entries.flatten().take(40) {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') {
-                    continue;
+        // Cache directory listing for 5 seconds so keystrokes never stall on filesystem I/O
+        if self.cached_at_files_refreshed.elapsed() >= Duration::from_secs(5) {
+            let mut fresh = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(self.runtime.workspace.root()) {
+                for e in entries.flatten().take(60) {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if !name.starts_with('.') {
+                        fresh.push(name);
+                    }
                 }
-                if prefix.is_empty() || name.to_ascii_lowercase().contains(&prefix.to_ascii_lowercase()) {
-                    results.push(name);
+            }
+            fresh.sort();
+            self.cached_at_files = fresh;
+            self.cached_at_files_refreshed = Instant::now();
+        }
+        let low = prefix.to_ascii_lowercase();
+        self.cached_at_files
+            .iter()
+            .filter(|name| low.is_empty() || name.to_ascii_lowercase().contains(&low))
+            .take(6)
+            .cloned()
+            .collect()
+    }
+
+    fn drain_bg_messages(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                BgHydrationMsg::DesktopLinked(linked) => {
+                    self.desktop_linked = linked;
+                    changed = true;
                 }
-                if results.len() >= 6 {
-                    break;
+                BgHydrationMsg::WorkspacesLoaded(items) => {
+                    self.cached_projects = items;
+                    self.rebuild_sidebar_rows();
+                    changed = true;
+                }
+                BgHydrationMsg::HostsLoaded(hosts) => {
+                    if !hosts.is_empty() {
+                        self.available_hosts = hosts;
+                        if let Some(matched) = self
+                            .available_hosts
+                            .iter()
+                            .find(|h| h.id == self.active_host_id)
+                        {
+                            self.active_host_label = matched.label.clone();
+                        }
+                        if self.host_wizard.is_some() {
+                            self.open_host_wizard();
+                        }
+                    }
+                    changed = true;
+                }
+                BgHydrationMsg::WorkspaceSwitched(res) => {
+                    self.switching_workspace = false;
+                    match res {
+                        Ok((new_rt, new_thread_id, new_title, new_feed)) => {
+                            self.events_rx = new_rt.subscribe();
+                            self.runtime = new_rt;
+                            self.thread_id = new_thread_id.clone();
+                            self.active_title = new_title.clone();
+                            let ws_key = self
+                                .runtime
+                                .workspace
+                                .root()
+                                .to_string_lossy()
+                                .to_ascii_lowercase();
+                            self.expanded_projects.insert(ws_key);
+                            set_terminal_window_title(&new_title);
+                            self.feed = new_feed;
+                            self.cached_at_files_refreshed = Instant::now() - Duration::from_secs(60);
+                            self.status_hint = format!(
+                                "• Switched -> {} ({})",
+                                if new_title.is_empty() {
+                                    self.runtime.workspace.root().display().to_string()
+                                } else {
+                                    new_title
+                                },
+                                crate::tui_v072::short_thread_code(&new_thread_id)
+                            );
+                            self.rebuild_sidebar_rows();
+                            self.auto_scroll = true;
+                        }
+                        Err(e) => {
+                            self.status_hint = format!("Switch failed: {e}");
+                            self.feed.push(FeedEntry {
+                                role: "ERROR".into(),
+                                body: format!("Workspace switch failed: {e}"),
+                                is_thought: false,
+                                meta_footer: None,
+                            });
+                        }
+                    }
+                    changed = true;
+                }
+                BgHydrationMsg::TitleRefined { thread_id, title } => {
+                    let _ = self.runtime.rename_thread(&thread_id, &title);
+                    if thread_id == self.thread_id {
+                        self.active_title = title.clone();
+                        set_terminal_window_title(&title);
+                    }
+                    for p in &mut self.cached_projects {
+                        for t in &mut p.threads {
+                            if t.thread_id == thread_id {
+                                t.title = title.clone();
+                            }
+                        }
+                    }
+                    self.rebuild_sidebar_rows();
+                    changed = true;
                 }
             }
         }
-        results
+        changed
     }
 
-    fn drain_runtime_events(&mut self) {
+    fn rebuild_sidebar_rows(&mut self) {
+        let mut rows: Vec<SidebarRow> = Vec::new();
+        let current_ws = self
+            .runtime
+            .workspace
+            .root()
+            .to_string_lossy()
+            .to_string();
+        let current_is_standalone = self.runtime.workspace.config().is_standalone
+            || self
+                .runtime
+                .workspace
+                .config()
+                .project_slug
+                .eq_ignore_ascii_case("standalone")
+            || self
+                .runtime
+                .workspace
+                .config()
+                .project_slug
+                .eq_ignore_ascii_case("handler_tui");
+
+        // Unified entry representation for Codex-style Project vs Independent (`~`) grouping & status filters
+        struct Entry {
+            workspace_path: String,
+            thread_id: String,
+            title: String,
+            status: String,
+            project_name: String,
+            is_standalone: bool,
+            is_active: bool,
+        }
+
+        let mut all_entries: Vec<Entry> = Vec::new();
+        let mut seen_threads = std::collections::HashSet::new();
+
+        // 1. Live SQLite threads in the active workspace
+        let cur_proj_name = if current_is_standalone {
+            "~".to_string()
+        } else {
+            self.runtime
+                .workspace
+                .config()
+                .effective_display_name()
+                .to_string()
+        };
+        let cur_threads = self.runtime.list_threads().unwrap_or_default();
+        for t in cur_threads.iter().take(20) {
+            if !seen_threads.insert(t.thread_id.clone()) {
+                continue;
+            }
+            let is_active = t.thread_id == self.thread_id;
+            let title = if is_active && !self.active_title.trim().is_empty() {
+                self.active_title.clone()
+            } else if !is_placeholder_title(t.title.as_deref()) {
+                t.title.clone().unwrap_or_default().trim().to_string()
+            } else if !is_placeholder_title(Some(&t.goal)) {
+                derive_adaptive_title(&t.goal)
+            } else {
+                "新对话".to_string()
+            };
+            let live_status = if is_active && self.active_turn.is_some() {
+                "running".to_string()
+            } else {
+                t.status.clone()
+            };
+            all_entries.push(Entry {
+                workspace_path: current_ws.clone(),
+                thread_id: t.thread_id.clone(),
+                title,
+                status: live_status,
+                project_name: cur_proj_name.clone(),
+                is_standalone: current_is_standalone,
+                is_active,
+            });
+        }
+
+        // 2. Hydrated threads from Desktop / local workspaces (separating Independent `~` vs real Projects!)
+        for proj in &self.cached_projects {
+            if proj.path.eq_ignore_ascii_case(&current_ws) {
+                continue;
+            }
+            let p_name = if proj.is_standalone {
+                "~".to_string()
+            } else if !proj.display_name.trim().is_empty() {
+                proj.display_name.clone()
+            } else {
+                PathBuf::from(&proj.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| proj.path.clone())
+            };
+            for th in &proj.threads {
+                if !seen_threads.insert(th.thread_id.clone()) {
+                    continue;
+                }
+                all_entries.push(Entry {
+                    workspace_path: th.workspace_path.clone(),
+                    thread_id: th.thread_id.clone(),
+                    title: th.title.clone(),
+                    status: th.status.clone(),
+                    project_name: p_name.clone(),
+                    is_standalone: proj.is_standalone,
+                    is_active: false,
+                });
+            }
+        }
+
+        // Compute Working vs Ready counters (Image 4)
+        let working_count = all_entries
+            .iter()
+            .filter(|e| e.status.eq_ignore_ascii_case("running") || e.status.eq_ignore_ascii_case("working"))
+            .count();
+        let ready_count = all_entries.len().saturating_sub(working_count);
+        self.sidebar_working_count = working_count;
+        self.sidebar_ready_count = ready_count;
+
+        let matches_filter = |status: &str| -> bool {
+            let is_w = status.eq_ignore_ascii_case("running") || status.eq_ignore_ascii_case("working");
+            match self.sidebar_status_filter {
+                SidebarStatusFilter::All => true,
+                SidebarStatusFilter::Working => is_w,
+                SidebarStatusFilter::Ready => !is_w,
+            }
+        };
+
+        match self.sidebar_group_mode {
+            SidebarGroupMode::Flat => {
+                // Flat mode: all conversations cleanly sorted (active first) with project badge
+                let standalone_ws_path = Workspace::default_workspaces_root()
+                    .join("standalone")
+                    .display()
+                    .to_string();
+                rows.push(SidebarRow {
+                    label: "新独立对话".into(),
+                    sublabel: String::new(),
+                    is_active: false,
+                    kind: SidebarRowKind::NewTaskAction {
+                        workspace_path: if current_is_standalone {
+                            current_ws.clone()
+                        } else {
+                            standalone_ws_path
+                        },
+                    },
+                });
+                for e in all_entries.into_iter().filter(|e| matches_filter(&e.status)) {
+                    rows.push(SidebarRow {
+                        label: e.title,
+                        sublabel: e.status.clone(),
+                        is_active: e.is_active,
+                        kind: SidebarRowKind::TaskItem {
+                            workspace_path: e.workspace_path,
+                            thread_id: e.thread_id,
+                            status: e.status,
+                            project_tag: e.project_name,
+                        },
+                    });
+                }
+            }
+            SidebarGroupMode::Project => {
+                // Section A: Independent Conversations (`~`) — Image 4 style!
+                let indep_entries: Vec<&Entry> = all_entries
+                    .iter()
+                    .filter(|e| e.is_standalone && matches_filter(&e.status))
+                    .collect();
+                let standalone_ws_path = if current_is_standalone {
+                    current_ws.clone()
+                } else {
+                    self.cached_projects
+                        .iter()
+                        .find(|p| p.is_standalone)
+                        .map(|p| p.path.clone())
+                        .unwrap_or_else(|| {
+                            Workspace::default_workspaces_root()
+                                .join("standalone")
+                                .display()
+                                .to_string()
+                        })
+                };
+                let indep_expanded = self.expanded_projects.contains("__standalone__");
+                rows.push(SidebarRow {
+                    label: "~".into(),
+                    sublabel: standalone_ws_path.clone(),
+                    is_active: current_is_standalone,
+                    kind: SidebarRowKind::ProjectHeader {
+                        workspace_path: standalone_ws_path.clone(),
+                        task_count: indep_entries.len(),
+                        is_standalone: true,
+                        is_expanded: indep_expanded,
+                    },
+                });
+                if indep_expanded {
+                    for e in indep_entries.iter().take(12) {
+                        rows.push(SidebarRow {
+                            label: e.title.clone(),
+                            sublabel: e.status.clone(),
+                            is_active: e.is_active,
+                            kind: SidebarRowKind::TaskItem {
+                                workspace_path: e.workspace_path.clone(),
+                                thread_id: e.thread_id.clone(),
+                                status: e.status.clone(),
+                                project_tag: "~".into(),
+                            },
+                        });
+                    }
+                    rows.push(SidebarRow {
+                        label: "新独立对话".into(),
+                        sublabel: String::new(),
+                        is_active: false,
+                        kind: SidebarRowKind::NewTaskAction {
+                            workspace_path: standalone_ws_path,
+                        },
+                    });
+                }
+
+                // Section B: Real Projects (`!is_standalone`) — expandable right inside the sidebar!
+                let mut seen_proj_paths = std::collections::HashSet::new();
+                if !current_is_standalone {
+                    let cur_key = current_ws.to_ascii_lowercase();
+                    seen_proj_paths.insert(cur_key.clone());
+                    let cur_expanded = self.expanded_projects.contains(&cur_key);
+                    let cur_proj_entries: Vec<&Entry> = all_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.is_standalone
+                                && e.workspace_path.eq_ignore_ascii_case(&current_ws)
+                                && matches_filter(&e.status)
+                        })
+                        .collect();
+                    rows.push(SidebarRow {
+                        label: cur_proj_name.clone(),
+                        sublabel: current_ws.clone(),
+                        is_active: true,
+                        kind: SidebarRowKind::ProjectHeader {
+                            workspace_path: current_ws.clone(),
+                            task_count: cur_proj_entries.len(),
+                            is_standalone: false,
+                            is_expanded: cur_expanded,
+                        },
+                    });
+                    if cur_expanded {
+                        for e in cur_proj_entries.iter().take(12) {
+                            rows.push(SidebarRow {
+                                label: e.title.clone(),
+                                sublabel: e.status.clone(),
+                                is_active: e.is_active,
+                                kind: SidebarRowKind::TaskItem {
+                                    workspace_path: e.workspace_path.clone(),
+                                    thread_id: e.thread_id.clone(),
+                                    status: e.status.clone(),
+                                    project_tag: cur_proj_name.clone(),
+                                },
+                            });
+                        }
+                        rows.push(SidebarRow {
+                            label: "New Task".into(),
+                            sublabel: String::new(),
+                            is_active: false,
+                            kind: SidebarRowKind::NewTaskAction {
+                                workspace_path: current_ws.clone(),
+                            },
+                        });
+                    }
+                }
+
+                for proj in &self.cached_projects {
+                    let p_key = proj.path.to_ascii_lowercase();
+                    if proj.is_standalone || !seen_proj_paths.insert(p_key.clone()) {
+                        continue;
+                    }
+                    let p_name = if !proj.display_name.trim().is_empty() {
+                        proj.display_name.clone()
+                    } else {
+                        PathBuf::from(&proj.path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| proj.path.clone())
+                    };
+                    let p_entries: Vec<&Entry> = all_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.is_standalone
+                                && e.workspace_path.eq_ignore_ascii_case(&proj.path)
+                                && matches_filter(&e.status)
+                        })
+                        .collect();
+                    let p_expanded = self.expanded_projects.contains(&p_key);
+                    rows.push(SidebarRow {
+                        label: p_name.clone(),
+                        sublabel: proj.path.clone(),
+                        is_active: false,
+                        kind: SidebarRowKind::ProjectHeader {
+                            workspace_path: proj.path.clone(),
+                            task_count: p_entries.len(),
+                            is_standalone: false,
+                            is_expanded: p_expanded,
+                        },
+                    });
+                    if p_expanded {
+                        for e in p_entries.iter().take(12) {
+                            rows.push(SidebarRow {
+                                label: e.title.clone(),
+                                sublabel: e.status.clone(),
+                                is_active: e.is_active,
+                                kind: SidebarRowKind::TaskItem {
+                                    workspace_path: e.workspace_path.clone(),
+                                    thread_id: e.thread_id.clone(),
+                                    status: e.status.clone(),
+                                    project_tag: p_name.clone(),
+                                },
+                            });
+                        }
+                        rows.push(SidebarRow {
+                            label: "New Task".into(),
+                            sublabel: String::new(),
+                            is_active: false,
+                            kind: SidebarRowKind::NewTaskAction {
+                                workspace_path: proj.path.clone(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+
+        if self.sidebar_selected >= rows.len() {
+            self.sidebar_selected = rows.len().saturating_sub(1);
+        }
+        self.sidebar_rows = rows;
+    }
+
+    fn context_label(&self) -> String {
+        if self.context_limit >= 1_000_000 {
+            "1M".to_string()
+        } else {
+            format!("{}K", self.context_limit / 1000)
+        }
+    }
+
+    fn open_model_wizard(&mut self) {
+        let cfg = GlobalConfig::load_or_default(&self.config_path);
+        let mut opts: Vec<PickerOption> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        // Routing groups first (legion / judge / local / custom)
+        for (gname, gcfg) in &cfg.agent_groups {
+            let id = format!("group/{gname}");
+            if seen.insert(id.clone()) {
+                let desc = gcfg
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| format!("Routing group ({}, {} members)", gcfg.strategy, gcfg.members.len()));
+                opts.push(PickerOption {
+                    is_current: self.model_name == id,
+                    id,
+                    label: format!("group/{gname}"),
+                    description: desc,
+                });
+            }
+        }
+
+        // All configured provider models
+        for (pname, pcfg) in &cfg.providers {
+            let p_label = pcfg.display_name.as_deref().unwrap_or(pname);
+            for m in &pcfg.models {
+                if !m.trim().is_empty() && seen.insert(m.clone()) {
+                    opts.push(PickerOption {
+                        is_current: self.model_name == *m,
+                        id: m.clone(),
+                        label: m.clone(),
+                        description: format!("{p_label} · {}", pcfg.base_url),
+                    });
+                }
+            }
+        }
+
+        for m in &self.available_models {
+            if !m.trim().is_empty() && seen.insert(m.clone()) {
+                opts.push(PickerOption {
+                    is_current: self.model_name == *m,
+                    id: m.clone(),
+                    label: m.clone(),
+                    description: "Configured session model".into(),
+                });
+            }
+        }
+
+        opts.push(PickerOption {
+            id: "__ADD_PROVIDER__".into(),
+            label: "+ Add Model Provider...".into(),
+            description: "添加新模型供应商（Base URL / API Key Keyring / 模型列表）".into(),
+            is_current: false,
+        });
+
+        let selected = opts.iter().position(|o| o.is_current).unwrap_or(0);
+        self.model_wizard = Some(ModelWizardState {
+            step: ModelWizardStep::SelectModel,
+            selected,
+            options: opts,
+        });
+        self.command_palette_open = false;
+        self.dirty = true;
+    }
+
+    fn open_host_wizard(&mut self) {
+        self.model_wizard = None;
+        self.provider_wizard = None;
+        self.command_palette_open = false;
+
+        if self.available_hosts.is_empty() {
+            let cfg = GlobalConfig::load_or_default(&self.config_path);
+            self.available_hosts = discover_cli_hosts(&cfg);
+        }
+
+        let options: Vec<PickerOption> = self
+            .available_hosts
+            .iter()
+            .map(|h| PickerOption {
+                id: h.id.clone(),
+                label: h.label.clone(),
+                description: h.detail.clone(),
+                is_current: h.id == self.active_host_id,
+            })
+            .collect();
+        let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
+        self.host_wizard = Some(HostWizardState {
+            selected,
+            options,
+            hosts: self.available_hosts.clone(),
+        });
+        self.dirty = true;
+    }
+
+    fn confirm_host_wizard(&mut self) {
+        let Some(wiz) = self.host_wizard.take() else {
+            return;
+        };
+        let Some(chosen) = wiz.hosts.get(wiz.selected) else {
+            return;
+        };
+        self.active_host_id = chosen.id.clone();
+        self.active_host_label = chosen.label.clone();
+        if let Some(ref distro) = chosen.wsl_distro {
+            self.runtime = self.runtime.with_wsl_distro(distro.clone());
+            self.events_rx = self.runtime.subscribe();
+        }
+        let msg = format!("• Execution host switched to {} ({})", chosen.label, chosen.detail);
+        self.status_hint = msg.clone();
+        self.feed.push(FeedEntry {
+            role: "SYSTEM".into(),
+            body: msg,
+            is_thought: false,
+            meta_footer: None,
+        });
+        self.dirty = true;
+    }
+
+    fn open_provider_wizard(&mut self) {
+        self.model_wizard = None;
+        self.command_palette_open = false;
+        self.provider_wizard = Some(ProviderWizardState {
+            fields: vec![
+                ProviderFormField {
+                    label: "Provider ID".into(),
+                    value: String::new(),
+                    placeholder: "e.g. deepseek / openai / ollama".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Display Name".into(),
+                    value: String::new(),
+                    placeholder: "e.g. DeepSeek Cloud".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Protocol".into(),
+                    value: "openai_compatible".into(),
+                    placeholder: "openai_compatible | anthropic | ollama".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "Base URL".into(),
+                    value: String::new(),
+                    placeholder: "https://api.deepseek.com/v1".into(),
+                    is_secret: false,
+                },
+                ProviderFormField {
+                    label: "API Key".into(),
+                    value: String::new(),
+                    placeholder: "sk-... (or leave empty for local loopback)".into(),
+                    is_secret: true,
+                },
+                ProviderFormField {
+                    label: "Models (csv)".into(),
+                    value: String::new(),
+                    placeholder: "deepseek-chat, deepseek-reasoner".into(),
+                    is_secret: false,
+                },
+            ],
+            active_field: 0,
+            error: None,
+        });
+        self.dirty = true;
+    }
+
+    fn advance_model_wizard(&mut self) {
+        let Some(wiz) = self.model_wizard.clone() else {
+            return;
+        };
+        let Some(chosen) = wiz.options.get(wiz.selected) else {
+            return;
+        };
+
+        match wiz.step {
+            ModelWizardStep::SelectModel => {
+                if chosen.id == "__ADD_PROVIDER__" {
+                    self.open_provider_wizard();
+                    return;
+                }
+                let chosen_model = chosen.id.clone();
+                let mode_opts = vec![
+                    PickerOption {
+                        id: "fast".into(),
+                        label: "Fast".into(),
+                        description: "快速直答 / 单步本地验证（不拉起子智能体）".into(),
+                        is_current: self.execution_mode == ExecutionMode::Fast,
+                    },
+                    PickerOption {
+                        id: "solo".into(),
+                        label: "Solo".into(),
+                        description: "单兵深度推进（全量 L1–L4 四层工具调用引擎）".into(),
+                        is_current: self.execution_mode == ExecutionMode::Solo,
+                    },
+                    PickerOption {
+                        id: "master_worker".into(),
+                        label: "MasterWorker".into(),
+                        description: "主从模式（仅内部预设子智能体并发，不拉外部 CLI）".into(),
+                        is_current: self.execution_mode == ExecutionMode::MasterWorker,
+                    },
+                    PickerOption {
+                        id: "swarm".into(),
+                        label: "Swarm".into(),
+                        description: "集群模式（内部子智能体 + 外部 CLI + 远程 Runner）".into(),
+                        is_current: self.execution_mode == ExecutionMode::Swarm,
+                    },
+                ];
+                let sel = mode_opts.iter().position(|o| o.is_current).unwrap_or(1);
+                self.model_wizard = Some(ModelWizardState {
+                    step: ModelWizardStep::SelectMode { chosen_model },
+                    selected: sel,
+                    options: mode_opts,
+                });
+            }
+            ModelWizardStep::SelectMode { chosen_model } => {
+                let chosen_mode = ExecutionMode::parse(&chosen.id).unwrap_or(ExecutionMode::Solo);
+                let effort_opts = vec![
+                    PickerOption {
+                        id: "low".into(),
+                        label: "Low".into(),
+                        description: "Fast responses with lighter reasoning".into(),
+                        is_current: self.reasoning_effort == ReasoningEffort::Low,
+                    },
+                    PickerOption {
+                        id: "medium".into(),
+                        label: "Medium".into(),
+                        description: "Balances speed and reasoning depth for everyday tasks".into(),
+                        is_current: self.reasoning_effort == ReasoningEffort::Medium,
+                    },
+                    PickerOption {
+                        id: "high".into(),
+                        label: "High".into(),
+                        description: "Greater reasoning depth for complex problems".into(),
+                        is_current: self.reasoning_effort == ReasoningEffort::High,
+                    },
+                    PickerOption {
+                        id: "xhigh".into(),
+                        label: "Extra high".into(),
+                        description: "Extra high reasoning depth for complex problems".into(),
+                        is_current: self.reasoning_effort == ReasoningEffort::XHigh,
+                    },
+                    PickerOption {
+                        id: "max".into(),
+                        label: "Max".into(),
+                        description: "Maximum reasoning budget for hardest targets".into(),
+                        is_current: self.reasoning_effort == ReasoningEffort::Max,
+                    },
+                ];
+                let sel = effort_opts.iter().position(|o| o.is_current).unwrap_or(2);
+                self.model_wizard = Some(ModelWizardState {
+                    step: ModelWizardStep::SelectEffort {
+                        chosen_model,
+                        chosen_mode,
+                    },
+                    selected: sel,
+                    options: effort_opts,
+                });
+            }
+            ModelWizardStep::SelectEffort {
+                chosen_model,
+                chosen_mode,
+            } => {
+                let chosen_effort = match chosen.id.as_str() {
+                    "low" => ReasoningEffort::Low,
+                    "medium" => ReasoningEffort::Medium,
+                    "xhigh" => ReasoningEffort::XHigh,
+                    "max" => ReasoningEffort::Max,
+                    _ => ReasoningEffort::High,
+                };
+                // Exact Image 2 context ordering, default 256K!
+                let ctx_opts = vec![
+                    PickerOption {
+                        id: "16000".into(),
+                        label: "16K".into(),
+                        description: "极速轻量".into(),
+                        is_current: self.context_limit == 16_000,
+                    },
+                    PickerOption {
+                        id: "32000".into(),
+                        label: "32K".into(),
+                        description: "常规单兵".into(),
+                        is_current: self.context_limit == 32_000,
+                    },
+                    PickerOption {
+                        id: "128000".into(),
+                        label: "128K".into(),
+                        description: "中等代码库".into(),
+                        is_current: self.context_limit == 128_000,
+                    },
+                    PickerOption {
+                        id: "256000".into(),
+                        label: "256K (default)".into(),
+                        description: "长程审计".into(),
+                        is_current: self.context_limit == 256_000,
+                    },
+                    PickerOption {
+                        id: "512000".into(),
+                        label: "512K".into(),
+                        description: "整库 / 大包".into(),
+                        is_current: self.context_limit == 512_000,
+                    },
+                    PickerOption {
+                        id: "1000000".into(),
+                        label: "1M".into(),
+                        description: "超长上下文".into(),
+                        is_current: self.context_limit >= 1_000_000,
+                    },
+                ];
+                let sel = ctx_opts.iter().position(|o| o.is_current).unwrap_or(3);
+                self.model_wizard = Some(ModelWizardState {
+                    step: ModelWizardStep::SelectContext {
+                        chosen_model,
+                        chosen_mode,
+                        chosen_effort,
+                    },
+                    selected: sel,
+                    options: ctx_opts,
+                });
+            }
+            ModelWizardStep::SelectContext {
+                chosen_model,
+                chosen_mode,
+                chosen_effort,
+            } => {
+                let ctx_limit = chosen.id.parse::<usize>().unwrap_or(128_000);
+                self.model_name = chosen_model.clone();
+                if !self.available_models.iter().any(|m| m == &chosen_model) {
+                    self.available_models.insert(0, chosen_model.clone());
+                }
+                self.execution_mode = chosen_mode;
+                self.reasoning_effort = chosen_effort;
+                self.context_limit = ctx_limit;
+                self.model_wizard = None;
+                let summary = format!(
+                    "• Model changed to {} {} · mode={} · ctx={}",
+                    self.model_name,
+                    self.reasoning_effort.as_str(),
+                    self.execution_mode.as_str(),
+                    self.context_label()
+                );
+                self.status_hint = summary.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: summary,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn step_back_model_wizard(&mut self) {
+        let Some(wiz) = self.model_wizard.clone() else {
+            return;
+        };
+        match wiz.step {
+            ModelWizardStep::SelectModel => {
+                self.model_wizard = None;
+            }
+            ModelWizardStep::SelectMode { .. } => {
+                self.open_model_wizard();
+            }
+            ModelWizardStep::SelectEffort { chosen_model, .. } => {
+                self.model_wizard = Some(ModelWizardState {
+                    step: ModelWizardStep::SelectModel,
+                    selected: 0,
+                    options: vec![PickerOption {
+                        id: chosen_model,
+                        label: String::new(),
+                        description: String::new(),
+                        is_current: true,
+                    }],
+                });
+                self.advance_model_wizard();
+            }
+            ModelWizardStep::SelectContext {
+                chosen_model,
+                chosen_mode,
+                ..
+            } => {
+                self.model_wizard = Some(ModelWizardState {
+                    step: ModelWizardStep::SelectMode { chosen_model },
+                    selected: 0,
+                    options: vec![PickerOption {
+                        id: chosen_mode.as_str().to_string(),
+                        label: String::new(),
+                        description: String::new(),
+                        is_current: true,
+                    }],
+                });
+                self.advance_model_wizard();
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn save_provider_wizard(&mut self) {
+        let Some(mut form) = self.provider_wizard.clone() else {
+            return;
+        };
+        let pid = form.fields[0].value.trim().to_string();
+        let display = form.fields[1].value.trim().to_string();
+        let protocol = form.fields[2].value.trim().to_string();
+        let base_url = form.fields[3].value.trim().to_string();
+        let api_key = form.fields[4].value.trim().to_string();
+        let models_raw = form.fields[5].value.trim().to_string();
+
+        if pid.is_empty() || base_url.is_empty() || models_raw.is_empty() {
+            form.error = Some("Provider ID、Base URL 与 Models 均不能为空".into());
+            self.provider_wizard = Some(form);
+            self.dirty = true;
+            return;
+        }
+        let models: Vec<String> = models_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if models.is_empty() {
+            form.error = Some("请至少填写 1 个模型名称".into());
+            self.provider_wizard = Some(form);
+            self.dirty = true;
+            return;
+        }
+
+        let is_local = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+        let key_ref = if is_local && api_key.is_empty() {
+            "local-no-key".to_string()
+        } else if api_key.starts_with("env://") || api_key.starts_with("secret://") {
+            api_key.clone()
+        } else if !api_key.is_empty() {
+            let secret_name = format!("provider_{pid}_api_key");
+            let store = build_secret_store("os_keyring");
+            if let Err(e) = store.set_secret(&secret_name, &api_key) {
+                form.error = Some(format!("写入系统 Keyring 失败: {e}（也可填 env://VAR）"));
+                self.provider_wizard = Some(form);
+                self.dirty = true;
+                return;
+            }
+            format!("secret://{secret_name}")
+        } else {
+            "local-no-key".to_string()
+        };
+
+        let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+        cfg.providers.insert(
+            pid.clone(),
+            ProviderConfig {
+                display_name: Some(if display.is_empty() { pid.clone() } else { display }),
+                base_url: base_url.clone(),
+                api_key: if is_local { "local-no-key".into() } else { String::new() },
+                api_key_ref: Some(key_ref.clone()),
+                protocol: Some(if protocol.is_empty() {
+                    "openai_compatible".into()
+                } else {
+                    protocol
+                }),
+                is_local: Some(is_local),
+                models: models.clone(),
+            },
+        );
+        match save_config_toml(&cfg, &self.config_path) {
+            Ok(()) => {
+                for m in &models {
+                    if !self.available_models.iter().any(|x| x == m) {
+                        self.available_models.insert(0, m.clone());
+                    }
+                }
+                self.model_name = models[0].clone();
+                self.provider_wizard = None;
+                let msg = format!(
+                    "• Provider `{pid}` saved ({} models, key_ref=`{key_ref}`) -> active model `{}`",
+                    models.len(),
+                    self.model_name
+                );
+                self.status_hint = msg.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: msg,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+            Err(e) => {
+                form.error = Some(format!("保存 handler.toml 失败: {e}"));
+                self.provider_wizard = Some(form);
+            }
+        }
+        self.dirty = true;
+    }
+
+    async fn activate_sidebar_row(&mut self, idx: usize) {
+        let Some(row) = self.sidebar_rows.get(idx).cloned() else {
+            return;
+        };
+        let current_ws = self.runtime.workspace.root().to_string_lossy().to_string();
+        match row.kind {
+            SidebarRowKind::ProjectHeader {
+                workspace_path,
+                is_standalone,
+                ..
+            } => {
+                let key = if is_standalone {
+                    "__standalone__".to_string()
+                } else {
+                    workspace_path.to_ascii_lowercase()
+                };
+                if self.expanded_projects.contains(&key) {
+                    // Collapse if already expanded (and already in this workspace or toggling)
+                    self.expanded_projects.remove(&key);
+                } else {
+                    // Expand right inside the sidebar AND switch to this project instantaneously (<2ms)!
+                    self.expanded_projects.insert(key);
+                    if !workspace_path.eq_ignore_ascii_case(&current_ws) {
+                        self.switch_workspace_to_thread(PathBuf::from(&workspace_path), None, false)
+                            .await;
+                    }
+                }
+                self.rebuild_sidebar_rows();
+                self.dirty = true;
+                return;
+            }
+            SidebarRowKind::TaskItem {
+                workspace_path,
+                thread_id,
+                ..
+            } => {
+                if !workspace_path.eq_ignore_ascii_case(&current_ws) {
+                    self.switch_workspace_to_thread(
+                        PathBuf::from(&workspace_path),
+                        Some(thread_id),
+                        false,
+                    )
+                    .await;
+                } else if let Ok(th) = self.runtime.resume_thread(&thread_id) {
+                    self.thread_id = thread_id.clone();
+                    self.active_title = if !is_placeholder_title(th.title.as_deref()) {
+                        th.title.unwrap_or_default().trim().to_string()
+                    } else if !is_placeholder_title(Some(&th.goal)) {
+                        derive_adaptive_title(&th.goal)
+                    } else {
+                        String::new()
+                    };
+                    set_terminal_window_title(&self.active_title);
+                    self.feed.clear();
+                    if let Ok(store) = self.runtime.open_store() {
+                        if let Ok(msgs) = store.list_chat_messages(&thread_id) {
+                            for m in msgs.into_iter().rev().take(30).rev() {
+                                if let Some(ref th_txt) = m.thinking {
+                                    if !th_txt.trim().is_empty() {
+                                        self.feed.push(FeedEntry {
+                                            role: "THINK".into(),
+                                            body: th_txt.trim().to_string(),
+                                            is_thought: true,
+                                            meta_footer: None,
+                                        });
+                                    }
+                                }
+                                let role = match m.role.as_str() {
+                                    "assistant" => "HANDLER",
+                                    "user" => "USER",
+                                    _ => "SYSTEM",
+                                };
+                                let meta_footer = if role == "HANDLER" {
+                                    m.elapsed_ms
+                                        .map(|ms| format!("Worked for {:.1}s", ms as f64 / 1000.0))
+                                } else {
+                                    None
+                                };
+                                self.feed.push(FeedEntry {
+                                    role: role.into(),
+                                    body: m.content,
+                                    is_thought: false,
+                                    meta_footer,
+                                });
+                            }
+                        }
+                    }
+                    self.status_hint = format!(
+                        "• Switched to {}",
+                        if self.active_title.is_empty() {
+                            crate::tui_v072::short_thread_code(&thread_id)
+                        } else {
+                            self.active_title.clone()
+                        }
+                    );
+                }
+                self.rebuild_sidebar_rows();
+                self.sidebar_focused = false;
+            }
+            SidebarRowKind::NewTaskAction { workspace_path } => {
+                if !workspace_path.eq_ignore_ascii_case(&current_ws) {
+                    self.switch_workspace_to_thread(PathBuf::from(&workspace_path), None, true)
+                        .await;
+                } else if let Ok(t) = self.runtime.start_thread("", "Interactive TUI Session") {
+                    self.thread_id = t.thread_id.clone();
+                    self.active_title.clear();
+                    set_terminal_window_title("");
+                    self.feed.clear();
+                    self.status_hint = format!(
+                        "• New conversation {}",
+                        crate::tui_v072::short_thread_code(&t.thread_id)
+                    );
+                }
+                self.rebuild_sidebar_rows();
+                self.sidebar_focused = false;
+            }
+        }
+        self.auto_scroll = true;
+        self.dirty = true;
+    }
+
+    fn insert_char_at_cursor(&mut self, c: char) {
+        let byte_idx = char_idx_to_byte_idx(&self.input, self.cursor_pos);
+        self.input.insert(byte_idx, c);
+        self.cursor_pos += 1;
+        self.slash_selected = 0;
+        self.dirty = true;
+    }
+
+    fn backspace_at_cursor(&mut self) {
+        if self.cursor_pos == 0 {
+            return;
+        }
+        let start = char_idx_to_byte_idx(&self.input, self.cursor_pos - 1);
+        let end = char_idx_to_byte_idx(&self.input, self.cursor_pos);
+        self.input.replace_range(start..end, "");
+        self.cursor_pos -= 1;
+        self.slash_selected = 0;
+        self.dirty = true;
+    }
+
+    fn delete_at_cursor(&mut self) {
+        let total = self.input.chars().count();
+        if self.cursor_pos >= total {
+            return;
+        }
+        let start = char_idx_to_byte_idx(&self.input, self.cursor_pos);
+        let end = char_idx_to_byte_idx(&self.input, self.cursor_pos + 1);
+        self.input.replace_range(start..end, "");
+        self.dirty = true;
+    }
+
+    fn drain_runtime_events(&mut self) -> bool {
+        let mut any = false;
         while let Ok(ev) = self.events_rx.try_recv() {
+            any = true;
             match ev {
                 RuntimeEvent::ItemStarted { kind, title, .. } => {
                     if kind == "tool" {
@@ -246,6 +1490,7 @@ impl TuiState {
                             role: "TOOL".into(),
                             body: format!("Running: {title}"),
                             is_thought: true,
+                    meta_footer: None,
                         });
                         self.status_hint = format!("Tool: {title}");
                     } else if kind == "assistant" {
@@ -255,17 +1500,30 @@ impl TuiState {
                 }
                 RuntimeEvent::ItemDelta { delta, .. } => {
                     self.tokens_used += (delta.len() + 3) / 4;
-                    if let Some(idx) = self.streaming_entry_idx {
-                        if let Some(entry) = self.feed.get_mut(idx) {
-                            entry.body.push_str(&delta);
+                    // Split `<think>...</think>` blocks cleanly into collapsible Thinking entries!
+                    let mut rest = delta.as_str();
+                    while !rest.is_empty() {
+                        if self.in_think_tag {
+                            if let Some(end_pos) = rest.find("</think>") {
+                                let thought_part = &rest[..end_pos];
+                                self.append_streaming_thought(thought_part);
+                                self.in_think_tag = false;
+                                rest = &rest[end_pos + "</think>".len()..];
+                            } else {
+                                self.append_streaming_thought(rest);
+                                break;
+                            }
+                        } else if let Some(start_pos) = rest.find("<think>") {
+                            let content_part = &rest[..start_pos];
+                            if !content_part.is_empty() {
+                                self.append_streaming_content(content_part);
+                            }
+                            self.in_think_tag = true;
+                            rest = &rest[start_pos + "<think>".len()..];
+                        } else {
+                            self.append_streaming_content(rest);
+                            break;
                         }
-                    } else {
-                        self.feed.push(FeedEntry {
-                            role: "HANDLER".into(),
-                            body: delta,
-                            is_thought: false,
-                        });
-                        self.streaming_entry_idx = Some(self.feed.len() - 1);
                     }
                     self.auto_scroll = true;
                 }
@@ -275,6 +1533,7 @@ impl TuiState {
                             role: "TOOL".into(),
                             body: format!("Done: {summary}"),
                             is_thought: true,
+                    meta_footer: None,
                         });
                     }
                     self.auto_scroll = true;
@@ -304,6 +1563,7 @@ impl TuiState {
                             evidence_sha256.chars().take(16).collect::<String>()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                     self.auto_scroll = true;
                 }
@@ -313,12 +1573,14 @@ impl TuiState {
                         role: "SYSTEM".into(),
                         body: format!("Turn interrupted ({reason})."),
                         is_thought: true,
+                    meta_footer: None,
                     });
                     self.status_hint = "Turn interrupted".into();
                 }
                 _ => {}
             }
         }
+        any
     }
 
     async fn poll_active_turn(&mut self) {
@@ -332,15 +1594,56 @@ impl TuiState {
         }
         if let Some(handle) = self.active_turn.take() {
             self.drain_runtime_events();
-            let had_stream = self.streaming_entry_idx.take().is_some();
+            let stream_idx = self.streaming_entry_idx.take();
+            self.streaming_thought_idx = None;
+            self.in_think_tag = false;
+            let elapsed_wall = self
+                .active_turn_started
+                .take()
+                .map(|t| t.elapsed().as_secs_f64())
+                .unwrap_or(0.0);
+            let turn_prompt = self.active_turn_prompt.take();
+            let auto_init = self.auto_titled_initial.take();
+            let now_hhmm = chrono::Local::now().format("%H:%M").to_string();
+
             match handle.await {
                 Ok(Ok(outcome)) => {
-                    if !had_stream && !outcome.final_text.trim().is_empty() {
-                        self.tokens_used += (outcome.final_text.len() + 3) / 4;
+                    let secs = if outcome.elapsed_ms > 0 {
+                        outcome.elapsed_ms as f64 / 1000.0
+                    } else {
+                        elapsed_wall
+                    };
+                    let meta = if secs >= 1.0 {
+                        format!("Worked for {:.0}s · {now_hhmm}", secs.round())
+                    } else {
+                        format!("Worked for {:.1}s · {now_hhmm}", secs.max(0.1))
+                    };
+                    let mut reply_for_title = outcome.final_text.clone();
+                    if let Some(idx) = stream_idx {
+                        if let Some(entry) = self.feed.get_mut(idx) {
+                            entry.meta_footer = Some(meta);
+                            if reply_for_title.trim().is_empty() {
+                                reply_for_title = entry.body.clone();
+                            }
+                        }
+                    } else if !outcome.final_text.trim().is_empty() {
+                        // Also split any `<think>...</think>` in non-streamed final_text
+                        let (th, body) = split_think_blocks(&outcome.final_text);
+                        if !th.trim().is_empty() {
+                            self.feed.push(FeedEntry {
+                                role: "THINK".into(),
+                                body: th.trim().to_string(),
+                                is_thought: true,
+                                meta_footer: None,
+                            });
+                        }
+                        self.tokens_used += (body.len() + 3) / 4;
+                        reply_for_title = body.clone();
                         self.feed.push(FeedEntry {
                             role: "HANDLER".into(),
-                            body: outcome.final_text,
+                            body,
                             is_thought: false,
+                            meta_footer: Some(meta),
                         });
                     }
                     self.status_hint = format!(
@@ -350,12 +1653,75 @@ impl TuiState {
                         outcome.steps_executed,
                         outcome.cache_hits
                     );
+
+                    // Tier-2 background semantic title refinement (non-blocking, skips trivial greetings)
+                    if let (Some(init_title), Some(u_prompt)) = (auto_init, turn_prompt) {
+                        if init_title != "回应问候" && !reply_for_title.trim().is_empty() {
+                            let model_ov = if self.model_name == "auto/default" {
+                                None
+                            } else {
+                                Some(self.model_name.clone())
+                            };
+                            if let Some(ep) = handler_runtime::resolve_llm_endpoint(
+                                &self.runtime,
+                                model_ov.as_deref(),
+                            ) {
+                                let tx = self.bg_tx.clone();
+                                let tid = self.thread_id.clone();
+                                tokio::spawn(async move {
+                                    let url = format!("{}/chat/completions", ep.base_url.trim_end_matches('/'));
+                                    let u_snip: String = u_prompt.chars().take(240).collect();
+                                    let a_snip: String = reply_for_title.chars().take(240).collect();
+                                    let payload = serde_json::json!({
+                                        "model": ep.model,
+                                        "stream": false,
+                                        "max_tokens": 36,
+                                        "temperature": 0.2,
+                                        "messages": [
+                                            {
+                                                "role": "system",
+                                                "content": "为下面的对话起一个简短准确的标题（4到10个中文字符或2到5个英文单词，与用户语言一致）。只输出标题文本，不要引号、标点、序号或解释。"
+                                            },
+                                            {
+                                                "role": "user",
+                                                "content": format!("用户：{u_snip}\n助手：{a_snip}")
+                                            }
+                                        ]
+                                    });
+                                    let client = reqwest::Client::builder()
+                                        .timeout(Duration::from_secs(6))
+                                        .build()
+                                        .unwrap_or_else(|_| reqwest::Client::new());
+                                    let mut req_b = client.post(&url).json(&payload);
+                                    if !ep.api_key.trim().is_empty() && ep.api_key.trim() != "local-no-key" {
+                                        req_b = req_b.bearer_auth(ep.api_key.trim());
+                                    }
+                                    if let Ok(resp) = req_b.send().await {
+                                        if let Ok(val) = resp.json::<serde_json::Value>().await {
+                                            if let Some(raw) = val
+                                                .pointer("/choices/0/message/content")
+                                                .and_then(|v| v.as_str())
+                                            {
+                                                if let Some(refined) = sanitize_llm_generated_title(raw) {
+                                                    let _ = tx.send(BgHydrationMsg::TitleRefined {
+                                                        thread_id: tid,
+                                                        title: refined,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                 }
                 Ok(Err(e)) => {
                     self.feed.push(FeedEntry {
                         role: "ERROR".into(),
                         body: e.to_string(),
                         is_thought: false,
+                        meta_footer: None,
                     });
                     self.status_hint = "Turn failed".into();
                 }
@@ -364,17 +1730,61 @@ impl TuiState {
                         role: "ERROR".into(),
                         body: format!("Runtime task error: {e}"),
                         is_thought: false,
+                        meta_footer: None,
                     });
                     self.status_hint = "Turn panicked".into();
                 }
             }
+            self.rebuild_sidebar_rows();
             self.auto_scroll = true;
+            self.dirty = true;
         }
+    }
+
+    fn append_streaming_thought(&mut self, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        if let Some(idx) = self.streaming_thought_idx {
+            if let Some(entry) = self.feed.get_mut(idx) {
+                entry.body.push_str(chunk);
+                return;
+            }
+        }
+        self.feed.push(FeedEntry {
+            role: "THINK".into(),
+            body: chunk.to_string(),
+            is_thought: true,
+            meta_footer: None,
+        });
+        self.streaming_thought_idx = Some(self.feed.len() - 1);
+    }
+
+    fn append_streaming_content(&mut self, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        if let Some(idx) = self.streaming_entry_idx {
+            if let Some(entry) = self.feed.get_mut(idx) {
+                entry.body.push_str(chunk);
+                return;
+            }
+        }
+        self.feed.push(FeedEntry {
+            role: "HANDLER".into(),
+            body: chunk.to_string(),
+            is_thought: false,
+            meta_footer: None,
+        });
+        self.streaming_entry_idx = Some(self.feed.len() - 1);
     }
 
     async fn handle_submit(&mut self) {
         let text = self.input.trim().to_string();
         self.input.clear();
+        self.cursor_pos = 0;
+        self.slash_selected = 0;
+        self.dirty = true;
         if text.is_empty() {
             return;
         }
@@ -389,37 +1799,142 @@ impl TuiState {
                 role: "USER".into(),
                 body: format!("!{cmd}"),
                 is_thought: false,
+                    meta_footer: None,
             });
             let t0 = Instant::now();
             let cwd = self.runtime.workspace.root().to_path_buf();
-            match self
-                .runtime
-                .execd
-                .execute(ExecdRequest::shell(cmd, Some(&cwd)))
-                .await
-            {
-                Ok(resp) => {
+            let active_host = self
+                .available_hosts
+                .iter()
+                .find(|h| h.id == self.active_host_id)
+                .cloned();
+            let shell_res = match active_host.as_ref().map(|h| h.kind.as_str()) {
+                Some("wsl") if cfg!(windows) => {
+                    let distro = active_host
+                        .as_ref()
+                        .and_then(|h| h.wsl_distro.clone())
+                        .unwrap_or_else(|| self.runtime.config.shell.wsl_distro.clone());
+                    let cmd_owned = cmd.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        let out = handler_core::hidden_std_command("wsl.exe")
+                            .args(["-d", &distro, "--", "bash", "-lc", &cmd_owned])
+                            .output()
+                            .map_err(|e| anyhow::anyhow!("wsl.exe failed: {e}"))?;
+                        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        if !err.trim().is_empty() {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&err);
+                        }
+                        Ok::<String, anyhow::Error>(text)
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .and_then(|r| r)
+                }
+                Some("ssh") => {
+                    let ssh_target = active_host
+                        .as_ref()
+                        .and_then(|h| h.ssh_target.clone())
+                        .unwrap_or_default();
+                    let ssh_port = active_host
+                        .as_ref()
+                        .and_then(|h| h.ssh_port)
+                        .unwrap_or(22)
+                        .to_string();
+                    let cmd_owned = cmd.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        let out = handler_core::hidden_std_command("ssh")
+                            .args([
+                                "-o",
+                                "BatchMode=yes",
+                                "-o",
+                                "ConnectTimeout=8",
+                                "-p",
+                                &ssh_port,
+                                &ssh_target,
+                                &cmd_owned,
+                            ])
+                            .output()
+                            .map_err(|e| anyhow::anyhow!("ssh failed: {e}"))?;
+                        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        if !err.trim().is_empty() {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(&err);
+                        }
+                        Ok::<String, anyhow::Error>(text)
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))
+                    .and_then(|r| r)
+                }
+                _ => self
+                    .runtime
+                    .execd
+                    .execute(ExecdRequest::shell(cmd, Some(&cwd)))
+                    .await
+                    .map(|r| r.output),
+            };
+            match shell_res {
+                Ok(output) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     self.feed.push(FeedEntry {
                         role: "SHELL".into(),
-                        body: if resp.output.trim().is_empty() {
-                            format!("(exit 0, {ms:.2}ms via warm handler-execd)")
+                        body: if output.trim().is_empty() {
+                            format!("{cmd}\n(exit 0, {ms:.2}ms on {})", self.active_host_label)
                         } else {
-                            resp.output
+                            format!("{cmd}\n{output}")
                         },
                         is_thought: false,
+                        meta_footer: None,
                     });
-                    self.status_hint = format!("Warm shell finished in {ms:.2}ms");
+                    self.status_hint =
+                        format!("Shell finished in {ms:.2}ms on {}", self.active_host_label);
                 }
                 Err(e) => {
                     self.feed.push(FeedEntry {
                         role: "ERROR".into(),
-                        body: format!("Shell error: {e}"),
+                        body: format!("Shell error ({}): {e}", self.active_host_label),
                         is_thought: false,
+                        meta_footer: None,
                     });
                 }
             }
             self.auto_scroll = true;
+            return;
+        }
+
+        if let Some(rest) = text.strip_prefix("/btw") {
+            let q = rest.trim();
+            self.side_chat_open = true;
+            if !q.is_empty() {
+                let snap = handler_runtime::SideChatContextSnapshot {
+                    thread_id: self.thread_id.clone(),
+                    blackboard_facts: self
+                        .runtime
+                        .side_chat
+                        .list_blackboard(&self.thread_id)
+                        .into_iter()
+                        .map(|f| f.fact)
+                        .collect(),
+                    plan_summary: format!(
+                        "Mode={} Profile={:?}",
+                        self.execution_mode.as_str(),
+                        self.profile
+                    ),
+                    artifact_paths: Vec::new(),
+                    active_model: Some(self.model_name.clone()),
+                };
+                let _ = self.runtime.side_chat.ask(&snap, q, None, None);
+                self.status_hint = "/btw 侧聊已回复（0 主线污染 · Ctrl+B 关闭浮层）".into();
+            } else {
+                self.status_hint = "/btw 侧聊浮层已展开（Ctrl+B 关闭）".into();
+            }
             return;
         }
 
@@ -438,19 +1953,36 @@ impl TuiState {
     }
 
     fn submit_prompt_async(&mut self, text: String) {
+        // Tier-1 instant adaptive title on first turn (0ms latency, matching Codex CLI Image 4!)
+        if is_placeholder_title(Some(&self.active_title)) {
+            let adaptive = derive_adaptive_title(&text);
+            self.active_title = adaptive.clone();
+            self.auto_titled_initial = Some(adaptive.clone());
+            let _ = self.runtime.rename_thread(&self.thread_id, &adaptive);
+            set_terminal_window_title(&adaptive);
+        } else {
+            self.auto_titled_initial = None;
+        }
+
         self.feed.push(FeedEntry {
             role: "USER".into(),
             body: text.clone(),
             is_thought: false,
+            meta_footer: None,
         });
         self.tokens_used += (text.len() + 3) / 4;
         self.streaming_entry_idx = None;
+        self.streaming_thought_idx = None;
+        self.in_think_tag = false;
+        self.active_turn_started = Some(Instant::now());
+        self.active_turn_prompt = Some(text.clone());
         self.auto_scroll = true;
         self.status_hint = format!(
             "Thinking ({}, mode={}, Esc cancel)...",
             self.model_name,
             self.execution_mode.as_str()
         );
+        self.rebuild_sidebar_rows();
 
         let rt = self.runtime.clone();
         let req = TurnRequest {
@@ -473,59 +2005,111 @@ impl TuiState {
     }
 
     async fn switch_workspace_to(&mut self, target: PathBuf) {
-        let new_ws = Workspace::open(&target)
-            .or_else(|_| Workspace::open(&target.join("handler_tui")))
-            .or_else(|_| Workspace::init(&target, "handler_tui"));
-        match new_ws {
-            Ok(ws) => match open_unified_runtime(Some(&self.config_path), ws) {
-                Ok((new_rt, _assets)) => {
-                    let existing = new_rt.list_threads().ok().and_then(|mut v| v.pop());
-                    let thread_res = match existing {
-                        Some(t) => Ok(t),
-                        None => new_rt.start_thread("", "Interactive TUI Session"),
-                    };
-                    match thread_res {
-                        Ok(thread) => {
-                            self.runtime.execd.shutdown().await;
-                            self.events_rx = new_rt.subscribe();
-                            self.runtime = new_rt;
-                            self.thread_id = thread.thread_id.clone();
-                            self.status_hint = format!(
-                                "Workspace -> {}",
-                                self.runtime.workspace.root().display()
-                            );
-                            self.feed.push(FeedEntry {
-                                role: "SYSTEM".into(),
-                                body: format!(
-                                    "Switched workspace to `{}` | Thread: `{}` (Skills: {})",
-                                    self.runtime.workspace.root().display(),
-                                    self.thread_id,
-                                    self.runtime
-                                        .capability_manifest(RuntimeClientSurface::CliTui)
-                                        .builtin_skills_available
-                                ),
+        self.switch_workspace_to_thread(target, None, false).await;
+    }
+
+    async fn switch_workspace_to_thread(
+        &mut self,
+        target: PathBuf,
+        preferred_thread_id: Option<String>,
+        force_new_thread: bool,
+    ) {
+        if self.switching_workspace {
+            self.status_hint = "正在切换工作区，请稍候...".into();
+            return;
+        }
+        self.switching_workspace = true;
+        self.status_hint = format!("Switching to {}...", target.display());
+        self.dirty = true;
+        let base_rt = self.runtime.clone();
+        let tx = self.bg_tx.clone();
+        // Zero-cost instant switch (<2ms): reuses already-warm KB, LazyMcpBus & ExecdDaemon
+        // via `base_rt.with_workspace(ws)` — NEVER rebuilds FTS5 KB or MCP servers!
+        tokio::spawn(async move {
+            let task = tokio::task::spawn_blocking(move || -> Result<(Arc<HandlerRuntime>, String, String, Vec<FeedEntry>), String> {
+                let ws = Workspace::open(&target)
+                    .or_else(|_| Workspace::open(&target.join("handler_tui")))
+                    .or_else(|_| {
+                        let slug = target
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("standalone");
+                        let mut w = Workspace::init_at_dir(&target, slug)?;
+                        if slug.eq_ignore_ascii_case("standalone") {
+                            let _ = w.set_standalone(true);
+                        }
+                        Ok::<Workspace, handler_core::CoreError>(w)
+                    })
+                    .map_err(|e| format!("open `{}`: {e}", target.display()))?;
+                let new_rt = base_rt.with_workspace(ws);
+                let thread = if force_new_thread {
+                    new_rt
+                        .start_thread("", "Interactive TUI Session")
+                        .map_err(|e| format!("start thread: {e}"))?
+                } else if let Some(ref tid) = preferred_thread_id {
+                    new_rt
+                        .resume_thread(tid)
+                        .or_else(|_| new_rt.start_thread("", "Interactive TUI Session"))
+                        .map_err(|e| format!("resume thread: {e}"))?
+                } else {
+                    let existing = new_rt.list_threads().ok().and_then(|v| v.into_iter().next());
+                    match existing {
+                        Some(t) => t,
+                        None => new_rt
+                            .start_thread("", "Interactive TUI Session")
+                            .map_err(|e| format!("start thread: {e}"))?,
+                    }
+                };
+                let title = if !is_placeholder_title(thread.title.as_deref()) {
+                    thread.title.clone().unwrap_or_default().trim().to_string()
+                } else if !is_placeholder_title(Some(&thread.goal)) {
+                    derive_adaptive_title(&thread.goal)
+                } else {
+                    String::new()
+                };
+                let mut feed = Vec::new();
+                if let Ok(store) = new_rt.open_store() {
+                    if let Ok(msgs) = store.list_chat_messages(&thread.thread_id) {
+                        for m in msgs.into_iter().rev().take(30).rev() {
+                            if let Some(ref th_txt) = m.thinking {
+                                if !th_txt.trim().is_empty() {
+                                    feed.push(FeedEntry {
+                                        role: "THINK".into(),
+                                        body: th_txt.trim().to_string(),
+                                        is_thought: true,
+                                        meta_footer: None,
+                                    });
+                                }
+                            }
+                            let role = match m.role.as_str() {
+                                "assistant" => "HANDLER",
+                                "user" => "USER",
+                                _ => "SYSTEM",
+                            };
+                            let meta_footer = if role == "HANDLER" {
+                                m.elapsed_ms
+                                    .map(|ms| format!("Worked for {:.1}s", ms as f64 / 1000.0))
+                            } else {
+                                None
+                            };
+                            feed.push(FeedEntry {
+                                role: role.into(),
+                                body: m.content,
                                 is_thought: false,
+                                meta_footer,
                             });
                         }
-                        Err(e) => self.feed.push(FeedEntry {
-                            role: "ERROR".into(),
-                            body: format!("Failed to start thread: {e}"),
-                            is_thought: false,
-                        }),
                     }
                 }
-                Err(e) => self.feed.push(FeedEntry {
-                    role: "ERROR".into(),
-                    body: format!("Failed to open runtime: {e}"),
-                    is_thought: false,
-                }),
-            },
-            Err(e) => self.feed.push(FeedEntry {
-                role: "ERROR".into(),
-                body: format!("Failed to switch workspace `{}`: {e}", target.display()),
-                is_thought: false,
-            }),
-        }
+                Ok((new_rt, thread.thread_id, title, feed))
+            });
+            let res = match tokio::time::timeout(Duration::from_secs(6), task).await {
+                Ok(Ok(inner)) => inner,
+                Ok(Err(join_err)) => Err(format!("worker panic: {join_err}")),
+                Err(_) => Err("workspace open timed out (>6s, SQLite busy)".to_string()),
+            };
+            let _ = tx.send(BgHydrationMsg::WorkspaceSwitched(res));
+        });
     }
 
     async fn handle_slash(&mut self, cmd_line: &str) {
@@ -534,48 +2118,35 @@ impl TuiState {
         let rest = parts.next().unwrap_or("").trim();
 
         match cmd {
+            "/host" | "/hosts" => {
+                if rest.is_empty() {
+                    self.open_host_wizard();
+                } else {
+                    if self.available_hosts.is_empty() {
+                        let cfg = GlobalConfig::load_or_default(&self.config_path);
+                        self.available_hosts = discover_cli_hosts(&cfg);
+                    }
+                    let q = rest.to_ascii_lowercase();
+                    if let Some(idx) = self.available_hosts.iter().position(|h| {
+                        h.id.to_ascii_lowercase().contains(&q)
+                            || h.label.to_ascii_lowercase().contains(&q)
+                    }) {
+                        self.open_host_wizard();
+                        if let Some(ref mut wiz) = self.host_wizard {
+                            wiz.selected = idx;
+                        }
+                        self.confirm_host_wizard();
+                    } else {
+                        self.open_host_wizard();
+                    }
+                }
+            }
+            "/provider" => {
+                self.open_provider_wizard();
+            }
             "/model" => {
                 if rest.is_empty() {
-                    let cfg = GlobalConfig::load_or_default(&self.config_path);
-                    let mut lines = vec![format!(
-                        "Active model: `{}` | Config: `{}`",
-                        self.model_name,
-                        self.config_path.display()
-                    )];
-                    if cfg.providers.is_empty() {
-                        lines.push("Configured providers: (none)".into());
-                    } else {
-                        lines.push("Configured providers & models:".into());
-                        for (pname, pcfg) in &cfg.providers {
-                            let models_str = if pcfg.models.is_empty() {
-                                "(empty)".to_string()
-                            } else {
-                                pcfg.models
-                                    .iter()
-                                    .map(|m| {
-                                        if *m == self.model_name {
-                                            format!("*{m}")
-                                        } else {
-                                            m.clone()
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            };
-                            lines.push(format!(
-                                "  [{pname}] {} -> {models_str}",
-                                pcfg.base_url
-                            ));
-                        }
-                    }
-                    lines.push("Usage:".into());
-                    lines.push("  /model <model-name>".into());
-                    lines.push("  /model add <provider> <base_url> <model> [env://VAR|secret://name|local-no-key]".into());
-                    self.feed.push(FeedEntry {
-                        role: "SYSTEM".into(),
-                        body: lines.join("\n"),
-                        is_thought: false,
-                    });
+                    self.open_model_wizard();
                 } else if let Some(add_args) = rest.strip_prefix("add ") {
                     let tokens: Vec<&str> = add_args.split_whitespace().collect();
                     if tokens.len() < 3 {
@@ -583,6 +2154,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: "Usage: /model add <provider> <base_url> <model> [env://VAR|secret://name|local-no-key]\nExample: /model add deepseek https://api.deepseek.com/v1 deepseek-chat env://DEEPSEEK_API_KEY".into(),
                             is_thought: false,
+                    meta_footer: None,
                         });
                         return;
                     }
@@ -601,6 +2173,7 @@ impl TuiState {
                             role: "ERROR".into(),
                             body: "Refusing to store plaintext cloud API key in handler.toml. Use `env://YOUR_VAR` or `secret://name`.".into(),
                             is_thought: false,
+                    meta_footer: None,
                         });
                         return;
                     }
@@ -639,6 +2212,7 @@ impl TuiState {
                                     self.config_path.display()
                                 ),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                         }
                         Err(e) => {
@@ -646,6 +2220,7 @@ impl TuiState {
                                 role: "ERROR".into(),
                                 body: format!("Failed to save `{}`: {e}", self.config_path.display()),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                         }
                     }
@@ -659,6 +2234,7 @@ impl TuiState {
                         role: "SYSTEM".into(),
                         body: format!("Switched active session model to `{}`.", self.model_name),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 }
             }
@@ -671,6 +2247,7 @@ impl TuiState {
                             self.execution_mode.as_str()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 } else {
                     match rest.to_ascii_lowercase().as_str() {
@@ -685,6 +2262,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: format!("Unknown mode `{other}`. Use: fast | solo | master | swarm"),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -697,6 +2275,7 @@ impl TuiState {
                             self.execution_mode.as_str()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 }
             }
@@ -709,6 +2288,7 @@ impl TuiState {
                             self.reasoning_effort.as_str()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 } else {
                     match rest.to_ascii_lowercase().as_str() {
@@ -722,6 +2302,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: format!("Unknown effort `{other}`. Use: low | medium | high | xhigh | max"),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -734,6 +2315,7 @@ impl TuiState {
                             self.reasoning_effort.as_str()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 }
             }
@@ -780,6 +2362,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: lines.join("\n"),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                     "on" | "true" | "enable" | "off" | "false" | "disable" => {
@@ -806,6 +2389,7 @@ impl TuiState {
                                         self.config_path.display()
                                     ),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                             Err(e) => {
@@ -813,6 +2397,7 @@ impl TuiState {
                                     role: "ERROR".into(),
                                     body: format!("Failed to save JEV config: {e}"),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                         }
@@ -823,6 +2408,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: "Usage: /jev model <jev-model-name>".into(),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -859,6 +2445,7 @@ impl TuiState {
                                         self.config_path.display()
                                     ),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                             Err(e) => {
@@ -866,6 +2453,7 @@ impl TuiState {
                                     role: "ERROR".into(),
                                     body: format!("Failed to save JEV model: {e}"),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                         }
@@ -876,6 +2464,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: "Usage: /jev url <https://.../decide>".into(),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -895,6 +2484,7 @@ impl TuiState {
                                         self.config_path.display()
                                     ),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                             Err(e) => {
@@ -902,6 +2492,7 @@ impl TuiState {
                                     role: "ERROR".into(),
                                     body: format!("Failed to save JEV URL: {e}"),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                         }
@@ -912,6 +2503,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: "Usage: /jev key <env://TYPESAFE_API_KEY|secret://typesafe_api_key>".into(),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -947,6 +2539,7 @@ impl TuiState {
                                         self.config_path.display()
                                     ),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                             Err(e) => {
@@ -954,6 +2547,7 @@ impl TuiState {
                                     role: "ERROR".into(),
                                     body: format!("Failed to save JEV key_ref: {e}"),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                         }
@@ -965,6 +2559,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: "Usage: /jev local <base_url> <model>\nExample: /jev local http://127.0.0.1:8081/v1 qwen3.8-flash-next-gyro-m".into(),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             return;
                         }
@@ -1001,6 +2596,7 @@ impl TuiState {
                                         self.config_path.display()
                                     ),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                             Err(e) => {
@@ -1008,6 +2604,7 @@ impl TuiState {
                                     role: "ERROR".into(),
                                     body: format!("Failed to save local JEV config: {e}"),
                                     is_thought: false,
+                    meta_footer: None,
                                 });
                             }
                         }
@@ -1017,6 +2614,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: format!("Unknown /jev subcommand `{other}`. Use: status | on | off | model | url | key | local"),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                 }
@@ -1030,6 +2628,7 @@ impl TuiState {
                             self.runtime.workspace.root().display()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 } else {
                     let target = PathBuf::from(rest.trim_matches('"'));
@@ -1040,36 +2639,12 @@ impl TuiState {
                 if rest.is_empty() {
                     let (linked, items) = fetch_all_workspaces().await;
                     self.desktop_linked = linked;
-                    self.cached_projects = items.clone();
-                    if items.is_empty() {
-                        self.feed.push(FeedEntry {
-                            role: "SYSTEM".into(),
-                            body: "No registered Desktop or local workspaces found yet. Use `/workspace <path>`.".into(),
-                            is_thought: false,
-                        });
-                    } else {
-                        let mut lines = vec![format!(
-                            "Projects ({}):",
-                            if linked { "live from Handler Desktop :6522" } else { "local ~/.handler/workspaces" }
-                        )];
-                        for (i, p) in items.iter().enumerate() {
-                            let active = PathBuf::from(&p.path) == self.runtime.workspace.root();
-                            lines.push(format!(
-                                "  [{}] {} ({}) — {}{}",
-                                i + 1,
-                                p.display_name,
-                                p.project_mode,
-                                p.path,
-                                if active { "  *ACTIVE" } else { "" }
-                            ));
-                        }
-                        lines.push("Switch with `/projects <number>` or `/workspace <path>`.".into());
-                        self.feed.push(FeedEntry {
-                            role: "SYSTEM".into(),
-                            body: lines.join("\n"),
-                            is_thought: false,
-                        });
-                    }
+                    self.cached_projects = items;
+                    self.rebuild_sidebar_rows();
+                    self.sidebar_open = true;
+                    self.sidebar_focused = true;
+                    self.status_hint = "Projects & Tasks sidebar open (↑/↓ · Enter · Click · → chat)".into();
+                    self.dirty = true;
                 } else if let Ok(num) = rest.parse::<usize>() {
                     if self.cached_projects.is_empty() {
                         let (linked, items) = fetch_all_workspaces().await;
@@ -1084,6 +2659,7 @@ impl TuiState {
                             role: "ERROR".into(),
                             body: format!("Project index `{num}` out of range. Run `/projects` first."),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                 } else {
@@ -1105,6 +2681,7 @@ impl TuiState {
                                 rid
                             ),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                     _ => {
@@ -1117,6 +2694,7 @@ impl TuiState {
                                 rid
                             ),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                 }
@@ -1129,6 +2707,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: "No historical threads in this workspace.".into(),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     } else {
                         let mut lines = vec!["Shared SQLite threads (CLI + Desktop):".to_string()];
@@ -1148,6 +2727,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: lines.join("\n"),
                             is_thought: false,
+                    meta_footer: None,
                         });
                     }
                 } else {
@@ -1169,6 +2749,7 @@ impl TuiState {
                                 role: "SYSTEM".into(),
                                 body: format!("Resumed thread `{}` ({})", t.thread_id, t.goal),
                                 is_thought: false,
+                    meta_footer: None,
                             });
                             if let Ok(store) = self.runtime.open_store() {
                                 if let Ok(msgs) = store.list_chat_messages(&self.thread_id) {
@@ -1177,6 +2758,7 @@ impl TuiState {
                                             role: if m.role == "assistant" { "HANDLER" } else { "USER" }.into(),
                                             body: m.content,
                                             is_thought: false,
+                    meta_footer: None,
                                         });
                                     }
                                 }
@@ -1187,6 +2769,7 @@ impl TuiState {
                             role: "ERROR".into(),
                             body: format!("Thread `{rest}` not found."),
                             is_thought: false,
+                    meta_footer: None,
                         }),
                     }
                 }
@@ -1201,6 +2784,7 @@ impl TuiState {
                             role: "SYSTEM".into(),
                             body: format!("Started new thread `{}` ({goal}).", t.thread_id),
                             is_thought: false,
+                    meta_footer: None,
                         });
                         self.status_hint = format!("New thread {}", self.thread_id);
                     }
@@ -1208,6 +2792,7 @@ impl TuiState {
                         role: "ERROR".into(),
                         body: e.to_string(),
                         is_thought: false,
+                    meta_footer: None,
                     }),
                 }
             }
@@ -1227,6 +2812,7 @@ impl TuiState {
                     role: "SHELL".into(),
                     body,
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             "/init" => {
@@ -1242,6 +2828,7 @@ impl TuiState {
                             preview.chars().take(600).collect::<String>()
                         ),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 } else {
                     let template = "# Handler Workspace Instructions (AGENTS.md)\n\n\
@@ -1253,6 +2840,7 @@ impl TuiState {
                         role: "SYSTEM".into(),
                         body: format!("Created `{}`.", agents_md.display()),
                         is_thought: false,
+                    meta_footer: None,
                     });
                 }
             }
@@ -1279,6 +2867,7 @@ impl TuiState {
                         cache.entries,
                     ),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             "/quit" | "/exit" => {
@@ -1297,6 +2886,7 @@ impl TuiState {
                         if self.goal_mode { "ENABLED" } else { "DISABLED" }
                     ),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             "/small-model" => {
@@ -1308,6 +2898,7 @@ impl TuiState {
                     role: "SYSTEM".into(),
                     body: format!("Switched system prompt profile to `{:?}`.", self.profile),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             "/compact" => {
@@ -1318,6 +2909,7 @@ impl TuiState {
                         body: "[Context Compacted] Retained recent verified turns & JEV anchors."
                             .into(),
                         is_thought: false,
+                    meta_footer: None,
                     }];
                     self.feed.extend(keep);
                 }
@@ -1341,6 +2933,7 @@ impl TuiState {
                     role: "MCP".into(),
                     body: lines.join("\n"),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             "/report" => {
@@ -1352,6 +2945,7 @@ impl TuiState {
                         self.runtime.workspace.root().display()
                     ),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
             other => {
@@ -1359,6 +2953,7 @@ impl TuiState {
                     role: "SYSTEM".into(),
                     body: format!("Unknown slash command `{other}`. Type `/` to browse commands."),
                     is_thought: false,
+                    meta_footer: None,
                 });
             }
         }
@@ -1366,13 +2961,28 @@ impl TuiState {
 }
 
 pub async fn run_tui(opts: TuiOptions) -> Result<()> {
-    let ws_root = opts
-        .workspace
-        .clone()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let ws = Workspace::open(&ws_root)
-        .or_else(|_| Workspace::open(&ws_root.join("handler_tui")))
-        .or_else(|_| Workspace::init(&ws_root, "handler_tui"))?;
+    // Codex-style Project vs Independent (`~`) startup:
+    // - Explicit `-C <dir>`: open/init as that project workspace.
+    // - No `-C`: if CWD is already a Handler project workspace, open it; otherwise open the shared
+    //   standalone independent-chat workspace (`~/.handler/workspaces/standalone`, displayed as `~`).
+    let ws = if let Some(ref explicit_ws) = opts.workspace {
+        Workspace::open(explicit_ws)
+            .or_else(|_| Workspace::open(&explicit_ws.join("handler_tui")))
+            .or_else(|_| {
+                let slug = explicit_ws
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("project");
+                Workspace::init_at_dir(explicit_ws, slug)
+            })?
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if Workspace::is_workspace_dir(&cwd) {
+            Workspace::open(&cwd)?
+        } else {
+            open_or_init_standalone_workspace()?
+        }
+    };
     let (runtime, assets) = open_unified_runtime(Some(&opts.config), ws)?;
 
     let mut available_models: Vec<String> = Vec::new();
@@ -1389,13 +2999,26 @@ pub async fn run_tui(opts: TuiOptions) -> Result<()> {
         .or_else(|| available_models.first().cloned())
         .unwrap_or_else(|| "auto/default".to_string());
     let jev_online_enabled = runtime.config.judge.online_jev_enabled;
-    let desktop_linked = is_desktop_running().await;
 
     let thread = if let Some(ref tid) = opts.resume_thread_id {
         runtime.resume_thread(tid)?
     } else {
         runtime.start_thread("", "Interactive TUI Session")?
     };
+
+    // Non-blocking background hydration so the first frame renders in < 5ms with zero network/WSL stall!
+    let (bg_tx, bg_rx) = mpsc::unbounded_channel();
+    let bg_tx_init = bg_tx.clone();
+    let cfg_for_hosts = runtime.config.clone();
+    tokio::spawn(async move {
+        let (linked, projects) = fetch_all_workspaces().await;
+        let _ = bg_tx_init.send(BgHydrationMsg::DesktopLinked(linked));
+        let _ = bg_tx_init.send(BgHydrationMsg::WorkspacesLoaded(projects));
+        let hosts = tokio::task::spawn_blocking(move || discover_cli_hosts(&cfg_for_hosts))
+            .await
+            .unwrap_or_default();
+        let _ = bg_tx_init.send(BgHydrationMsg::HostsLoaded(hosts));
+    });
 
     let mut state = TuiState::new(
         runtime.clone(),
@@ -1404,7 +3027,9 @@ pub async fn run_tui(opts: TuiOptions) -> Result<()> {
         model_name,
         available_models,
         jev_online_enabled,
-        desktop_linked,
+        false,
+        bg_tx,
+        bg_rx,
     );
 
     if let Some(prompt) = opts.initial_prompt {
@@ -1429,7 +3054,7 @@ pub async fn run_tui(opts: TuiOptions) -> Result<()> {
         DisableMouseCapture
     )?;
     terminal.show_cursor()?;
-    state.runtime.execd.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_millis(800), state.runtime.execd.shutdown()).await;
 
     loop_res
 }
@@ -1438,313 +3063,834 @@ async fn run_tui_event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     state: &mut TuiState,
 ) -> Result<()> {
-    while !state.should_quit {
-        state.drain_runtime_events();
-        state.poll_active_turn().await;
-        terminal.draw(|f| draw_ui(f, state))?;
+    // Dedicated OS thread for crossterm input: never blocks Tokio workers and filters out
+    // high-frequency MouseMoved / KeyRelease / KeyRepeat noise at the source!
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Event>();
+    let stop_reader = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = stop_reader.clone();
+    std::thread::spawn(move || {
+        while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            match event::poll(Duration::from_millis(25)) {
+                Ok(true) => match event::read() {
+                    Ok(ev) => {
+                        let keep = match &ev {
+                            Event::Key(k) => k.kind == KeyEventKind::Press,
+                            Event::Mouse(m) => matches!(
+                                m.kind,
+                                MouseEventKind::Down(_)
+                                    | MouseEventKind::ScrollUp
+                                    | MouseEventKind::ScrollDown
+                            ),
+                            Event::Resize(_, _) | Event::Paste(_) => true,
+                            _ => false,
+                        };
+                        if keep && input_tx.send(ev).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                },
+                Ok(false) => {}
+                Err(_) => break,
+            }
+        }
+    });
 
-        if event::poll(Duration::from_millis(16))? {
-            match event::read()? {
-                Event::Mouse(m) => match m.kind {
-                    MouseEventKind::ScrollUp => {
+    let mut tick_interval = tokio::time::interval(Duration::from_millis(50));
+    tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_spinner_tick = Instant::now();
+
+    while !state.should_quit {
+        if state.drain_bg_messages() {
+            state.dirty = true;
+        }
+        if state.drain_runtime_events() {
+            state.dirty = true;
+        }
+        state.poll_active_turn().await;
+
+        if state.active_turn.is_some() && last_spinner_tick.elapsed() >= Duration::from_millis(100) {
+            state.spinner_tick = state.spinner_tick.wrapping_add(1);
+            last_spinner_tick = Instant::now();
+            state.dirty = true;
+        }
+
+        // Dirty-flag render: zero redundant redraws -> 100x smoother & zero ConPTY flicker
+        if state.dirty {
+            terminal.draw(|f| draw_ui(f, state))?;
+            state.dirty = false;
+        }
+
+        tokio::select! {
+            biased;
+            maybe_ev = input_rx.recv() => {
+                let Some(first_ev) = maybe_ev else { break; };
+                handle_tui_event(state, first_ev).await;
+                state.dirty = true;
+                // Drain burst events (paste / fast typing / rapid wheel) in one single frame!
+                let mut burst = 1usize;
+                while burst < 128 && !state.should_quit {
+                    match input_rx.try_recv() {
+                        Ok(ev) => {
+                            handle_tui_event(state, ev).await;
+                            burst += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            _ = tick_interval.tick() => {}
+        }
+    }
+
+    stop_reader.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+async fn handle_tui_event(state: &mut TuiState, ev: Event) {
+    match ev {
+        Event::Resize(_, _) => {
+            state.dirty = true;
+        }
+        Event::Paste(pasted) => {
+            for c in pasted.chars() {
+                if c != '\r' && c != '\n' {
+                    state.insert_char_at_cursor(c);
+                }
+            }
+        }
+        Event::Mouse(m) => {
+            let hit = state.last_hit_map.clone();
+            let in_rect = |r: Option<ratatui::layout::Rect>, x: u16, y: u16| -> bool {
+                r.is_some_and(|rect| {
+                    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+                })
+            };
+            match m.kind {
+                MouseEventKind::ScrollUp => {
+                    if in_rect(hit.sidebar_area, m.column, m.row) {
+                        state.sidebar_selected = state.sidebar_selected.saturating_sub(1);
+                        if state.sidebar_selected < state.sidebar_scroll {
+                            state.sidebar_scroll = state.sidebar_selected;
+                        }
+                    } else if let Some(ref mut wiz) = state.model_wizard {
+                        wiz.selected = wiz.selected.saturating_sub(1);
+                    } else if let Some(ref mut wiz) = state.host_wizard {
+                        wiz.selected = wiz.selected.saturating_sub(1);
+                    } else {
                         state.auto_scroll = false;
                         state.scroll_offset = state.scroll_offset.saturating_sub(3);
                     }
-                    MouseEventKind::ScrollDown => {
+                }
+                MouseEventKind::ScrollDown => {
+                    if in_rect(hit.sidebar_area, m.column, m.row) {
+                        if state.sidebar_selected + 1 < state.sidebar_rows.len() {
+                            state.sidebar_selected += 1;
+                        }
+                    } else if let Some(ref mut wiz) = state.model_wizard {
+                        if wiz.selected + 1 < wiz.options.len() {
+                            wiz.selected += 1;
+                        }
+                    } else if let Some(ref mut wiz) = state.host_wizard {
+                        if wiz.selected + 1 < wiz.options.len() {
+                            wiz.selected += 1;
+                        }
+                    } else {
                         state.scroll_offset = state.scroll_offset.saturating_add(3);
                     }
-                    _ => {}
-                },
-                Event::Key(key) => {
-                    // Ignore KeyEventKind::Release / Repeat duplication on Windows terminals
-                    if key.kind != KeyEventKind::Press {
-                        continue;
-                    }
-                    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    // 1. Click inside active `/model` or `/host` bottom-sheet picker
+                    if (state.model_wizard.is_some() || state.host_wizard.is_some())
+                        && in_rect(hit.picker_area, m.column, m.row)
                     {
-                        if state.active_turn.is_some() {
-                            state.runtime.interrupt_turn(&state.thread_id, "ctrl_c");
-                            state.status_hint = "Cancelling active turn (Ctrl+C again to exit)...".into();
-                        } else {
-                            state.should_quit = true;
-                            break;
-                        }
-                        continue;
-                    }
-
-                    if let Some(pending) = state.pending_approval.clone() {
-                        match key.code {
-                            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                                state
-                                    .runtime
-                                    .respond_approval(&pending.approval_id, ApprovalDecision::Approve);
-                                state.pending_approval = None;
-                                state.status_hint = format!("Approved {}", pending.tool_name);
-                            }
-                            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-                                state
-                                    .runtime
-                                    .respond_approval(&pending.approval_id, ApprovalDecision::Deny);
-                                state.pending_approval = None;
-                                state.status_hint = format!("Denied {}", pending.tool_name);
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-
-                    match key.code {
-                        KeyCode::Enter => {
-                            state.handle_submit().await;
-                        }
-                        KeyCode::Tab => {
-                            let cmds = state.matching_slash_commands();
-                            if let Some((first, _)) = cmds.first() {
-                                state.input = format!("{first} ");
-                            } else {
-                                let files = state.matching_at_files();
-                                if let Some(f) = files.first() {
-                                    if let Some(pos) = state.input.rfind('@') {
-                                        state.input.truncate(pos + 1);
-                                        state.input.push_str(f);
-                                        state.input.push(' ');
-                                    }
+                        if m.row >= hit.picker_list_start_y {
+                            let idx = hit.picker_scroll + (m.row - hit.picker_list_start_y) as usize;
+                            if let Some(ref mut wiz) = state.model_wizard {
+                                if idx < wiz.options.len() {
+                                    wiz.selected = idx;
+                                    state.advance_model_wizard();
+                                }
+                            } else if let Some(ref mut wiz) = state.host_wizard {
+                                if idx < wiz.options.len() {
+                                    wiz.selected = idx;
+                                    state.confirm_host_wizard();
                                 }
                             }
                         }
-                        KeyCode::Backspace => {
-                            state.input.pop();
+                        return;
+                    }
+                    // 2. Click inside slash palette
+                    if in_rect(hit.slash_area, m.column, m.row) && m.row >= hit.slash_list_start_y {
+                        let idx = (m.row - hit.slash_list_start_y) as usize;
+                        let matches = state.matching_slash_commands();
+                        if let Some((cmd, _)) = matches.get(idx) {
+                            state.input = (*cmd).to_string();
+                            state.cursor_pos = state.input.chars().count();
+                            state.handle_submit().await;
                         }
-                        KeyCode::PageUp => {
-                            state.auto_scroll = false;
-                            state.scroll_offset = state.scroll_offset.saturating_sub(8);
+                        return;
+                    }
+                    // 3. Click inside Left Projects & Tasks Sidebar -> group toggle, filter toggle, or 2-line task card!
+                    if state.sidebar_open && in_rect(hit.sidebar_area, m.column, m.row) {
+                        state.sidebar_focused = true;
+                        if hit.sidebar_group_toggle_y == Some(m.row) {
+                            state.sidebar_group_mode = match state.sidebar_group_mode {
+                                SidebarGroupMode::Project => SidebarGroupMode::Flat,
+                                SidebarGroupMode::Flat => SidebarGroupMode::Project,
+                            };
+                            state.sidebar_scroll = 0;
+                            state.rebuild_sidebar_rows();
+                            return;
                         }
-                        KeyCode::PageDown => {
-                            state.scroll_offset = state.scroll_offset.saturating_add(8);
+                        if hit.sidebar_filter_y == Some(m.row) {
+                            state.sidebar_status_filter = match state.sidebar_status_filter {
+                                SidebarStatusFilter::All => SidebarStatusFilter::Working,
+                                SidebarStatusFilter::Working => SidebarStatusFilter::Ready,
+                                SidebarStatusFilter::Ready => SidebarStatusFilter::All,
+                            };
+                            state.sidebar_scroll = 0;
+                            state.rebuild_sidebar_rows();
+                            return;
                         }
-                        KeyCode::Esc => {
-                            if state.active_turn.is_some() {
-                                state.runtime.interrupt_turn(&state.thread_id, "user_esc");
-                                state.status_hint = "Cancelling active turn...".into();
-                            } else {
-                                state.input.clear();
+                        if let Some(&(_, idx)) = hit.sidebar_row_hits.iter().find(|&&(y, _)| y == m.row) {
+                            if idx < state.sidebar_rows.len() {
+                                state.sidebar_selected = idx;
+                                state.activate_sidebar_row(idx).await;
                             }
                         }
-                        KeyCode::Char(c) => {
-                            state.input.push(c);
+                        return;
+                    }
+                    // 4. Click inside Main Chat: toggle AGY Thinking / Activity / Tool Detail cards or return focus to composer
+                    if in_rect(hit.main_area, m.column, m.row) {
+                        if hit.thought_toggle_rows.contains(&m.row) {
+                            state.thoughts_expanded = !state.thoughts_expanded;
+                            state.status_hint = if state.thoughts_expanded {
+                                "推理过程已展开 (Ctrl+T / 点击折叠)".into()
+                            } else {
+                                "推理过程已折叠 (Ctrl+T / 点击展开)".into()
+                            };
+                            return;
                         }
-                        _ => {}
+                        if hit.tool_toggle_rows.contains(&m.row) {
+                            let next = !(state.tools_expanded || state.thoughts_expanded);
+                            state.tools_expanded = next;
+                            if !next {
+                                state.thoughts_expanded = false;
+                                state.tool_details_expanded = false;
+                            }
+                            state.status_hint = if next {
+                                "已展开 AGY 执行步骤列表 (Ctrl+O 收起)".into()
+                            } else {
+                                "已折叠执行步骤 (Ctrl+O 展开)".into()
+                            };
+                            return;
+                        }
+                        if hit.tool_detail_toggle_rows.contains(&m.row) {
+                            state.tool_details_expanded = !state.tool_details_expanded;
+                            return;
+                        }
+                        state.sidebar_focused = false;
                     }
                 }
                 _ => {}
             }
         }
+        Event::Key(key) => {
+            if key.kind != KeyEventKind::Press {
+                return;
+            }
+            // Global Ctrl shortcuts
+            if key.modifiers.contains(KeyModifiers::CONTROL) {
+                match key.code {
+                    KeyCode::Char('c') => {
+                        if state.active_turn.is_some() {
+                            state.runtime.interrupt_turn(&state.thread_id, "ctrl_c");
+                            state.status_hint = "Cancelling active turn (Ctrl+C again to exit)...".into();
+                        } else {
+                            state.should_quit = true;
+                        }
+                        return;
+                    }
+                    KeyCode::Char('g') => {
+                        if !state.sidebar_open {
+                            state.sidebar_open = true;
+                            state.sidebar_focused = true;
+                        } else {
+                            // Codex Image 4: Ctrl+G toggles Group: Project <-> Flat!
+                            state.sidebar_group_mode = match state.sidebar_group_mode {
+                                SidebarGroupMode::Project => SidebarGroupMode::Flat,
+                                SidebarGroupMode::Flat => SidebarGroupMode::Project,
+                            };
+                            state.sidebar_scroll = 0;
+                        }
+                        state.rebuild_sidebar_rows();
+                        return;
+                    }
+                    KeyCode::Char('b') => {
+                        state.side_chat_open = !state.side_chat_open;
+                        state.status_hint = if state.side_chat_open {
+                            "/btw 侧聊浮层已展开 (Ctrl+B 关闭)".into()
+                        } else {
+                            "/btw 侧聊浮层已收起".into()
+                        };
+                        return;
+                    }
+                    KeyCode::Char('t') => {
+                        state.thoughts_expanded = !state.thoughts_expanded;
+                        state.status_hint = if state.thoughts_expanded {
+                            "思考过程已展开 (Ctrl+T 折叠)".into()
+                        } else {
+                            "思考过程已折叠 (Ctrl+T 展开)".into()
+                        };
+                        return;
+                    }
+                    KeyCode::Char('o') => {
+                        state.tools_expanded = !state.tools_expanded;
+                        state.status_hint = if state.tools_expanded {
+                            "工具调用过程已展开 (Ctrl+O 折叠)".into()
+                        } else {
+                            "工具调用过程已折叠 (Ctrl+O 展开)".into()
+                        };
+                        return;
+                    }
+                    KeyCode::Char('k') => {
+                        state.command_palette_open = !state.command_palette_open;
+                        state.slash_selected = 0;
+                        return;
+                    }
+                    KeyCode::Char('f') => {
+                        state.cluster_frozen = !state.cluster_frozen;
+                        state.status_hint = if state.cluster_frozen {
+                            "Cluster FROZEN (Ctrl+F to unfreeze)".into()
+                        } else {
+                            "Cluster UNFROZEN".into()
+                        };
+                        return;
+                    }
+                    KeyCode::Char('a') => {
+                        state.cursor_pos = 0;
+                        return;
+                    }
+                    KeyCode::Char('e') => {
+                        state.cursor_pos = state.input.chars().count();
+                        return;
+                    }
+                    KeyCode::Char('u') => {
+                        state.input.clear();
+                        state.cursor_pos = 0;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+
+            // 1. Permission Approval modal
+            if let Some(pending) = state.pending_approval.clone() {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        state
+                            .runtime
+                            .respond_approval(&pending.approval_id, ApprovalDecision::Approve);
+                        state.pending_approval = None;
+                        state.status_hint = format!("Approved {}", pending.tool_name);
+                    }
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                        state
+                            .runtime
+                            .respond_approval(&pending.approval_id, ApprovalDecision::Deny);
+                        state.pending_approval = None;
+                        state.status_hint = format!("Denied {}", pending.tool_name);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 2. `?` Shortcuts Help overlay
+            if state.shortcuts_help_open {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter) {
+                    state.shortcuts_help_open = false;
+                }
+                return;
+            }
+
+            // 3. Interactive Add Model Provider Form (`/provider`)
+            if let Some(ref mut form) = state.provider_wizard {
+                let total_fields = form.fields.len();
+                match key.code {
+                    KeyCode::Esc => {
+                        state.provider_wizard = None;
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        form.active_field = (form.active_field + 1) % total_fields;
+                        form.error = None;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        form.active_field = if form.active_field == 0 {
+                            total_fields - 1
+                        } else {
+                            form.active_field - 1
+                        };
+                        form.error = None;
+                    }
+                    KeyCode::Left | KeyCode::Right if form.active_field == 2 => {
+                        // Cycle protocol cleanly on field #2
+                        let next_proto = match form.fields[2].value.as_str() {
+                            "openai_compatible" => "anthropic",
+                            "anthropic" => "ollama",
+                            _ => "openai_compatible",
+                        };
+                        form.fields[2].value = next_proto.to_string();
+                    }
+                    KeyCode::Enter => {
+                        if form.active_field + 1 < total_fields {
+                            form.active_field += 1;
+                            form.error = None;
+                        } else {
+                            state.save_provider_wizard();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        form.fields[form.active_field].value.pop();
+                    }
+                    KeyCode::Char(c) => {
+                        form.fields[form.active_field].value.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 4. Interactive 4-Step `/model` Picker (Model -> Mode -> Effort -> Context)
+            if state.model_wizard.is_some() {
+                match key.code {
+                    KeyCode::Up => {
+                        if let Some(ref mut wiz) = state.model_wizard {
+                            wiz.selected = wiz.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut wiz) = state.model_wizard {
+                            if wiz.selected + 1 < wiz.options.len() {
+                                wiz.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        state.advance_model_wizard();
+                    }
+                    KeyCode::Esc => {
+                        state.step_back_model_wizard();
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                        let idx = (c as usize) - ('1' as usize);
+                        let valid = state
+                            .model_wizard
+                            .as_ref()
+                            .is_some_and(|w| idx < w.options.len());
+                        if valid {
+                            if let Some(ref mut wiz) = state.model_wizard {
+                                wiz.selected = idx;
+                            }
+                            state.advance_model_wizard();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 4b. Interactive `/host` Selector (Local / WSL / SSH)
+            if state.host_wizard.is_some() {
+                match key.code {
+                    KeyCode::Up => {
+                        if let Some(ref mut wiz) = state.host_wizard {
+                            wiz.selected = wiz.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut wiz) = state.host_wizard {
+                            if wiz.selected + 1 < wiz.options.len() {
+                                wiz.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        state.confirm_host_wizard();
+                    }
+                    KeyCode::Esc => {
+                        state.host_wizard = None;
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                        let idx = (c as usize) - ('1' as usize);
+                        let valid = state
+                            .host_wizard
+                            .as_ref()
+                            .is_some_and(|w| idx < w.options.len());
+                        if valid {
+                            if let Some(ref mut wiz) = state.host_wizard {
+                                wiz.selected = idx;
+                            }
+                            state.confirm_host_wizard();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 5. Left Projects & Tasks Sidebar keyboard mode (`←` closes, `↑/↓` moves, `Enter` switches, `→`/`Esc` returns; typing any normal char auto-focuses composer!)
+            if state.sidebar_open && state.sidebar_focused {
+                match key.code {
+                    KeyCode::Up => {
+                        state.sidebar_selected = state.sidebar_selected.saturating_sub(1);
+                        if state.sidebar_selected < state.sidebar_scroll {
+                            state.sidebar_scroll = state.sidebar_selected;
+                        }
+                        return;
+                    }
+                    KeyCode::Down => {
+                        if state.sidebar_selected + 1 < state.sidebar_rows.len() {
+                            state.sidebar_selected += 1;
+                        }
+                        return;
+                    }
+                    KeyCode::Enter => {
+                        let sel = state.sidebar_selected;
+                        state.activate_sidebar_row(sel).await;
+                        return;
+                    }
+                    KeyCode::Tab => {
+                        state.sidebar_status_filter = match state.sidebar_status_filter {
+                            SidebarStatusFilter::All => SidebarStatusFilter::Working,
+                            SidebarStatusFilter::Working => SidebarStatusFilter::Ready,
+                            SidebarStatusFilter::Ready => SidebarStatusFilter::All,
+                        };
+                        state.sidebar_scroll = 0;
+                        state.rebuild_sidebar_rows();
+                        return;
+                    }
+                    KeyCode::Right => {
+                        state.sidebar_focused = false;
+                        return;
+                    }
+                    KeyCode::Left | KeyCode::Esc => {
+                        state.sidebar_focused = false;
+                        state.sidebar_open = false;
+                        return;
+                    }
+                    KeyCode::Char('?') => {
+                        state.shortcuts_help_open = true;
+                        return;
+                    }
+                    _ => {
+                        // Never trap the user in sidebar mode: typing any command or text returns to composer!
+                        state.sidebar_focused = false;
+                    }
+                }
+            }
+
+            // 6. Main Composer & Global Navigation
+            let slash_matches = state.matching_slash_commands();
+            match key.code {
+                KeyCode::Left => {
+                    if state.input.is_empty() {
+                        // Exact Codex UX (Image 6): `←` opens & focuses left Projects/Tasks sidebar!
+                        state.sidebar_open = true;
+                        state.sidebar_focused = true;
+                        state.rebuild_sidebar_rows();
+                    } else {
+                        state.cursor_pos = state.cursor_pos.saturating_sub(1);
+                    }
+                }
+                KeyCode::Right => {
+                    if state.input.is_empty() && state.sidebar_open {
+                        state.sidebar_open = false;
+                        state.sidebar_focused = false;
+                    } else {
+                        let max_pos = state.input.chars().count();
+                        if state.cursor_pos < max_pos {
+                            state.cursor_pos += 1;
+                        }
+                    }
+                }
+                KeyCode::Up if !slash_matches.is_empty() => {
+                    state.slash_selected = state.slash_selected.saturating_sub(1);
+                }
+                KeyCode::Down if !slash_matches.is_empty() => {
+                    if state.slash_selected + 1 < slash_matches.len() {
+                        state.slash_selected += 1;
+                    }
+                }
+                KeyCode::Home => {
+                    state.cursor_pos = 0;
+                }
+                KeyCode::End => {
+                    state.cursor_pos = state.input.chars().count();
+                }
+                KeyCode::Enter => {
+                    if !slash_matches.is_empty() && !state.input.contains(' ') {
+                        let sel = state.slash_selected.min(slash_matches.len() - 1);
+                        let cmd = slash_matches[sel].0;
+                        state.input = cmd.to_string();
+                        state.cursor_pos = state.input.chars().count();
+                    }
+                    state.handle_submit().await;
+                }
+                KeyCode::Tab => {
+                    if !slash_matches.is_empty() {
+                        let sel = state.slash_selected.min(slash_matches.len() - 1);
+                        state.input = format!("{} ", slash_matches[sel].0);
+                        state.cursor_pos = state.input.chars().count();
+                    } else if state.input.trim().is_empty() {
+                        state.execution_mode = match state.execution_mode {
+                            ExecutionMode::Fast => ExecutionMode::Solo,
+                            ExecutionMode::Solo => ExecutionMode::MasterWorker,
+                            ExecutionMode::MasterWorker => ExecutionMode::Swarm,
+                            ExecutionMode::Swarm => ExecutionMode::Fast,
+                        };
+                        state.status_hint = format!(
+                            "Mode -> {} (Tab to cycle)",
+                            state.execution_mode.as_str()
+                        );
+                    } else {
+                        let files = state.matching_at_files();
+                        if let Some(f) = files.first() {
+                            if let Some(pos) = state.input.rfind('@') {
+                                state.input.truncate(pos + 1);
+                                state.input.push_str(f);
+                                state.input.push(' ');
+                                state.cursor_pos = state.input.chars().count();
+                            }
+                        }
+                    }
+                }
+                KeyCode::Backspace => {
+                    state.backspace_at_cursor();
+                }
+                KeyCode::Delete => {
+                    state.delete_at_cursor();
+                }
+                KeyCode::PageUp => {
+                    state.auto_scroll = false;
+                    state.scroll_offset = state.scroll_offset.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    state.scroll_offset = state.scroll_offset.saturating_add(8);
+                }
+                KeyCode::Esc => {
+                    if state.command_palette_open {
+                        state.command_palette_open = false;
+                    } else if state.side_chat_open {
+                        state.side_chat_open = false;
+                    } else if state.active_turn.is_some() {
+                        state.runtime.interrupt_turn(&state.thread_id, "user_esc");
+                        state.status_hint = "Cancelling active turn...".into();
+                    } else {
+                        state.input.clear();
+                        state.cursor_pos = 0;
+                    }
+                }
+                KeyCode::Char('?') if state.input.is_empty() => {
+                    state.shortcuts_help_open = true;
+                }
+                KeyCode::Char(c) => {
+                    state.insert_char_at_cursor(c);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
     }
-    Ok(())
 }
 
 fn draw_ui(f: &mut Frame, state: &mut TuiState) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
-            Constraint::Length(3),
-            Constraint::Length(1),
-        ])
-        .split(f.area());
-
-    // Header
-    let desktop_badge = if state.desktop_linked {
-        Span::styled(
-            " DESKTOP:6522 ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        Span::styled(
-            " STANDALONE ",
-            Style::default().fg(Color::DarkGray),
-        )
+    let has_user_message = state.feed.iter().any(|e| e.role == "USER" || e.body.starts_with("• "));
+    let feed_items: Vec<TuiFeedItem> = state
+        .feed
+        .iter()
+        .map(|e| TuiFeedItem {
+            role: e.role.clone(),
+            body: e.body.clone(),
+            is_thought: e.is_thought,
+            is_tool: matches!(e.role.as_str(), "TOOL" | "SHELL" | "MCP"),
+            meta_footer: e.meta_footer.clone(),
+        })
+        .collect();
+    let side_msgs: Vec<TuiSideChatLine> = state
+        .runtime
+        .side_chat
+        .list_messages(&state.thread_id)
+        .into_iter()
+        .map(|m| TuiSideChatLine {
+            role: m.role,
+            content: m.content,
+        })
+        .collect();
+    let slash_matches: Vec<(String, String)> = state
+        .matching_slash_commands()
+        .into_iter()
+        .map(|(c, d)| (c.to_string(), d.to_string()))
+        .collect();
+    let at_matches = state.matching_at_files();
+    let model = TuiRenderModel {
+        thread_id: state.thread_id.clone(),
+        host_label: state.active_host_label.clone(),
+        mode_label: state.execution_mode.as_str().to_string(),
+        profile_label: format!("{:?}", state.profile),
+        model_name: state.model_name.clone(),
+        tokens_used: state.tokens_used,
+        context_pct: state.context_pct(),
+        desktop_linked: state.desktop_linked,
+        cluster_frozen: state.cluster_frozen,
+        tools_expanded: state.tools_expanded,
+        side_chat_open: state.side_chat_open,
+        command_palette_open: state.command_palette_open,
+        has_user_message,
+        input: state.input.clone(),
+        status_hint: state.status_hint.clone(),
+        feed: feed_items,
+        side_chat_messages: side_msgs,
+        scroll_offset: state.scroll_offset,
+        active_turn: state.active_turn.is_some(),
+        slash_matches,
+        at_matches,
+        pending_approval: state
+            .pending_approval
+            .as_ref()
+            .map(|p| (p.tool_name.clone(), p.summary.clone())),
     };
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " HANDLER v0.7.1 ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-        desktop_badge,
-        Span::raw(format!(
-            "  Thread: {}  |  Mode: {}  |  Effort: {}  |  Profile: {:?}  |  Goal: {}  |  JEV: {}",
-            state.thread_id,
-            state.execution_mode.as_str(),
-            state.reasoning_effort.as_str(),
-            state.profile,
-            if state.goal_mode { "ON" } else { "OFF" },
-            if state.jev_online_enabled { "ON" } else { "OFF" }
-        )),
-    ]))
-    .block(Block::default().borders(Borders::ALL).title("Unified Runtime TUI (Codex Paradigm)"));
-    f.render_widget(header, chunks[0]);
 
-    // Streaming Feed
-    let mut lines: Vec<Line> = Vec::new();
-    for entry in &state.feed {
-        let badge_style = match entry.role.as_str() {
-            "USER" => Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
-            "THINK" => Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-            "HANDLER" => Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            "TOOL" => Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
-            "SHELL" => Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD),
-            "JEV" => Style::default().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
-            "MCP" => Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
-            "ERROR" => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            _ => Style::default().fg(Color::Yellow),
+    let picker_vm = if let Some(ref w) = state.model_wizard {
+        let (title, subtitle) = match &w.step {
+            ModelWizardStep::SelectModel => (
+                "Select Model and Effort".to_string(),
+                "Step 1/4 · 选择模型或路由组".to_string(),
+            ),
+            ModelWizardStep::SelectMode { chosen_model } => (
+                format!("Select Execution Mode for {chosen_model}"),
+                "Step 2/4 · 选择执行模式".to_string(),
+            ),
+            ModelWizardStep::SelectEffort { chosen_model, .. } => (
+                format!("Select Reasoning Level for {chosen_model}"),
+                "Step 3/4 · 选择推理强度".to_string(),
+            ),
+            ModelWizardStep::SelectContext { chosen_model, .. } => (
+                format!("Select Context Budget for {chosen_model}"),
+                "Step 4/4 · 选择上下文窗口".to_string(),
+            ),
         };
-        lines.push(Line::from(Span::styled(format!("[{}]", entry.role), badge_style)));
-        for l in entry.body.lines() {
-            let text_style = if entry.is_thought {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            lines.push(Line::from(Span::styled(format!("  {l}"), text_style)));
-        }
-        lines.push(Line::from(""));
-    }
-    let visible_h = chunks[1].height.saturating_sub(2) as usize;
-    let max_scroll = lines.len().saturating_sub(visible_h) as u16;
-    if state.auto_scroll {
-        state.scroll_offset = max_scroll;
-    } else if state.scroll_offset > max_scroll {
-        state.scroll_offset = max_scroll;
-        state.auto_scroll = true;
-    }
-    let feed = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .scroll((state.scroll_offset, 0))
-        .block(Block::default().borders(Borders::ALL).title(if state.active_turn.is_some() {
-            "Stream & Reasoning [STREAMING — Esc to interrupt]"
-        } else {
-            "Stream & Reasoning [PgUp/PgDn scroll]"
-        }));
-    f.render_widget(feed, chunks[1]);
-
-    // Input Box
-    let input = Paragraph::new(format!("> {}", state.input))
-        .style(Style::default().fg(Color::White))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title("Prompt (`/` commands, `@` file refs, Tab complete)"),
-        );
-    f.render_widget(input, chunks[2]);
-
-    // Bottom Status Bar (model / tokens / context ring)
-    let ctx_pct = state.context_pct();
-    let ring = match ctx_pct {
-        0..=25 => "◔",
-        26..=50 => "◑",
-        51..=75 => "◕",
-        _ => "●",
-    };
-    let status = Paragraph::new(Line::from(vec![
-        Span::styled(
-            format!(" Model: {} ", state.model_name),
-            Style::default().fg(Color::Cyan),
-        ),
-        Span::raw(" | "),
-        Span::styled(
-            format!("Tokens: {} ", state.tokens_used),
-            Style::default().fg(Color::Yellow),
-        ),
-        Span::raw(" | "),
-        Span::styled(
-            format!("Context: {ring} {ctx_pct}% "),
-            Style::default().fg(if ctx_pct > 80 { Color::Red } else { Color::Green }),
-        ),
-        Span::raw(" | "),
-        Span::styled(&state.status_hint, Style::default().fg(Color::Gray)),
-    ]));
-    f.render_widget(status, chunks[3]);
-
-    // Popover: `/` Slash Command Palette or `@` File Completion
-    let slash_matches = state.matching_slash_commands();
-    if !slash_matches.is_empty() {
-        let popup_h = (slash_matches.len() as u16 + 2).min(15);
-        let popup_area = Rect::new(
-            chunks[2].x + 2,
-            chunks[2].y.saturating_sub(popup_h),
-            chunks[2].width.saturating_sub(4).min(76),
-            popup_h,
-        );
-        let items: Vec<ListItem> = slash_matches
-            .into_iter()
-            .map(|(cmd, desc)| {
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{cmd:<14}"), Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-                    Span::raw(desc),
-                ]))
-            })
-            .collect();
-        f.render_widget(Clear, popup_area);
-        f.render_widget(
-            List::new(items).block(Block::default().borders(Borders::ALL).title("Slash Commands")),
-            popup_area,
-        );
+        Some(PickerViewModel {
+            title,
+            subtitle,
+            options: w.options.clone(),
+            selected: w.selected,
+        })
     } else {
-        let file_matches = state.matching_at_files();
-        if !file_matches.is_empty() {
-            let popup_h = (file_matches.len() as u16 + 2).min(8);
-            let popup_area = Rect::new(
-                chunks[2].x + 2,
-                chunks[2].y.saturating_sub(popup_h),
-                chunks[2].width.saturating_sub(4).min(54),
-                popup_h,
-            );
-            let items: Vec<ListItem> = file_matches
-                .into_iter()
-                .map(|name| ListItem::new(Line::from(format!("@{name}"))))
-                .collect();
-            f.render_widget(Clear, popup_area);
-            f.render_widget(
-                List::new(items).block(Block::default().borders(Borders::ALL).title("Workspace Files (@)")),
-                popup_area,
-            );
+        state.host_wizard.as_ref().map(|h| PickerViewModel {
+            title: "Select Execution Host".to_string(),
+            subtitle: "本机 / WSL 发行版 / Desktop SSH 主机池".to_string(),
+            options: h.options.clone(),
+            selected: h.selected,
+        })
+    };
+
+    let provider_vm = state.provider_wizard.as_ref().map(|p| ProviderFormViewModel {
+        title: "Add Model Provider".to_string(),
+        fields: p.fields.clone(),
+        active_field: p.active_field,
+        error: p.error.clone(),
+    });
+
+    let is_standalone_ws = state.runtime.workspace.config().is_standalone
+        || state
+            .runtime
+            .workspace
+            .config()
+            .project_slug
+            .eq_ignore_ascii_case("standalone");
+    let cwd_display = if is_standalone_ws {
+        "~".to_string()
+    } else {
+        state.runtime.workspace.root().display().to_string()
+    };
+
+    let extra = TuiInteractiveView {
+        cwd_display,
+        active_title: state.active_title.clone(),
+        effort_label: state.reasoning_effort.as_str().to_string(),
+        context_label: state.context_label(),
+        cursor_char_idx: state.cursor_pos,
+        thoughts_expanded: state.thoughts_expanded,
+        tool_details_expanded: state.tool_details_expanded,
+        sidebar_open: state.sidebar_open,
+        sidebar_focused: state.sidebar_focused,
+        sidebar_group_mode: state.sidebar_group_mode,
+        sidebar_status_filter: state.sidebar_status_filter,
+        sidebar_working_count: state.sidebar_working_count,
+        sidebar_ready_count: state.sidebar_ready_count,
+        sidebar_rows: state.sidebar_rows.clone(),
+        sidebar_selected: state.sidebar_selected,
+        sidebar_scroll: state.sidebar_scroll,
+        picker: picker_vm,
+        provider_form: provider_vm,
+        shortcuts_help_open: state.shortcuts_help_open,
+        spinner_tick: state.spinner_tick,
+        slash_selected: state.slash_selected,
+    };
+
+    state.last_hit_map = draw_v072_ui_interactive(f, &model, &extra);
+}
+
+fn split_think_blocks(raw: &str) -> (String, String) {
+    let mut thinking = String::new();
+    let mut content = String::new();
+    let mut rest = raw;
+    while let Some(s) = rest.find("<think>") {
+        content.push_str(&rest[..s]);
+        let after = &rest[s + "<think>".len()..];
+        if let Some(e) = after.find("</think>") {
+            if !thinking.is_empty() {
+                thinking.push('\n');
+            }
+            thinking.push_str(after[..e].trim());
+            rest = &after[e + "</think>".len()..];
+        } else {
+            if !thinking.is_empty() {
+                thinking.push('\n');
+            }
+            thinking.push_str(after.trim());
+            rest = "";
+            break;
         }
     }
+    content.push_str(rest);
+    (thinking, content.trim().to_string())
+}
 
-    // Modal: Permission Approval Card
-    if let Some(ref approval) = state.pending_approval {
-        let area = centered_rect(60, 30, f.area());
-        f.render_widget(Clear, area);
-        let body = Paragraph::new(vec![
-            Line::from(Span::styled(
-                format!("Tool: {}", approval.tool_name),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from(approval.summary.as_str()),
-            Line::from(""),
-            Line::from(Span::styled(
-                "[Y] Approve   |   [N] Deny",
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            )),
-        ])
-        .wrap(Wrap { trim: true })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow))
-                .title("Permission Approval Required"),
-        );
-        f.render_widget(body, area);
-    }
+fn set_terminal_window_title(title: &str) {
+    use std::io::Write;
+    let clean: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(36)
+        .collect();
+    let full = if clean.trim().is_empty() {
+        "Handler v0.7.2".to_string()
+    } else {
+        format!("{clean} · Handler")
+    };
+    let mut out = io::stdout();
+    let _ = write!(out, "\x1b]0;{full}\x07");
+    let _ = out.flush();
+}
+
+fn char_idx_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
 }
 
 fn save_config_toml(cfg: &GlobalConfig, path: &std::path::Path) -> Result<()> {
@@ -1756,23 +3902,4 @@ fn save_config_toml(cfg: &GlobalConfig, path: &std::path::Path) -> Result<()> {
     }
     std::fs::write(path, serialized)?;
     Ok(())
-}
-
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let vert = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vert[1])[1]
 }

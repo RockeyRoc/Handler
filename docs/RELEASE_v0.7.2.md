@@ -1,0 +1,138 @@
+# Handler v0.7.2 完整变更与功能总结
+
+* **发布日期**：`2026-12-25`
+* **版本标签**：`v0.7.2`
+* **许可证**：`Apache-2.0`
+* **本地部署路径**：`C:\Users\roc\AppData\Local\Handler`（含 `Handler.exe`、`handler.exe`、`handler-server.exe`）
+* **验证结果**：`T51–T68`（18/18 PASS）+ `T01–T50` 回归套件 + `npx tsc --noEmit && vite build` + Tauri `cargo check` / Release 编译部署全部通过
+
+---
+
+## 一、v0.7.2 核心架构底座
+
+### 1. 原生融合集群（Native Fused Cluster）、武器库投射与严格模式边界
+- **严格执行模式边界（`ModeExecutorPolicy`）**：
+  - `MasterWorker` 模式严格限定仅调度内部预设子智能体（拒绝外部 CLI 与远程 Runner）。
+  - `Swarm` 模式开放内部子智能体 + 已启用的外部 CLI（Codex / Claude Code / CyberStrike / Grok / Antigravity CLI / OpenCode / OpenClaw / Pi / Hermes / DeepSeek Harness）+ 零信任远程 Runner。
+- **武器库投射与统一网关注入（`crates/handler-gateway/src/worker_launcher.rs`、`ArsenalView.tsx`）**：
+  - 自动向外部 CLI 投射本地网关 `:6520/v1`、L4 容错防护 MCP 总线 `:6522/mcp`、`minimal.md`/`guided.md` 规范提示词及 `scripts/lib/h.py`。
+  - 支持配置角色亲和（`Commander` / `Soldier` / `Reviewer`）、并发上限、绑定主机及「网关代理就绪」状态标识。
+- **停滞零包袱审阅官与黑板接力（`crates/handler-swarm/src/cluster_control.rs`）**：
+  - 连续多步无新证据时自动触发零历史包袱 `Reviewer`（借调 `judge` 组或显式 `Reviewer` 成员）介入破局。
+  - 为单轮 CLI（Codex / Grok 等）提供压缩黑板接力，跨轮保留高价值发现。
+- **集群控制面与零信任远程 Runner**：
+  - 支持非破坏性 `Freeze / Unfreeze`、误报 Flag 重开（保留黑板证据）、按组成本预算熔断。
+  - 远程 Runner（SSH / WSL / Execd / Docker）支持 15 分钟一次性注册令牌、CA 指纹校验、`Drain` / `Resume` / 密钥轮换 / 不可逆 `Revoke`。
+
+### 2. 单核权威 App-Server（`127.0.0.1:6522`）
+- `handler-server` 在 `127.0.0.1:6522` 统一提供 `/rpc`、`/ws/rpc` 与 L4 防护 `/mcp` 端点，实现完整的 v0.7.2 JSON-RPC 2.0 协议（`thread/attach` 6 位 `#short_id`、`side_chat/*`、`cluster/*`、`browser/*`、`writeup/generate`、`flag/mark_false_positive`）。
+- CLI 新增 `handler attach <short_id>` 无缝接管会话。
+
+### 3. 四层第一性原理工具引擎（L1–L4）与双 Profile KV-Cache 稳定性
+- **双 Profile 升级（`prompts/profiles/minimal.md`、`prompts/profiles/guided.md`、`prompt_assembler.rs`）**：
+  - 实现字节级一致的冻结前缀（`assemble_kv_stable_prompt`）与 `<16K` 压缩状态增量尾部注入，最大化 KV-Cache 命中率。
+- **L1 程序化代码执行模式（`crates/handler-runtime/src/code_mode.rs`、`scripts/lib/h.py`）**：
+  - 常驻温热 Python Worker 预载 `h` SDK（`h.http`、`h.re`、`h.mcp.*`、`h.submit_flag`、`h.blackboard`），将 20+ 轮顺序探测压缩为 1 轮执行，显著降低 Token 消耗。
+- **L2 PASTE 只读推测执行（`crates/handler-runtime/src/speculative.rs`）**：
+  - 零副作用纯只读工具预取并写入 `ReadOnlyToolCache`（30s TTL、`<1ms` 命中），100% 拒绝写/删/POST/利用类工具。
+- **L3 零轮次确定性增强器（`crates/handler-runtime/src/enrichers.rs`）**：
+  - `<5ms` 确定性 `BannerCveEnricher`、`HttpArtifactEnricher`（JWT 自动解码与框架指纹提示）、`BinaryQuickTriageEnricher`，结合 `AgenticPlanCache` 与冷资产降级追踪（`AssetHitTracker`）。
+- **L4 协议感知 MCP 容错盾（`crates/handler-runtime/src/mcp_shield.rs`）**：
+  - 参数别名自愈、字符串到整数自动类型修正、结构化错误改写、瞬态重试与连续 3 次失败熔断器。
+
+### 4. 人工质感可复现 Writeup 与两级浏览器状态持久化
+- **`writeup-human-craft` 技能与引擎（`skills/writeup-human-craft/SKILL.md`、`crates/handler-core/src/writeup.rs`）**：
+  - 基于 `:6521` 原始 HTTP 流量生成研究者级 SRC & CTF Writeup，自动标注 `<-- [修改点]`、自动脱敏 Cookie / Bearer / 手机号 / 证件号、过滤临时噪点、执行 SHA-256 复现门禁并支持导出 `writeup_bundle.zip`。
+- **两级浏览器状态（`crates/handler-core/src/browser_state.rs`）**：
+  - 项目级登录态（`.handler/browser_profile/`）与线程级快照（`browser_state.json`）分离，CTF 模式下严格隔离每题独立 Cookie Jar。
+
+---
+
+## 二、Desktop 侧边伴随聊天（`/btw` SideChatPanel）深度打磨
+
+- **零污染单会话侧聊设计（`apps/handler-desktop/src/components/SideChatPanel.tsx`、`RightDrawer.tsx`）**：
+  - 右侧抽屉新增 `侧聊` 标签页，主输入框输入 `/btw <问题>` 直接分流至侧聊，不阻塞、不打断、不污染主线历史与 KV-Cache。
+  - 精简为**单一纯净侧聊会话**（移除多余的 `+` 多支线标签切换），去除绿色边框线，整体采用与主对话一致的黑/灰配色，底部输入框高度与主对话严格对齐（`153px`）。
+- **与主对话一致的底部操作栏与二级级联配置**：
+  - 保留 `+` 上传文件、拖拽上传文件、二级级联配置弹窗（**模式**默认单体 + **模型** + **推理强度** + **上下文**）、提示词选择、上下文占用圆环统计、发送执行按钮。
+- **真实流式侧聊后端（`apps/handler-desktop/src-tauri/src/commands.rs`、`state/mod.rs`、`crates/handler-runtime/src/side_chat.rs`）**：
+  - 接入真实流式 LLM 推理（`side_chat_ask` + `handler://side-chat-delta`），彻底替换早期的占位回显。
+  - 只读挂载当前主对话上下文、工作区交付物与黑板摘要，并根据问题意图自动匹配并注入本地技能（如 `writeup-human-craft` 写 WP）。
+  - 每条侧聊回复支持一键 **`注入主线指令`（Steer）** 与 **`沉淀到黑板`（Pin）**。
+
+---
+
+## 三、Handler CLI TUI v0.7.2 全面重构与 100× 流畅度提升
+
+- **视觉与交互体验全面对齐 Desktop 与 Codex CLI（`crates/handler-cli/src/tui_v072.rs`、`tui.rs`、`main.rs`）**：
+  - 采用与 Desktop 一致的**绿黑极客主题色**，欢迎页居中展示 Handler 点阵 Logo 与一行核心健康状态胶囊。
+  - **多级交互式配置菜单**：
+    - `/model`：依次串联选择 **模型 → 模式 → 推理强度 → 上下文**（上下文按 `16K / 32K / 128K / 256K / 512K / 1M` 排序，默认 `256K`）。
+    - `/provider`：内置交互式**添加模型供应商**表单（支持名称、协议、Base URL、API Key、默认模型）。
+    - `/host`：内置交互式**执行主机选择**弹窗（支持本机、WSL 各发行版、SSH 主机即时切换）。
+- **仿 Codex CLI 侧边栏与极速工作区切换**：
+  - 明确区分**独立对话（`~`）**与**项目分组**，项目支持展开/折叠查看历史任务，支持**左右方向键与鼠标点击**快速切换项目和任务。
+  - 修复此前 CLI 打开项目无响应/报错的问题，新增 `HandlerRuntime::with_workspace`，切换项目耗时 `<2ms`。
+- **修复卡死与中文输入法（CJK IME）定位问题**：
+  - 根除事件循环阻塞导致的 CLI 卡死问题，实现 60fps 流畅流式渲染。
+  - 引入 `set_cursor_position` + `unicode_display_width` 精确同步终端硬件光标位置，修复输入中文时输入法候选框错位与遮挡问题。
+- **仿 AGY 可折叠思考与工具步骤 + 用户白条高亮**：
+  - 用户输入消息采用高对比度浅色/灰白高亮条展示，对话层次一目了然。
+  - 推理思考过程（`Ctrl+T` 或鼠标点击）与工具调用细节（`Ctrl+O` 或鼠标点击）均支持一键折叠与展开。
+
+---
+
+## 四、Desktop + CLI 双层自适应对话命名
+
+- 新增共享命名引擎 [title.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/crates/handler-core/src/title.rs)：
+  - **第一层（`<1ms` 规则即时提炼）**：自动剥离口语前缀、URL 噪点与指令标签，瞬间生成高信噪比短标题。
+  - **第二层（异步轻量模型润色）**：后台基于首轮内容进一步精炼语义化标题，Desktop 与 CLI 同步生效。
+
+---
+
+## 五、Desktop UI 精致化与 100× 渲染性能优化
+
+- **全局胶囊化与文案去噪（`ArsenalView.tsx`、`TeamManageModal.tsx`）**：
+  - 全量将旧下拉框与表单控件升级为胶囊组件（`CapsuleSelect` / `CapsuleSwitch` / `rounded-full`），消除原生 `<select>` 割裂感。
+  - 清理界面上暴露的内部工程代号（移除 `(Sapper-v2)`、`(Armory Projection · v0.7.2)` 等字样）。
+- **底部终端面板体验与性能升级（`BottomTerminalPanel.tsx`、`InteractivePtyTerminal.tsx`、`host_pty.rs`）**：
+  - 终端标签栏与 `+` 下拉菜单中所有外部 CLI 均展示**真实官方品牌 Logo**（`<AgentBrandIcon>`），并支持实时 `接管输入 / 交还集群` 与 `Freeze / Unfreeze`。
+  - **0ms 瞬切终端标签**：多终端会话采用 CSS 显隐保活挂载，切换标签零重载、零闪烁。
+  - **高吞吐终端渲染优化**：`InteractivePtyTerminal` 引入 `requestAnimationFrame` 批量合帧写入、`ResizeObserver` 防抖与 `React.memo` 隔离重渲染；后端 PTY 读取缓冲由 4KB 提升至 `16KB`，大幅降低高频输出时的 IPC 开销。
+
+---
+
+## 六、外部 CLI Agent 检测修复、终端启动加固与固定双窗格网关布局
+
+### 1. 修复终端启动外部 CLI 的三大报错
+- **修复 `OpenCode` 与 `CyberStrike` 的 `CMD.EXE UNC paths are not supported` 报错**：
+  - 根因：Windows 原先优先匹配 `.cmd` 包装脚本，在 WSL UNC 工作目录（`\\wsl.localhost\...`）下执行 `.cmd` 会拉起 `CMD.EXE` 触发 UNC 报错并退回 `C:\Windows`。
+  - 修复：在 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 将 Windows 可执行扩展名优先级改为 `.exe` → `.ps1` → `.cmd` → `.bat`，若命中的 `.cmd` 存在同目录 `.ps1`（如 `opencode.ps1`、`cyberstrike.ps1`）则自动升级为 `.ps1`；在 [host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 统一通过 `powershell.exe -NoLogo -NoExit -ExecutionPolicy Bypass` 原生执行，彻底绕过 `CMD.EXE`；对确无 `.ps1` 的纯 `.cmd` 在 UNC 目录下自动走 `pushd` 映射临时盘符兜底。
+- **修复 `Codex CLI` 终端提示未找到 `codex`**：
+  - 根因：`host_pty.rs` 未复用武器库的打包二进制探测逻辑。
+  - 修复：[host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 改为直接调用 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 的单一解析入口 `resolve_cli_binary_path`，并新增自动探测原生 Codex Desktop 路径 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 以及 VS Code / Cursor / Antigravity 扩展内置 `codex.exe`。
+
+### 2. 修复 `Antigravity CLI` 与 `OpenClaw` 识别不到 + 删除 `VS Code`
+- **Antigravity CLI (`agy`)**：新增探测 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`、`%LOCALAPPDATA%\Antigravity`、`%APPDATA%\Antigravity\bin` 等路径，并在 [BrandIcons.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/BrandIcons.tsx) 补充 `agy` 品牌图标映射。
+- **OpenClaw (`openclaw`)**：新增扫描 PATH / 全局 npm 目录下的 `node_modules\openclaw\openclaw.mjs` 与 `dist\index.js`（命中本机 `D:\npm-global\node_modules\openclaw\openclaw.mjs`）以及解析 `~/.openclaw/gateway.cmd` 入口；同时在 [host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 与 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 支持通过 `node <entry.mjs>` 直接启动；在 [agent_wiring.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/agent_wiring.rs) 优先定位 `~/.openclaw/openclaw.json`。
+- **移除 `VS Code` 选项**：已从 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs)、[ArsenalView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ArsenalView.tsx) 与 [bridge.ts](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/api/bridge.ts) 中移除。
+
+### 3. `Agent 网关` 固定高度双滚动窗口布局
+- 参考演示视频优化 [ArsenalView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ArsenalView.tsx) 的 `Agent 网关` 标签页：
+  - 上方「**已安装**」与下方「**未安装**」均改为**固定高度、独立内部滚动**的圆角卡片窗口（`已安装` 固定 `310px`、`未安装` 固定 `220px`），两个窗口同屏齐整展示、各自流畅滚动。
+  - 优化单行紧凑排版，并在右上角提供一键**刷新检测**胶囊按钮。
+
+---
+
+## 七、主要涉及文件索引
+
+| 模块 | 关键文件 |
+| --- | --- |
+| 核心引擎 / 命名 / 浏览器 / Writeup | `crates/handler-core/src/{config.rs, title.rs, browser_state.rs, writeup.rs, workspace.rs}` |
+| 运行时 L1–L4 / 侧聊引擎 | `crates/handler-runtime/src/{code_mode.rs, speculative.rs, enrichers.rs, mcp_shield.rs, side_chat.rs, prompt_assembler.rs, engine.rs, react.rs}` |
+| 集群控制与网关投射 | `crates/handler-swarm/src/{cluster_control.rs, ctf_pipeline.rs}`、`crates/handler-gateway/src/{router.rs, worker_launcher.rs}` |
+| 单核 App-Server 与 CLI TUI | `crates/handler-server/src/{lib.rs, main.rs}`、`crates/handler-cli/src/{tui_v072.rs, tui.rs, main.rs, assets.rs}` |
+| Desktop Rust 后端（检测 / PTY / 接线） | `apps/handler-desktop/src-tauri/src/{host_pty.rs, agent_wiring.rs, commands.rs, agent.rs, agent_modes.rs, state/arsenal.rs, state/mod.rs}` |
+| Desktop 前端（侧聊 / 网关 / 终端 / 图标） | `apps/handler-desktop/src/components/{SideChatPanel.tsx, ArsenalView.tsx, BottomTerminalPanel.tsx, InteractivePtyTerminal.tsx, BrandIcons.tsx, RightDrawer.tsx, TeamManageModal.tsx}` |
+| 技能与脚本 | `skills/writeup-human-craft/SKILL.md`、`prompts/profiles/{minimal.md, guided.md}`、`scripts/lib/h.py` |
+| 回归测试 | `crates/handler-bench/tests/regression_t51_t68.rs` |

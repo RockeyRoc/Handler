@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "handler-bench"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -763,6 +763,7 @@ dependencies = [
  "handler-server",
  "handler-store",
  "handler-swarm",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -775,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "handler-brain"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -797,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "handler-cli"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -832,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "handler-collab"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -856,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "handler-core"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "chrono",
  "regex",
@@ -871,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "handler-execd"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -888,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "handler-gateway"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -915,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "handler-judge"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -932,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "handler-llm"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -948,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "handler-mcp"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -974,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "handler-runner"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -992,9 +993,10 @@ dependencies = [
 
 [[package]]
 name = "handler-runtime"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "dashmap",
  "handler-brain",
@@ -1019,13 +1021,14 @@ dependencies = [
 
 [[package]]
 name = "handler-server"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
  "handler-core",
  "handler-runtime",
+ "handler-swarm",
  "serde",
  "serde_json",
  "tokio",
@@ -1036,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "handler-store"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "chrono",
  "handler-core",
@@ -1051,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "handler-swarm"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -6533,24 +6533,18 @@ where
         user_msg.attachments_json = serde_json::to_string(&req.attachments).ok();
     }
     let user_sess = SessionMessageRecord::new(run_id, "user", &effective_user_turn);
+    let mut auto_titled_this_turn: Option<String> = None;
     let (chat_history, session_history, latest_anchor, mut core_state, mut milestone_id) = {
         let g = store.lock().await;
         let _ = g.update_run_status(run_id, RunStatus::Running);
         let existing_run = g.get_run(run_id).ok();
-        if existing_run
-            .as_ref()
-            .and_then(|r| r.title.as_deref())
-            .is_none_or(|t| t.trim().is_empty())
-        {
-            let short_title: String = trimmed_prompt
-                .lines()
-                .next()
-                .unwrap_or(trimmed_prompt)
-                .chars()
-                .take(40)
-                .collect();
+        if handler_core::is_placeholder_title(
+            existing_run.as_ref().and_then(|r| r.title.as_deref()),
+        ) {
+            let short_title = handler_core::derive_adaptive_title(trimmed_prompt);
             if !short_title.is_empty() {
                 let _ = g.rename_run(run_id, &short_title);
+                auto_titled_this_turn = Some(short_title);
             }
         }
         g.insert_chat_message(&user_msg)?;
@@ -10838,6 +10832,62 @@ where
             RunStatus::Completed
         },
     );
+    // Tier-2 semantic adaptive title refinement (fast 2.5s-capped non-blocking LLM call;
+    // final_report is already streamed to the UI above, and never overwrites manual renames).
+    if let Some(ref initial_auto) = auto_titled_this_turn {
+        if !cancel.is_cancelled()
+            && stream_fatal_err.is_none()
+            && initial_auto != "回应问候"
+            && !final_content.trim().is_empty()
+        {
+            let still_auto = g
+                .get_run(run_id)
+                .ok()
+                .and_then(|r| r.title)
+                .is_none_or(|cur| cur == *initial_auto || handler_core::is_placeholder_title(Some(&cur)));
+            if still_auto {
+                let http_t = state.shared_http.clone();
+                let target_t = target.clone();
+                let user_snip: String = trimmed_prompt.chars().take(280).collect();
+                let asst_snip: String = final_content.chars().take(280).collect();
+                let title_url = format!("{}/chat/completions", target_t.base_url.trim_end_matches('/'));
+                let title_payload = json!({
+                    "model": target_t.model,
+                    "stream": false,
+                    "max_tokens": 36,
+                    "temperature": 0.2,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "为下面的对话起一个简短准确的标题（4到10个中文字符或2到5个英文单词，与用户语言一致）。只输出标题文本，不要引号、标点、序号或任何解释。"
+                        },
+                        {
+                            "role": "user",
+                            "content": format!("用户：{user_snip}\n助手：{asst_snip}")
+                        }
+                    ]
+                });
+                let mut req_b = http_t.post(&title_url).json(&title_payload);
+                if !target_t.api_key.trim().is_empty() && target_t.api_key.trim() != "local-no-key" {
+                    req_b = req_b.bearer_auth(target_t.api_key.trim());
+                }
+                if let Ok(Ok(resp)) =
+                    tokio::time::timeout(Duration::from_millis(2500), req_b.send()).await
+                {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(raw_title) = val
+                            .pointer("/choices/0/message/content")
+                            .and_then(|v| v.as_str())
+                        {
+                            if let Some(refined) = handler_core::sanitize_llm_generated_title(raw_title) {
+                                let _ = g.rename_run(run_id, &refined);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let final_db_usage = g.estimate_run_context_usage(run_id, ctx_budget).ok();
     let final_usage = build_truthful_context_usage(
         run_id,

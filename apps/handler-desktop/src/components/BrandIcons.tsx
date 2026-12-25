@@ -137,6 +137,7 @@ const AGENT_ICON_MAP: Record<string, string> = {
   codex: "/icons/codex-color.svg",
   antigravity: "/icons/antigravity-color.svg",
   antigravity_cli: "/icons/antigravity-color.svg",
+  agy: "/icons/antigravity-color.svg",
   opencode: "/icons/opencode.svg",
   cursor: "/icons/cursor.svg",
   vscode: "/icons/vscode.svg",

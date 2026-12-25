@@ -2125,7 +2125,7 @@ export const HackerBrowserPane: React.FC<HackerBrowserPaneProps> = ({
               <div className="flex flex-col items-center space-y-3">
                 <HandlerLogo variant="full" size={42} />
                 <div className="flex items-center flex-wrap justify-center gap-x-2.5 gap-y-1 text-[10px] font-mono tracking-wider text-neutral-500 uppercase">
-                  <span className="text-emerald-400/90">● v0.7.1 CHROMIUM</span>
+                  <span className="text-emerald-400/90">● v0.7.2 CHROMIUM</span>
                   <span>/</span>
                   <span>{isProjectProfile ? "PROJECT ISOLATED" : "SHARED PROFILE"}</span>
                   <span>/</span>

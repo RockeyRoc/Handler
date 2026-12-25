@@ -334,7 +334,7 @@ impl DesktopState {
         let gw_listen = self.gateway_listen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let endpoint = format!("http://{gw_listen}/v1");
 
-        // Curated 11 CLI agents for Handler Unified Gateway injection (CLI-first, zero clutter).
+        // Curated 10 CLI agents for Handler Unified Gateway injection (CLI-first, zero clutter).
         let mut specs: Vec<(&str, &str, &str, &str, Vec<&str>, &str, bool)> = vec![
             ("codex", "Codex CLI", "codex", "host", vec!["code_audit", "pwn"], "full_gateway", false),
             ("claude", "Claude Code CLI", "claude", "host", vec!["code_audit", "web"], "full_gateway", false),
@@ -342,7 +342,6 @@ impl DesktopState {
             ("grok", "Grok", "grok", "host", vec!["code_audit", "web", "exploit"], "full_gateway", false),
             ("antigravity_cli", "Antigravity CLI", "agy", "host", vec!["agent", "code_audit"], "full_gateway", false),
             ("opencode", "OpenCode", "opencode", "host", vec!["recon", "exploit"], "full_gateway", false),
-            ("vscode", "VS Code", "code", "host", vec!["cli", "editor"], "full_gateway", false),
             ("openclaw", "OpenClaw", "openclaw", "host", vec!["automation"], "full_gateway", false),
             ("pi", "Pi", "pi", "host", vec!["code_audit", "exploit"], "full_gateway", false),
             ("hermes", "Hermes", "hermes", "host", vec!["agent", "automation"], "full_gateway", false),
@@ -1247,7 +1246,19 @@ impl DesktopState {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if cfg!(windows) && (ext == "cmd" || ext == "bat") {
+            if cfg!(windows) && ext == "ps1" {
+                let ps_bin = handler_runner::resolve_powershell_binary()
+                    .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+                let mut c = hidden_command(&ps_bin);
+                c.args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                    .arg(resolved)
+                    .args(&args);
+                c
+            } else if ext == "mjs" || ext == "js" || ext == "cjs" {
+                let mut c = hidden_command("node");
+                c.arg(resolved).args(&args);
+                c
+            } else if cfg!(windows) && (ext == "cmd" || ext == "bat") {
                 let mut c = hidden_command("cmd.exe");
                 c.arg("/C").arg(resolved).args(&args);
                 c
@@ -1689,7 +1700,7 @@ impl DesktopState {
             if let Ok(client) = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(15))
-                .user_agent("Handler-Desktop/0.7.1")
+                .user_agent("Handler-Desktop/0.7.2")
                 .build()
             {
                 // 1. Prefer single-file registry.json first (avoids 60 req/h GitHub Contents API rate limit)
@@ -2140,7 +2151,7 @@ impl DesktopState {
             let client = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(25))
-                .user_agent("Handler-Desktop/0.7.1")
+                .user_agent("Handler-Desktop/0.7.2")
                 .build()?;
 
             // 1a. v0.6.6 §6.4: Full recursive directory download via GitHub Trees API (NEVER download only single SKILL.md!).
@@ -2775,19 +2786,31 @@ fn extra_cli_search_dirs() -> Vec<PathBuf> {
         dirs.extend(std::env::split_paths(&path_var));
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
-        dirs.push(PathBuf::from(&appdata).join("npm"));
-        dirs.push(PathBuf::from(&appdata).join("Claude Code Router").join("bin"));
+        let ad = PathBuf::from(&appdata);
+        dirs.push(ad.join("npm"));
+        dirs.push(ad.join("Claude Code Router").join("bin"));
+        dirs.push(ad.join("Antigravity").join("bin"));
     }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(&local_app).join("Programs").join("Antigravity").join("bin"));
-        dirs.push(PathBuf::from(&local_app).join("Programs").join("Microsoft VS Code").join("bin"));
+        let la = PathBuf::from(&local_app);
+        dirs.push(la.join("magpie-agy-cli"));
+        dirs.push(la.join("Antigravity"));
+        dirs.push(la.join("pnpm"));
+        dirs.push(la.join("Programs").join("Antigravity").join("bin"));
+        dirs.push(la.join("Programs").join("antigravity").join("bin"));
     }
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        dirs.push(PathBuf::from(&home).join(".local").join("bin"));
-        dirs.push(PathBuf::from(&home).join(".grok").join("bin"));
-        dirs.push(PathBuf::from(&home).join(".deepseek").join("bin"));
-        dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
-        dirs.push(PathBuf::from(&home).join(".npm-global").join("bin"));
+        let h = PathBuf::from(&home);
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".opencode").join("bin"));
+        dirs.push(h.join(".claude").join("local"));
+        dirs.push(h.join(".grok").join("bin"));
+        dirs.push(h.join(".deepseek").join("bin"));
+        dirs.push(h.join(".gemini").join("antigravity").join("bin"));
+        dirs.push(h.join(".bun").join("bin"));
+        dirs.push(h.join(".cargo").join("bin"));
+        dirs.push(h.join(".npm-global").join("bin"));
+        dirs.push(h.join("scoop").join("shims"));
     }
     if let Ok(npm_prefix) = std::env::var("npm_config_prefix") {
         let p = PathBuf::from(npm_prefix);
@@ -2797,14 +2820,42 @@ fn extra_cli_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-pub(super) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
-    let target = binary.trim().to_ascii_lowercase();
-    if target.is_empty() {
+/// On Windows, when a `.cmd` / `.bat` shim has a sibling `.ps1` wrapper (standard for npm CLIs),
+/// upgrade to the `.ps1` so PowerShell runs it natively without spawning `CMD.EXE` (which fails on UNC CWDs).
+fn upgrade_cmd_to_sibling_ps1(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "cmd" || ext == "bat" {
+            let ps1 = path.with_extension("ps1");
+            if ps1.is_file() {
+                return ps1;
+            }
+        }
+    }
+    path
+}
+
+pub(crate) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
+    let trimmed = binary.trim();
+    if trimmed.is_empty() {
         return None;
     }
+    let direct = Path::new(trimmed);
+    if direct.is_absolute() && direct.is_file() {
+        return Some(upgrade_cmd_to_sibling_ps1(direct.to_path_buf()));
+    }
+    let target = trimmed.to_ascii_lowercase();
     let dirs = extra_cli_search_dirs();
     let exts: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat", ""]
+        if target.contains('.') {
+            &[""]
+        } else {
+            &[".exe", ".ps1", ".cmd", ".bat", ""]
+        }
     } else {
         &[""]
     };
@@ -2812,17 +2863,36 @@ pub(super) fn resolve_cli_binary_path(binary: &str) -> Option<PathBuf> {
         for ext in exts {
             let cand = dir.join(format!("{target}{ext}"));
             if cand.is_file() {
-                return Some(cand);
+                return Some(upgrade_cmd_to_sibling_ps1(cand));
             }
         }
     }
-    resolve_native_bundled_cli_path(&target)
+    if let Some(bundled) = resolve_native_bundled_cli_path(&target) {
+        return Some(upgrade_cmd_to_sibling_ps1(bundled));
+    }
+    if cfg!(windows) {
+        if let Ok(out) = hidden_std_command("where.exe").arg(trimmed).output() {
+            if out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let p = PathBuf::from(line.trim());
+                    if p.is_file() {
+                        return Some(upgrade_cmd_to_sibling_ps1(p));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
-/// Discovers native standalone / IDE-bundled CLI binaries when not directly on PATH:
+/// Discovers native standalone / IDE-bundled / npm-package CLI binaries when not directly on PATH:
 /// - `claude`: `%LOCALAPPDATA%\Claude-3p\claude-code\<ver>\<hash>\claude.exe`,
 ///   `%LOCALAPPDATA%\Claude\claude-code\<ver>\<hash>\claude.exe`, `~/.claude/local/claude(.exe)`
-/// - `codex`: `~/.vscode|~/.cursor|~/.antigravity/extensions/openai.chatgpt-*/bin/<arch>/codex(.exe)`
+/// - `codex`: `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`,
+///   `~/.vscode|~/.cursor|~/.antigravity/extensions/openai.chatgpt-*/bin/<arch>/codex(.exe)`
+/// - `agy`: `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`, `%LOCALAPPDATA%\Antigravity\agy.exe`,
+///   `%APPDATA%\Antigravity\bin\agy.*`, `~/.gemini/antigravity/bin/agy.*`
+/// - `openclaw`: `<npm_dir>/node_modules/openclaw/(openclaw.mjs|dist/index.js)` or `~/.openclaw/gateway.cmd` target
 fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         format!("{target}.exe")
@@ -2836,9 +2906,13 @@ fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
 
     if target == "claude" {
         if let Some(ref h) = home {
-            let local_bin = h.join(".claude").join("local").join(&exe_name);
-            if local_bin.is_file() {
-                return Some(local_bin);
+            for rel in [
+                h.join(".local").join("bin").join(&exe_name),
+                h.join(".claude").join("local").join(&exe_name),
+            ] {
+                if rel.is_file() {
+                    return Some(rel);
+                }
             }
         }
         if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
@@ -2876,6 +2950,36 @@ fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
             }
         }
     } else if target == "codex" {
+        // 1. Native OpenAI Codex Desktop app binary (`%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`)
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let codex_bin_root = PathBuf::from(local_app)
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin");
+            let direct = codex_bin_root.join(&exe_name);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Ok(entries) = fs::read_dir(&codex_bin_root) {
+                let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = entries
+                    .flatten()
+                    .map(|e| e.path().join(&exe_name))
+                    .filter(|p| p.is_file())
+                    .map(|p| {
+                        let mtime = p
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                        (mtime, p)
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| b.0.cmp(&a.0));
+                if let Some((_, newest)) = candidates.into_iter().next() {
+                    return Some(newest);
+                }
+            }
+        }
+        // 2. IDE extension bundled Codex CLI (`~/.vscode|~/.cursor|~/.antigravity/extensions/openai.chatgpt-*`)
         if let Some(ref h) = home {
             let arch_dirs: &[&str] = if cfg!(windows) {
                 &["windows-x86_64", "windows-aarch64"]
@@ -2905,6 +3009,88 @@ fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
                         let cand = ext.join("bin").join(arch).join(&exe_name);
                         if cand.is_file() {
                             return Some(cand);
+                        }
+                    }
+                }
+            }
+        }
+    } else if target == "agy" || target == "antigravity" {
+        let exts: &[&str] = if cfg!(windows) {
+            &[".exe", ".ps1", ".cmd", ".bat", ""]
+        } else {
+            &[""]
+        };
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let la = PathBuf::from(local_app);
+            roots.push(la.join("magpie-agy-cli"));
+            roots.push(la.join("Antigravity"));
+            roots.push(la.join("Programs").join("antigravity").join("bin"));
+            roots.push(la.join("Programs").join("Antigravity").join("bin"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            roots.push(PathBuf::from(appdata).join("Antigravity").join("bin"));
+        }
+        if let Some(ref h) = home {
+            roots.push(h.join(".gemini").join("antigravity").join("bin"));
+            roots.push(h.join(".antigravity").join("bin"));
+        }
+        for root in roots {
+            for ext in exts {
+                let cand = root.join(format!("agy{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    } else if target == "openclaw" {
+        // 1. Scan npm-global / PATH directories for installed `node_modules/openclaw` package entrypoints
+        //    (handles cases where `openclaw` package is installed without a root `.cmd` shim)
+        for dir in extra_cli_search_dirs() {
+            for rel in [
+                dir.join("node_modules").join("openclaw").join("openclaw.mjs"),
+                dir.join("node_modules")
+                    .join("openclaw")
+                    .join("dist")
+                    .join("index.js"),
+            ] {
+                if rel.is_file() {
+                    return Some(rel);
+                }
+            }
+            if let Some(parent) = dir.parent() {
+                for rel in [
+                    parent
+                        .join("lib")
+                        .join("node_modules")
+                        .join("openclaw")
+                        .join("openclaw.mjs"),
+                    parent
+                        .join("lib")
+                        .join("node_modules")
+                        .join("openclaw")
+                        .join("dist")
+                        .join("index.js"),
+                ] {
+                    if rel.is_file() {
+                        return Some(rel);
+                    }
+                }
+            }
+        }
+        // 2. Parse `~/.openclaw/gateway.cmd` for any referenced `openclaw\dist\index.js` or `openclaw.mjs`
+        if let Some(ref h) = home {
+            let gw_cmd = h.join(".openclaw").join("gateway.cmd");
+            if let Ok(raw) = fs::read_to_string(&gw_cmd) {
+                for token in raw.split_whitespace() {
+                    let cleaned = token.trim_matches('"').trim_matches('\'');
+                    let lower = cleaned.to_ascii_lowercase();
+                    if lower.contains("openclaw")
+                        && (lower.ends_with(".mjs") || lower.ends_with(".js"))
+                    {
+                        let p = PathBuf::from(cleaned);
+                        if p.is_file() {
+                            return Some(p);
                         }
                     }
                 }
@@ -3368,6 +3554,7 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
             let stem = if cfg!(windows) {
                 lower
                     .strip_suffix(".exe")
+                    .or_else(|| lower.strip_suffix(".ps1"))
                     .or_else(|| lower.strip_suffix(".cmd"))
                     .or_else(|| lower.strip_suffix(".bat"))
                     .unwrap_or(&lower)
@@ -3382,8 +3569,8 @@ fn scan_binaries_in_path(binaries: &[&str]) -> HashSet<String> {
             break;
         }
     }
-    // Also detect native desktop / IDE-bundled claude & codex binaries when not on PATH
-    for b in ["claude", "codex"] {
+    // Also detect native desktop / IDE-bundled / npm-package CLIs when not directly on PATH
+    for b in ["claude", "codex", "agy", "openclaw"] {
         if wanted.contains(b) && !found.contains(b) && resolve_native_bundled_cli_path(b).is_some() {
             found.insert(b.to_string());
         }

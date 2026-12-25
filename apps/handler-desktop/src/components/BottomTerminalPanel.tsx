@@ -12,13 +12,20 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { cancelToolInstall, closeHostPtySession } from "../api/bridge";
+import {
+  cancelToolInstall,
+  closeHostPtySession,
+  clusterFreezeWorker,
+  clusterPtyTakeoverSet,
+} from "../api/bridge";
 import type {
+  ExternalAgentStatusDto,
   HostOverviewDto,
   ResearchGraph,
   TaskStreamEvent,
   WindowsShellAvailability,
 } from "../types/handler";
+import { AgentBrandIcon } from "./BrandIcons";
 import { InteractivePtyTerminal } from "./InteractivePtyTerminal";
 import { PortalPopover } from "./PortalPopover";
 
@@ -29,6 +36,7 @@ export interface BottomTerminalSession {
   label: string;
   hostId: string;
   kind: "pty" | "install";
+  agentId?: string;
 }
 
 export interface ActiveToolInstallState {
@@ -51,6 +59,7 @@ interface BottomTerminalPanelProps {
   wslAsHostEnabled?: boolean;
   defaultWindowsShell: string;
   hosts: HostOverviewDto[];
+  externalAgents?: ExternalAgentStatusDto[];
   windowsShells: WindowsShellAvailability[];
   workspacePath: string;
   terminalOutput: string;
@@ -97,6 +106,7 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
   wslAsHostEnabled = false,
   defaultWindowsShell,
   hosts,
+  externalAgents = [],
   windowsShells,
   workspacePath,
   terminalOutput,
@@ -111,8 +121,15 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [draggingHeight, setDraggingHeight] = useState(false);
+  const [takeoverBySession, setTakeoverBySession] = useState<Record<string, boolean>>({});
+  const [frozenBySession, setFrozenBySession] = useState<Record<string, boolean>>({});
   const profileAnchorRef = useRef<HTMLButtonElement>(null);
   const installEndRef = useRef<HTMLDivElement>(null);
+
+  const enabledExternalClis = useMemo(
+    () => externalAgents.filter((a) => a.installed && (a.enabled || a.gateway_bound)),
+    [externalAgents],
+  );
 
   const wslHosts = useMemo(
     () => hosts.filter((h) => h.kind === "wsl_kali" && h.id !== "host_local"),
@@ -141,7 +158,11 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
   );
   const atSessionLimit = ptySessionsCount >= MAX_TERMINAL_SESSIONS;
 
-  const createPtySession = (targetHostId: string, customLabel?: string) => {
+  const createPtySession = (
+    targetHostId: string,
+    customLabel?: string,
+    agentId?: string,
+  ) => {
     const currentPtyCount = sessions.filter((s) => s.kind === "pty").length;
     if (currentPtyCount >= MAX_TERMINAL_SESSIONS) {
       onStatusToast(`最多同时打开 ${MAX_TERMINAL_SESSIONS} 个终端会话`);
@@ -155,6 +176,7 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
       label,
       hostId: targetHostId,
       kind: "pty",
+      agentId,
     };
     setSessions((prev) => [...prev, next]);
     setActiveSessionId(id);
@@ -381,8 +403,58 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
               })}
             </div>
 
-            {/* Right Controls: `+` (default host, max 8) + `v` (PortalPopover profile picker) + expand + close */}
-            <div className="flex items-center gap-0.5 shrink-0">
+            {/* Right Controls: Swarm PTY Takeover/Freeze + `+` (default host, max 8) + `v` (PortalPopover profile picker) + expand + close */}
+            <div className="flex items-center gap-1 shrink-0">
+              {activeTab === "terminal" && activeSession?.hostId.startsWith("cli:") && (
+                <div className="flex items-center gap-1 mr-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextOwned = !takeoverBySession[activeSession.id];
+                      setTakeoverBySession((prev) => ({
+                        ...prev,
+                        [activeSession.id]: nextOwned,
+                      }));
+                      void clusterPtyTakeoverSet(activeSession.id, nextOwned);
+                      onStatusToast(
+                        nextOwned
+                          ? `已接管 ${activeSession.label} 键盘输入（人工干预模式）`
+                          : `已将 ${activeSession.label} 交还集群调度`,
+                      );
+                    }}
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition ${
+                      takeoverBySession[activeSession.id]
+                        ? "bg-sky-500/20 border-sky-400/45 text-sky-200"
+                        : "bg-white/[0.06] border-white/[0.12] text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {takeoverBySession[activeSession.id] ? "交还集群" : "接管输入"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextFrozen = !frozenBySession[activeSession.id];
+                      setFrozenBySession((prev) => ({
+                        ...prev,
+                        [activeSession.id]: nextFrozen,
+                      }));
+                      void clusterFreezeWorker(activeSession.hostId, nextFrozen);
+                      onStatusToast(
+                        nextFrozen
+                          ? `已冻结 ${activeSession.label}（不中断任务）`
+                          : `已解冻 ${activeSession.label}`,
+                      );
+                    }}
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition ${
+                      frozenBySession[activeSession.id]
+                        ? "bg-amber-500/25 border-amber-400/50 text-amber-200"
+                        : "bg-white/[0.06] border-white/[0.12] text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {frozenBySession[activeSession.id] ? "Unfreeze" : "Freeze"}
+                  </button>
+                </div>
+              )}
               <div className="flex items-center">
                 <button
                   type="button"
@@ -548,6 +620,48 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
                     ))}
                   </>
                 )}
+
+                {enabledExternalClis.length > 0 && (
+                  <>
+                    <div className="my-1 border-t border-white/[0.08]" />
+                    <div className="px-3 py-0.5 text-[10px] text-sky-400 uppercase flex items-center justify-between">
+                      <span>外部 CLI（网关隔离环境）</span>
+                      <span className="font-mono text-[9px] text-emerald-400">:6520/:6522</span>
+                    </div>
+                    {enabledExternalClis.map((cli) => (
+                      <button
+                        key={cli.id}
+                        type="button"
+                        disabled={atSessionLimit}
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          const bin = cli.binary || cli.id;
+                          const hostSuffix =
+                            cli.bound_host && cli.bound_host !== "host_local"
+                              ? `@${cli.bound_host}`
+                              : "";
+                          createPtySession(
+                            `cli:${bin}${hostSuffix}`,
+                            cli.label,
+                            cli.id,
+                          );
+                          onStatusToast(
+                            `已在独立终端中启动 ${cli.label}（自动注入网关与项目目录）`,
+                          );
+                        }}
+                        className="w-full px-3 py-1.5 hover:bg-white/10 disabled:opacity-40 flex items-center justify-between text-left transition"
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <AgentBrandIcon id={cli.id} size={18} />
+                          <span className="truncate">{cli.label}</span>
+                        </span>
+                        <span className="text-[9.5px] font-mono text-emerald-400/90 shrink-0">
+                          就绪
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
               </PortalPopover>
 
               <button
@@ -596,6 +710,14 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
                       ) : (
                         <Download className="w-3 h-3 text-emerald-400 shrink-0" />
                       )
+                    ) : s.agentId || s.hostId.startsWith("cli:") ? (
+                      <AgentBrandIcon
+                        id={
+                          s.agentId ||
+                          s.hostId.slice("cli:".length).split("@")[0]
+                        }
+                        size={15}
+                      />
                     ) : (
                       <Terminal className="w-3 h-3 text-zinc-400 shrink-0" />
                     )}
@@ -619,11 +741,11 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
             </div>
           )}
 
-          {/* Body */}
+          {/* Body — keep open PTY sessions mounted (CSS toggle) for 0ms instant tab switching! */}
           {activeTab === "terminal" ? (
             <div className="flex-1 min-h-0 flex overflow-hidden">
               <div className="flex-1 min-w-0 min-h-0 relative">
-                {activeSession?.kind === "install" && activeInstall ? (
+                {activeSession?.kind === "install" && activeInstall && (
                   <div className="h-full flex flex-col px-3 pb-2.5 pt-0.5 gap-2 select-text">
                     <div className="flex items-center justify-between gap-3 shrink-0">
                       <div className="flex items-center gap-2 text-xs font-medium text-white min-w-0">
@@ -686,19 +808,30 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
                       <div ref={installEndRef} />
                     </div>
                   </div>
-                ) : activeSession ? (
-                  <InteractivePtyTerminal
-                    key={activeSession.id}
-                    sessionKey={activeSession.id}
-                    mode="workspace"
-                    hostId={activeSession.hostId}
-                    cwd={workspacePath || undefined}
-                    title={activeSession.label}
-                    hideHeader
-                    bgColor="#1c1c1e"
-                    onStatusToast={onStatusToast}
-                  />
-                ) : (
+                )}
+                {sessions
+                  .filter((s) => s.kind === "pty")
+                  .map((s) => {
+                    const isCurrent = activeSession?.id === s.id;
+                    return (
+                      <div
+                        key={s.id}
+                        className={`absolute inset-0 ${isCurrent ? "block" : "hidden"}`}
+                      >
+                        <InteractivePtyTerminal
+                          sessionKey={s.id}
+                          mode="workspace"
+                          hostId={s.hostId}
+                          cwd={workspacePath || undefined}
+                          title={s.label}
+                          hideHeader
+                          bgColor="#1c1c1e"
+                          onStatusToast={onStatusToast}
+                        />
+                      </div>
+                    );
+                  })}
+                {!activeSession && (
                   <div className="h-full flex items-center justify-center text-xs text-zinc-500">
                     点击右上角「+」新建终端会话
                   </div>

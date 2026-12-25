@@ -33,6 +33,27 @@ fn main() {
             }
         }
     }
+    // Also embed top-level first-party skills directly under `skills/<slug>/SKILL.md` (e.g. `writeup-human-craft`)
+    if skills_root.is_dir() {
+        if let Ok(rd) = fs::read_dir(&skills_root) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    let Some(slug) = p.file_name().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if matches!(slug, "builtin" | "cyberstrike" | "installed" | "custom") {
+                        continue;
+                    }
+                    let skill_md = p.join("SKILL.md");
+                    if skill_md.is_file() && !md_entries.iter().any(|(s, _)| s == slug) {
+                        println!("cargo:rerun-if-changed={}", skill_md.display());
+                        md_entries.push((slug.to_string(), skill_md));
+                    }
+                }
+            }
+        }
+    }
     md_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     // Only embed SKILL.md metadata and registry.json (never embed auxiliary scripts into the PE binary;

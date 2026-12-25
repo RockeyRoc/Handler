@@ -212,7 +212,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.7.1")
+                        .tooltip("Handler v0.7.2")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -564,6 +564,15 @@ pub fn run() {
             commands::hacker_browser_devtools_snapshot,
             commands::hacker_browser_quick_frame,
             commands::hacker_browser_devtools_cdp,
+            commands::side_chat_ask,
+            commands::side_chat_list,
+            commands::side_chat_steer_main,
+            commands::side_chat_pin_blackboard,
+            commands::cluster_freeze_worker,
+            commands::cluster_pty_takeover_set,
+            commands::browser_snapshot_save,
+            commands::browser_snapshot_restore,
+            commands::generate_human_writeup,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -3528,7 +3537,7 @@ mod tests {
         assert!(shown.iter().any(|f| f.name == ".handler"));
 
         let layout_status = state.get_project_layout_status(&root).expect("layout status");
-        assert_eq!(layout_status.layout_version, "v0.7.1");
+        assert_eq!(layout_status.layout_version, "v0.7.2");
         assert!(!layout_status.is_legacy);
 
         // 2. Policy PDF/Markdown import -> get -> save

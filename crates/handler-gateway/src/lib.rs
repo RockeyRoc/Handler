@@ -14,7 +14,8 @@ pub use anthropic_bridge::{
 pub use client::GatewayLlmClient;
 pub use worker_launcher::{
     build_isolated_env_map, build_isolated_worker_command, check_worker_launch_ceiling,
-    kill_process_tree, IsolatedWorkerEnvSpec, STRIPPED_ENV_PREFIXES,
+    kill_process_tree, materialize_armory_projection, resolve_external_cli_auth_badge,
+    ArmoryProjectionBundle, IsolatedWorkerEnvSpec, STRIPPED_ENV_PREFIXES,
 };
 pub use error::{GatewayError, GatewayResult};
 pub use masking::{MaskingConfig, MaskingSession, PrivacyMasker};

@@ -1,6 +1,6 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.7.1</h1>
+  <h1>Handler v0.7.2</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Unified Codex-Paradigm Runtime (CLI × Desktop × Docker) · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · Codex 范式统一单核运行时（CLI × 桌面端 × Docker 100% 能力等价与联动） · 安全第二大脑</strong>
@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.7.1.md"><img src="https://img.shields.io/badge/Release-v0.7.1%20T36--T50-22c55e.svg" alt="Release v0.7.1" /></a>
+    <a href="docs/RELEASE_v0.7.2.md"><img src="https://img.shields.io/badge/Release-v0.7.2%20T51--T68-22c55e.svg" alt="Release v0.7.2" /></a>
   </p>
 </div>
 
@@ -23,7 +23,17 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.7.1 Key Highlights | 最新核心升级
+### v0.7.2 Key Highlights | 最新核心升级
+
+* **Native Fused Cluster, Armory Projection & Hard Mode Boundary (`cluster_control.rs`, `worker_launcher.rs`, `ArsenalView.tsx`, `T52`, `T53`, `T56–T58`, `T65`)**: Enforces a hard boundary where `MasterWorker` runs internal preset subagents only and `Swarm` unlocks enabled external CLIs (Codex / Claude Code / CyberStrike / Grok / Antigravity CLI / OpenCode / OpenClaw / Pi / Hermes / DeepSeek Harness) plus Zero-Trust Remote Runners (15-min single-use tokens, CA fingerprint, Drain/Resume/Rotate/Revoke). Adds Armory Projection (`:6520/v1` + `:6522/mcp` + `minimal.md`/`guided.md` + `h.py` + `网关代理就绪` badge), stagnation-triggered zero-baggage `Reviewer` (auto-borrowing `judge`), blackboard lossless relay for single-turn external CLIs, Freeze/Unfreeze, false-positive Flag reopen, and per-group cost budget circuit breakers.
+* **Bottom PTY External CLI Direct Launch, Real Brand Logos & 100× Terminal Performance (`host_pty.rs`, `arsenal.rs`, `BottomTerminalPanel.tsx`, `InteractivePtyTerminal.tsx`, `T54`)**: Launch enabled external CLIs directly from the bottom terminal `+` menu in isolated gateway environments (`:6520/v1` + `:6522/mcp`) with official brand logos, `0ms` CSS keep-mounted tab switching, rAF-batched `xterm` rendering, 16KB PTY read buffers, and live `接管输入 / 交还集群` + `Freeze / Unfreeze` controls. Unifies Windows CLI resolution (`resolve_cli_binary_path`) preferring `.exe` → `.ps1` → `.cmd` with PowerShell `-ExecutionPolicy Bypass` (eliminating `CMD.EXE` UNC errors for OpenCode/CyberStrike + `pushd` fallback), detects Codex Desktop/IDE bundles, `Antigravity CLI` (`agy.exe`), and `OpenClaw` (`openclaw.mjs`), removes `VS Code`, and refactors `Agent 网关` into fixed-height independently scrollable `已安装` & `未安装` windows.
+* **Real Zero-Pollution `/btw` Companion Side Chat (`side_chat.rs`, `SideChatPanel.tsx`, `RightDrawer.tsx`, `tui_v072.rs`, `T55`)**: Ask questions mid-run via `/btw <question>` or the dedicated single-session monochrome `侧聊` drawer tab (`153px` Composer aligned with main chat, drag-and-drop & `+` upload, two-level cascading Mode/Model/Reasoning/Context popover, prompt presets, context ring, `Ctrl+B` in TUI) backed by real streaming LLM inference (`side_chat_ask` + `handler://side-chat-delta`) with read-only main context, auto-matched skills (`writeup-human-craft`), and 1-click **`注入主线指令` (Steer)** / **`沉淀到黑板` (Pin)** actions.
+* **Codex App-Server Single-Core Unification (`handler-server`, `handler-cli attach`, `T51`)**: Elevates `handler-server` (`127.0.0.1:6522`) to the authoritative single-core daemon exposing `/rpc`, `/ws/rpc`, and L4 fault-shielded `/mcp` with the complete v0.7.2 JSON-RPC 2.0 protocol family (`thread/attach` by 6-char `#short_id`, `side_chat/*`, `cluster/*`, `browser/*`, `writeup/generate`, `flag/mark_false_positive`).
+* **Modern Ratatui Brand TUI & Two-Tier Adaptive Conversation Naming (`tui_v072.rs`, `tui.rs`, `title.rs`, `T59`)**: Redesigned green-black TUI matching Desktop with centered **HANDLER** dot-matrix logo, interactive `/model` (model → mode → reasoning → context, 256K default), `/provider` (add custom provider), `/host` picker, Codex-style expandable Project vs Independent (`~`) sidebar with keyboard/mouse switching (`<2ms` workspace switch via `HandlerRuntime::with_workspace`), CJK IME hardware cursor positioning (`set_cursor_position` + `unicode_display_width`), user highlight strip, AGY-style collapsible thinking (`Ctrl+T`) & tool cards (`Ctrl+O`), and shared two-tier adaptive conversation naming (`crates/handler-core/src/title.rs`).
+* **Four-Layer Tool Engine (L1–L4) & Dual-Profile KV-Cache Stability (`code_mode.rs`, `speculative.rs`, `enrichers.rs`, `mcp_shield.rs`, `prompt_assembler.rs`, `h.py`, `T60–T64`, `T66`)**: Activates upgraded `minimal.md` & `guided.md` with byte-identical frozen KV-Cache prefixes and `<16K` State-Delta tails, warm Python L1 Code Mode (`h.http`, `h.re`, `h.mcp.*`, `h.submit_flag`, `h.blackboard`), zero-side-effect L2 PASTE read-only speculative prefetch, `<5ms` L3 Zero-Turn Enrichers (CVE/JWT/HTTP/Binary) + Plan Cache + zombie asset demotion, and L4 MCP parameter healing + transient retry + 3-failure circuit breaker.
+* **Human-Craft Reproducible Writeups & Two-Level Browser State Persistence (`writeup.rs`, `skills/writeup-human-craft/SKILL.md`, `browser_state.rs`, `T67`, `T68`)**: Generates researcher-grade SRC & CTF Writeups grounded in `:6521` Raw HTTP exchanges (with `<-- [修改点]` highlights), redacted screenshots, SHA-256 Repro Gate verification, and `writeup_bundle.zip` export; pairs project-level login Profiles with thread-level `browser_state.json` snapshots and isolated per-challenge CTF Cookie Jars.
+
+### v0.7.1 Key Highlights | 上一版本核心升级
 
 * **Strict CTF One-Challenge-One-Folder & File/Shell Isolation (`topic.rs`, `workspace.rs`, `persistent_shell.rs`, `T36`, `T45`)**: Every CTF challenge binds its own `challenges/<category>/<run_id>/{attachments,work,artifacts,memory,writeups}` directory (with SHA-256 attachment snapshots, no symlink escape, no project-root fallback), persistent shell `cd` failures error loudly instead of running in a previous challenge's directory, plus WSL native POSIX paths, NTFS ADS filtering, and atomic `runs` reconciliation.
 * **Real Execution Environment Display & Zero Silent WSL Fallback (`agent.rs`, `TaskWorkbenchView.tsx`, `hosts.rs`)**: Step timelines display the true backend (`WSL · kali-linux · Bash`, `Windows · PowerShell (Execd)`, `Execd · Bash`, `SSH · Bash`), explicitly selected WSL distros never silently fall back to Windows when stopped, WSL running status refreshes live (5s TTL), and `seccomp-tools` detection is fixed.
@@ -274,6 +284,7 @@ docker run -d -p 6525:6525 -v ${PWD}:/workspace handler-docker:latest
 
 ## Benchmarks & Changelog | 量化基准与更新日志
 
+* **v0.7.2 Release Notes**: [docs/RELEASE_v0.7.2.md](docs/RELEASE_v0.7.2.md)
 * **v0.7.1 Release Notes**: [docs/RELEASE_v0.7.1.md](docs/RELEASE_v0.7.1.md)
 * **v0.7.0 Release Notes**: [docs/RELEASE_v0.7.0.md](docs/RELEASE_v0.7.0.md)
 * **v0.6.9 Release Notes**: [docs/RELEASE_v0.6.9.md](docs/RELEASE_v0.6.9.md)

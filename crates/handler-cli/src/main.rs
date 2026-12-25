@@ -1,4 +1,4 @@
-//! Handler v0.7.1 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
+//! Handler v0.7.2 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
 //!
 //! 1. `handler` (no args)        -> Full-screen interactive `ratatui` TUI
 //! 2. `handler exec <prompt>`    -> Non-interactive headless execution on `HandlerRuntime`
@@ -30,7 +30,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[command(
     name = "handler",
     version,
-    about = "Handler v0.7.1 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
+    about = "Handler v0.7.2 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
 )]
 struct Cli {
     /// Path to `handler.toml` (auto-discovers Desktop's config if omitted)
@@ -58,6 +58,15 @@ enum Commands {
     CtfBoard,
     /// Non-interactive headless execution on unified HandlerRuntime
     Exec(ExecArgs),
+
+    /// Attach to a live session managed by `handler-server` (`127.0.0.1:6522`) using full or 6-char short ID
+    Attach {
+        /// Full thread ID or 6-character short code (e.g. `#d678a6`)
+        short_id: String,
+        /// App-Server base URL (defaults to `http://127.0.0.1:6522`)
+        #[arg(long, default_value = "http://127.0.0.1:6522")]
+        server: String,
+    },
 
     /// Resume an existing CLI or Desktop session by run/thread ID (shared SQLite graph)
     Resume {
@@ -105,7 +114,7 @@ enum Commands {
     Server {
         #[arg(long, default_value_t = false)]
         stdio: bool,
-        #[arg(long, default_value = "127.0.0.1:6525")]
+        #[arg(long, default_value = "127.0.0.1:6522")]
         listen: String,
     },
 }
@@ -125,7 +134,7 @@ enum McpSubcommand {
     },
     /// Bridge newline-delimited stdio JSON-RPC to an HTTP MCP endpoint
     Proxy {
-        #[arg(long, default_value = "http://127.0.0.1:6520/mcp")]
+        #[arg(long, default_value = "http://127.0.0.1:6522/mcp")]
         url: String,
     },
 }
@@ -211,6 +220,39 @@ async fn async_main() -> Result<()> {
                 args.config = cli.config;
             }
             run_exec(args).await
+        }
+        Some(Commands::Attach { short_id, server }) => {
+            let client = reqwest::Client::new();
+            let resp = client
+                .post(format!("{}/rpc", server.trim_end_matches('/')))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "thread/attach",
+                    "params": { "short_id": short_id }
+                }))
+                .send()
+                .await
+                .ok();
+            let resolved_id = if let Some(r) = resp {
+                let body: serde_json::Value = r.json().await.unwrap_or_default();
+                body.get("result")
+                    .and_then(|res| res.get("thread"))
+                    .and_then(|t| t.get("thread_id"))
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string)
+                    .unwrap_or(short_id)
+            } else {
+                short_id
+            };
+            run_tui(TuiOptions {
+                workspace: cli.workspace,
+                config: cli.config,
+                resume_thread_id: Some(resolved_id),
+                initial_prompt: None,
+                model: cli.model,
+            })
+            .await
         }
         Some(Commands::Resume { run_id, last, tui }) => {
             cmd_resume(cli.config, cli.workspace, cli.model, run_id, last, tui).await
