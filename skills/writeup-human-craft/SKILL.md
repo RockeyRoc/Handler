@@ -1,6 +1,6 @@
 ---
 name: writeup-human-craft
-version: "0.7.2"
+version: "0.8.0"
 description: 面向 SRC 漏洞提交、授权渗透报告与 CTF 赛题复盘的人工级全流程可复现 Writeup 写作技能。强制去 AI 流水账化，减少冷冰冰的命令行堆砌，优先使用浏览器交互步骤、内置抓包代理 (:6521) 原始 HTTP 报文与关键改包高亮、脱敏截图及最小纯净 PoC，确保评审人员 1:1 复现。
 triggers:
   - 生成 Writeup / WP

@@ -1,4 +1,4 @@
-//! Human-Craft Reproducible Writeup Engine (`writeup-human-craft`, Handler v0.7.2).
+//! Human-Craft Reproducible Writeup Engine (`writeup-human-craft`, Handler v0.8.0).
 //!
 //! Generates researcher-grade, 1:1 reproducible writeups for SRC / Authorized Pentests and CTF:
 //! - Strips dead-end exploration logs and temporary scratch scripts (`scratch/tmp_*`)
@@ -16,6 +16,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
+use crate::paths::PathRedactor;
 use crate::trust::sha256_file_hex;
 
 /// Built-in human-craft Writeup skill text bundled from `skills/writeup-human-craft/SKILL.md`.
@@ -159,6 +160,10 @@ pub fn redact_http_and_pii(raw: &str) -> String {
     if let Ok(re) = Regex::new(r"\b(\d{4})\d{10}(\d{3}[\dXx])\b") {
         out = re.replace_all(&out, "$1**********$2").to_string();
     }
+
+    // 5. M1 PathRedactor: strip local drive paths, usernames, WSL mounts & local hostnames
+    let redactor = PathRedactor::from_env(None);
+    out = redactor.redact(&out);
 
     out
 }
@@ -325,7 +330,12 @@ impl HumanWriteupEngine {
             }
         }
 
-        let markdown = render_markdown(input, &verified_artifacts, clean_poc);
+        let raw_markdown = render_markdown(input, &verified_artifacts, clean_poc);
+        let markdown = if input.redact_sensitive {
+            PathRedactor::from_env(Some(workspace_root)).redact(&raw_markdown)
+        } else {
+            raw_markdown
+        };
         let writeup_md_path = output_dir.join("writeup.md");
         fs::write(&writeup_md_path, &markdown).map_err(|source| CoreError::Io {
             path: writeup_md_path.clone(),

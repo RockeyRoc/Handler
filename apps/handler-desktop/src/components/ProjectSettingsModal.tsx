@@ -423,12 +423,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       await onProjectUpdated?.();
       const isCtf = projectModeDraft === "ctf" || workspace.project_mode === "ctf";
       if (res.already_v068) {
-        onStatusToast(isCtf ? "当前项目已是 v0.7.2 CTF 赛题目录结构" : "当前项目已是 v0.7.2 精简目录结构");
+        onStatusToast(isCtf ? "当前项目已是 v0.8.0 CTF 赛题目录结构" : "当前项目已是 v0.8.0 精简目录结构");
       } else {
         onStatusToast(
           isCtf
-            ? `已归整为 v0.7.2 CTF 赛题目录（处理 ${res.moved_entries.length} 项目录/元数据）`
-            : `已归整为 v0.7.2 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
+            ? `已归整为 v0.8.0 CTF 赛题目录（处理 ${res.moved_entries.length} 项目录/元数据）`
+            : `已归整为 v0.8.0 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
         );
       }
     } catch (e) {
@@ -793,8 +793,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                         {layoutStatus?.is_legacy
                           ? "旧版/待归整目录"
                           : projectModeDraft === "ctf"
-                            ? "v0.7.2 CTF 赛题目录"
-                            : "v0.7.2 精简目录"}
+                            ? "v0.8.0 CTF 赛题目录"
+                            : "v0.8.0 精简目录"}
                       </span>
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
@@ -824,8 +824,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       {migratingLayout
                         ? "归整中..."
                         : projectModeDraft === "ctf"
-                          ? "归整为 v0.7.2 CTF 目录"
-                          : "归整为 v0.7.2 精简目录"}
+                          ? "归整为 v0.8.0 CTF 目录"
+                          : "归整为 v0.8.0 精简目录"}
                     </span>
                   </button>
                 </div>

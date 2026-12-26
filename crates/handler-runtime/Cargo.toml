@@ -3,7 +3,7 @@ name = "handler-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Unified Codex-paradigm single-core agent runtime for Handler v0.7.2 (Desktop, CLI TUI, Exec, Docker 100% parity)"
+description = "Unified Codex-paradigm single-core agent runtime for Handler v0.8.0 (Desktop, CLI TUI, Exec, Docker 100% parity)"
 
 [lib]
 name = "handler_runtime"

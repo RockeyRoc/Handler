@@ -3573,7 +3573,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.7.2",
+    version: "0.8.0",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3606,7 +3606,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.7.2",
+      current_version: "0.8.0",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3618,13 +3618,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.7.2",
-    latest_version: "0.7.2",
-    release_notes: "当前已是最新稳定版本 v0.7.2。",
+    current_version: "0.8.0",
+    latest_version: "0.8.0",
+    release_notes: "当前已是最新稳定版本 v0.8.0。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.7.2)。",
+    message: "已是最新版本 (v0.8.0)。",
   };
 }
 
@@ -3797,7 +3797,7 @@ export async function getHostPoolConfig(): Promise<HostPoolConfigDto> {
   return {
     windows_shell: "power_shell",
     wsl_as_host_enabled: true,
-    local_hostname: "DESKTOP-LOCAL",
+    local_hostname: "handler-local-host",
   };
 }
 
@@ -3815,7 +3815,7 @@ export async function setWslAsHostEnabled(enabled: boolean): Promise<HostPoolCon
   return {
     windows_shell: "power_shell",
     wsl_as_host_enabled: enabled,
-    local_hostname: "DESKTOP-LOCAL",
+    local_hostname: "handler-local-host",
   };
 }
 
@@ -5689,7 +5689,7 @@ export async function migrateProjectToV068(
     already_v068: false,
     moved_entries: [],
     warnings: [],
-    layout_version: "v0.7.2",
+    layout_version: "v0.8.0",
   };
 }
 
@@ -5703,7 +5703,7 @@ export async function getProjectLayoutStatus(
   }
   return {
     workspace_path: workspacePath,
-    layout_version: "v0.7.2",
+    layout_version: "v0.8.0",
     is_legacy: false,
     has_hidden_handler_dir: true,
     has_policy_json: false,
@@ -6151,7 +6151,7 @@ export async function subscribeCliFocusSession(
   );
 }
 
-// ---- v0.7.2 /btw Companion Side Chat, Cluster PTY Takeover, Browser Snapshots & Human Writeup ----
+// ---- v0.8.0 /btw Companion Side Chat, Cluster PTY Takeover, Browser Snapshots & Human Writeup ----
 
 const demoSideChatStore = new Map<
   string,

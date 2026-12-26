@@ -1,4 +1,4 @@
-//! L3: Zero-Turn Deterministic Enrichers (<5ms), Agentic Plan Caching & Zombie Asset Demotion (v0.7.2).
+//! L3: Zero-Turn Deterministic Enrichers (<5ms), Agentic Plan Caching & Zombie Asset Demotion (v0.8.0).
 //!
 //! Appends concise `[AUTO-HINT]` lines to tool observations in 0 extra LLM turns:
 //! 1. `BannerCveEnricher`: software version banners -> CVE/default-credential advisory hints

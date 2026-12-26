@@ -1,4 +1,4 @@
-//! `handler-runtime` — Unified Codex-Paradigm Single-Core Runtime for Handler v0.7.2.
+//! `handler-runtime` — Unified Codex-Paradigm Single-Core Runtime for Handler v0.8.0.
 
 pub mod code_mode;
 pub mod cve_auto_hint;

@@ -6,8 +6,8 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $BundleRoot = Join-Path $RepoRoot "dist-bundle"
-$StageDir = Join-Path $BundleRoot "handler-v0.7.2-windows"
-$ZipPath = Join-Path $BundleRoot "handler-v0.7.2-windows.zip"
+$StageDir = Join-Path $BundleRoot "handler-v0.8.0-windows"
+$ZipPath = Join-Path $BundleRoot "handler-v0.8.0-windows.zip"
 
 Write-Host "[1/5] Cleaning staging directory: $StageDir"
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
@@ -69,7 +69,7 @@ if (Test-Path (Join-Path $RepoRoot "weapons")) {
 }
 
 @"
-Handler v0.7.2 Standalone Bundle (Windows)
+Handler v0.8.0 Standalone Bundle (Windows)
 ==========================================
 1. Headless CLI:   .\handler.exe --help
 2. Local Gateway:  .\handler.exe serve --config .\handler.toml (default 127.0.0.1:6520)

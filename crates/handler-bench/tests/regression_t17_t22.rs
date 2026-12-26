@@ -210,8 +210,8 @@ fn t18_project_mode_scope_guard_and_mode_aware_skill_router() {
         unrelated_hits.iter().map(|c| (&c.slug, &c.matched_signals)).collect::<Vec<_>>()
     );
     assert_eq!(
-        HostExecContext::map_host_path_to_linux(r"\\?\C:\Users\roc\AppData\Local\Handler\skills\a.py"),
-        "/mnt/c/Users/roc/AppData/Local/Handler/skills/a.py"
+        HostExecContext::map_host_path_to_linux(r"\\?\C:\Users\alice\AppData\Local\Handler\skills\a.py"),
+        "/mnt/c/Users/alice/AppData/Local/Handler/skills/a.py"
     );
 }
 

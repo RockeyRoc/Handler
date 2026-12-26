@@ -23,7 +23,7 @@
    - CTF 模式下 `resolve_task_file_path()` 与 `find_workspace_file_fallback()` 严禁回退至项目根目录或其它赛题目录。
    - 修复持久 Shell `cd '{dir}' 2>/dev/null || true` 静默忽略失败的缺陷：当 `cd` 失败时直接报错并返回非零退出码，绝不在上一题的工作目录中继续执行命令。
 3. **WSL 原生路径与一键目录归整（[v068.rs](../apps/handler-desktop/src-tauri/src/state/v068.rs)、[workspace.rs](../crates/handler-core/src/workspace.rs)）**
-   - 支持 WSL 原生路径解析、NTFS ADS 副流名过滤，以及针对 `\\wsl.localhost` 的快速归整路径 `try_fast_wsl_migrate_v068()`（已实测归整本地 CTF 项目 `/home/roc/handler-work/proj-8fd8229e`）。
+   - 支持 WSL 原生路径解析、NTFS ADS 副流名过滤，以及针对 `\\wsl.localhost` 的快速归整路径 `try_fast_wsl_migrate_v068()`（已实测归整本地 CTF 项目 `<USER_HOME>/handler-work/proj-8fd8229e`）。
 
 ---
 
@@ -48,7 +48,7 @@
 2. **修复 `flag{...}` 标题被误裁与空中断战报污染（[shared_memory.rs](../crates/handler-brain/src/shared_memory.rs)）**
    - 新增 `strip_forbidden_title_ids_preserving_flags()`：在清理 `run_id` / UUID / 杂散哈希时完整保护 `{...}` 内的 Flag 内容，不再把真实 Flag 裁成空 `flag{}`。
    - 强化 `should_skip_empty_session_report()`：用户中断且无新增发现/经验时，若 `touched_assets` 仅包含原始靶标 URL 本身，直接静默跳过，不再生成伪 `Confirmed` 会话战报。
-   - **保留历史用户数据**：不批量清空既有记忆；提供 `handler-cli doctor --clean-memory` 按规则精准清理脏数据（已对本地 `C:\Users\roc\.handler\shared_memory.db` 执行：清理 9 条 `everywhere` 污染记录与 3 条空/占位 Flag，完整保留 5 条 `lesson_learned`，剩余 89 条有效记忆）。
+   - **保留历史用户数据**：不批量清空既有记忆；提供 `handler-cli doctor --clean-memory` 按规则精准清理脏数据（已对本地 `<USER_HOME>/.handler\shared_memory.db` 执行：清理 9 条 `everywhere` 污染记录与 3 条空/占位 Flag，完整保留 5 条 `lesson_learned`，剩余 89 条有效记忆）。
 3. **消除 Flag 双重核验重复写库 & CTF 笔记私有化（[agent_modes.rs](../apps/handler-desktop/src-tauri/src/agent_modes.rs)、[agent.rs](../apps/handler-desktop/src-tauri/src/agent.rs)）**
    - Flag 核验统一由 `agent.rs` 的 JEV Trigger ① 单通道触发（经过 `FlagSourceGuard` 拦截记忆文件/Writeup/报告/账本/占位符），避免 `auto_extract_capabilities_and_findings` 重复触发双写。
    - CTF 项目中的已核验发现与阶段小结仅追加写入本题私有 `challenges/<分类>/<run_id>/memory/notes.md`，绝不写入项目级或全局共享记忆；CLI `HandlerRuntime` 在 CTF 项目中亦禁用项目级全局记忆服务。
@@ -87,7 +87,7 @@
    - 新增显式 `goalModeEnabled` 状态（默认 `false`），输入框右上角 `GOAL` 改为手动切换开关。
    - 发送普通消息/URL 时不再将消息文本回填到 `goal` 输入框，也不再因 `target`/`goal` 非空而隐式触发 Goal 自主推进模式；仅当用户主动开启 `GOAL` 开关或使用 `/goal` 斜杠指令时才激活。
 2. **TscanPlus 测绘引擎配置 & 防循环提示（[agent.rs](../apps/handler-desktop/src-tauri/src/agent.rs)）**
-   - 已定位并备份本机 TscanPlus 实际生效配置 `C:\Users\roc\.config\TscanPlus\config\config.yaml`（备份文件 `config.yaml.bak`），开启免 Key 证书测绘引擎 `certspotter: true`（商业测绘引擎 FOFA/Hunter/Quake 等可按需填入 Key 后开启）。
+   - 已定位并备份本机 TscanPlus 实际生效配置 `<USER_HOME>/.config\TscanPlus\config\config.yaml`（备份文件 `config.yaml.bak`），开启免 Key 证书测绘引擎 `certspotter: true`（商业测绘引擎 FOFA/Hunter/Quake 等可按需填入 Key 后开启）。
    - 在 `mcp_call_server` 中针对 `tscanplus-mcp` 返回「未启用测绘引擎」时附加明确配置路径与替代工具提示，避免模型反复重试失败工具。
 3. **`github-mcp` 参数兼容 & 工具别名统一（[agent.rs](../apps/handler-desktop/src-tauri/src/agent.rs)、[engine.rs](../crates/handler-runtime/src/engine.rs)）**
    - `normalize_external_mcp_tool_args()` 自动将 `github-mcp` 等搜索工具常见的 `query`/`keyword`/`keywords`/`search`/`term` 参数映射为必填字段 `q`，消除 `Invalid input: path: ["q"], message: "Required"` 错误。
@@ -137,5 +137,5 @@
 | **综合延迟加速比 / 峰值加速比** | — | — | **226.8× / 10,178.7×** | — |
 
 ### 3. 本地部署与 Git 同步状态
-- **本地二进制同步**：已通过 `scripts/install_local.ps1 -SkipShortcuts` 完成 Release 编译并部署至 `C:\Users\roc\AppData\Local\Handler`（含最新 `Handler.exe` 与 `handler-cli.exe`）。
+- **本地二进制同步**：已通过 `scripts/install_local.ps1 -SkipShortcuts` 完成 Release 编译并部署至 `<LOCALAPPDATA>/Handler`（含最新 `Handler.exe` 与 `handler-cli.exe`）。
 - **Git 仓库状态**：已提交至 `main`（`08c0e52`）并强制更新远端标签 `v0.7.1` 推送至 `origin`。

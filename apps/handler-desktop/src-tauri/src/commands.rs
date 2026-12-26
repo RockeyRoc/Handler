@@ -4548,7 +4548,7 @@ pub async fn save_prompt_profile_overlay(profile: String, content: String) -> Re
     .map_err(err_str)?
 }
 
-// ---- v0.7.2 /btw Companion Side Chat, Cluster Control, Two-Level Browser State & Human Writeup ----
+// ---- v0.8.0 /btw Companion Side Chat, Cluster Control, Two-Level Browser State & Human Writeup ----
 
 fn truncate_utf8_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {

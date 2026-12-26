@@ -132,4 +132,4 @@ if (-not $SkipShortcuts) {
     Write-Host "[5/5] Skipping shortcut creation (-SkipShortcuts set)."
 }
 
-Write-Host "Standalone Handler v0.7.2 installed cleanly at: $InstallDir"
+Write-Host "Standalone Handler v0.8.0 installed cleanly at: $InstallDir"

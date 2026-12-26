@@ -512,7 +512,8 @@ pub fn redact_sensitive_for_log(input: &str) -> String {
             out.push_str(token);
         }
     }
-    out
+    let redactor = crate::paths::PathRedactor::from_env(None);
+    redactor.redact(&out)
 }
 
 // ============================================================================

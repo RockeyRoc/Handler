@@ -1,4 +1,4 @@
-//! L2: DAG Concurrency & PASTE Pattern-Aware Speculative Read-Only Execution (Handler v0.7.2).
+//! L2: DAG Concurrency & PASTE Pattern-Aware Speculative Read-Only Execution (Handler v0.8.0).
 //!
 //! Strict zero-side-effect invariant:
 //! - ONLY tools explicitly verified as pure read-only & idempotent (`speculative_safe = true`)

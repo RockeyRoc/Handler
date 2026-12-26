@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 handler-core = { path = "../handler-core" }
+handler-kb = { path = "../handler-kb" }
 handler-brain = { path = "../handler-brain" }
 handler-store = { path = "../handler-store" }
 handler-runner = { path = "../handler-runner" }

@@ -3,7 +3,7 @@ name = "handler-execd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Persistent multiplexed execution daemon for Handler v0.7.2 (zero cold-start shell/python/http pool)"
+description = "Persistent multiplexed execution daemon for Handler v0.8.0 (zero cold-start shell/python/http pool)"
 
 [lib]
 name = "handler_execd"

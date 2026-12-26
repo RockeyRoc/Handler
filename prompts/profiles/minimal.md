@@ -1,4 +1,4 @@
-# Handler Prompt Profile: Minimal（精简利刃 · v0.7.2）
+# Handler Prompt Profile: Minimal（精简利刃 · v0.8.0）
 # 适用：强推理模型（DeepSeek-V4 / GLM-5.3 / Grok / Claude / Codex 等）
 # 原则：极低工具干扰、字节级 KV-Cache 冻结前缀、彻底释放模型原生推理与编程潜能
 

@@ -1700,7 +1700,7 @@ impl DesktopState {
             if let Ok(client) = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(15))
-                .user_agent("Handler-Desktop/0.7.2")
+                .user_agent("Handler-Desktop/0.8.0")
                 .build()
             {
                 // 1. Prefer single-file registry.json first (avoids 60 req/h GitHub Contents API rate limit)
@@ -2151,7 +2151,7 @@ impl DesktopState {
             let client = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(25))
-                .user_agent("Handler-Desktop/0.7.2")
+                .user_agent("Handler-Desktop/0.8.0")
                 .build()?;
 
             // 1a. v0.6.6 §6.4: Full recursive directory download via GitHub Trees API (NEVER download only single SKILL.md!).

@@ -1,4 +1,4 @@
-//! Orthogonal 4-Mode × 2-Profile Prompt Assembler with Byte-Level Frozen KV-Cache Prefix (v0.7.2).
+//! Orthogonal 4-Mode × 2-Profile Prompt Assembler with Byte-Level Frozen KV-Cache Prefix (v0.8.0).
 //!
 //! Computes:
 //! `FrozenPrefix = ModePrompt(Fast | Solo | MasterWorker | Swarm) ⊕ ProfileOverlay(Minimal | Guided) ⊕ FrozenBaseTools`
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::PromptProfile;
 
-/// Maximum token budget for the compacted State-Delta context window (`v0.7.2`).
+/// Maximum token budget for the compacted State-Delta context window (`v0.8.0`).
 pub const MAX_STATE_DELTA_TOKENS: usize = 15_500;
 
 /// KV-Cache stable prompt assembly separating the byte-frozen prefix from dynamic tail deltas.

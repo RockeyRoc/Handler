@@ -125,6 +125,6 @@
   - `T34`：局域网红队 Host + 双 Peer 实时同步、互斥锁与个人/团队视图隔离门禁
   - `T35`：统一 2D Canvas 2,000 节点四叉树与 CodeMirror 6 门禁
 - **本机部署与瘦身**：
-  - 已构建并部署至 `C:\Users\roc\AppData\Local\Handler`（`Handler.exe` + `handler-cli.exe` + 83 项内建 Skills + 本地 KBs + Prompts）。
+  - 已构建并部署至 `<LOCALAPPDATA>/Handler`（`Handler.exe` + `handler-cli.exe` + 83 项内建 Skills + 本地 KBs + Prompts）。
   - Docker 镜像已构建验证：`handler-docker:v0.7.0`、`handler-docker:latest`、`handler-tsecbench:v0.7.0`（均约 `1.62 GB`）。
   - 工作区已通过 `scripts/clean_workspace.ps1` 清理构建缓存并保持在 **`~204 MB`**。

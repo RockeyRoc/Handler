@@ -74,9 +74,9 @@ fn t36_wsl_native_path_anti_double_write_ads_filter_and_runs_reconcile() {
     fs::write(
         &audit,
         concat!(
-            "{\"timestamp\":\"2026-12-23T00:00:00Z\",\"run_id\":\"run_1\",\"cwd\":\"/home/roc/w\"}\n",
-            "{\"timestamp\":\"2026-12-23T00:01:00Z\",\"run_id\":\"run_2\",\"cwd\":\"/home/roc/w\"}\n",
-            "{\"timestamp\":\"2026-12-23T00:02:00Z\",\"run_id\":\"run_3\",\"cwd\":\"/home/roc/w\"}\n"
+            "{\"timestamp\":\"2026-12-23T00:00:00Z\",\"run_id\":\"run_1\",\"cwd\":\"/tmp/handler-test/w\"}\n",
+            "{\"timestamp\":\"2026-12-23T00:01:00Z\",\"run_id\":\"run_2\",\"cwd\":\"/tmp/handler-test/w\"}\n",
+            "{\"timestamp\":\"2026-12-23T00:02:00Z\",\"run_id\":\"run_3\",\"cwd\":\"/tmp/handler-test/w\"}\n"
         ),
     )
     .unwrap();

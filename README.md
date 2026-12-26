@@ -1,17 +1,18 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.7.2</h1>
+  <h1>Handler v0.8.0</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Unified Codex-Paradigm Runtime (CLI × Desktop × Docker) · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · Codex 范式统一单核运行时（CLI × 桌面端 × Docker 100% 能力等价与联动） · 安全第二大脑</strong>
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0" /></a>
-    <img src="https://img.shields.io/badge/Rust-15%20Crates-orange.svg" alt="Rust Workspace" />
+    <img src="https://img.shields.io/badge/Rust-16%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
-    <a href="docs/RELEASE_v0.7.2.md"><img src="https://img.shields.io/badge/Release-v0.7.2%20T51--T68-22c55e.svg" alt="Release v0.7.2" /></a>
+    <img src="https://img.shields.io/badge/Egress%20Proxy-127.0.0.1%3A6521-06b6d4.svg" alt="Egress Proxy 6521" />
+    <a href="docs/RELEASE_v0.8.0.md"><img src="https://img.shields.io/badge/Release-v0.8.0%20T69--T92-22c55e.svg" alt="Release v0.8.0" /></a>
   </p>
 </div>
 
@@ -23,7 +24,14 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.7.2 Key Highlights | 最新核心升级
+### v0.8.0 Key Highlights | 最新核心升级
+
+* **ARTEX-Grade Pentest / SRC Mode (`PentestWorkbenchView.tsx`, `PureSituationGraph.tsx`, `pentest_store.rs`, `scope_parser.rs`, `T88–T90`)**: Removes the global top-bar situation graph button; SRC/pentest projects default to the Dashboard and expose the `测试项目` 5-view suite (`控制台` / `任务` / `发现` / `资产` + `新增企业` auto-claiming domain/IP/CIDR/ICP with keywords strictly as agent hints / borderless full-canvas `态势图` with top-left floating legend) while preserving CTF mode intact.
+* **Three-Tier FTS5/BM25 Tactical Knowledge Base & 23 Ported ARTEX Skills (`handler-kb`, `TacticalKbView.tsx`, `skills/artex/*`, `kb/artex-taxonomy/*`, `T71–T74`)**: Pure-Rust SQLite FTS5 + BM25 bilingual search across `弹药` / `打法` / `负面情报` tiers, full CRUD, external KB add/remove/toggle/SHA-256 incremental sync, Agent 3-hook flywheel (preflight budget `3/2/2`, `kb_get` reuse tracking, Confirmed/reproduced auto-backfill preserving `hit_count`), plus 23 ported ARTEX skill directories and ATT&CK/CWE/WSTG taxonomy packs.
+* **`:6521` Unified Egress Proxy, Deterministic Probes, AST `argv` Guard & CFI Hardening (`egress_proxy.rs`, `artex_probes.rs`, `artex_guard.rs`, `artex_coverage.rs`, `T75–T83`)**: Preserves `origIP:dstPort`, enforces `403 X-Handler-Scope-Blocked` ScopeGuard + audited compat-path + Traffic Replay Diff, adds `probe_body_contract` & MAD-based `verify_timing`, replaces regex shell allowlists with AST `argv` parsing + Turbo + 3-step sensitive target redline, caps Coverage Epochs at 4 rounds, and strips hidden HTML/comment prompt injections (`CVE-2026-151911`).
+* **Agents Center (13 Built-in + Custom), Orca 5-State Sync, Multi-Host Ledger & CLI × Desktop Single-Config Parity (`AgentsCenterView.tsx`, `agents_registry.rs`, `orca_sync.rs`, `pivot_ledger.rs`, `v080_rpc.rs`, `v080_cmd.rs`, `T84–T87`, `T91–T92`)**: Adds `智能体` above `武器库` with 13 protected built-in roles (Overlay override + reset to `v1 built-in default`) and custom agent wizard with MCP/searchable `预载技能`; 5-state PTY hub + 5s reaper; `HostPivotLedger`, live `worker_count` (0 or 1–50) scaling, `.tar.zst` verified backup/restore; and single shared `<HANDLER_HOME>/config.toml` + `handler-server` JSON-RPC 2.0 parity across Desktop and CLI.
+
+### v0.7.2 Key Highlights | 上一版本核心升级
 
 * **Native Fused Cluster, Armory Projection & Hard Mode Boundary (`cluster_control.rs`, `worker_launcher.rs`, `ArsenalView.tsx`, `T52`, `T53`, `T56–T58`, `T65`)**: Enforces a hard boundary where `MasterWorker` runs internal preset subagents only and `Swarm` unlocks enabled external CLIs (Codex / Claude Code / CyberStrike / Grok / Antigravity CLI / OpenCode / OpenClaw / Pi / Hermes / DeepSeek Harness) plus Zero-Trust Remote Runners (15-min single-use tokens, CA fingerprint, Drain/Resume/Rotate/Revoke). Adds Armory Projection (`:6520/v1` + `:6522/mcp` + `minimal.md`/`guided.md` + `h.py` + `网关代理就绪` badge), stagnation-triggered zero-baggage `Reviewer` (auto-borrowing `judge`), blackboard lossless relay for single-turn external CLIs, Freeze/Unfreeze, false-positive Flag reopen, and per-group cost budget circuit breakers.
 * **Bottom PTY External CLI Direct Launch, Real Brand Logos & 100× Terminal Performance (`host_pty.rs`, `arsenal.rs`, `BottomTerminalPanel.tsx`, `InteractivePtyTerminal.tsx`, `T54`)**: Launch enabled external CLIs directly from the bottom terminal `+` menu in isolated gateway environments (`:6520/v1` + `:6522/mcp`) with official brand logos, `0ms` CSS keep-mounted tab switching, rAF-batched `xterm` rendering, 16KB PTY read buffers, and live `接管输入 / 交还集群` + `Freeze / Unfreeze` controls. Unifies Windows CLI resolution (`resolve_cli_binary_path`) preferring `.exe` → `.ps1` → `.cmd` with PowerShell `-ExecutionPolicy Bypass` (eliminating `CMD.EXE` UNC errors for OpenCode/CyberStrike + `pushd` fallback), detects Codex Desktop/IDE bundles, `Antigravity CLI` (`agy.exe`), and `OpenClaw` (`openclaw.mjs`), removes `VS Code`, and refactors `Agent 网关` into fixed-height independently scrollable `已安装` & `未安装` windows.

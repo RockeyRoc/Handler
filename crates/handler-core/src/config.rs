@@ -811,7 +811,7 @@ impl RoutingStrategy {
 pub enum RouteMemberRole {
     Commander,
     Soldier,
-    /// Stagnation-triggered zero-baggage Reviewer (`v0.7.2`); defaults to borrowing `judge` group if unset.
+    /// Stagnation-triggered zero-baggage Reviewer (`v0.8.0`); defaults to borrowing `judge` group if unset.
     Reviewer,
     #[default]
     General,
@@ -896,10 +896,10 @@ pub struct AgentGroupConfig {
     pub is_builtin: bool,
     #[serde(default)]
     pub members: Vec<AgentMemberConfig>,
-    /// Optional explicit Reviewer member ID (`v0.7.2`); when unset, automatically borrows `judge` group.
+    /// Optional explicit Reviewer member ID (`v0.8.0`); when unset, automatically borrows `judge` group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer_member: Option<String>,
-    /// Optional per-group cost budget ceiling in USD cents (`v0.7.2`); exceeding triggers automatic Freeze.
+    /// Optional per-group cost budget ceiling in USD cents (`v0.8.0`); exceeding triggers automatic Freeze.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_limit_cents: Option<u64>,
 }
@@ -914,7 +914,7 @@ impl AgentGroupConfig {
     }
 }
 
-/// External CLI Armory Projection settings (`v0.7.2` §2.2).
+/// External CLI Armory Projection settings (`v0.8.0` §2.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalCliArmoryConfig {
     #[serde(default)]

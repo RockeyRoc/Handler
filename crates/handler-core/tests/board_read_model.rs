@@ -8,7 +8,7 @@ fn ledger_at(root: &Path, entries: serde_json::Value) -> Vec<u8> {
     let dir = root.join(".handler");
     fs::create_dir_all(&dir).unwrap();
     let bytes = serde_json::to_vec(&json!({
-        "version": "0.7.2",
+        "version": "0.8.0",
         "challenges": entries
     }))
     .unwrap();

@@ -613,13 +613,10 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
             None
         }
         "jadx-mcp" => {
-            for p in [
-                r"D:\Workspace\ctf\apk\jadx\bin\jadx.bat",
-                r"G:\apk-reverse\tools\jadx\bin\jadx.bat",
-                r"C:\Tools\jadx\bin\jadx.bat",
-            ] {
-                if Path::new(p).is_file() {
-                    return Some(p.to_string());
+            if let Ok(env_bin) = std::env::var("HANDLER_JADX_BIN") {
+                let p = PathBuf::from(env_bin.trim());
+                if p.is_file() {
+                    return Some(p.display().to_string());
                 }
             }
             for bin in ["jadx-mcp", "jadx", "jadx-gui"] {
@@ -630,24 +627,10 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
             None
         }
         "re-mcp" => {
-            for direct in [
-                r"E:\Projects\GitHub\rea\runtime\ida-python\python.exe",
-                r"D:\Security\Tools\reserse\IDA94\IDA94\python311\python.exe",
-            ] {
-                if Path::new(direct).is_file() {
-                    return Some(direct.to_string());
-                }
-            }
-            if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-                let ida_py = PathBuf::from(&home)
-                    .join("Desktop")
-                    .join("GitHub")
-                    .join("REA")
-                    .join("runtime")
-                    .join("ida-python")
-                    .join("python.exe");
-                if ida_py.is_file() {
-                    return Some(ida_py.display().to_string());
+            if let Ok(env_py) = std::env::var("HANDLER_IDA_PYTHON") {
+                let p = PathBuf::from(env_py.trim());
+                if p.is_file() {
+                    return Some(p.display().to_string());
                 }
             }
             for bin in ["ida64", "ida", "idat"] {
@@ -656,8 +639,6 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
                 }
             }
             let win_candidates = [
-                r"F:\ctf_tools\reversing\IDA\ida.exe",
-                r"F:\ctf_tools\reversing\IDA\idat.exe",
                 r"C:\Program Files\IDA Professional 9.4\idat.exe",
                 r"C:\Program Files\IDA Professional 9.3\ida.exe",
                 r"C:\Program Files\IDA Professional 9.0\ida64.exe",
@@ -669,16 +650,9 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
                     return Some(p.to_string());
                 }
             }
-            // Generic shallow scan under common security/tools roots for IDA installations
-            for root in [
-                r"F:\ctf_tools\reversing",
-                r"F:\Tools",
-                r"C:\Tools",
-                r"D:\Tools",
-                r"D:\Security\Tools",
-                r"E:\Tools",
-            ] {
-                if let Ok(entries) = fs::read_dir(root) {
+            if let Ok(tools_root) = std::env::var("HANDLER_TOOLS_ROOT") {
+                let root = PathBuf::from(tools_root.trim());
+                if let Ok(entries) = fs::read_dir(&root) {
                     for ent in entries.flatten() {
                         let p = ent.path();
                         if !p.is_dir() {
@@ -687,26 +661,6 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
                         for exe in ["idat.exe", "ida64.exe", "ida.exe"] {
                             if p.join(exe).is_file() {
                                 return Some(p.join(exe).display().to_string());
-                            }
-                        }
-                        if let Ok(sub) = fs::read_dir(&p) {
-                            for s in sub.flatten() {
-                                let sp = s.path();
-                                if sp.is_dir() {
-                                    for exe in ["idat.exe", "ida64.exe", "ida.exe"] {
-                                        if sp.join(exe).is_file() {
-                                            return Some(sp.join(exe).display().to_string());
-                                        }
-                                        if let Ok(ssub) = fs::read_dir(&sp) {
-                                            for ss in ssub.flatten() {
-                                                let ssp = ss.path();
-                                                if ssp.is_dir() && ssp.join(exe).is_file() {
-                                                    return Some(ssp.join(exe).display().to_string());
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -721,15 +675,9 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
                     return Some(p.display().to_string());
                 }
             }
-            for root in [
-                r"F:\ctf_tools\reversing",
-                r"F:\Tools",
-                r"C:\Tools",
-                r"D:\Tools",
-                r"D:\Security\Tools",
-                r"E:\Tools",
-            ] {
-                if let Ok(entries) = fs::read_dir(root) {
+            if let Ok(tools_root) = std::env::var("HANDLER_TOOLS_ROOT") {
+                let root = PathBuf::from(tools_root.trim());
+                if let Ok(entries) = fs::read_dir(&root) {
                     for ent in entries.flatten() {
                         let p = ent.path();
                         if p.is_dir() && (p.join("ghidraRun.bat").is_file() || p.join("ghidraRun").is_file()) {
@@ -749,23 +697,12 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
                     return Some("http://127.0.0.1:9094/sse".to_string());
                 }
             }
-            for p in [
-                r"F:\ctf_tools\reversing\x64dbg\release\x64\x64dbg.exe",
-                r"F:\ctf_tools\reversing\x64dbg\release\x32\x32dbg.exe",
-            ] {
-                if Path::new(p).is_file() {
-                    return Some(p.to_string());
-                }
-            }
-            for root in [
-                r"F:\ctf_tools\reversing",
-                r"F:\Tools",
-                r"C:\Tools",
-                r"D:\Tools",
-                r"D:\Security\Tools",
-                r"E:\Tools",
-            ] {
-                let p = Path::new(root).join("x64dbg").join("release").join("x64").join("x64dbg.exe");
+            if let Ok(tools_root) = std::env::var("HANDLER_TOOLS_ROOT") {
+                let p = PathBuf::from(tools_root.trim())
+                    .join("x64dbg")
+                    .join("release")
+                    .join("x64")
+                    .join("x64dbg.exe");
                 if p.is_file() {
                     return Some(p.display().to_string());
                 }

@@ -488,7 +488,7 @@ fn unregister_desktop_workspace_path(ws_path: &str, wsl_distro: &str) {
 
 /// Scans the exact same 3 workspace sources as Handler Desktop (`list_workspaces`):
 /// 1. `cfg.workspace_root_path()` (`~/.handler/workspaces`)
-/// 2. `cfg.default_work_dir_resolved()` (e.g. `\\wsl.localhost\kali-linux\home\roc\handler-work`)
+/// 2. `cfg.default_work_dir_resolved()` (e.g. `<WSL_MOUNT>/home/<user>/handler-work`)
 /// 3. `~/.handler/workspace_registry.json` (WSL & custom project folders)
 fn scan_desktop_parity_workspaces() -> Vec<DesktopWorkspaceItem> {
     let cfg = GlobalConfig::load_or_default(&resolve_config_path(None));

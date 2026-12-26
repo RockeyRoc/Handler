@@ -723,7 +723,7 @@ impl DesktopState {
         let clean_v070 = is_v068 && !has_leftovers && !ctf_has_src_dirs;
         Ok(ProjectLayoutStatusDto {
             workspace_path: ws.root().display().to_string(),
-            layout_version: if clean_v070 { "v0.7.2" } else { "v0.6.7" }.to_string(),
+            layout_version: if clean_v070 { "v0.8.0" } else { "v0.6.7" }.to_string(),
             is_legacy: !clean_v070,
             has_hidden_handler_dir: ws.handler_dir().is_dir(),
             has_policy_json: ws.policy_json_path().is_file(),
@@ -742,7 +742,7 @@ impl DesktopState {
         // walking the Windows <-> WSL 9P UNC mount one file at a time.
         if let Some(wsl_report) = try_fast_wsl_migrate_v068(workspace_path, is_ctf) {
             if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-                meta.layout_version = Some("v0.7.2".to_string());
+                meta.layout_version = Some("v0.8.0".to_string());
                 let _ = self.save_project_meta(workspace_path, meta);
             }
             return Ok(wsl_report);
@@ -751,7 +751,7 @@ impl DesktopState {
         let mut ws = Workspace::open(workspace_path)?;
         let report = ws.migrate_to_v068_layout()?;
         if let Ok(mut meta) = self.get_project_meta(workspace_path) {
-            meta.layout_version = Some("v0.7.2".to_string());
+            meta.layout_version = Some("v0.8.0".to_string());
             let _ = self.save_project_meta(workspace_path, meta);
         }
         let already_v068 = !report.migrated
@@ -762,7 +762,7 @@ impl DesktopState {
             already_v068,
             moved_entries: report.moved_entries,
             warnings: report.skipped_entries,
-            layout_version: "v0.7.2".to_string(),
+            layout_version: "v0.8.0".to_string(),
         })
     }
 
@@ -1802,6 +1802,6 @@ print(json.dumps({
         already_v068,
         moved_entries,
         warnings,
-        layout_version: "v0.7.2".to_string(),
+        layout_version: "v0.8.0".to_string(),
     })
 }

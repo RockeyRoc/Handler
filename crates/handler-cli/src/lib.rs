@@ -8,6 +8,7 @@ pub mod report;
 pub mod solo;
 pub mod tui;
 pub mod tui_v072;
+pub mod v080_cmd;
 
 pub use assets::{
     desktop_control_base_url, discover_cli_hosts, fetch_all_workspaces, focus_desktop_session,

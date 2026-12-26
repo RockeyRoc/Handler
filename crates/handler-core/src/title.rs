@@ -1,4 +1,4 @@
-//! Shared Adaptive Conversation Title Engine (`title.rs`, Handler v0.7.2).
+//! Shared Adaptive Conversation Title Engine (`title.rs`, Handler v0.8.0).
 //!
 //! Used identically across Handler Desktop and Handler CLI to name every conversation
 //! cleanly and semantically (Codex-style, e.g. `回应问候`, `SnapLink 审计`, `撰写 Writeup`)

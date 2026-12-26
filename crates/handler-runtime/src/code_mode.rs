@@ -1,4 +1,4 @@
-//! L1: Programmatic Code Mode (`code_mode.rs`, Handler v0.7.2).
+//! L1: Programmatic Code Mode (`code_mode.rs`, Handler v0.8.0).
 //!
 //! Executes short Python scripts with the preloaded `h` SDK (`h.http`, `h.re`, `h.mcp`,
 //! `h.submit_flag`, `h.blackboard`) inside a persistent/warm Python environment so

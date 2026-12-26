@@ -1,4 +1,4 @@
-"""Handler v0.7.2 Programmatic Code Mode SDK (`h.py`).
+"""Handler v0.8.0 Programmatic Code Mode SDK (`h.py`).
 
 Preloaded inside the persistent Python Code Mode worker (`handler-execd` / WSL)
 and projected into external CLIs via Armory Projection:
@@ -1038,7 +1038,7 @@ class _SrcNamespace:
 
 http = _HttpNamespace()
 re_tools = _ReNamespace()
-re = re_tools  # noqa: A001 - matches `h.re` SDK contract in Handler v0.7.2
+re = re_tools  # noqa: A001 - matches `h.re` SDK contract in Handler v0.8.0
 mcp = _McpNamespace()
 blackboard = _BlackboardNamespace()
 src = _SrcNamespace()

@@ -1,4 +1,4 @@
-//! Real `/btw` Companion Side-Chat Engine (`side_chat.rs`, Handler v0.7.2).
+//! Real `/btw` Companion Side-Chat Engine (`side_chat.rs`, Handler v0.8.0).
 //!
 //! Guarantees:
 //! 1. Independent execution coroutine — NEVER queues behind or interrupts the active main turn.

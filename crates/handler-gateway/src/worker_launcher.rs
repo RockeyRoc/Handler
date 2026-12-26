@@ -39,7 +39,7 @@ pub struct IsolatedWorkerEnvSpec {
     pub cli_command: String,
     pub mcp_profile: Option<String>,
     pub permission_ceiling: PermissionCeiling,
-    /// Enable Handler v0.7.2 Armory Projection (`127.0.0.1:6522/mcp` + `minimal.md`/`guided.md` + `h.py`).
+    /// Enable Handler v0.8.0 Armory Projection (`127.0.0.1:6522/mcp` + `minimal.md`/`guided.md` + `h.py`).
     pub armory_projection: bool,
     /// Aggregated MCP gateway URL (defaults to `http://127.0.0.1:6522/mcp` when `armory_projection` is enabled).
     pub mcp_gateway_url: Option<String>,
@@ -53,7 +53,7 @@ pub struct IsolatedWorkerEnvSpec {
     pub max_concurrency: Option<usize>,
 }
 
-/// Files materialized into an external CLI's isolated working directory by Armory Projection (`v0.7.2`).
+/// Files materialized into an external CLI's isolated working directory by Armory Projection (`v0.8.0`).
 #[derive(Debug, Clone)]
 pub struct ArmoryProjectionBundle {
     pub instructions_path: std::path::PathBuf,
@@ -93,7 +93,7 @@ impl IsolatedWorkerEnvSpec {
     }
 }
 
-/// Resolves the UI/runtime auth status badge for an external CLI (`v0.7.2` §2.2):
+/// Resolves the UI/runtime auth status badge for an external CLI (`v0.8.0` §2.2):
 /// when routed through Handler's local gateway (`:6520/v1`), official cloud login is unnecessary
 /// so the badge reports `网关代理就绪` instead of `认证未知`.
 pub fn resolve_external_cli_auth_badge(gateway_enabled: bool, native_logged_in: bool) -> &'static str {
@@ -144,7 +144,7 @@ pub fn materialize_armory_projection(
         .unwrap_or_else(|| "http://127.0.0.1:6522/mcp".to_string());
     let instr_path = work_dir.join(instr_filename);
     let projected_doc = format!(
-        "<!-- Handler v0.7.2 Armory Projection | profile={profile} | mcp={mcp_url} -->\n\
+        "<!-- Handler v0.8.0 Armory Projection | profile={profile} | mcp={mcp_url} -->\n\
          {profile_body}\n\n\
          ## Handler Armory Projection Runtime\n\
          - LLM Gateway: `{}/v1` (网关代理就绪)\n\

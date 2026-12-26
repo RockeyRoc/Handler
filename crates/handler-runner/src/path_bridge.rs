@@ -1,6 +1,6 @@
 use crate::error::{RunnerError, RunnerResult};
 
-/// Converts a Windows path (e.g. `C:\Workspaces\Handler` or `\\wsl.localhost\kali-linux\home\kali`)
+/// Converts a Windows path (e.g. `<PROJECT_ROOT>` or `<WSL_MOUNT>/home/<user>`)
 /// into its corresponding WSL2 Linux path.
 pub fn win_to_wsl_path(win_path: &str) -> RunnerResult<String> {
     let trimmed = win_path.trim();

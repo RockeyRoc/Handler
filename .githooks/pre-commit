@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Handler M1 GitHub Hygiene Pre-Commit Gate
+set -e
+python3 scripts/hygiene_check.py --staged

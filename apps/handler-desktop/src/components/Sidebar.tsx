@@ -2,14 +2,19 @@ import React, { useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   Folder,
   FolderPlus,
+  Globe,
+  LayoutDashboard,
+  ListChecks,
   Lock,
   MoreHorizontal,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -19,6 +24,7 @@ import {
   Search,
   Server,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
   SquarePen,
   Trash2,
@@ -27,6 +33,7 @@ import {
   Wifi,
   Wrench,
 } from "lucide-react";
+import type { PentestSubView } from "./pentest/PentestWorkbenchView";
 import { PortalPopover } from "./PortalPopover";
 import type {
   AppSurface,
@@ -58,6 +65,8 @@ interface SidebarProps {
   teamStatus: TeamRoomStatus;
   surface: AppSurface;
   onSelectSurface: (surface: AppSurface) => void;
+  pentestSubView?: PentestSubView;
+  onSelectPentestSubView?: (view: PentestSubView) => void;
   onExitHostsMode?: () => void;
   hostPoolSidebarNode?: React.ReactNode;
   onNewStandaloneTask: () => void;
@@ -122,6 +131,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   teamStatus,
   surface,
   onSelectSurface,
+  pentestSubView = "dashboard",
+  onSelectPentestSubView,
   onExitHostsMode,
   hostPoolSidebarNode,
   onNewStandaloneTask,
@@ -243,6 +254,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           title="主机 Hosts"
         >
           <Server className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectSurface("agents")}
+          className={`p-2 rounded-full transition ${
+            surface === "agents"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+          }`}
+          title="智能体 Agents"
+        >
+          <Bot className="w-4 h-4" />
         </button>
 
         <button
@@ -525,6 +549,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         <button
           type="button"
+          onClick={() => onSelectSurface("agents")}
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
+            surface === "agents"
+              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <Bot className="w-3.5 h-3.5" />
+            <span>智能体</span>
+          </span>
+          <span className="text-[10px] font-mono text-[var(--text-muted)]">
+            内置 / 自定义
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onSelectSurface("arsenal")}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
             surface === "arsenal"
@@ -555,7 +597,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <span>知识库</span>
           </span>
           <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            13 方向 / FTS5
+            14 方向 / FTS5
           </span>
         </button>
 
@@ -765,6 +807,43 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     </span>
                   </div>
                 </button>
+
+                {/* M7: ARTEX Pentest / SRC `测试项目` 5-View Navigation Group above 项目任务 */}
+                {(drilledWs.project_mode === "src" || drilledWs.project_mode === "pentest") && (
+                  <div className="space-y-0.5 pb-1 border-b border-[var(--border-subtle)]">
+                    <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
+                      测试项目
+                    </div>
+                    {[
+                      ["dashboard", "控制台", LayoutDashboard],
+                      ["tasks", "任务", ListChecks],
+                      ["findings", "发现", ShieldAlert],
+                      ["assets", "资产", Globe],
+                      ["graph", "态势图", Network],
+                    ].map(([viewKey, labelText, IconComp]) => {
+                      const Icon = IconComp as React.FC<{ className?: string }>;
+                      const active = surface === "project" && pentestSubView === viewKey;
+                      return (
+                        <button
+                          key={String(viewKey)}
+                          type="button"
+                          onClick={() => {
+                            onSelectPentestSubView?.(viewKey as PentestSubView);
+                            onSelectSurface("project");
+                          }}
+                          className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
+                            active
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{String(labelText)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Project Tasks Only */}
                 <div>

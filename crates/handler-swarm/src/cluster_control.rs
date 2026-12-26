@@ -1,5 +1,5 @@
 //! Native Fused Cluster Control Plane, Hard Mode Boundary, Zero-Baggage Reviewer,
-//! Sapper-v2 Blackboard Relay & Zero-Trust Remote Runner Pool (Handler v0.7.2).
+//! Sapper-v2 Blackboard Relay & Zero-Trust Remote Runner Pool (Handler v0.8.0).
 //!
 //! Clean-room Apache-2.0 implementation built natively on Handler's existing routing groups,
 //! Agent Gateway (`:6520/v1`), and Sapper-v2 blackboard.
@@ -28,7 +28,7 @@ pub enum ExecutorOrigin {
 pub struct ModeExecutorPolicy;
 
 impl ModeExecutorPolicy {
-    /// Enforces the strict v0.7.2 boundary:
+    /// Enforces the strict v0.8.0 boundary:
     /// - `Fast` / `Solo`: only single native executor.
     /// - `MasterWorker`: ONLY Handler internal preset subagents (100% rejects External CLI & Remote Runners).
     /// - `Swarm`: full cluster — internal subagents + enabled External CLIs + Remote Runners.

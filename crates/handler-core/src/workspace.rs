@@ -33,8 +33,8 @@ const WRITEUPS_DIR: &str = "writeups";
 const CTF_LEDGER_JSON: &str = "ctf_ledger.json";
 const CTF_SUBMISSIONS_JSONL: &str = "submissions.jsonl";
 
-/// Current workspace layout version tag (`v0.7.2`).
-pub const CURRENT_LAYOUT_VERSION: &str = "v0.7.2";
+/// Current workspace layout version tag (`v0.8.0`).
+pub const CURRENT_LAYOUT_VERSION: &str = "v0.8.0";
 
 /// Canonical 7 CTF categories (including dedicated `ai` security track).
 pub const CTF_STANDARD_CATEGORIES: [&str; 7] = [

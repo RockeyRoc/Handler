@@ -674,16 +674,14 @@ pub fn detect_local_tscanplus_binary() -> Option<String> {
                     return Some(p);
                 }
             }
-            let mut roots: Vec<std::path::PathBuf> = vec![
-                std::path::PathBuf::from(r"D:\Security\Tools"),
-                std::path::PathBuf::from(r"D:\Tools"),
-                std::path::PathBuf::from(r"C:\Tools"),
-                std::path::PathBuf::from(r"E:\Tools"),
-                std::path::PathBuf::from(r"E:\Security\Tools"),
-            ];
+            let mut roots: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(tools_root) = std::env::var("HANDLER_TOOLS_ROOT") {
+                if !tools_root.trim().is_empty() {
+                    roots.push(std::path::PathBuf::from(tools_root.trim()));
+                }
+            }
             if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
                 roots.push(std::path::PathBuf::from(&home).join("Tools"));
-                roots.push(std::path::PathBuf::from(&home).join("Desktop"));
             }
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();
             for root in roots {

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Minus,
-  Network,
   Square,
   Users,
   X,
@@ -41,8 +40,6 @@ interface TitleBarProps {
   onOpenPlugins?: () => void;
   onOpenSubagents?: () => void;
   onOpenBackgroundTasks?: () => void;
-  onOpenAssetGraph?: () => void;
-  canOpenAssetGraph?: boolean;
   onStatusToast?: (msg: string) => void;
   teamStatus: TeamRoomStatus;
   gatewayListen: string;
@@ -64,8 +61,6 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   onOpenPlugins,
   onOpenSubagents,
   onOpenBackgroundTasks,
-  onOpenAssetGraph,
-  canOpenAssetGraph,
   onStatusToast,
   teamStatus,
   gatewayListen,
@@ -135,7 +130,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
             Handler
           </span>
           <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)]">
-            v0.7.2
+            v0.8.0
           </span>
         </div>
       </div>
@@ -175,18 +170,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
           )}
         </button>
 
-        {/* Global Situation Map One-Click Trigger (accessible from any screen) */}
-        {onOpenAssetGraph && canOpenAssetGraph && (
-          <button
-            type="button"
-            onClick={onOpenAssetGraph}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition"
-            title="打开当前项目的全局态势图工作台"
-          >
-            <Network className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">态势图</span>
-          </button>
-        )}
+        {/* M7: Global top-bar Situation Map button intentionally removed; Situation Map lives inside 测试项目 */}
 
         {/* Minimalist Antigravity Overview Icon (Rounded Square with 3 Horizontal Lines) right next to Drawer Toggle */}
         <div ref={overviewWrapRef} className="relative flex items-center">

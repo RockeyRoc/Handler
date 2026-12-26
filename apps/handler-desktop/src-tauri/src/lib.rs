@@ -48,6 +48,20 @@ fn log_startup_error(msg: &str) {
     }
 }
 
+#[tauri::command]
+async fn v080_rpc(
+    plane: tauri::State<'_, handler_server::V080ControlPlane>,
+    method: String,
+    params: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let payload = params.unwrap_or_else(|| serde_json::json!({}));
+    match plane.dispatch_v080(&method, &payload).await {
+        Some(Ok(v)) => Ok(v),
+        Some(Err(e)) => Err(e),
+        None => Err(format!("unknown v080 rpc method: {method}")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Kernel-level guarantee: attach to a Win32 Job Object with KILL_ON_JOB_CLOSE so
@@ -68,9 +82,11 @@ pub fn run() {
             panic!("{msg}");
         }
     };
+    let v080_plane = handler_server::V080ControlPlane::open_default();
 
     let app = tauri::Builder::default()
         .manage(desktop_state)
+        .manage(v080_plane)
         .setup(|app| {
             let st = app.state::<DesktopState>();
             st.set_app_handle(app.handle().clone());
@@ -212,7 +228,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.7.2")
+                        .tooltip("Handler v0.8.0")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -267,6 +283,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            v080_rpc,
             commands::get_bootstrap_state,
             commands::list_workspaces,
             commands::create_workspace,
@@ -3559,7 +3576,7 @@ mod tests {
         assert!(shown.iter().any(|f| f.name == ".handler"));
 
         let layout_status = state.get_project_layout_status(&root).expect("layout status");
-        assert_eq!(layout_status.layout_version, "v0.7.2");
+        assert_eq!(layout_status.layout_version, "v0.8.0");
         assert!(!layout_status.is_legacy);
 
         // 2. Policy PDF/Markdown import -> get -> save

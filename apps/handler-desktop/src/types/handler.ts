@@ -1249,6 +1249,7 @@ export type AppSurface =
   | "project"
   | "task"
   | "hosts"
+  | "agents"
   | "kb"
   | "arsenal"
   | "settings";

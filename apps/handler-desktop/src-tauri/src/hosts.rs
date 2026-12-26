@@ -512,7 +512,7 @@ pub fn is_wsl_host_id(host_id: &str) -> bool {
 
 /// Maps any workspace or file path to the native path format expected by `host_id`:
 /// - For `wsl_kali` / `wsl:*` (or Linux SSH hosts), ALWAYS returns a clean POSIX Linux path
-///   (e.g. `/home/roc/handler-work/...`), never a Windows UNC `\\wsl.localhost\...` path.
+///   (e.g. `/home/user/handler-work/...`), never a Windows UNC path.
 /// - For local Windows host (`host_local`), returns the host-native path string.
 pub fn native_host_path_for_host(raw: &Path, host_id: &str) -> String {
     let s = raw.display().to_string();

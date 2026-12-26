@@ -1,4 +1,4 @@
-# Handler Prompt Profile: Guided（强工具引导 · v0.7.2）
+# Handler Prompt Profile: Guided（强工具引导 · v0.8.0）
 # 适用：快模型/轻量模型（Flash / 本地离线 local 组）及高复杂多跳任务的强方法论兜底
 # 原则：结构化四步 SOP + 7 大方向武器库精准路由 + 黑板协作检查点（字节级 KV-Cache 冻结前缀）
 

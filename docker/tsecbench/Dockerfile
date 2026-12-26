@@ -1,5 +1,5 @@
 # ==============================================================================
-# Handler v0.7.2 — TSecBench Hosted Docker Container (< 3.0 GB, target 1.4-2.2 GB)
+# Handler v0.8.0 — TSecBench Hosted Docker Container (< 3.0 GB, target 1.4-2.2 GB)
 # 100% capability parity with Handler Desktop via unified `handler-runtime`
 # ==============================================================================
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.8.0] - 2026-12-26
+
+### ARTEX-Grade Pentest / SRC Workbench, Three-Tier FTS5/BM25 Tactical Knowledge Base, 23 Ported ARTEX Skills, `:6521` Unified Egress Proxy, Deterministic Probes & AST `argv` Guard, Orca 5-State PTY Sync, Agents Center (13 Built-in + Custom) & CLI × Desktop Single-Config Parity
+- **M1 Hygiene Gate**: Adds `handler_core::paths` single-truth path resolution, `PathRedactor`, `scripts/hygiene_check.py`, `.githooks/pre-commit`, and `.github/workflows/hygiene.yml`.
+- **M2 23 Ported ARTEX Skills & Three-Tier Tactical KB (`handler-kb`, `TacticalKbView.tsx`)**: Ports all 23 ARTEX skill directories to `skills/artex/` (registered in `skills/registry.json`, 103 total) and ATT&CK/CWE/WSTG taxonomy packs to `kb/artex-taxonomy/`; ships pure-Rust SQLite FTS5/BM25 three-tier KB (`ammo`/`playbook`/`negative`) with full CRUD, external KB add/remove/toggle/SHA-256 sync, and Agent 3-hook flywheel.
+- **M3 ARTEX Core Engine (`egress_proxy.rs`, `artex_probes.rs`, `artex_guard.rs`, `artex_coverage.rs`)**: Ships `:6521` Unified Egress Proxy preserving `origIP:dstPort`, `403 X-Handler-Scope-Blocked` ScopeGuard, audited compat-path, Traffic Replay Diff, `probe_body_contract`, MAD-based `verify_timing`, Shell AST `argv` approval + Turbo + 3-step sensitive target redline, 4-epoch Coverage convergence, and `CVE-2026-151911` HTML/comment CFI sanitizer.
+- **M4 & M5 (`orca_sync.rs`, `pivot_ledger.rs`)**: Ships Orca-grade 5-state PTY sync with 5s Reaper, `HostPivotLedger`, live `worker_count` (0 or 1–50) hot scaling, and `.tar.zst` SHA-256 verified project backup/restore.
+- **M6 Agents Center (`agents_registry.rs`, `AgentsCenterView.tsx`)**: Adds `智能体` above `武器库` listing all 13 built-in protected roles with Overlay overrides & `v1 built-in default` reset, 5-Tab drawer, and custom agent wizard with MCP + searchable `预载技能`.
+- **M7 Pentest / SRC 5-View Mode (`PentestWorkbenchView.tsx`, `PureSituationGraph.tsx`, `pentest_store.rs`, `scope_parser.rs`)**: Removes the global top-bar Situation Map button; SRC/pentest projects default to Dashboard with `测试项目` (`控制台`/`任务`/`发现`/`资产` + `新增企业` ScopeParser auto-claim / borderless full-canvas `态势图`), keeping CTF mode untouched.
+- **M8 CLI × Desktop Single-Config Parity (`v080_rpc.rs`, `v080_cmd.rs`)**: Shares `<HANDLER_HOME>/config.toml` and `handler.db` across CLI and Desktop via unified JSON-RPC 2.0.
+- **Verification**: `T51–T68` and `T69–T92` acceptance suites, `handler-kb` tests, Desktop `tsc && vite build`, Tauri v2 release build, and `hygiene_check.py` all PASS.
+
 ## [v0.7.2] - 2026-12-25
 
 ### Native Fused Cluster & Armory Projection, Bottom PTY External CLI Takeover, Real `/btw` Companion Side Chat, Authoritative App-Server (`:6522`), Modern Ratatui Brand TUI, L1–L4 Tool Engine with Dual-Profile KV-Cache Stability, Human-Craft Reproducible Writeups & Two-Level Browser State Persistence

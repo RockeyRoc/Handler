@@ -1918,7 +1918,7 @@ where
     };
 
     let worker_sys = format!(
-        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.7.2).\n\
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.8.0).\n\
          {role_guidance}\n\
          ## High-Speed ReAct, MCP-First & Anti-Stall Discipline (MANDATORY)\n\
          1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for `tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\

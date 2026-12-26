@@ -1,4 +1,4 @@
-//! `handler-server` — Authoritative Single-Core Codex App Server (Handler v0.7.2).
+//! `handler-server` — Authoritative Single-Core Codex App Server (Handler v0.8.0).
 //!
 //! Default bind: `127.0.0.1:6522`
 //! - `GET  /health`  — liveness & protocol version
@@ -6,7 +6,7 @@
 //! - `GET  /ws/rpc`  — Duplex WebSocket JSON-RPC 2.0 (live event broadcast + commands)
 //! - `POST /mcp`     — L4 Fault-Shielded Aggregated MCP Gateway (consumed by `h.mcp.*` & Armory Projection)
 //!
-//! Full v0.7.2 JSON-RPC 2.0 protocol family:
+//! Full v0.8.0 JSON-RPC 2.0 protocol family:
 //! - `thread/{create, start, list, attach, resume}`
 //! - `turn/{submit, start, cancel, interrupt, steer}`
 //! - `side_chat/{ask, list, steer_main, pin_blackboard}`
@@ -15,7 +15,10 @@
 //! - `writeup/generate`
 //! - `flag/mark_false_positive`
 
+pub mod v080_rpc;
+
 use anyhow::Result;
+pub use v080_rpc::{UnifiedV080Config, V080ControlPlane};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -112,6 +115,7 @@ pub struct AppServer {
     pub runtime: Arc<HandlerRuntime>,
     pub cluster: Arc<ClusterControlPlane>,
     pub runners: Arc<ZeroTrustRunnerPool>,
+    pub v080: V080ControlPlane,
 }
 
 impl AppServer {
@@ -120,7 +124,13 @@ impl AppServer {
             runtime,
             cluster: Arc::new(ClusterControlPlane::new()),
             runners: Arc::new(ZeroTrustRunnerPool::new()),
+            v080: V080ControlPlane::open_default(),
         }
+    }
+
+    pub fn with_v080(mut self, v080: V080ControlPlane) -> Self {
+        self.v080 = v080;
+        self
     }
 
     fn resolve_thread_id(&self, id_or_short: &str) -> Result<String, String> {
@@ -764,7 +774,16 @@ impl AppServer {
                     .await;
                 RpcResponse::ok(id, serde_json::to_value(outcome).unwrap_or(Value::Null))
             }
-            other => RpcResponse::err(id, -32601, format!("method not found: {other}")),
+            other => {
+                if let Some(res) = self.v080.dispatch_v080(other, &req.params).await {
+                    match res {
+                        Ok(val) => RpcResponse::ok(id, val),
+                        Err(msg) => RpcResponse::err(id, -32000, msg),
+                    }
+                } else {
+                    RpcResponse::err(id, -32601, format!("method not found: {other}"))
+                }
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-//! Handler v0.7.2 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
+//! Handler v0.8.0 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
 //!
 //! 1. `handler` (no args)        -> Full-screen interactive `ratatui` TUI
 //! 2. `handler exec <prompt>`    -> Non-interactive headless execution on `HandlerRuntime`
@@ -14,6 +14,12 @@
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
+use handler_cli::v080_cmd::{
+    handle_agent, handle_company, handle_concurrency, handle_config, handle_finding, handle_guard,
+    handle_kb, handle_project, handle_proxy, AgentSubcommand, CompanySubcommand,
+    ConcurrencySubcommand, ConfigSubcommand, FindingSubcommand, GuardSubcommand, KbSubcommand,
+    ProjectSubcommand, ProxySubcommand,
+};
 use handler_cli::{
     focus_desktop_session, open_unified_runtime, run_bench, run_bench_worker, run_doctor, run_exec,
     run_tui, BenchArgs, BenchWorkerArgs, DoctorArgs, ExecArgs, TuiOptions,
@@ -30,7 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[command(
     name = "handler",
     version,
-    about = "Handler v0.7.2 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
+    about = "Handler v0.8.0 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
 )]
 struct Cli {
     /// Path to `handler.toml` (auto-discovers Desktop's config if omitted)
@@ -108,6 +114,60 @@ enum Commands {
 
     /// Competition & benchmark worker adapter (`--adapter tsecbench`)
     BenchWorker(BenchWorkerArgs),
+
+    /// Manage shared `<HANDLER_HOME>/config.toml` (CLI × Desktop single source of truth)
+    Config {
+        #[command(subcommand)]
+        command: ConfigSubcommand,
+    },
+
+    /// Manage `:6521` Unified Egress Proxy, compat-path toggle, and Traffic Replay
+    Proxy {
+        #[command(subcommand)]
+        command: ProxySubcommand,
+    },
+
+    /// Three-tier FTS5/BM25 Knowledge Base & external KB sources
+    Kb {
+        #[command(subcommand)]
+        command: KbSubcommand,
+    },
+
+    /// Manage 13 built-in agents (with Overlay) and custom agents
+    Agent {
+        #[command(subcommand)]
+        command: AgentSubcommand,
+    },
+
+    /// ARTEX-grade Pentest / SRC project views (dashboard/tasks/findings/assets/graph)
+    Project {
+        #[command(subcommand)]
+        command: ProjectSubcommand,
+    },
+
+    /// Manage enterprise scope rules (`新增企业` auto-claim + ScopeGuard sync)
+    Company {
+        #[command(subcommand)]
+        command: CompanySubcommand,
+    },
+
+    /// Trigger finding Retest or Deepen actions
+    Finding {
+        #[command(subcommand)]
+        command: FindingSubcommand,
+    },
+
+    /// AST `argv` approval rules & Turbo mode
+    Guard {
+        #[command(subcommand)]
+        command: GuardSubcommand,
+    },
+
+    /// Hot-scale live worker concurrency (`0` paused or `1..=50`)
+    Concurrency {
+        #[command(subcommand)]
+        command: ConcurrencySubcommand,
+    },
 
     /// Hidden internal JSON-RPC 2.0 App Server (`--stdio` or `--listen`)
     #[command(hide = true)]
@@ -283,6 +343,15 @@ async fn async_main() -> Result<()> {
             }
             run_bench_worker(args).await
         }
+        Some(Commands::Config { command }) => handle_config(command).await,
+        Some(Commands::Proxy { command }) => handle_proxy(command).await,
+        Some(Commands::Kb { command }) => handle_kb(command).await,
+        Some(Commands::Agent { command }) => handle_agent(command).await,
+        Some(Commands::Project { command }) => handle_project(command).await,
+        Some(Commands::Company { command }) => handle_company(command).await,
+        Some(Commands::Finding { command }) => handle_finding(command).await,
+        Some(Commands::Guard { command }) => handle_guard(command).await,
+        Some(Commands::Concurrency { command }) => handle_concurrency(command).await,
         Some(Commands::Server { stdio, listen }) => {
             let ws_root = cli
                 .workspace

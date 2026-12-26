@@ -1,4 +1,4 @@
-//! Two-Level Browser State Persistence (Project Profile × Thread Session Snapshot, v0.7.2).
+//! Two-Level Browser State Persistence (Project Profile × Thread Session Snapshot, v0.8.0).
 //!
 //! 1. **Project-level (`.handler/browser_profile/profile_state.json`)**:
 //!    Persists login cookies, `localStorage`, `IndexedDB` metadata, trusted certs, proxy rules,

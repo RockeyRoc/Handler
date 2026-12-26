@@ -28,3 +28,9 @@ docs/design/
 BENCHMARK_draft_*.md
 *.design.local.md
 design-*.md
+*.local.toml
+*.local.json
+reference/
+参考/
+local-debug/
+

@@ -101,14 +101,24 @@ import {
   type CanvasTabItem,
 } from "./components/canvas/UnifiedCanvasPane";
 
+import type { PentestSubView } from "./components/pentest/PentestWorkbenchView";
+
+const AgentsCenterView = lazy(() =>
+  import("./components/AgentsCenterView").then((m) => ({ default: m.AgentsCenterView })),
+);
+const TacticalKbView = lazy(() =>
+  import("./components/TacticalKbView").then((m) => ({ default: m.TacticalKbView })),
+);
+const PentestWorkbenchView = lazy(() =>
+  import("./components/pentest/PentestWorkbenchView").then((m) => ({
+    default: m.PentestWorkbenchView,
+  })),
+);
 const ArsenalView = lazy(() =>
   import("./components/ArsenalView").then((m) => ({ default: m.ArsenalView })),
 );
 const HostsView = lazy(() =>
   import("./components/HostsView").then((m) => ({ default: m.HostsView })),
-);
-const KnowledgeBaseView = lazy(() =>
-  import("./components/KnowledgeBaseView").then((m) => ({ default: m.KnowledgeBaseView })),
 );
 const SettingsView = lazy(() =>
   import("./components/SettingsView").then((m) => ({ default: m.SettingsView })),
@@ -219,6 +229,7 @@ export function App() {
 
   // Navigation & Borderless Layout State
   const [surface, setSurface] = useState<AppSurface>("welcome");
+  const [pentestSubView, setPentestSubView] = useState<PentestSubView>("dashboard");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -2063,7 +2074,7 @@ export function App() {
     const trimmedPrompt =
       livePrompt.trim() ||
       `请分析附带的 ${attachments!.length} 个文件：${attachments!.map((a) => a.name).join(", ")}`;
-    // v0.7.2: `/btw <question>` bypasses main-thread queue & opens zero-pollution Side Chat immediately
+    // v0.8.0: `/btw <question>` bypasses main-thread queue & opens zero-pollution Side Chat immediately
     if (/^\/btw(\s|$)/i.test(trimmedPrompt)) {
       const sideQ = trimmedPrompt.replace(/^\/btw\s*/i, "").trim();
       setPrompt("");
@@ -2626,7 +2637,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.7.2 工作台与 6522 单核引擎 / 6520 路由网关...
+        正在初始化 Handler v0.8.0 工作台与 6522 单核引擎 / 6520 路由网关...
       </div>
     );
   }
@@ -2843,10 +2854,6 @@ export function App() {
           setRightDrawerOpen(true);
           setDrawerTab("background_tasks");
         }}
-        canOpenAssetGraph={showAssetGraph}
-        onOpenAssetGraph={() => {
-          if (showAssetGraph) setAssetGraphPath(selectedWorkspace);
-        }}
         onStatusToast={pushToast}
         teamStatus={bootstrap.team_status}
         gatewayListen={bootstrap.gateway_status.listen}
@@ -2901,6 +2908,8 @@ export function App() {
           teamStatus={bootstrap.team_status}
           surface={surface}
           onSelectSurface={handleSelectSurface}
+          pentestSubView={pentestSubView}
+          onSelectPentestSubView={setPentestSubView}
           onExitHostsMode={() =>
             setSurface(
               prevSurfaceBeforeHostsRef.current === "hosts"
@@ -3317,7 +3326,29 @@ export function App() {
               <button type="button" onClick={() => void refreshBootstrap()}>刷新</button>
             </div>
           )}
-          {surface === "project" && activeWsObj && (
+          {surface === "project" &&
+            activeWsObj &&
+            (activeWsObj.project_mode === "src" || activeWsObj.project_mode === "pentest") && (
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">
+                    加载测试项目工作台...
+                  </div>
+                }
+              >
+                <PentestWorkbenchView
+                  projectId={activeWsObj.slug || activeWsObj.path}
+                  projectName={activeWsObj.display_name || activeWsObj.slug}
+                  activeView={pentestSubView}
+                  onChangeView={setPentestSubView}
+                  onStatusToast={pushToast}
+                />
+              </Suspense>
+            )}
+          {surface === "project" &&
+            activeWsObj &&
+            activeWsObj.project_mode !== "src" &&
+            activeWsObj.project_mode !== "pentest" && (
             <ProjectOverview
               key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode])}
               workspace={activeWsObj}
@@ -3492,10 +3523,15 @@ export function App() {
             </Suspense>
           )}
 
+          {surface === "agents" && (
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载智能体中心...</div>}>
+              <AgentsCenterView />
+            </Suspense>
+          )}
+
           {surface === "kb" && (
-            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载知识库...</div>}>
-            <KnowledgeBaseView
-              gatewayListen={bootstrap.gateway_status.listen}
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载三档实战知识库...</div>}>
+            <TacticalKbView
               onStatusToast={pushToast}
             />
             </Suspense>

@@ -1,9 +1,9 @@
-//! Modern Green-Black Codex-Style Ratatui TUI Renderer & Hit-Test Geometry (Handler v0.7.2).
+//! Modern Green-Black Codex-Style Ratatui TUI Renderer & Hit-Test Geometry (Handler v0.8.0).
 //!
 //! Visual design aligned 1:1 with Handler Desktop (obsidian black + emerald green) and Codex CLI:
 //! 1. Deep obsidian black canvas (`#111112`) + Handler emerald green (`#10B981` / `#34D399`).
 //! 2. Centered official Handler Brain-Shield H Logo rendered in crisp Unicode Braille dot-matrix art.
-//! 3. Minimal top-left header (`>_ Handler (v0.7.2)` + cwd + permissions/mode) with zero heavy box clutter.
+//! 3. Minimal top-left header (`>_ Handler (v0.8.0)` + cwd + permissions/mode) with zero heavy box clutter.
 //! 4. Bottom-sheet 4-step interactive `/model` picker (Model -> Execution Mode -> Reasoning Effort -> Context)
 //!    plus interactive `/provider` Add Model Provider wizard.
 //! 5. Collapsible left Projects & Tasks sidebar (`←`/`→` keyboard + mouse click) matching Codex Group:Project UX.
@@ -481,7 +481,7 @@ fn draw_header(
             Line::from(vec![
                 Span::styled(" >_ ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
                 Span::styled("Handler", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
-                Span::styled(" (v0.7.2)", Style::default().fg(COLOR_TEXT_MUTED)),
+                Span::styled(" (v0.8.0)", Style::default().fg(COLOR_TEXT_MUTED)),
                 Span::styled(format!("  {short_id}"), Style::default().fg(COLOR_GREEN_DIM)),
             ]),
             Line::from(Span::styled(format!("    {cwd}"), Style::default().fg(COLOR_TEXT_MUTED))),
@@ -511,7 +511,7 @@ fn draw_header(
     let title_badge = if !extra.active_title.trim().is_empty() {
         format!(" {} ", truncate_to_display_width(extra.active_title.trim(), 26))
     } else {
-        format!(" v0.7.2 {short_id} ")
+        format!(" v0.8.0 {short_id} ")
     };
     let mut spans = vec![
         Span::styled(
@@ -529,7 +529,7 @@ fn draw_header(
     if w >= 110 {
         spans.push(Span::styled(
             format!(
-                "· v0.7.2 {short_id} · {} · {} · {} · {} ",
+                "· v0.8.0 {short_id} · {} · {} · {} · {} ",
                 if model.desktop_linked { "Server :6522" } else { "Core :6522" },
                 model.host_label,
                 model.mode_label,
@@ -2051,7 +2051,7 @@ fn draw_shortcuts_overlay(f: &mut Frame, area: Rect) {
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(COLOR_EMERALD))
                 .style(Style::default().bg(COLOR_SURFACE))
-                .title(" Handler v0.7.2 Shortcuts "),
+                .title(" Handler v0.8.0 Shortcuts "),
         ),
         rect,
     );
@@ -2289,7 +2289,7 @@ pub fn render_v072_interactive_snapshot_text(
         .draw(|f| {
             let _ = draw_v072_ui_interactive(f, model, extra);
         })
-        .expect("draw v0.7.2 TUI frame");
+        .expect("draw v0.8.0 TUI frame");
     let buf = terminal.backend().buffer();
     let mut out = String::new();
     for y in 0..height {

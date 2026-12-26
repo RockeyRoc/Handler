@@ -3,7 +3,7 @@
 * **发布日期**：`2026-12-26`
 * **版本标签**：`v0.7.2`
 * **许可证**：`Apache-2.0`
-* **本地部署路径**：`C:\Users\roc\AppData\Local\Handler`（含 `Handler.exe` 桌面端、`handler-cli.exe` CLI、`handler-server.exe` 及 `icons\icon.ico`，桌面快捷方式 `Handler.lnk` 指向 `Handler.exe`）
+* **本地部署路径**：`<LOCALAPPDATA>/Handler`（含 `Handler.exe` 桌面端、`handler-cli.exe` CLI、`handler-server.exe` 及 `icons\icon.ico`，桌面快捷方式 `Handler.lnk` 指向 `Handler.exe`）
 * **验证结果**：`T51–T68`（18/18 PASS）+ `T01–T50` 回归套件 + `npx tsc --noEmit && vite build` + Tauri `cargo check` / Release 编译部署全部通过
 
 ---
@@ -89,7 +89,7 @@
 
 ## 四、Desktop + CLI 双层自适应对话命名
 
-- 新增共享命名引擎 [title.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/crates/handler-core/src/title.rs)：
+- 新增共享命名引擎 [title.rs](<PROJECT_ROOT>)：
   - **第一层（`<1ms` 规则即时提炼）**：自动剥离口语前缀、URL 噪点与指令标签，瞬间生成高信噪比短标题。
   - **第二层（异步轻量模型润色）**：后台基于首轮内容进一步精炼语义化标题，Desktop 与 CLI 同步生效。
 
@@ -112,32 +112,32 @@
 ### 1. 修复终端启动外部 CLI 的三大报错
 - **修复 `OpenCode` 与 `CyberStrike` 的 `CMD.EXE UNC paths are not supported` 报错**：
   - 根因：Windows 原先优先匹配 `.cmd` 包装脚本，在 WSL UNC 工作目录（`\\wsl.localhost\...`）下执行 `.cmd` 会拉起 `CMD.EXE` 触发 UNC 报错并退回 `C:\Windows`。
-  - 修复：在 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 将 Windows 可执行扩展名优先级改为 `.exe` → `.ps1` → `.cmd` → `.bat`，若命中的 `.cmd` 存在同目录 `.ps1`（如 `opencode.ps1`、`cyberstrike.ps1`）则自动升级为 `.ps1`；在 [host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 统一通过 `powershell.exe -NoLogo -NoExit -ExecutionPolicy Bypass` 原生执行，彻底绕过 `CMD.EXE`；对确无 `.ps1` 的纯 `.cmd` 在 UNC 目录下自动走 `pushd` 映射临时盘符兜底。
+  - 修复：在 [arsenal.rs](<PROJECT_ROOT>) 将 Windows 可执行扩展名优先级改为 `.exe` → `.ps1` → `.cmd` → `.bat`，若命中的 `.cmd` 存在同目录 `.ps1`（如 `opencode.ps1`、`cyberstrike.ps1`）则自动升级为 `.ps1`；在 [host_pty.rs](<PROJECT_ROOT>) 统一通过 `powershell.exe -NoLogo -NoExit -ExecutionPolicy Bypass` 原生执行，彻底绕过 `CMD.EXE`；对确无 `.ps1` 的纯 `.cmd` 在 UNC 目录下自动走 `pushd` 映射临时盘符兜底。
 - **修复 `Codex CLI` 终端提示未找到 `codex`**：
   - 根因：`host_pty.rs` 未复用武器库的打包二进制探测逻辑。
-  - 修复：[host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 改为直接调用 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 的单一解析入口 `resolve_cli_binary_path`，并新增自动探测原生 Codex Desktop 路径 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 以及 VS Code / Cursor / Antigravity 扩展内置 `codex.exe`。
+  - 修复：[host_pty.rs](<PROJECT_ROOT>) 改为直接调用 [arsenal.rs](<PROJECT_ROOT>) 的单一解析入口 `resolve_cli_binary_path`，并新增自动探测原生 Codex Desktop 路径 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 以及 VS Code / Cursor / Antigravity 扩展内置 `codex.exe`。
 
 ### 2. 修复 `Antigravity CLI` 与 `OpenClaw` 识别不到 + 删除 `VS Code`
-- **Antigravity CLI (`agy`)**：新增探测 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`、`%LOCALAPPDATA%\Antigravity`、`%APPDATA%\Antigravity\bin` 等路径，并在 [BrandIcons.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/BrandIcons.tsx) 补充 `agy` 品牌图标映射。
-- **OpenClaw (`openclaw`)**：新增扫描 PATH / 全局 npm 目录下的 `node_modules\openclaw\openclaw.mjs` 与 `dist\index.js`（命中本机 `D:\npm-global\node_modules\openclaw\openclaw.mjs`）以及解析 `~/.openclaw/gateway.cmd` 入口；同时在 [host_pty.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/host_pty.rs) 与 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs) 支持通过 `node <entry.mjs>` 直接启动；在 [agent_wiring.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/agent_wiring.rs) 优先定位 `~/.openclaw/openclaw.json`。
-- **移除 `VS Code` 选项**：已从 [arsenal.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/arsenal.rs)、[ArsenalView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ArsenalView.tsx) 与 [bridge.ts](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/api/bridge.ts) 中移除。
+- **Antigravity CLI (`agy`)**：新增探测 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`、`%LOCALAPPDATA%\Antigravity`、`%APPDATA%\Antigravity\bin` 等路径，并在 [BrandIcons.tsx](<PROJECT_ROOT>) 补充 `agy` 品牌图标映射。
+- **OpenClaw (`openclaw`)**：新增扫描 PATH / 全局 npm 目录下的 `node_modules\openclaw\openclaw.mjs` 与 `dist\index.js`（命中本机 `D:\npm-global\node_modules\openclaw\openclaw.mjs`）以及解析 `~/.openclaw/gateway.cmd` 入口；同时在 [host_pty.rs](<PROJECT_ROOT>) 与 [arsenal.rs](<PROJECT_ROOT>) 支持通过 `node <entry.mjs>` 直接启动；在 [agent_wiring.rs](<PROJECT_ROOT>) 优先定位 `~/.openclaw/openclaw.json`。
+- **移除 `VS Code` 选项**：已从 [arsenal.rs](<PROJECT_ROOT>)、[ArsenalView.tsx](<PROJECT_ROOT>) 与 [bridge.ts](<PROJECT_ROOT>) 中移除。
 
 ### 3. `Agent 网关` 固定高度双滚动窗口布局
-- 参考演示视频优化 [ArsenalView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ArsenalView.tsx) 的 `Agent 网关` 标签页：
+- 参考演示视频优化 [ArsenalView.tsx](<PROJECT_ROOT>) 的 `Agent 网关` 标签页：
   - 上方「**已安装**」与下方「**未安装**」均改为**固定高度、独立内部滚动**的圆角卡片窗口（`已安装` 固定 `310px`、`未安装` 固定 `220px`），两个窗口同屏齐整展示、各自流畅滚动。
   - 优化单行紧凑排版，并在右上角提供一键**刷新检测**胶囊按钮。
 
 ### 4. Windows 本地桌面快捷方式与可执行文件分离修复
-- 根除 Windows NTFS 大小写不敏感导致 `handler.exe` 覆盖桌面端 `Handler.exe` 的问题：桌面端固定部署为 `C:\Users\roc\AppData\Local\Handler\Handler.exe`，CLI 独立部署为 `handler-cli.exe`。
+- 根除 Windows NTFS 大小写不敏感导致 `handler.exe` 覆盖桌面端 `Handler.exe` 的问题：桌面端固定部署为 `<LOCALAPPDATA>/Handler\Handler.exe`，CLI 独立部署为 `handler-cli.exe`。
 - 重建桌面与开始菜单 `Handler.lnk` 指向桌面端 `Handler.exe` 与官方 `icons\icon.ico,0`，并通过 `SHChangeNotify` 即时刷新 Windows 桌面图标缓存。
 
 ---
 
 ## 七、v0.7.2 补充加固：IDA/REA MCP 修复、工程根治与 SRC 100× 确定性引擎
 
-> 详细说明、代码证据与基准数据见 [UPDATE_v0.7.2_SRC_100x.md](file:///mnt/e/Projects/GitHub/Handler/Handler/docs/UPDATE_v0.7.2_SRC_100x.md)。
+> 详细说明、代码证据与基准数据见 [UPDATE_v0.7.2_SRC_100x.md](<PROJECT_ROOT>)。
 
-1. **IDA (`re-mcp`) & REA (`rea-mcp`) MCP 修复**：恢复 `E:\Projects\GitHub\rea\runtime\ida-python` 缺失的 22 个 Python 3.11 运行时文件，修正过期 `REA` 路径配置并在 `mcp_bus.rs` 增加原生探测路径。
+1. **IDA (`re-mcp`) & REA (`rea-mcp`) MCP 修复**：恢复 `<PROJECT_ROOT>` 缺失的 22 个 Python 3.11 运行时文件，修正过期 `REA` 路径配置并在 `mcp_bus.rs` 增加原生探测路径。
 2. **SRC ScopeGuard 精准化 & 原子项目删除**：
    - `ScopeGuard::check_command` 升级为命令意图感知拆段，彻底消除 `cd /...` 与本地文件误杀，并自动合并 `scope.md`、`workspace.toml` `target_scope` 与 `policy.json` 授权范围。
    - 删除项目默认勾选清理磁盘目录，删除前先经 `GraphStorePool::evict_under()` 释放工作区与 Windows 侧 WSL 映射库 `~/.handler/db_cache/<hash>/` 的 SQLite WAL 句柄，调用 `SharedMemoryEngine::purge_project()` 清理项目级记忆（保留全局 `everywhere` 记忆），同步删除 `db_cache/<hash>/` 与 WSL 文件夹（并在新建全新工作区时双保险清理同名孤儿缓存，彻底根治删除同名项目后重建旧任务/旧态势图/旧记忆“复活”的问题；同时已清理历史残留 `bsrc` / `2`）。

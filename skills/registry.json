@@ -1,7 +1,7 @@
 {
-  "version": "0.7.2",
+  "version": "0.8.0",
   "license": "Apache-2.0",
-  "count": 56,
+  "count": 103,
   "skills": [
     {
       "slug": "sqli-boolean-time-gate",
@@ -2894,11 +2894,724 @@
         "linux"
       ],
       "author": "Handler",
-      "version": "0.7.2",
+      "version": "0.8.0",
       "examples": [
         "生成 SRC 漏洞提交报告：自动提取 :6521 Raw HTTP 报文、标注篡改参数、对 Cookie/手机号脱敏并附 SHA-256 附件校验表",
         "生成 CTF 官方级 WP：剔除探索期废脚本，仅保留最短清晰攻击链与最小独立 exp.py"
       ]
+    },
+    {
+      "slug": "ad-network-audit",
+      "name": "ad-network-audit",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "ad-network-audit",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is an authorized audit of Active Directory or of internal network segmentation: inventory of SMB, LDAP, Kerberos and WinRM services, SMB and LDAP signing, anonymous sessions, share permissions, Kerberos deleg",
+      "path": "artex/ad-network-audit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /ad-network-audit 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "ai-app-security",
+      "name": "ai-app-security",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "ai-app-security",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is authorized offensive testing of AI-enabled web applications: LLM chat/assistant endpoints, RAG knowledge bases, agentic tool-use workflows, and MCP (Model Context Protocol) servers (OWASP LLM Top 10, indir",
+      "path": "artex/ai-app-security/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /ai-app-security 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "android-device",
+      "name": "android-device",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "android-device",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Device procedures for the android_apk workflow on an authorized Android target: launch exported activities, services and receivers, deliver deep links and intent extras, query content providers, read logcat, inspect app storage and shared p",
+      "path": "artex/android-device/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /android-device 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "android-surface",
+      "name": "android-surface",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "android-surface",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Deterministic static surface extraction for an Android APK from an authorized target: manifest components (activities, services, receivers, providers), exported flags, intent filters and deep links, permissions, network security config, emb",
+      "path": "artex/android-surface/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /android-surface 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "api-recon",
+      "name": "api-recon",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "api-recon",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when collecting a website's API endpoints.",
+      "path": "artex/api-recon/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /api-recon 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "api-security",
+      "name": "api-security",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "api-security",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is authorized offensive testing of a REST, GraphQL, WebSocket, or SOAP API beyond recon: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input vali",
+      "path": "artex/api-security/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /api-security 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "bbot-recon",
+      "name": "bbot-recon",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "bbot-recon",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when a hunt task needs breadth-first recon on an authorized target: subdomain enumeration, subdomain-takeover surface, archived URLs, parameter mining, IP/ASN enrichment, or when one-shot tools (subfinder, httpx, nuclei) w",
+      "path": "artex/bbot-recon/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /bbot-recon 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "binary-security-review",
+      "name": "binary-security-review",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "binary-security-review",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is an authorized security review of a compiled program or library: compiler hardening (PIE, NX, RELRO, stack canaries, FORTIFY, CFG), static and dynamic analysis method, memory safety and input parsing weakne",
+      "path": "artex/binary-security-review/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /binary-security-review 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "cloud-k8s-audit",
+      "name": "cloud-k8s-audit",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "cloud-k8s-audit",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is an authorized configuration audit of Kubernetes, containers or a cloud account: RBAC and least privilege, exposure of Secrets, ConfigMaps and the API server, pod and container posture (capabilities, hostPa",
+      "path": "artex/cloud-k8s-audit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /cloud-k8s-audit 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "codeaudit",
+      "name": "codeaudit",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "codeaudit",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is a white-box audit of source code the operator provided or fetched (a plugin, an application, a repository). Attacker-first forward analysis from every user-controllable input to dangerous sinks, adversaria",
+      "path": "artex/codeaudit/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /codeaudit 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "edr-bypass-re",
+      "name": "edr-bypass-re",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "edr-bypass-re",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill for authorized adversary-simulation work that must understand and evaluate endpoint defense telemetry: mapping what an EDR or AV actually monitors (user-mode hooks, kernel callbacks, ETW providers, AMSI), surveying install",
+      "path": "artex/edr-bypass-re/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /edr-bypass-re 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "electron-fuses",
+      "name": "electron-fuses",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "electron-fuses",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Offline, read-only Electron binary fuse wire and ASAR header hardening checker. Decodes V1 fuse flags, embedded Electron version strings, ASAR header structure, and macOS CVE-2026-70597 patch status without executing target binaries or touc",
+      "path": "artex/electron-fuses/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /electron-fuses 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "finding-evidence",
+      "name": "finding-evidence",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "finding-evidence",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke when recording, reporting, or verifying a vulnerability finding in ARTEX, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns",
+      "path": "artex/finding-evidence/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /finding-evidence 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "ghidra",
+      "name": "ghidra",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "ghidra",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Static reverse engineering of native binaries through a self-hosted Ghidra sidecar: decompile functions, rank attack surface, extract strings and imports. Invoke when a task has a compiled artifact (ELF, PE, Mach-O, .so/.dll inside an APK o",
+      "path": "artex/ghidra/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /ghidra 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "greybox-source",
+      "name": "greybox-source",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "greybox-source",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Deterministic grey-box web source surface extraction and coverage frontier seeding: inventory HTTP routes, auth hints, and bounded secret-redacted static sinks (sqli, rce, ssrf, path_traversal, deserialization, ssti, open_redirect, xss, har",
+      "path": "artex/greybox-source/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /greybox-source 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "gsc-sast",
+      "name": "gsc-sast",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "gsc-sast",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "When target source code, Git repos, dependency manifests, or build artifacts are exposed, call GSC MCP for SAST/SCA/secret scanning producing verifiable code-level findings with PoC verification.",
+      "path": "artex/gsc-sast/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /gsc-sast 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "homoglyph",
+      "name": "homoglyph",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "homoglyph",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Opt-in, deterministic homoglyph test-vector generator for authorized Unicode normalization testing across input validation, WAF/proxy, and backend layers.",
+      "path": "artex/homoglyph/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /homoglyph 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "nuclei-scan",
+      "name": "nuclei-scan",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "nuclei-scan",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill to run nuclei template scans on an authorized, in-scope target and turn the matches into evidence-backed facts: template detection of known CVEs, misconfigurations, exposures, default credentials and tech fingerprints, gat",
+      "path": "artex/nuclei-scan/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /nuclei-scan 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "patch-diff",
+      "name": "patch-diff",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "patch-diff",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Invoke this skill when the task is recovering a vulnerability from a vendor fix: a CVE with a patch but no public PoC, Patch Tuesday triage, a distribution backport gap, or a closed-source security patch that needs root-cause analysis. Diff",
+      "path": "artex/patch-diff/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /patch-diff 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "playwright-cli",
+      "name": "playwright-cli",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "playwright-cli",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Automate browser interactions, test web pages and work with Playwright tests.",
+      "path": "artex/playwright-cli/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /playwright-cli 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "rea",
+      "name": "rea",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "rea",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Reverse-engineer binaries and application packages (ELF, PE, Mach-O, APK, IPA, HAP, WASM, ZIP/JAR containers, JavaScript bundles) through the rea MCP server running on the host. Invoke when a task needs static analysis of a compiled or pack",
+      "path": "artex/rea/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /rea 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "scopesentry",
+      "name": "scopesentry",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "scopesentry",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Manage the security scanning platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating scans, querying assets, or reading scan results.",
+      "path": "artex/scopesentry/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /scopesentry 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
+    },
+    {
+      "slug": "third-party-code-review",
+      "name": "third-party-code-review",
+      "category": "artex-pentest",
+      "requires_bins": [],
+      "triggers": [
+        "third-party-code-review",
+        "artex",
+        "pentest",
+        "src"
+      ],
+      "description": "Mandatory before using any third-party code (public exploits/PoCs, GitHub raw files, gists, cloned repos, pip/npm/go packages, scripts piped to a shell). Read it whenever you are about to download, clone, install or run code you did not wri",
+      "path": "artex/third-party-code-review/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "recon",
+        "exploitation",
+        "verification"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux"
+      ],
+      "author": "ARTEX Ported",
+      "version": "0.8.0",
+      "examples": [
+        "使用 /third-party-code-review 执行渗透/SRC 专项分析与证据归档"
+      ],
+      "bundle_tier": "artex_pentest_23"
     }
   ]
 }

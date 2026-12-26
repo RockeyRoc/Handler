@@ -1,4 +1,4 @@
-//! Handler v0.7.2 End-to-End Acceptance & A/B Ablation Test Suite (`T51–T68`).
+//! Handler v0.8.0 End-to-End Acceptance & A/B Ablation Test Suite (`T51–T68`).
 
 use axum::{routing::get, Router};
 use chrono::Duration;
@@ -188,7 +188,7 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     assert!(codex_bundle.instructions_path.ends_with("AGENTS.md"));
     assert!(codex_bundle.h_sdk_path.is_file());
     let agents_md = fs::read_to_string(&codex_bundle.instructions_path).unwrap();
-    assert!(agents_md.contains("Minimal（精简利刃 · v0.7.2）"));
+    assert!(agents_md.contains("Minimal（精简利刃 · v0.8.0）"));
     assert!(agents_md.contains("127.0.0.1:6522/mcp"));
 
     // 2. Claude Code CLI -> projects into `CLAUDE.md`
@@ -229,7 +229,7 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     .unwrap();
     assert_eq!(pi_bundle.prompt_profile, "guided");
     let pi_md = fs::read_to_string(&pi_bundle.instructions_path).unwrap();
-    assert!(pi_md.contains("Guided（强工具引导 · v0.7.2）"));
+    assert!(pi_md.contains("Guided（强工具引导 · v0.8.0）"));
 }
 
 /// T54: Bottom PTY external CLI launch & Swarm PTY human takeover / return-to-cluster toggle.
@@ -898,7 +898,7 @@ fn t65_single_turn_external_cli_blackboard_relay() {
     assert!(relay.contains("gopher://127.0.0.1:6379"));
 }
 
-/// T66: Dual-profile HarnessOpt A/B Ablation Benchmark (`v0.7.1 Baseline` vs `v0.7.2 Full`).
+/// T66: Dual-profile HarnessOpt A/B Ablation Benchmark (`v0.7.1 Baseline` vs `v0.8.0 Full`).
 /// Verifies end-to-end latency reduction >= 40% for both `minimal.md` and `guided.md` flows.
 #[tokio::test]
 async fn t66_dual_profile_harness_ab_ablation_benchmark() {
@@ -944,7 +944,7 @@ async fn t66_dual_profile_harness_ab_ablation_benchmark() {
     assert!(base_found);
     assert_eq!(base_turns, 15);
 
-    // v0.7.2 Full (L1 Code Mode + L3 Enrichers): warm worker probes all 16 concurrently in 1 turn
+    // v0.8.0 Full (L1 Code Mode + L3 Enrichers): warm worker probes all 16 concurrently in 1 turn
     let tmp = tempdir().unwrap();
     let engine = CodeModeEngine::new(tmp.path().join("sdk"), "http://127.0.0.1:6522");
     // Pre-warm worker + h.http threadpool/urllib imports (as persistent execd/runtime does, avoiding cold stdlib import jitter on CI VMs)

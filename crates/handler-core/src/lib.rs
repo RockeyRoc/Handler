@@ -1,12 +1,20 @@
+pub mod agents_registry;
 pub mod anti_honeypot;
+pub mod artex_coverage;
+pub mod artex_guard;
+pub mod artex_probes;
 pub mod assets;
 pub mod browser_state;
 pub mod config;
 pub mod ctf_ledger;
 pub mod error;
 pub mod graph;
+pub mod orca_sync;
 pub mod orchestration;
+pub mod paths;
+pub mod pivot_ledger;
 pub mod process;
+pub mod scope_parser;
 pub mod scoring_policy;
 pub mod secret;
 pub mod skills;
@@ -62,6 +70,10 @@ pub use graph::{
 pub use orchestration::{
     AgentMode, GateKind, GateResolver, OrchestrationDispatch, OrchestrationGate,
     OrchestrationMessage, OrchestrationRun, OrchestrationTask, SubagentHandback, MAX_BOUNCE_COUNT,
+};
+pub use paths::{
+    agent_custom_dir, agent_overrides_dir, agents_dir, atomic_write_file, backups_dir,
+    config_path, db_path, handler_home, prompts_dir, skills_dir, PathRedactor,
 };
 pub use process::hidden_std_command;
 pub use scoring_policy::{

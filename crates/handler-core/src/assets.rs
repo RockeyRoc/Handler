@@ -1826,10 +1826,10 @@ mod v073_scope_guard_tests {
 
         // Local directory navigation & local script names must NEVER false-positive
         assert!(empty
-            .check_command(ProjectMode::Src, "cd /home/roc/handler-work/bsrc && ls -la")
+            .check_command(ProjectMode::Src, "cd /tmp/handler-test/bsrc && ls -la")
             .is_allowed());
         assert!(empty
-            .check_command(ProjectMode::Src, "cd /home/roc/my.app && cat config.io report.md")
+            .check_command(ProjectMode::Src, "cd /tmp/handler-test/my.app && cat config.io report.md")
             .is_allowed());
         assert!(empty
             .check_command(ProjectMode::Src, "python3 scripts/audit_helper.py bundle.js")
@@ -1837,7 +1837,7 @@ mod v073_scope_guard_tests {
 
         // Real outbound URLs and network tool targets MUST still be strictly blocked
         assert!(!empty
-            .check_command(ProjectMode::Src, "cd /home/roc/handler-work/bsrc && curl -s https://api.bilibili.com/")
+            .check_command(ProjectMode::Src, "cd /tmp/handler-test/bsrc && curl -s https://api.bilibili.com/")
             .is_allowed());
         assert!(!empty
             .check_command(ProjectMode::Src, "httpx -u api.bilibili.com")

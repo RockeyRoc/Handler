@@ -4,6 +4,7 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub mod orchestration;
+pub mod pentest_store;
 pub mod schema;
 pub mod store;
 pub mod v064_registry;
@@ -17,6 +18,10 @@ pub use error::{StoreError, StoreResult};
 pub use events::GraphEvent;
 pub use export::{export_json, export_mermaid, write_exports};
 pub use orchestration::ResolveGateInput;
+pub use pentest_store::{
+    AssetGraphSnapshot, GraphEdgeItem, PentestAsset, PentestCompany, PentestDashboardSnapshot,
+    PentestFinding, PentestStore, PentestTask,
+};
 pub use store::{
     ArchivedJevVerdictRecord, GraphStore, GraphStorePool, MissingSkillRecord,
     PersistedLaneOutcomeRecord,

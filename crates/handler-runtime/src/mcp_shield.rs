@@ -1,4 +1,4 @@
-//! L4: Protocol-Aware MCP Fault Shield (`mcp_shield.rs`, Handler v0.7.2).
+//! L4: Protocol-Aware MCP Fault Shield (`mcp_shield.rs`, Handler v0.8.0).
 //!
 //! Inspired by *Tool-Calling LLM Agents Under Realistic MCP Faults* (arXiv:2610.32555):
 //! 1. Parameter schema auto-coercion & alias healing (e.g., `uri`/`endpoint` -> `target`, `cmd` -> `command`)

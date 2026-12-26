@@ -1,4 +1,4 @@
-//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.7.2).
+//! Full-Screen Interactive `ratatui` TUI (Default `handler` entry, v0.8.0).
 //!
 //! Aligns CLI UX 1:1 with Handler Desktop:
 //! - Live streaming Thinking / Output feed
@@ -5767,7 +5767,7 @@ fn set_terminal_window_title(title: &str) {
         .take(36)
         .collect();
     let full = if clean.trim().is_empty() {
-        "Handler v0.7.2".to_string()
+        "Handler v0.8.0".to_string()
     } else {
         format!("{clean} · Handler")
     };

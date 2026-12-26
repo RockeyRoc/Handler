@@ -45,26 +45,26 @@
 ## 二、内置黑客浏览器与武器库扩展（TscanPlus & 品牌图标）
 
 ### 1. 内置「黑客浏览器」（持久代理 + Cookie 登录态共享引擎）
-- **位置与架构**：在右侧抽屉的 **终端** 与 **子智能体** 之间新增 **浏览器** Tab（[HackerBrowserPane.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/HackerBrowserPane.tsx) + [hacker_browser.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/hacker_browser.rs)），基于 Tauri 2.13 嵌入式子 WebView 与独立持久化用户目录 `~/.handler/hacker_browser_profile`。
+- **位置与架构**：在右侧抽屉的 **终端** 与 **子智能体** 之间新增 **浏览器** Tab（[HackerBrowserPane.tsx](<PROJECT_ROOT>) + [hacker_browser.rs](<PROJECT_ROOT>)），基于 Tauri 2.13 嵌入式子 WebView 与独立持久化用户目录 `~/.handler/hacker_browser_profile`。
 - **持久代理与抓包**：内置常驻 HTTP/HTTPS 代理（默认监听 `127.0.0.1:18089`，支持可选级联上游代理），可一键切换 **Handler 内置代理 / Burp Suite 8080 / Yakit 8083 / 自定义代理 / 直连**，切换代理与重启应用均保持授权测试账号登录态与 Cookie，并提供实时代理捕获记录视图。
 - **Cookie 提取与 Agent 工具联动**：支持查看、复制 Header / cURL 与一键同步当前站点 Cookie（含 `HttpOnly` 与 `Secure`）；为 Agent 注入原生工具 `hacker_browser_get_cookies`、`hacker_browser_navigate`（受 `scope.md` 强护栏校验）与 `hacker_browser_traffic`。
 - **精简冗余浏览器 MCP**：从发现库、模板及本地运行时配置清理重复的 `playwright-mcp` / `hackbrowser-mcp`，统一由内置黑客浏览器承担鉴权与 Cookie 获取。
 
 ### 2. `TscanPlus-mcp` 与 `TscanPlus (无影)` 武器库集成 & 真实品牌 Logo
-- **MCP 发现库与本地无缝拉起**：在 [mcp_bus.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/mcp_bus.rs) 发现库新增 **`TscanPlus-mcp`**（`TideSec / 无影`），自动探测本机路径（如 `D:\Security\Tools\TscanPlus*`）及 HTTP/SSE 端口 `8088`；在 [transport.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/crates/handler-mcp/src/transport.rs) 修复宿主二进制工作目录问题（自动绑定可执行文件所在目录以正确加载 `config.yaml`、`config.db`、指纹库、POC 库及多代理池配置）。实测 `mcp stdio` 握手返回 **46 项工具**（`tscan_scan`、`cyber_search`、`subdomain_scan`、`ip_scan`、`url_scan`、`poc_scan`、`dir_scan`、`js_scan`、`pwd_crack`、`ak_verify`、`http_request`、`wx_*` 等）。
-- **武器库软件与工具**：在 [tools.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/crates/handler-runner/src/tools.rs) 与 [tools_store.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/tools_store.rs) 新增 **`TscanPlus (无影)`** 与 `detect_local_tscanplus_binary()` 自动探测。
-- **真实 Logo 定制**：在 [BrandIcons.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/BrandIcons.tsx) 为 `TscanPlus` / `TscanPlus-mcp` 启用真实图标 [tscanplus.png](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/public/icons/mcp/tscanplus.png)，为内置 `memory-mcp` 启用 Handler H-盾牌风格定制图标 [handler-memory.png](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/public/icons/mcp/handler-memory.png)。
+- **MCP 发现库与本地无缝拉起**：在 [mcp_bus.rs](<PROJECT_ROOT>) 发现库新增 **`TscanPlus-mcp`**（`TideSec / 无影`），自动探测本机路径（如 `<TOOLS_ROOT>`）及 HTTP/SSE 端口 `8088`；在 [transport.rs](<PROJECT_ROOT>) 修复宿主二进制工作目录问题（自动绑定可执行文件所在目录以正确加载 `config.yaml`、`config.db`、指纹库、POC 库及多代理池配置）。实测 `mcp stdio` 握手返回 **46 项工具**（`tscan_scan`、`cyber_search`、`subdomain_scan`、`ip_scan`、`url_scan`、`poc_scan`、`dir_scan`、`js_scan`、`pwd_crack`、`ak_verify`、`http_request`、`wx_*` 等）。
+- **武器库软件与工具**：在 [tools.rs](<PROJECT_ROOT>) 与 [tools_store.rs](<PROJECT_ROOT>) 新增 **`TscanPlus (无影)`** 与 `detect_local_tscanplus_binary()` 自动探测。
+- **真实 Logo 定制**：在 [BrandIcons.tsx](<PROJECT_ROOT>) 为 `TscanPlus` / `TscanPlus-mcp` 启用真实图标 [tscanplus.png](<PROJECT_ROOT>)，为内置 `memory-mcp` 启用 Handler H-盾牌风格定制图标 [handler-memory.png](<PROJECT_ROOT>)。
 
 ---
 
 ## 三、UI/UX、稳定性与工程体验修复
 
-1. **分割栏拖拽不再闪现弹回**：将 [RightDrawer.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/RightDrawer.tsx) 与 [Sidebar.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/Sidebar.tsx) 由 Framer Motion `animate={{ width }}` 替换为原生 `<aside style={{ width }}>`（拖拽中禁用过渡），加入 `setPointerCapture`，在 [TaskWorkbenchView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/TaskWorkbenchView.tsx) 将右侧栏最大宽度上限放宽至 `1320px`（仅保留中间对话区最小 `320px`）。
-2. **多层文件夹完整展开查看**：在 [state/mod.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/mod.rs) 将初始目录扫描重构为**广度优先 + 单目录公平配额**（目录优先、总上限 `1200`）防止单一目录挤占 Sibling 子目录，并新增按需懒加载命令 `list_workspace_dir`（[commands.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/commands.rs) / [bridge.ts](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/api/bridge.ts)），在 [ProjectOverview.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ProjectOverview.tsx) 与 [RightDrawer.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/RightDrawer.tsx) 实现任意深度文件夹展开与打开编辑。
-3. **输入框窄屏防重叠**：[Composer.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/Composer.tsx) 通过 `ResizeObserver` 监听实际宽度并分段折叠次级胶囊，防止与上下文进度环和停止/插入按钮重叠。
-4. **流式对话取消强锁滚动**：[useStickToBottomSpring.ts](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/hooks/useStickToBottomSpring.ts) 检测向上滚动（滚轮/触控/键盘/滚动条拖拽）立即解除粘底并设置 500ms 冷却，仅用户主动回到底部 `12px` 内或点击回底按钮时重新粘底。
-5. **项目 / 独立任务标签双向联动 & 工具流程图真全屏**：[App.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/App.tsx) `openTaskSurface` 自动同步左侧栏钻取态；[ResearchGraphView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ResearchGraphView.tsx) 全屏时通过 `createPortal(..., document.body)` 突破抽屉层叠限制并支持 `Esc` 退出。
-6. **Docker `bridge` 权限自动放行与全局审批卡片**：[agent.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/agent.rs) 在未开启外连锁定且处于 `JevAutoJudge` / `Turbo` 时自动放行隔离 NAT `bridge` 网络，同时在 [App.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/App.tsx) 增加全局悬浮权限审批卡片，防止跨标签切换导致 `120s` 超时拒绝。
+1. **分割栏拖拽不再闪现弹回**：将 [RightDrawer.tsx](<PROJECT_ROOT>) 与 [Sidebar.tsx](<PROJECT_ROOT>) 由 Framer Motion `animate={{ width }}` 替换为原生 `<aside style={{ width }}>`（拖拽中禁用过渡），加入 `setPointerCapture`，在 [TaskWorkbenchView.tsx](<PROJECT_ROOT>) 将右侧栏最大宽度上限放宽至 `1320px`（仅保留中间对话区最小 `320px`）。
+2. **多层文件夹完整展开查看**：在 [state/mod.rs](<PROJECT_ROOT>) 将初始目录扫描重构为**广度优先 + 单目录公平配额**（目录优先、总上限 `1200`）防止单一目录挤占 Sibling 子目录，并新增按需懒加载命令 `list_workspace_dir`（[commands.rs](<PROJECT_ROOT>) / [bridge.ts](<PROJECT_ROOT>)），在 [ProjectOverview.tsx](<PROJECT_ROOT>) 与 [RightDrawer.tsx](<PROJECT_ROOT>) 实现任意深度文件夹展开与打开编辑。
+3. **输入框窄屏防重叠**：[Composer.tsx](<PROJECT_ROOT>) 通过 `ResizeObserver` 监听实际宽度并分段折叠次级胶囊，防止与上下文进度环和停止/插入按钮重叠。
+4. **流式对话取消强锁滚动**：[useStickToBottomSpring.ts](<PROJECT_ROOT>) 检测向上滚动（滚轮/触控/键盘/滚动条拖拽）立即解除粘底并设置 500ms 冷却，仅用户主动回到底部 `12px` 内或点击回底按钮时重新粘底。
+5. **项目 / 独立任务标签双向联动 & 工具流程图真全屏**：[App.tsx](<PROJECT_ROOT>) `openTaskSurface` 自动同步左侧栏钻取态；[ResearchGraphView.tsx](<PROJECT_ROOT>) 全屏时通过 `createPortal(..., document.body)` 突破抽屉层叠限制并支持 `Esc` 退出。
+6. **Docker `bridge` 权限自动放行与全局审批卡片**：[agent.rs](<PROJECT_ROOT>) 在未开启外连锁定且处于 `JevAutoJudge` / `Turbo` 时自动放行隔离 NAT `bridge` 网络，同时在 [App.tsx](<PROJECT_ROOT>) 增加全局悬浮权限审批卡片，防止跨标签切换导致 `120s` 超时拒绝。
 
 ---
 
@@ -94,5 +94,5 @@
   - `E:\知识库\mcp\test_server.py`：**7/7 PASS**；跨五库关键词检索（`三门控` / `glibc 2.31` / `MyBatis` / `Z3 位向量`）均正常命中
 - **版本号、本地安装与合规治理**：
   - 全仓 Cargo/npm/Tauri/README/CHANGELOG/scripts 标签统一更新为 `0.6.8` / `v0.6.8`
-  - `scripts/install_local.ps1` 构建 Release `Handler.exe` 与 `handler-cli.exe` 并部署至 `C:\Users\roc\AppData\Local\Handler` **成功**
+  - `scripts/install_local.ps1` 构建 Release `Handler.exe` 与 `handler-cli.exe` 并部署至 `<LOCALAPPDATA>/Handler` **成功**
   - 全仓遵循 **Apache-2.0** 协议，本地设计文档已由 `.gitignore` 隔离
