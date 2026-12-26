@@ -630,6 +630,14 @@ fn detect_local_host_app_path(spec_id: &str) -> Option<String> {
             None
         }
         "re-mcp" => {
+            for direct in [
+                r"E:\Projects\GitHub\rea\runtime\ida-python\python.exe",
+                r"D:\Security\Tools\reserse\IDA94\IDA94\python311\python.exe",
+            ] {
+                if Path::new(direct).is_file() {
+                    return Some(direct.to_string());
+                }
+            }
             if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
                 let ida_py = PathBuf::from(&home)
                     .join("Desktop")

@@ -9,7 +9,9 @@ pub mod store;
 pub mod v064_registry;
 pub mod wsl_hosts;
 
-pub use assets_store::{EvolutionTelemetryRecord, KbEvolutionProposalRecord};
+pub use assets_store::{
+    EvolutionTelemetryRecord, KbEvolutionProposalRecord, SrcCoverageCellRecord, SrcCoverageSummary,
+};
 pub use docker::{default_docker_tool_slots, DockerSessionRecord, DockerToolSlotRecord};
 pub use error::{StoreError, StoreResult};
 pub use events::GraphEvent;

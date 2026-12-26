@@ -133,15 +133,34 @@
 
 ---
 
-## 七、主要涉及文件索引
+## 七、v0.7.2 补充加固：IDA/REA MCP 修复、工程根治与 SRC 100× 确定性引擎
+
+> 详细说明、代码证据与基准数据见 [UPDATE_v0.7.2_SRC_100x.md](file:///mnt/e/Projects/GitHub/Handler/Handler/docs/UPDATE_v0.7.2_SRC_100x.md)。
+
+1. **IDA (`re-mcp`) & REA (`rea-mcp`) MCP 修复**：恢复 `E:\Projects\GitHub\rea\runtime\ida-python` 缺失的 22 个 Python 3.11 运行时文件，修正过期 `REA` 路径配置并在 `mcp_bus.rs` 增加原生探测路径。
+2. **SRC ScopeGuard 精准化 & 原子项目删除**：
+   - `ScopeGuard::check_command` 升级为命令意图感知拆段，彻底消除 `cd /...` 与本地文件误杀，并自动合并 `scope.md`、`workspace.toml` `target_scope` 与 `policy.json` 授权范围。
+   - 删除项目默认勾选清理磁盘目录，删除前先经 `GraphStorePool::evict_under()` 释放 SQLite WAL 句柄，并在 Windows 9P 桥受阻时通过安全校验的 WSL `rm -rf` 兜底彻底清理（同时已清理历史残留 `bsrc` / `2`）。
+3. **彻底消除 `container_run` 误调**：在 `SRC / Pentest / Audit` 非 Docker 主机模式下从顶层 Tool Schema 剪枝 `container_*`（每轮直省 ~420 tokens），重写 Host-First 提示词并增加断网 Web 探测快返重定向护栏。
+4. **TUI 懒会话创建（Lazy Draft Session）**：启动、新建任务与无参 `/new` 均进入内存 Draft 态（0 SQLite 写入），首条消息提交时再懒创建并即时生成自适应标题。
+5. **借鉴 `BaaRai/ARTEX` 的 SRC 100× 确定性引擎（0 额外资源）**：
+   - 新增 SQLite 四维覆盖前沿（`src_coverage_cells`）与 `src_frontier_next` / `src_frontier_record` 工具，支持 `DUP_BETTER` 证据升级与 Scanner-Failure Discipline；
+   - Desktop 正式接入温热 `code_mode` 工具并在 `scripts/lib/h.py` 新增 `h.src` 确定性引擎（`passive_recon` / `harvest_js` / `diff_identity` / `extract_source_surface` / `compare_responses` / `dedup_and_bind`）与 L3 `SrcSurfaceEnricher`；
+   - 升级 6 个内置 `src-*` Skill、新增 4 个高杠杆 SRC Skill（`src-coverage-orchestrator` / `src-greybox-source` / `src-differential-triage` / `src-cloud-cdn-surface`）并补全 `kb/08-SRC/` 6 篇专项知识库；
+   - 离线基准 `scripts/bench_src_100x.py` 与 Rust 单元测试全部通过（JS 路由召回 9× / 0.53ms、零请求身份差分 49 条流量全类检出 / 0.30ms）。
+
+---
+
+## 八、主要涉及文件索引
 
 | 模块 | 关键文件 |
 | --- | --- |
-| 核心引擎 / 命名 / 浏览器 / Writeup | `crates/handler-core/src/{config.rs, title.rs, browser_state.rs, writeup.rs, workspace.rs}` |
-| 运行时 L1–L4 / 侧聊引擎 | `crates/handler-runtime/src/{code_mode.rs, speculative.rs, enrichers.rs, mcp_shield.rs, side_chat.rs, prompt_assembler.rs, engine.rs, react.rs}` |
+| 核心引擎 / ScopeGuard / 命名 / 浏览器 / Writeup | `crates/handler-core/src/{assets.rs, config.rs, title.rs, browser_state.rs, writeup.rs, workspace.rs}` |
+| 存储层 / SQLite 覆盖前沿 / 连接池驱逐 | `crates/handler-store/src/{schema.rs, store.rs, assets_store.rs, lib.rs}` |
+| 运行时 L1–L4 / SRC Enricher / 侧聊引擎 | `crates/handler-runtime/src/{code_mode.rs, speculative.rs, enrichers.rs, mcp_shield.rs, side_chat.rs, prompt_assembler.rs, engine.rs, react.rs}` |
 | 集群控制与网关投射 | `crates/handler-swarm/src/{cluster_control.rs, ctf_pipeline.rs}`、`crates/handler-gateway/src/{router.rs, worker_launcher.rs}` |
-| 单核 App-Server 与 CLI TUI | `crates/handler-server/src/{lib.rs, main.rs}`、`crates/handler-cli/src/{tui_v072.rs, tui.rs, main.rs, assets.rs}` |
-| Desktop Rust 后端（检测 / PTY / 接线） | `apps/handler-desktop/src-tauri/src/{host_pty.rs, agent_wiring.rs, commands.rs, agent.rs, agent_modes.rs, state/arsenal.rs, state/mod.rs}` |
-| Desktop 前端（侧聊 / 网关 / 终端 / 图标） | `apps/handler-desktop/src/components/{SideChatPanel.tsx, ArsenalView.tsx, BottomTerminalPanel.tsx, InteractivePtyTerminal.tsx, BrandIcons.tsx, RightDrawer.tsx, TeamManageModal.tsx}` |
-| 技能与脚本 | `skills/writeup-human-craft/SKILL.md`、`prompts/profiles/{minimal.md, guided.md}`、`scripts/lib/h.py` |
-| 回归测试 | `crates/handler-bench/tests/regression_t51_t68.rs` |
+| 单核 App-Server 与 CLI TUI（懒会话） | `crates/handler-server/src/{lib.rs, main.rs}`、`crates/handler-cli/src/{tui_v072.rs, tui.rs, main.rs, assets.rs}` |
+| Desktop Rust 后端（Code Mode / 前沿 / 原子删除 / Docker 纠偏） | `apps/handler-desktop/src-tauri/src/{host_pty.rs, agent_wiring.rs, commands.rs, agent.rs, agent_modes.rs, state/arsenal.rs, state/docker.rs, state/mcp_bus.rs, state/mod.rs}` |
+| Desktop 前端（侧聊 / 网关 / 终端 / 侧边栏） | `apps/handler-desktop/src/components/{Sidebar.tsx, SideChatPanel.tsx, ArsenalView.tsx, BottomTerminalPanel.tsx, InteractivePtyTerminal.tsx, BrandIcons.tsx, RightDrawer.tsx, TeamManageModal.tsx}` |
+| SRC 技能、知识库与确定性 SDK | `skills/builtin/src-*`、`kb/08-SRC/*`、`skills/writeup-human-craft/SKILL.md`、`prompts/profiles/{minimal.md, guided.md}`、`scripts/lib/h.py` |
+| 回归测试与离线基准 | `crates/handler-bench/tests/regression_t51_t68.rs`、`scripts/bench_src_100x.py` |

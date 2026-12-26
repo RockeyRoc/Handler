@@ -165,7 +165,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [renamingWs, setRenamingWs] = useState<WorkspaceSummaryDto | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deletingWs, setDeletingWs] = useState<WorkspaceSummaryDto | null>(null);
-  const [deleteFilesToo, setDeleteFilesToo] = useState(false);
+  const [deleteFilesToo, setDeleteFilesToo] = useState(true);
 
   const [draggedWsPath, setDraggedWsPath] = useState<string | null>(null);
   const [dragOverWsPath, setDragOverWsPath] = useState<string | null>(null);

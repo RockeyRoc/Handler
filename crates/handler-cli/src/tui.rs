@@ -2065,12 +2065,11 @@ impl TuiState {
                                 && p.threads.is_empty())
                         });
                         if self.thread_id == thread_id {
-                            if let Ok(new_t) = self.runtime.start_thread("", "Interactive TUI Session") {
-                                self.thread_id = new_t.thread_id;
-                                self.active_title.clear();
-                                self.feed.clear();
-                                set_terminal_window_title("");
-                            }
+                            // Lazy draft session: do not eagerly create an empty SQLite row until first prompt.
+                            self.thread_id.clear();
+                            self.active_title.clear();
+                            self.feed.clear();
+                            set_terminal_window_title("");
                         }
                         self.rebuild_sidebar_rows();
                         let full = format!("• {msg}（{label}）");
@@ -2616,15 +2615,13 @@ impl TuiState {
                 if !workspace_path.eq_ignore_ascii_case(&current_ws) {
                     self.switch_workspace_to_thread(PathBuf::from(&workspace_path), None, true)
                         .await;
-                } else if let Ok(t) = self.runtime.start_thread("", "Interactive TUI Session") {
-                    self.thread_id = t.thread_id.clone();
+                } else {
+                    // Lazy draft session: stay clean in memory until the user actually submits a message.
+                    self.thread_id.clear();
                     self.active_title.clear();
                     set_terminal_window_title("");
                     self.feed.clear();
-                    self.status_hint = format!(
-                        "• New conversation {}",
-                        crate::tui_v072::short_thread_code(&t.thread_id)
-                    );
+                    self.status_hint = "• 新对话已就绪（发送首条消息时自动创建会话）".to_string();
                 }
                 self.rebuild_sidebar_rows();
                 self.sidebar_focused = false;
@@ -3140,9 +3137,30 @@ impl TuiState {
     }
 
     fn submit_prompt_async(&mut self, text: String) {
-        // Tier-1 instant adaptive title on first turn (0ms latency, matching Codex CLI Image 4!)
-        if is_placeholder_title(Some(&self.active_title)) {
-            let adaptive = derive_adaptive_title(&text);
+        // Lazy Draft Thread materialization: create SQLite run strictly on first user message
+        // with instant adaptive title (zero phantom empty sessions on TUI startup!).
+        let adaptive = derive_adaptive_title(&text);
+        if self.thread_id.trim().is_empty() {
+            match self.runtime.start_thread("", &adaptive) {
+                Ok(t) => {
+                    self.thread_id = t.thread_id.clone();
+                    self.active_title = adaptive.clone();
+                    self.auto_titled_initial = Some(adaptive.clone());
+                    let _ = self.runtime.rename_thread(&self.thread_id, &adaptive);
+                    set_terminal_window_title(&adaptive);
+                }
+                Err(e) => {
+                    self.feed.push(FeedEntry {
+                        role: "ERROR".into(),
+                        body: format!("创建会话失败: {e}"),
+                        is_thought: false,
+                        meta_footer: None,
+                    });
+                    self.dirty = true;
+                    return;
+                }
+            }
+        } else if is_placeholder_title(Some(&self.active_title)) {
             self.active_title = adaptive.clone();
             self.auto_titled_initial = Some(adaptive.clone());
             let _ = self.runtime.rename_thread(&self.thread_id, &adaptive);
@@ -3229,66 +3247,62 @@ impl TuiState {
                     })
                     .map_err(|e| format!("open `{}`: {e}", target.display()))?;
                 let new_rt = base_rt.with_workspace(ws);
-                let thread = if force_new_thread {
-                    new_rt
-                        .start_thread("", "Interactive TUI Session")
-                        .map_err(|e| format!("start thread: {e}"))?
+                let thread_opt = if force_new_thread {
+                    // Lazy draft session: do not write an empty run row until user sends a prompt.
+                    None
                 } else if let Some(ref tid) = preferred_thread_id {
-                    new_rt
-                        .resume_thread(tid)
-                        .or_else(|_| new_rt.start_thread("", "Interactive TUI Session"))
-                        .map_err(|e| format!("resume thread: {e}"))?
+                    new_rt.resume_thread(tid).ok()
                 } else {
-                    let existing = new_rt.list_threads().ok().and_then(|v| v.into_iter().next());
-                    match existing {
-                        Some(t) => t,
-                        None => new_rt
-                            .start_thread("", "Interactive TUI Session")
-                            .map_err(|e| format!("start thread: {e}"))?,
-                    }
+                    new_rt.list_threads().ok().and_then(|v| v.into_iter().next())
                 };
-                let title = if !is_placeholder_title(thread.title.as_deref()) {
-                    thread.title.clone().unwrap_or_default().trim().to_string()
-                } else if !is_placeholder_title(Some(&thread.goal)) {
-                    derive_adaptive_title(&thread.goal)
-                } else {
-                    String::new()
-                };
-                let mut feed = Vec::new();
-                if let Ok(store) = new_rt.open_store() {
-                    if let Ok(msgs) = store.list_chat_messages(&thread.thread_id) {
-                        for m in msgs.into_iter().rev().take(30).rev() {
-                            if let Some(ref th_txt) = m.thinking {
-                                if !th_txt.trim().is_empty() {
+                let (thread_id, title, feed) = match thread_opt {
+                    Some(thread) => {
+                        let title = if !is_placeholder_title(thread.title.as_deref()) {
+                            thread.title.clone().unwrap_or_default().trim().to_string()
+                        } else if !is_placeholder_title(Some(&thread.goal)) {
+                            derive_adaptive_title(&thread.goal)
+                        } else {
+                            String::new()
+                        };
+                        let mut feed = Vec::new();
+                        if let Ok(store) = new_rt.open_store() {
+                            if let Ok(msgs) = store.list_chat_messages(&thread.thread_id) {
+                                for m in msgs.into_iter().rev().take(30).rev() {
+                                    if let Some(ref th_txt) = m.thinking {
+                                        if !th_txt.trim().is_empty() {
+                                            feed.push(FeedEntry {
+                                                role: "THINK".into(),
+                                                body: th_txt.trim().to_string(),
+                                                is_thought: true,
+                                                meta_footer: None,
+                                            });
+                                        }
+                                    }
+                                    let role = match m.role.as_str() {
+                                        "assistant" => "HANDLER",
+                                        "user" => "USER",
+                                        _ => "SYSTEM",
+                                    };
+                                    let meta_footer = if role == "HANDLER" {
+                                        m.elapsed_ms
+                                            .map(|ms| format!("Worked for {:.1}s", ms as f64 / 1000.0))
+                                    } else {
+                                        None
+                                    };
                                     feed.push(FeedEntry {
-                                        role: "THINK".into(),
-                                        body: th_txt.trim().to_string(),
-                                        is_thought: true,
-                                        meta_footer: None,
+                                        role: role.into(),
+                                        body: m.content,
+                                        is_thought: false,
+                                        meta_footer,
                                     });
                                 }
                             }
-                            let role = match m.role.as_str() {
-                                "assistant" => "HANDLER",
-                                "user" => "USER",
-                                _ => "SYSTEM",
-                            };
-                            let meta_footer = if role == "HANDLER" {
-                                m.elapsed_ms
-                                    .map(|ms| format!("Worked for {:.1}s", ms as f64 / 1000.0))
-                            } else {
-                                None
-                            };
-                            feed.push(FeedEntry {
-                                role: role.into(),
-                                body: m.content,
-                                is_thought: false,
-                                meta_footer,
-                            });
                         }
+                        (thread.thread_id, title, feed)
                     }
-                }
-                Ok((new_rt, thread.thread_id, title, feed))
+                    None => (String::new(), String::new(), Vec::new()),
+                };
+                Ok((new_rt, thread_id, title, feed))
             });
             let res = match tokio::time::timeout(Duration::from_secs(6), task).await {
                 Ok(Ok(inner)) => inner,
@@ -3982,25 +3996,36 @@ impl TuiState {
                 }
             }
             "/new" => {
-                let goal = if rest.is_empty() { "Interactive TUI Session" } else { rest };
-                match self.runtime.start_thread("", goal) {
-                    Ok(t) => {
-                        self.thread_id = t.thread_id.clone();
-                        self.feed.clear();
-                        self.feed.push(FeedEntry {
-                            role: "SYSTEM".into(),
-                            body: format!("Started new thread `{}` ({goal}).", t.thread_id),
+                if rest.is_empty() {
+                    self.thread_id.clear();
+                    self.active_title.clear();
+                    set_terminal_window_title("");
+                    self.feed.clear();
+                    self.status_hint = "• 新对话已就绪（发送首条消息时自动创建会话）".into();
+                } else {
+                    let goal = rest;
+                    match self.runtime.start_thread("", goal) {
+                        Ok(t) => {
+                            self.thread_id = t.thread_id.clone();
+                            self.active_title = derive_adaptive_title(goal);
+                            let _ = self.runtime.rename_thread(&self.thread_id, &self.active_title);
+                            set_terminal_window_title(&self.active_title);
+                            self.feed.clear();
+                            self.feed.push(FeedEntry {
+                                role: "SYSTEM".into(),
+                                body: format!("Started new thread `{}` ({goal}).", t.thread_id),
+                                is_thought: false,
+                                meta_footer: None,
+                            });
+                            self.status_hint = format!("New thread {}", self.thread_id);
+                        }
+                        Err(e) => self.feed.push(FeedEntry {
+                            role: "ERROR".into(),
+                            body: e.to_string(),
                             is_thought: false,
-                    meta_footer: None,
-                        });
-                        self.status_hint = format!("New thread {}", self.thread_id);
+                            meta_footer: None,
+                        }),
                     }
-                    Err(e) => self.feed.push(FeedEntry {
-                        role: "ERROR".into(),
-                        body: e.to_string(),
-                        is_thought: false,
-                    meta_footer: None,
-                    }),
                 }
             }
             "/diff" => {
@@ -4255,10 +4280,12 @@ pub async fn run_tui(opts: TuiOptions) -> Result<()> {
         .unwrap_or_else(|| "auto/default".to_string());
     let jev_online_enabled = runtime.config.judge.online_jev_enabled;
 
-    let thread = if let Some(ref tid) = opts.resume_thread_id {
-        runtime.resume_thread(tid)?
+    // Lazy Draft Session (Codex CLI parity): DO NOT write an empty `Interactive TUI Session`
+    // row into SQLite on open. A real thread is materialized only on `--resume` or first prompt submit.
+    let initial_thread_id = if let Some(ref tid) = opts.resume_thread_id {
+        runtime.resume_thread(tid)?.thread_id
     } else {
-        runtime.start_thread("", "Interactive TUI Session")?
+        String::new()
     };
 
     // Non-blocking background hydration so the first frame renders in < 5ms with zero network/WSL stall!
@@ -4278,7 +4305,7 @@ pub async fn run_tui(opts: TuiOptions) -> Result<()> {
     let mut state = TuiState::new(
         runtime.clone(),
         assets.config_path,
-        thread.thread_id,
+        initial_thread_id,
         model_name,
         available_models,
         jev_online_enabled,

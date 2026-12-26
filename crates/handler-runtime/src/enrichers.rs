@@ -82,6 +82,13 @@ impl ZeroTurnEnricherChain {
             hints.push(bin_hint);
         }
 
+        // 4. SrcSurfaceEnricher (zero-turn passive surface & header security cues)
+        for src_hint in detect_src_surface_hints(window) {
+            if hints.len() < 9 {
+                hints.push(src_hint);
+            }
+        }
+
         EnrichmentResult {
             hints,
             elapsed_us: t0.elapsed().as_micros() as u64,
@@ -177,6 +184,43 @@ fn detect_binary_triage_hint(text: &str) -> Option<String> {
         "[AUTO-HINT][BINARY] 检测到二进制目标 — {}",
         cues.join(" · ")
     ))
+}
+
+fn detect_src_surface_hints(text: &str) -> Vec<String> {
+    let low = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cues: Vec<&str> = Vec::new();
+
+    if low.contains("access-control-allow-credentials: true")
+        && (low.contains("access-control-allow-origin: *")
+            || low.contains("access-control-allow-origin: null")
+            || low.contains("access-control-allow-origin: http"))
+    {
+        cues.push("CORS 带凭证跨域配置（建议核查 Origin 白名单校验与 Vary: Origin）");
+    }
+    if low.contains(".js.map") || low.contains("sourcemap") || low.contains("source-map") {
+        cues.push("发现 SourceMap 线索（建议用 `h.src.harvest_js` 还原源码路由与参数）");
+    }
+    if low.contains("/graphql") || low.contains("__schema") || low.contains("introspection") {
+        cues.push("发现 GraphQL 端点线索（建议核查 Schema Introspection 与字段级权限）");
+    }
+    if low.contains("swagger") || low.contains("openapi") || low.contains("/v3/api-docs") || low.contains("/v2/api-docs") {
+        cues.push("发现 OpenAPI/Swagger 文档端点（建议批量导入覆盖前沿 `src_frontier_record`）");
+    }
+    if low.contains("set-cookie:") && !low.contains("httponly") {
+        cues.push("响应 Cookie 缺少 HttpOnly 属性");
+    }
+    if low.contains("cache-control: public") && (low.contains("email") || low.contains("phone") || low.contains("token") || low.contains("uid")) {
+        cues.push("含用户字段响应标记了 `Cache-Control: public`（建议核查缓存隔离策略）");
+    }
+
+    if !cues.is_empty() {
+        out.push(format!(
+            "[AUTO-HINT][SRC] 攻击面线索: {}",
+            cues.into_iter().take(3).collect::<Vec<_>>().join(" | ")
+        ));
+    }
+    out
 }
 
 /// Parameterized Macro-Tool cached from a JEV-verified exploitation/probe script.

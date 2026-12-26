@@ -790,6 +790,8 @@ impl ScopeGuard {
         let mut out_of_scope = BTreeSet::new();
         let mut blacklisted_paths = BTreeSet::new();
 
+        let mut saw_in_scope_header = false;
+
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with("<!--") {
@@ -815,6 +817,7 @@ impl ScopeGuard {
                     || header.contains("测试范围")
                 {
                     section = Section::InScope;
+                    saw_in_scope_header = true;
                 } else if header.contains("rate limit")
                     || header.contains("rule")
                     || header.contains("红线")
@@ -861,7 +864,20 @@ impl ScopeGuard {
                         blacklisted_paths.insert(format!("/{}", token.to_ascii_lowercase()));
                     }
                 }
-                Section::None => {}
+                Section::None => {
+                    // Fallback: if user pasted raw domains/URLs directly into scope.md without
+                    // writing a `## In-Scope` heading, accept valid domain/URL entries.
+                    if !saw_in_scope_header
+                        && (token.starts_with("http://")
+                            || token.starts_with("https://")
+                            || token.starts_with("*.")
+                            || looks_like_cli_domain_arg(token))
+                    {
+                        if let Some(rule) = normalize_scope_host_rule(token) {
+                            in_scope.insert(rule);
+                        }
+                    }
+                }
             }
         }
 
@@ -872,6 +888,37 @@ impl ScopeGuard {
                 blacklisted_paths: blacklisted_paths.into_iter().collect(),
             },
         }
+    }
+
+    /// Parses `scope.md` and merges additional authorized host rules (e.g. from `workspace.toml`
+    /// `target_scope` or `policy.json` `authorized_scope` / `business_tiers`), never overriding
+    /// explicit `out_of_scope_hosts`.
+    pub fn from_markdown_with_extra_rules(raw: &str, extra_in_scope: &[String]) -> Self {
+        let mut guard = Self::from_markdown(raw);
+        let mut merged: BTreeSet<String> = guard.config.in_scope_hosts.iter().cloned().collect();
+        for item in extra_in_scope {
+            for part in item.split(|c: char| {
+                c.is_whitespace() || matches!(c, ',' | ';' | '，' | '、' | '|' | '\n' | '\r')
+            }) {
+                let clean = part.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+                if clean.is_empty() || clean.starts_with('#') {
+                    continue;
+                }
+                if let Some(rule) = normalize_scope_host_rule(clean) {
+                    let rule_host = rule.trim_start_matches("*.");
+                    let blocked_by_oos = guard
+                        .config
+                        .out_of_scope_hosts
+                        .iter()
+                        .any(|oos| host_matches_rule(rule_host, oos));
+                    if !blocked_by_oos {
+                        merged.insert(rule);
+                    }
+                }
+            }
+        }
+        guard.config.in_scope_hosts = merged.into_iter().collect();
+        guard
     }
 
     /// Checks a target URL or hostname against `scope.md` under the given `ProjectMode`.
@@ -922,8 +969,10 @@ impl ScopeGuard {
                 }
                 if self.config.in_scope_hosts.is_empty() {
                     return ScopeDecision::BlockedOutOfScope {
-                        target: host,
-                        reason: "SRC 模式下 scope.md 尚未配置任何 In-Scope 授权域名，已阻断外发探测".to_string(),
+                        target: host.clone(),
+                        reason: format!(
+                            "SRC 模式下 scope.md 尚未配置任何 In-Scope 授权域名，已阻断对 `{host}` 的外发探测（请在 scope.md 的 ## In-Scope 下添加授权域名或在项目设置配置目标范围）"
+                        ),
                     };
                 }
                 let matched = self
@@ -961,25 +1010,50 @@ impl ScopeGuard {
         }
     }
 
-    /// Scans a shell command or tool argument string for URLs/targets and enforces ScopeGuard.
+    /// Scans a shell command or tool argument string for outbound URLs/targets and enforces ScopeGuard.
+    ///
+    /// Command-intent-aware (v0.7.3): splits compound commands into segments so pure local filesystem
+    /// commands (`cd /...`, `ls`, `cat`, `mkdir`, `rg`, etc.) never false-positive on directory/file names
+    /// while all explicit URLs and network-tool host targets remain strictly enforced.
     pub fn check_command(&self, mode: ProjectMode, command_text: &str) -> ScopeDecision {
-        for raw_token in command_text.split(|c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '\'' | '"' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>' | '（' | '）' | '【' | '】' | '、' | '，' | '。'
-                )
-        }) {
-            let token = raw_token.trim();
-            if token.starts_with("http://") || token.starts_with("https://") {
-                let dec = self.check_target(mode, token);
-                if !dec.is_allowed() {
-                    return dec;
+        for segment in split_shell_segments(command_text) {
+            let trimmed_seg = segment.trim();
+            if trimmed_seg.is_empty() {
+                continue;
+            }
+            let verb = leading_command_verb(trimmed_seg);
+            if verb == "cd" {
+                // `cd <dir>` is purely local directory navigation and never performs network egress.
+                continue;
+            }
+            let local_only_verb = is_pure_local_command_verb(&verb);
+            let check_bare_domains = is_network_or_script_command_verb(&verb);
+
+            for raw_token in trimmed_seg.split(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\'' | '"' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>' | '（' | '）' | '【' | '】' | '、' | '，' | '。'
+                    )
+            }) {
+                let token = raw_token.trim();
+                if token.is_empty() {
+                    continue;
                 }
-            } else if looks_like_cli_domain_arg(token) {
-                let dec = self.check_target(mode, token);
-                if !dec.is_allowed() {
-                    return dec;
+                if token.starts_with("http://")
+                    || token.starts_with("https://")
+                    || token.starts_with("ws://")
+                    || token.starts_with("wss://")
+                {
+                    let dec = self.check_target(mode, token);
+                    if !dec.is_allowed() {
+                        return dec;
+                    }
+                } else if !local_only_verb && check_bare_domains && looks_like_cli_domain_arg(token) {
+                    let dec = self.check_target(mode, token);
+                    if !dec.is_allowed() {
+                        return dec;
+                    }
                 }
             }
         }
@@ -1036,6 +1110,228 @@ fn is_local_host(host: &str) -> bool {
         || host.ends_with(".localhost")
 }
 
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut chars = cmd.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                cur.push(ch);
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                cur.push(ch);
+            }
+            '\\' if !in_single => {
+                cur.push(ch);
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            ';' | '\n' if !in_single && !in_double => {
+                segments.push(std::mem::take(&mut cur));
+            }
+            '&' if !in_single && !in_double && chars.peek() == Some(&'&') => {
+                chars.next();
+                segments.push(std::mem::take(&mut cur));
+            }
+            '|' if !in_single && !in_double => {
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                segments.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        segments.push(cur);
+    }
+    segments
+}
+
+fn leading_command_verb(segment: &str) -> String {
+    let mut iter = segment.split_whitespace().peekable();
+    while let Some(tok) = iter.next() {
+        let clean = tok.trim_matches(|c| matches!(c, '(' | '{' | '!' | '"' | '\''));
+        if clean.is_empty() {
+            continue;
+        }
+        // Skip inline env assignments like `FOO=bar`
+        if clean.contains('=') && !clean.starts_with('-') && !clean.starts_with("http") {
+            continue;
+        }
+        let base = clean
+            .rsplit(|c| c == '/' || c == '\\')
+            .next()
+            .unwrap_or(clean)
+            .to_ascii_lowercase();
+        let base = base.strip_suffix(".exe").unwrap_or(&base).to_string();
+        if matches!(base.as_str(), "sudo" | "env" | "time" | "nice" | "nohup" | "command") {
+            continue;
+        }
+        if base == "timeout" {
+            // Skip duration argument after `timeout`
+            let _ = iter.next();
+            continue;
+        }
+        return base;
+    }
+    String::new()
+}
+
+fn is_pure_local_command_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "cd" | "pwd"
+            | "ls"
+            | "ll"
+            | "la"
+            | "dir"
+            | "mkdir"
+            | "rmdir"
+            | "rm"
+            | "cp"
+            | "mv"
+            | "touch"
+            | "cat"
+            | "head"
+            | "tail"
+            | "less"
+            | "more"
+            | "wc"
+            | "sort"
+            | "uniq"
+            | "cut"
+            | "tr"
+            | "sed"
+            | "awk"
+            | "grep"
+            | "egrep"
+            | "fgrep"
+            | "rg"
+            | "fd"
+            | "find"
+            | "tree"
+            | "stat"
+            | "file"
+            | "chmod"
+            | "chown"
+            | "ln"
+            | "readlink"
+            | "realpath"
+            | "basename"
+            | "dirname"
+            | "echo"
+            | "printf"
+            | "export"
+            | "unset"
+            | "set"
+            | "test"
+            | "["
+            | "true"
+            | "false"
+            | "jq"
+            | "yq"
+            | "base64"
+            | "xxd"
+            | "hexdump"
+            | "strings"
+            | "sha256sum"
+            | "md5sum"
+            | "tar"
+            | "unzip"
+            | "zip"
+            | "gzip"
+            | "gunzip"
+            | "diff"
+            | "patch"
+            | "which"
+            | "whereis"
+            | "type"
+            | "whoami"
+            | "id"
+            | "uname"
+            | "ps"
+            | "kill"
+            | "pkill"
+            | "printenv"
+            | "cargo"
+            | "rustc"
+    )
+}
+
+fn is_network_or_script_command_verb(verb: &str) -> bool {
+    matches!(
+        verb,
+        "curl"
+            | "wget"
+            | "httpx"
+            | "http"
+            | "xh"
+            | "subfinder"
+            | "amass"
+            | "assetfinder"
+            | "findomain"
+            | "bbot"
+            | "ffuf"
+            | "feroxbuster"
+            | "gobuster"
+            | "dirsearch"
+            | "nuclei"
+            | "nmap"
+            | "masscan"
+            | "naabu"
+            | "rustscan"
+            | "sqlmap"
+            | "nikto"
+            | "wpscan"
+            | "dalfox"
+            | "katana"
+            | "gau"
+            | "waybackurls"
+            | "dig"
+            | "nslookup"
+            | "host"
+            | "whois"
+            | "ping"
+            | "traceroute"
+            | "nc"
+            | "ncat"
+            | "netcat"
+            | "socat"
+            | "openssl"
+            | "ssh"
+            | "scp"
+            | "rsync"
+            | "ftp"
+            | "telnet"
+            | "tscanplus"
+            | "ksubdomain"
+            | "dnsx"
+            | "tlsx"
+            | "cdncheck"
+            | "python"
+            | "python3"
+            | "node"
+            | "deno"
+            | "ruby"
+            | "perl"
+            | "php"
+            | "go"
+            | "pwsh"
+            | "powershell"
+            | "invoke-webrequest"
+            | "invoke-restmethod"
+            | "iwr"
+            | "irm"
+    )
+}
+
 fn looks_like_cli_domain_arg(token: &str) -> bool {
     if token.len() < 4
         || token.len() > 253
@@ -1052,14 +1348,58 @@ fn looks_like_cli_domain_arg(token: &str) -> bool {
     if parts.len() < 2 {
         return false;
     }
-    let tld = parts.last().copied().unwrap_or("");
+    let tld = parts.last().copied().unwrap_or("").to_ascii_lowercase();
+    // Never misclassify common local source/config filenames as domains when there are only 2 labels
+    if parts.len() == 2
+        && matches!(
+            tld.as_str(),
+            "py" | "rs"
+                | "ts"
+                | "js"
+                | "go"
+                | "md"
+                | "sh"
+                | "txt"
+                | "log"
+                | "json"
+                | "toml"
+                | "yaml"
+                | "yml"
+                | "xml"
+                | "html"
+                | "css"
+                | "csv"
+                | "sql"
+                | "db"
+                | "lock"
+                | "bak"
+                | "tmp"
+                | "zip"
+                | "tar"
+                | "gz"
+                | "pdf"
+                | "png"
+                | "jpg"
+                | "svg"
+                | "exe"
+                | "dll"
+                | "so"
+                | "elf"
+                | "bin"
+                | "apk"
+                | "jar"
+                | "pcap"
+                | "cc"
+        )
+    {
+        return false;
+    }
     let common_tlds = [
         "com", "net", "org", "io", "cn", "gov", "edu", "co", "ai", "app", "dev", "me", "cc",
         "xyz", "top", "vip", "hk", "tw", "jp", "uk", "de", "fr", "ru", "sg", "cloud", "internal",
         "corp", "lan",
     ];
-    common_tlds.contains(&tld.to_ascii_lowercase().as_str())
-        && AssetNormalizer::normalize_domain(token).is_some()
+    common_tlds.contains(&tld.as_str()) && AssetNormalizer::normalize_domain(token).is_some()
 }
 
 /// Normalized asset item produced by batch importers (`scope.txt`, `httpx`, Burp XML, HAR).
@@ -1473,4 +1813,45 @@ fn decode_base64_lossy(input: &str) -> Option<String> {
         }
     }
     Some(String::from_utf8_lossy(&out).to_string())
+}
+
+#[cfg(test)]
+mod v073_scope_guard_tests {
+    use super::*;
+
+    #[test]
+    fn scope_guard_allows_local_cd_and_files_when_empty_and_blocks_real_egress() {
+        let empty = ScopeGuard::from_markdown(ProjectMode::Src.default_scope_template("B站SRC").as_str());
+        assert!(empty.config.in_scope_hosts.is_empty());
+
+        // Local directory navigation & local script names must NEVER false-positive
+        assert!(empty
+            .check_command(ProjectMode::Src, "cd /home/roc/handler-work/bsrc && ls -la")
+            .is_allowed());
+        assert!(empty
+            .check_command(ProjectMode::Src, "cd /home/roc/my.app && cat config.io report.md")
+            .is_allowed());
+        assert!(empty
+            .check_command(ProjectMode::Src, "python3 scripts/audit_helper.py bundle.js")
+            .is_allowed());
+
+        // Real outbound URLs and network tool targets MUST still be strictly blocked
+        assert!(!empty
+            .check_command(ProjectMode::Src, "cd /home/roc/handler-work/bsrc && curl -s https://api.bilibili.com/")
+            .is_allowed());
+        assert!(!empty
+            .check_command(ProjectMode::Src, "httpx -u api.bilibili.com")
+            .is_allowed());
+    }
+
+    #[test]
+    fn scope_guard_merges_extra_rules_and_respects_out_of_scope() {
+        let md = "# Scope\n## Out-of-Scope\npay.example.com\n";
+        let g = ScopeGuard::from_markdown_with_extra_rules(
+            md,
+            &["*.example.com".to_string(), "pay.example.com".to_string()],
+        );
+        assert!(g.check_target(ProjectMode::Src, "https://api.example.com/v1").is_allowed());
+        assert!(!g.check_target(ProjectMode::Src, "https://pay.example.com/checkout").is_allowed());
+    }
 }

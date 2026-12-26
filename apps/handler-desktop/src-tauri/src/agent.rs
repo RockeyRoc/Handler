@@ -680,7 +680,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_shell",
-                "description": "Fallback shell executor inside the active conversation workspace (WSL2 Kali bash / PowerShell / SSH). ALWAYS prefer dedicated MCP tools (mcp__kali_mcp__*, mcp__cyberchef__*, cve_*, kb_*, container_*, mcp_call_server) and file tools (Read/Write/Edit/Glob/Grep) FIRST when they cover the task. For long scans >20s (ffuf/dirsearch/nmap/sqlmap), prefer `start_background_task` so multiple background tasks can run concurrently.",
+                "description": "Primary shell executor on the active execution host (WSL2 Kali bash / PowerShell / SSH) inside the conversation workspace. Prefer `code_mode` (`h.http` / `h.src`) for batch probing (>2 requests), dedicated MCP tools (`kali_*`, `cyberchef_*`, `cve_*`, `kb_*`, `mcp_call_server`) for structured security ops, and file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) for workspace files. For long scans >20s (ffuf/dirsearch/nmap/nuclei), prefer `start_background_task`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1367,6 +1367,60 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "code_mode",
+                "description": "Execute a short Python script inside the persistent warm L1 Code Mode worker (<2ms startup) with preloaded `h` SDK (`h.http`, `h.src`, `h.re`, `h.mcp`, `h.blackboard`). Prefer `code_mode` to collapse >2 requests, passive asset discovery (`h.src.passive_recon`), SPA/JS route harvesting (`h.src.harvest_js`), zero-request proxy identity diff (`h.src.diff_identity`), greybox source route extraction (`h.src.extract_source_surface`), or response differential analysis into ONE high-SNR turn.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": { "type": "string", "description": "Python script to execute (`h` is pre-imported). Print only high-SNR filtered results." },
+                        "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds (default 45, max 180)." }
+                    },
+                    "required": ["code"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "src_frontier_next",
+                "description": "Query the 4D SRC Coverage Frontier (`surface x risk_area x vector x actor`) for the Top-N highest-priority queued or degraded cells plus project coverage stats. Use in SRC mode to prevent blind re-testing and guarantee systematic authorized coverage.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "description": "Number of top frontier cells to return (default 8, max 50)." },
+                        "risk_area": { "type": "string", "description": "Optional filter: authz | input_validation | business_logic | ssrf | info_leak | upload | cache | graphql | cloud" }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "src_frontier_record",
+                "description": "Batch-enqueue or update 4D SRC Coverage Frontier cells (`surface_key`, `risk_area`, `vector`, `actor`, `status`: queued|testing|verified_vuln|clean|blocked_waf|degraded_err|ignored). Enforces Scanner-Failure Discipline (`degraded_err` never marked `clean`) and `DUP_BETTER` evidence upgrades.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "surface_key": { "type": "string" },
+                        "risk_area": { "type": "string" },
+                        "vector": { "type": "string" },
+                        "actor": { "type": "string" },
+                        "status": { "type": "string", "enum": ["queued", "testing", "verified_vuln", "clean", "blocked_waf", "degraded_err", "ignored"] },
+                        "priority_score": { "type": "number" },
+                        "evidence_ref": { "type": "string" },
+                        "notes": { "type": "string" },
+                        "cells": {
+                            "type": "array",
+                            "description": "Optional batch array of cell objects to upsert in one call.",
+                            "items": { "type": "object" }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "report_asset",
                 "description": "Upload one or more discovered assets (root_domain, subdomain, site, service, endpoint, parameter, fingerprint, credential_ref) into the Project Master Asset Graph (全局态势图), automatically linked to the active Motivation Graph node and mirrored to assets/inventory.json & memory/global_assets.md.",
                 "parameters": {
@@ -1660,6 +1714,9 @@ pub(crate) fn build_agent_system_prompt(
         format!("{ws_display} (Linux/Kali path: {wsl_path_hint})")
     };
 
+    let prefer_host_shell = ws.config().project_mode != ProjectMode::Ctf
+        && !host_env.to_ascii_lowercase().contains("docker");
+
     let assembled = assemble_three_layer_prompt_with_profile(
         role,
         prompt_profile,
@@ -1670,7 +1727,10 @@ pub(crate) fn build_agent_system_prompt(
             available_tools,
             project_instructions: agents_md,
             memory_digest,
-            docker_workbench_summary: state.build_docker_prompt_summary(&ws.config().project_slug),
+            docker_workbench_summary: state.build_docker_prompt_summary_for_mode(
+                &ws.config().project_slug,
+                prefer_host_shell,
+            ),
         },
         policy_redlines.as_deref(),
         &TurnReminderContext::default(),
@@ -1733,10 +1793,17 @@ pub(crate) fn build_agent_system_prompt(
             .collect();
         let (docker_ok, docker_ver, _) = state.docker_engine.check_daemon();
         let docker_summary = if docker_ok {
-            format!(
-                "Docker ONLINE ({}) — use `container_*` tools (slots: pwn/forensics/sage/python) or Docker MCPs (`cyberchef-mcp`, `semgrep-mcp`)",
-                docker_ver.unwrap_or_else(|| "ready".to_string())
-            )
+            if prefer_host_shell {
+                format!(
+                    "Docker standby ({}) — isolated slots only (NEVER use container_run for Web/SRC recon; execute directly on active host `{host_env}` via run_shell / code_mode / MCPs)",
+                    docker_ver.unwrap_or_else(|| "ready".to_string())
+                )
+            } else {
+                format!(
+                    "Docker ONLINE ({}) — available for isolated slots (java8/pwn/forensics/sage) when host lacks runtime",
+                    docker_ver.unwrap_or_else(|| "ready".to_string())
+                )
+            }
         } else {
             "Docker offline (use WSL2 Kali / builtin Rust MCPs)".to_string()
         };
@@ -1799,6 +1866,19 @@ pub(crate) fn build_agent_system_prompt(
         prompt.push_str(
             "  4. Fast/Quick zero-tool mode is active: do not call tools; answer directly.\n",
         );
+    }
+
+    if ws.config().project_mode == ProjectMode::Src {
+        if let Ok(pool_store) = state.db_pool.get_or_open(&ws.graph_db_path()) {
+            if let Ok(g) = pool_store.lock() {
+                let digest = g.format_src_frontier_digest(&ws.config().project_slug, 5);
+                if !digest.trim().is_empty() {
+                    prompt.push('\n');
+                    prompt.push_str(&digest);
+                    prompt.push('\n');
+                }
+            }
+        }
     }
 
     prompt.push('\n');
@@ -2484,7 +2564,9 @@ fn classify_tool_call(name: &str) -> (&'static str, &'static str) {
         | "poll_agent_lanes"
         | "send_lane_directive"
         | "close_agent_lane" => ("subagent", "多智能体协同"),
+        "code_mode" => ("shell", "编程式批量执行 (L1)"),
         "update_core_state" | "record_wp_step" | "report_asset" | "report_capability" | "report_finding"
+        | "src_frontier_next" | "src_frontier_record"
         | "memory_search" | "memory_read" | "memory_write" | "memory_link" => {
             ("memory", "记忆与图谱")
         }
@@ -2571,6 +2653,26 @@ fn format_step_title(name: &str, args: &Value) -> String {
         "stop_background_task" => {
             let tid = args.get("task_id").and_then(Value::as_str).unwrap_or("");
             format!("停止后台任务: {tid}")
+        }
+        "code_mode" => {
+            let first = args
+                .get("code")
+                .and_then(Value::as_str)
+                .and_then(|c| c.lines().find(|l| !l.trim().is_empty() && !l.trim().starts_with('#')))
+                .unwrap_or("python h.sdk");
+            format!("L1 Code Mode: {}", truncate_preview(first.trim(), 52))
+        }
+        "src_frontier_next" => {
+            let area = args.get("risk_area").and_then(Value::as_str).unwrap_or("all");
+            format!("SRC 覆盖前沿下一批 ({area})")
+        }
+        "src_frontier_record" => {
+            let cnt = args
+                .get("cells")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(1);
+            format!("记录 SRC 覆盖前沿 ({cnt} 项)")
         }
         "report_asset" => {
             let disp = args
@@ -2902,8 +3004,7 @@ pub(crate) async fn execute_agent_tool(
                 return (msg, item);
             }
             let guard_ctx = {
-                let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
-                let scope_guard = ScopeGuard::from_markdown(&scope_raw);
+                let scope_guard = load_workspace_scope_guard(ws);
                 let policy = {
                     let pp = ws.policy_json_path();
                     if pp.is_file() {
@@ -3871,6 +3972,50 @@ pub(crate) async fn execute_agent_tool(
         | "container_session_exec"
         | "container_session_stop" => {
             use handler_mcp::BuiltinMcpServer;
+            if call.name == "container_run" && ws.config().project_mode == ProjectMode::Src {
+                let req_net = args
+                    .get("network")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none")
+                    .trim()
+                    .to_ascii_lowercase();
+                let cmd_joined = args
+                    .get("cmd")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .or_else(|| args.get("cmd").and_then(Value::as_str).map(ToString::to_string))
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let looks_like_web_probe = cmd_joined.contains("http://")
+                    || cmd_joined.contains("https://")
+                    || cmd_joined.contains("curl")
+                    || cmd_joined.contains("httpx")
+                    || cmd_joined.contains("subfinder")
+                    || cmd_joined.contains("nuclei")
+                    || cmd_joined.contains("ffuf")
+                    || cmd_joined.contains("requests.");
+                if req_net == "none" && looks_like_web_probe {
+                    let msg = "SRC 模式下禁止对 Web/外网探测调用断网 Docker `container_run`（默认 `--network none`）。请直接改用当前执行主机的 `code_mode` (`h.http` / `h.src`)、`run_shell` 或 `kali-mcp`/`tscanplus-mcp`。".to_string();
+                    let item = StepStreamItem {
+                        id: call.id.clone(),
+                        kind: "guard".to_string(),
+                        title: "已重定向容器探测至当前主机".to_string(),
+                        detail: msg.clone(),
+                        status: Some("blocked".to_string()),
+                        output_preview: Some(msg.clone()),
+                        exit_code: Some(1),
+                        verdict_status: None,
+                        evidence_path: None,
+                        elapsed_ms: Some(1),
+                    };
+                    return (msg, item);
+                }
+            }
             let mut patched_args = args.clone();
             // Auto-bridge WSL / non-ASCII / out-of-root workspaces to a clean ASCII Docker Desktop stage dir under CTF_WORK_ROOT!
             let stage_sync = if call.name == "container_session_stop" {
@@ -4247,8 +4392,7 @@ pub(crate) async fn execute_agent_tool(
                 };
                 return (msg, item);
             }
-            let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
-            let scope_guard = ScopeGuard::from_markdown(&scope_raw);
+            let scope_guard = load_workspace_scope_guard(ws);
             let decision = scope_guard.check_target(ws.config().project_mode, url_arg);
             if !decision.is_allowed() {
                 let reason = match decision {
@@ -6792,7 +6936,22 @@ where
         .tcp_keepalive(Duration::from_secs(30))
         .build()?;
 
-    let all_runtime_tools = build_runtime_tools_schema_for_session(state, &mounted_mcps);
+    let active_host_ref = req
+        .host_env
+        .as_deref()
+        .or(ws.config().default_host.as_deref())
+        .unwrap_or("");
+    let prefer_host_shell_tools = ws.config().project_mode != ProjectMode::Ctf
+        && !active_host_ref.to_ascii_lowercase().contains("docker");
+    let mut all_runtime_tools = build_runtime_tools_schema_for_session(state, &mounted_mcps);
+    if prefer_host_shell_tools {
+        // Prune top-level `container_*` schemas in SRC/Pentest/Audit on non-Docker hosts
+        // (~420 tok/turn saved + zero spurious container_run loops; still callable via mcp_call_server("docker", ...)).
+        all_runtime_tools.retain(|t| {
+            let n = t["function"]["name"].as_str().unwrap_or("");
+            !n.starts_with("container_")
+        });
+    }
     let tools_schema = match exec_mode {
         ExecutionMode::Fast => Vec::new(),
         ExecutionMode::MasterWorker => {
@@ -6820,6 +6979,9 @@ where
                             | "Skill"
                             | "deliver_files"
                             | "record_wp_step"
+                            | "code_mode"
+                            | "src_frontier_next"
+                            | "src_frontier_record"
                             | "report_asset"
                             | "hacker_browser_get_cookies"
                             | "hacker_browser_traffic"
@@ -6907,8 +7069,7 @@ where
     let mut honeypot_circuit_broken = false;
     let mut redline_halted = false;
     let mut session_egress_policy = {
-        let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
-        EgressPolicy::new(ws.config().project_mode, ScopeGuard::from_markdown(&scope_raw))
+        EgressPolicy::new(ws.config().project_mode, load_workspace_scope_guard(ws))
     };
     let mut seen_graph_stages: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen_graph_stages.insert(core_state.phase.clone());
@@ -8753,6 +8914,246 @@ where
                             elapsed_ms: Some(1),
                         };
                         (format!("WP milestone node `{new_id}` recorded."), item)
+                    }
+                    "code_mode" => {
+                        let code_str = args_val
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if code_str.is_empty() {
+                            let msg = "code_mode 需要非空 `code` 参数。".to_string();
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "shell".to_string(),
+                                title: "L1 Code Mode 参数为空".to_string(),
+                                detail: msg.clone(),
+                                status: Some("error".to_string()),
+                                output_preview: Some(msg.clone()),
+                                exit_code: Some(1),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(1),
+                            };
+                            (msg, item)
+                        } else {
+                            let scope_guard = load_workspace_scope_guard(&ws);
+                            let scope_dec = scope_guard.check_command(ws.config().project_mode, code_str);
+                            if !scope_dec.is_allowed() {
+                                let reason = match scope_dec {
+                                    handler_core::ScopeDecision::BlockedOutOfScope { target, reason } => {
+                                        format!("已阻断越界外发 `{target}`: {reason}")
+                                    }
+                                    handler_core::ScopeDecision::BlockedBlacklist { target, rule } => {
+                                        format!("已阻断黑名单目标 `{target}` (规则: {rule})")
+                                    }
+                                    handler_core::ScopeDecision::Allowed => String::new(),
+                                };
+                                let item = StepStreamItem {
+                                    id: call.id.clone(),
+                                    kind: "guard".to_string(),
+                                    title: "L1 Code Mode 越界阻断".to_string(),
+                                    detail: reason.clone(),
+                                    status: Some("blocked".to_string()),
+                                    output_preview: Some(reason.clone()),
+                                    exit_code: Some(1),
+                                    verdict_status: Some("rejected".to_string()),
+                                    evidence_path: None,
+                                    elapsed_ms: Some(1),
+                                };
+                                (reason, item)
+                            } else {
+                                let timeout_secs = args_val
+                                    .get("timeout_secs")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(45)
+                                    .clamp(5, 180);
+                                match state
+                                    .code_mode
+                                    .execute(code_str, Some(ws.root()), timeout_secs, 16_384)
+                                    .await
+                                {
+                                    Ok(res) => {
+                                        let mut out = res.stdout.clone();
+                                        if !res.stderr.trim().is_empty() {
+                                            if !out.is_empty() {
+                                                out.push('\n');
+                                            }
+                                            out.push_str("[stderr]\n");
+                                            out.push_str(&res.stderr);
+                                        }
+                                        let enriched = handler_runtime::ZeroTurnEnricherChain::enrich(&out);
+                                        if let Some(hints) = enriched.format_block() {
+                                            out.push_str("\n\n");
+                                            out.push_str(&hints);
+                                        }
+                                        let item = StepStreamItem {
+                                            id: call.id.clone(),
+                                            kind: "shell".to_string(),
+                                            title: format!(
+                                                "L1 Code Mode ({}ms{})",
+                                                res.elapsed_ms,
+                                                if res.reused_worker { ", warm" } else { ", cold" }
+                                            ),
+                                            detail: format!(
+                                                "exit={} · {}B -> {}B",
+                                                res.exit_code, res.raw_output_bytes, res.returned_bytes
+                                            ),
+                                            status: Some(if res.exit_code == 0 { "done" } else { "error" }.to_string()),
+                                            output_preview: Some(truncate_preview(&out, 2200)),
+                                            exit_code: Some(res.exit_code),
+                                            verdict_status: None,
+                                            evidence_path: None,
+                                            elapsed_ms: Some(res.elapsed_ms),
+                                        };
+                                        (out, item)
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("code_mode execution error: {e}");
+                                        let item = StepStreamItem {
+                                            id: call.id.clone(),
+                                            kind: "shell".to_string(),
+                                            title: "L1 Code Mode 失败".to_string(),
+                                            detail: msg.clone(),
+                                            status: Some("error".to_string()),
+                                            output_preview: Some(msg.clone()),
+                                            exit_code: Some(1),
+                                            verdict_status: None,
+                                            evidence_path: None,
+                                            elapsed_ms: Some(1),
+                                        };
+                                        (msg, item)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "src_frontier_next" => {
+                        let limit = args_val
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(8)
+                            .clamp(1, 50) as usize;
+                        let risk_area = args_val
+                            .get("risk_area")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let g = store.lock().await;
+                        let pid = ws.config().project_slug.clone();
+                        let cells = g
+                            .next_src_frontier_cells(&pid, risk_area, limit)
+                            .unwrap_or_default();
+                        let summary = g.summarize_src_coverage(&pid).unwrap_or_default();
+                        let payload = json!({
+                            "project_id": pid,
+                            "summary": summary,
+                            "next_cells": cells,
+                        });
+                        let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+                        let item = StepStreamItem {
+                            id: call.id.clone(),
+                            kind: "memory".to_string(),
+                            title: format!("SRC 前沿推荐 ({} 项待测)", cells.len()),
+                            detail: format!(
+                                "total={} queued={} verified={} clean={} degraded={}",
+                                summary.total_cells,
+                                summary.queued,
+                                summary.verified_vuln,
+                                summary.clean,
+                                summary.degraded_err
+                            ),
+                            status: Some("done".to_string()),
+                            output_preview: Some(truncate_preview(&text, 1600)),
+                            exit_code: Some(0),
+                            verdict_status: None,
+                            evidence_path: None,
+                            elapsed_ms: Some(1),
+                        };
+                        (text, item)
+                    }
+                    "src_frontier_record" => {
+                        let raw_cells: Vec<Value> = if let Some(arr) = args_val.get("cells").and_then(Value::as_array) {
+                            arr.clone()
+                        } else if args_val.get("surface_key").and_then(Value::as_str).is_some() {
+                            vec![args_val.clone()]
+                        } else {
+                            Vec::new()
+                        };
+                        if raw_cells.is_empty() {
+                            let msg = "src_frontier_record 需要提供 `surface_key` + `risk_area` + `vector` 或 `cells` 数组。".to_string();
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "memory".to_string(),
+                                title: "SRC 前沿记录参数为空".to_string(),
+                                detail: msg.clone(),
+                                status: Some("error".to_string()),
+                                output_preview: Some(msg.clone()),
+                                exit_code: Some(1),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(1),
+                            };
+                            (msg, item)
+                        } else {
+                            let g = store.lock().await;
+                            let pid = ws.config().project_slug.clone();
+                            let mut saved = 0usize;
+                            let mut dup_better_count = 0usize;
+                            for c in &raw_cells {
+                                let surface = c.get("surface_key").and_then(Value::as_str).unwrap_or("").trim();
+                                let risk = c.get("risk_area").and_then(Value::as_str).unwrap_or("general").trim();
+                                let vector = c.get("vector").and_then(Value::as_str).unwrap_or("baseline").trim();
+                                if surface.is_empty() {
+                                    continue;
+                                }
+                                let actor = c.get("actor").and_then(Value::as_str).unwrap_or("unauth");
+                                let status = c.get("status").and_then(Value::as_str).unwrap_or("queued");
+                                let prio = c.get("priority_score").and_then(Value::as_f64).unwrap_or(0.5);
+                                let ev = c.get("evidence_ref").and_then(Value::as_str);
+                                let notes = c.get("notes").and_then(Value::as_str).unwrap_or("");
+                                if let Ok((_, upgraded)) = g.upsert_src_coverage_cell(
+                                    &pid,
+                                    Some(run_id),
+                                    surface,
+                                    risk,
+                                    vector,
+                                    actor,
+                                    status,
+                                    prio,
+                                    ev,
+                                    notes,
+                                ) {
+                                    saved += 1;
+                                    if upgraded {
+                                        dup_better_count += 1;
+                                    }
+                                }
+                            }
+                            let summary = g.summarize_src_coverage(&pid).unwrap_or_default();
+                            let text = serde_json::to_string_pretty(&json!({
+                                "recorded": saved,
+                                "dup_better_upgraded": dup_better_count,
+                                "summary": summary,
+                            }))
+                            .unwrap_or_else(|_| "{}".to_string());
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "memory".to_string(),
+                                title: format!("SRC 覆盖前沿已更新 ({saved} 项)"),
+                                detail: format!(
+                                    "dup_better={dup_better_count} · total={} verified={} queued={}",
+                                    summary.total_cells, summary.verified_vuln, summary.queued
+                                ),
+                                status: Some("done".to_string()),
+                                output_preview: Some(truncate_preview(&text, 1200)),
+                                exit_code: Some(0),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(1),
+                            };
+                            (text, item)
+                        }
                     }
                     "report_asset" => {
                         let relation = match args_val
@@ -11360,6 +11761,25 @@ fn compose_deterministic_wrapup(
     lines.join("\n")
 }
 
+/// Loads `ScopeGuard` for a workspace by unifying `scope.md`, `workspace.toml` `target_scope`,
+/// and `policy.json` `authorized_scope` / `business_tiers` so users never suffer false-positive
+/// SRC blocks when scope was configured via UI settings or policy upload.
+pub(crate) fn load_workspace_scope_guard(ws: &Workspace) -> ScopeGuard {
+    let scope_raw = fs::read_to_string(ws.scope_md_path()).unwrap_or_default();
+    let mut extras: Vec<String> = ws.config().target_scope.clone();
+    let pp = ws.policy_json_path();
+    if pp.is_file() {
+        if let Ok(policy) = ScoringPolicy::load_from_path(&pp) {
+            extras.extend(policy.authorized_scope.iter().cloned());
+            extras.extend(policy.business_tiers.l0.iter().cloned());
+            extras.extend(policy.business_tiers.l1.iter().cloned());
+            extras.extend(policy.business_tiers.l2.iter().cloned());
+            extras.extend(policy.business_tiers.l3.iter().cloned());
+        }
+    }
+    ScopeGuard::from_markdown_with_extra_rules(&scope_raw, &extras)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn upsert_asset_with_hierarchy_and_anchor(
     ws: &Workspace,
@@ -11377,9 +11797,7 @@ fn upsert_asset_with_hierarchy_and_anchor(
 ) -> anyhow::Result<AssetNodeRecord> {
     let pid = &ws.config().project_slug;
     let scope_guard = if ws.config().project_mode == ProjectMode::Src {
-        fs::read_to_string(ws.scope_md_path())
-            .ok()
-            .map(|md| ScopeGuard::from_markdown(&md))
+        Some(load_workspace_scope_guard(ws))
     } else {
         None
     };

@@ -511,10 +511,28 @@ CREATE TABLE IF NOT EXISTS evolution_telemetry (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS src_coverage_cells (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    run_id TEXT,
+    surface_key TEXT NOT NULL,
+    risk_area TEXT NOT NULL,
+    vector TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'unauth',
+    status TEXT NOT NULL DEFAULT 'queued',
+    priority_score REAL NOT NULL DEFAULT 0.5,
+    evidence_ref TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, surface_key, risk_area, vector, actor)
+);
+
 CREATE INDEX IF NOT EXISTS idx_asset_nodes_project ON asset_nodes(project_id, asset_type);
 CREATE INDEX IF NOT EXISTS idx_asset_anchors_asset ON asset_anchors(asset_id, relation);
 CREATE INDEX IF NOT EXISTS idx_asset_anchors_run ON asset_anchors(run_id);
 CREATE INDEX IF NOT EXISTS idx_traffic_evidence_asset ON traffic_evidence(asset_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_kb_proposals_status ON kb_evolution_proposals(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_evolution_telemetry_created ON evolution_telemetry(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_src_coverage_frontier ON src_coverage_cells(project_id, status, priority_score DESC);
 "#;

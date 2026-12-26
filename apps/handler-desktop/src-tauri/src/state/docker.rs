@@ -1576,7 +1576,14 @@ impl DesktopState {
     }
 
     /// Builds concise Layer 2 Dynamic Prompt summary of Docker Workbench state for the Agent.
-    pub fn build_docker_prompt_summary(&self, workspace_slug: &str) -> String {
+    /// When `prefer_host_shell` is true (e.g. SRC/Pentest/Audit running on WSL Kali or SSH),
+    /// Docker is strictly described as an optional offline fallback for isolated runtimes (`java8`/`sage`/`pwn`)
+    /// so the model never spams `container_run` instead of the selected host.
+    pub fn build_docker_prompt_summary_for_mode(
+        &self,
+        workspace_slug: &str,
+        prefer_host_shell: bool,
+    ) -> String {
         let overview = self.docker_engine.get_overview().ok();
         let (avail, ver) = overview
             .as_ref()
@@ -1588,8 +1595,14 @@ impl DesktopState {
         let work_root = self.docker_engine.work_root();
         if !avail {
             return format!(
-                "- Docker Engine: 离线/未检测到守护进程（当前可直接走 Host/WSL 终端）\n- CTF_WORK_ROOT: `{}`",
+                "- Docker Engine: 离线/未检测到守护进程（直接走当前执行主机 Host/WSL 终端与内置 MCP）\n- CTF_WORK_ROOT: `{}`",
                 work_root.display()
+            );
+        }
+        let ver_str = ver.unwrap_or_else(|| "ready".to_string());
+        if prefer_host_shell {
+            return format!(
+                "- Docker Engine: 待命 (v{ver_str}) — 当前任务请**优先使用已选执行主机（WSL/SSH/Local）的 `run_shell`、`code_mode` (`h.py`) 与专业安全 MCP**；严禁对 Web/SRC 外网探测或常规命令调用 `container_run`（仅在需要离线沙盒槽位 `java8`/`sage`/`pwn` 时才通过 `mcp_call_server(\"docker\", ...)` 按需调用）。"
             );
         }
         let slot_names: Vec<String> = overview
@@ -1623,13 +1636,16 @@ impl DesktopState {
                 .join("; ")
         };
         format!(
-            "- Docker Engine: 在线 (v{})\n- CTF_WORK_ROOT: `{}` (当前会话: `{}` — 任何 WSL/中文工作区文件均会自动双向同步挂载至容器 `/work`，请直接调用 `container_run` / `container_session_start` / `container_session_exec`，无需手工 `docker run -v` 或 stdin 管道)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 优先使用 `container_run` / `container_session_exec`（默认 `--network none`、自动复用温热会话容器）。",
-            ver.unwrap_or_else(|| "ready".to_string()),
+            "- Docker Engine: 在线 (v{ver_str})\n- CTF_WORK_ROOT: `{}` (当前会话: `{}` — 仅在需要隔离环境/特定语言槽位如 `java8`/`sage`/`pwn`/`forensics` 时调用 `container_run`；常规主机命令请优先使用当前选定主机的 `run_shell` / `code_mode`)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 默认 `--network none`、自动复用温热会话容器。",
             work_root.display(),
             workspace_slug,
             slot_names.join(", "),
             sess_str
         )
+    }
+
+    pub fn build_docker_prompt_summary(&self, workspace_slug: &str) -> String {
+        self.build_docker_prompt_summary_for_mode(workspace_slug, false)
     }
 
     // ---- CVE MCP Settings (DPAPI / Keyring Encrypted) ----

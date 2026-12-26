@@ -37,6 +37,39 @@ pub struct KbEvolutionProposalRecord {
     pub updated_at: String,
 }
 
+/// Four-dimensional SRC Coverage Frontier cell (`surface × risk_area × vector × actor`, ARTEX-inspired).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SrcCoverageCellRecord {
+    pub id: String,
+    pub project_id: String,
+    pub run_id: Option<String>,
+    pub surface_key: String,
+    pub risk_area: String,
+    pub vector: String,
+    pub actor: String,
+    /// `queued | testing | verified_vuln | clean | blocked_waf | degraded_err | ignored`
+    pub status: String,
+    pub priority_score: f64,
+    pub evidence_ref: Option<String>,
+    pub notes: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Aggregated coverage metrics for the SRC project frontier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SrcCoverageSummary {
+    pub total_cells: usize,
+    pub queued: usize,
+    pub testing: usize,
+    pub verified_vuln: usize,
+    pub clean: usize,
+    pub blocked_waf: usize,
+    pub degraded_err: usize,
+    pub ignored: usize,
+    pub distinct_surfaces: usize,
+}
+
 /// Standardized per-run telemetry consumed by `skillopt` (`evolution_telemetry`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvolutionTelemetryRecord {
@@ -993,6 +1026,308 @@ fn row_to_traffic_evidence(r: &Row<'_>) -> rusqlite::Result<TrafficEvidenceRecor
     })
 }
 
+impl GraphStore {
+    /// Ensures `src_coverage_cells` exists on legacy SQLite workspace databases.
+    pub fn ensure_src_coverage_schema(&self) -> StoreResult<()> {
+        self.conn().execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS src_coverage_cells (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                run_id TEXT,
+                surface_key TEXT NOT NULL,
+                risk_area TEXT NOT NULL,
+                vector TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT 'unauth',
+                status TEXT NOT NULL DEFAULT 'queued',
+                priority_score REAL NOT NULL DEFAULT 0.5,
+                evidence_ref TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(project_id, surface_key, risk_area, vector, actor)
+            );
+            CREATE INDEX IF NOT EXISTS idx_src_coverage_frontier
+                ON src_coverage_cells(project_id, status, priority_score DESC);
+            "#,
+        )?;
+        Ok(())
+    }
+
+    /// Upserts a 4D `(surface × risk_area × vector × actor)` SRC coverage cell with
+    /// Scanner-Failure Discipline (`degraded_err` never downgrades to `clean`) and
+    /// `DUP_BETTER` evidence upgrade semantics (returns `(record, dup_better_upgraded)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_src_coverage_cell(
+        &self,
+        project_id: &str,
+        run_id: Option<&str>,
+        surface_key: &str,
+        risk_area: &str,
+        vector: &str,
+        actor: &str,
+        status: &str,
+        priority_score: f64,
+        evidence_ref: Option<&str>,
+        notes: &str,
+    ) -> StoreResult<(SrcCoverageCellRecord, bool)> {
+        self.ensure_src_coverage_schema()?;
+        let pid = project_id.trim();
+        let surface = surface_key.trim();
+        let risk = risk_area.trim().to_ascii_lowercase();
+        let vec_key = vector.trim().to_ascii_lowercase();
+        let act = if actor.trim().is_empty() {
+            "unauth".to_string()
+        } else {
+            actor.trim().to_ascii_lowercase()
+        };
+        let norm_status = match status.trim().to_ascii_lowercase().as_str() {
+            "queued" | "testing" | "verified_vuln" | "clean" | "blocked_waf" | "degraded_err"
+            | "ignored" => status.trim().to_ascii_lowercase(),
+            "vuln" | "confirmed" => "verified_vuln".to_string(),
+            "error" | "failed" | "timeout" => "degraded_err".to_string(),
+            _ => "queued".to_string(),
+        };
+        let clamped_prio = priority_score.clamp(0.0, 1.0);
+        let now = Utc::now().to_rfc3339();
+
+        let existing: Option<SrcCoverageCellRecord> = self
+            .conn()
+            .query_row(
+                "SELECT id, project_id, run_id, surface_key, risk_area, vector, actor, status,
+                        priority_score, evidence_ref, notes, created_at, updated_at
+                 FROM src_coverage_cells
+                 WHERE project_id = ?1 AND surface_key = ?2 AND risk_area = ?3 AND vector = ?4 AND actor = ?5",
+                params![pid, surface, risk, vec_key, act],
+                row_to_src_coverage_cell,
+            )
+            .optional()?;
+
+        if let Some(ex) = existing {
+            // Never overwrite a verified_vuln back to queued/clean, and enforce DUP_BETTER upgrades.
+            let mut dup_better = false;
+            let next_status = if ex.status == "verified_vuln" && norm_status != "verified_vuln" {
+                ex.status.clone()
+            } else if ex.status == "degraded_err" && norm_status == "queued" {
+                ex.status.clone()
+            } else {
+                norm_status.clone()
+            };
+            let incoming_ev = evidence_ref.map(str::trim).filter(|s| !s.is_empty());
+            let next_ev = if let Some(ev) = incoming_ev {
+                if ex.status == "verified_vuln"
+                    && norm_status == "verified_vuln"
+                    && (ex.evidence_ref.as_deref() != Some(ev) || clamped_prio > ex.priority_score)
+                {
+                    dup_better = true;
+                }
+                Some(ev.to_string())
+            } else {
+                ex.evidence_ref.clone()
+            };
+            let next_prio = ex.priority_score.max(clamped_prio);
+            let next_notes = if notes.trim().is_empty() {
+                ex.notes.clone()
+            } else if dup_better {
+                format!("[DUP_BETTER] {} | prev: {}", notes.trim(), ex.notes.trim())
+            } else {
+                notes.trim().to_string()
+            };
+            let next_run = run_id.map(ToString::to_string).or(ex.run_id.clone());
+
+            self.conn().execute(
+                "UPDATE src_coverage_cells
+                 SET run_id = ?1, status = ?2, priority_score = ?3, evidence_ref = ?4, notes = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![next_run, next_status, next_prio, next_ev, next_notes, now, ex.id],
+            )?;
+            let updated = SrcCoverageCellRecord {
+                id: ex.id,
+                project_id: ex.project_id,
+                run_id: next_run,
+                surface_key: ex.surface_key,
+                risk_area: ex.risk_area,
+                vector: ex.vector,
+                actor: ex.actor,
+                status: next_status,
+                priority_score: next_prio,
+                evidence_ref: next_ev,
+                notes: next_notes,
+                created_at: ex.created_at,
+                updated_at: now,
+            };
+            return Ok((updated, dup_better));
+        }
+
+        let id = format!("cov_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let ev_owned = evidence_ref
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.conn().execute(
+            "INSERT INTO src_coverage_cells
+             (id, project_id, run_id, surface_key, risk_area, vector, actor, status, priority_score, evidence_ref, notes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                id,
+                pid,
+                run_id,
+                surface,
+                risk,
+                vec_key,
+                act,
+                norm_status,
+                clamped_prio,
+                ev_owned,
+                notes.trim(),
+                now,
+                now
+            ],
+        )?;
+        Ok((
+            SrcCoverageCellRecord {
+                id,
+                project_id: pid.to_string(),
+                run_id: run_id.map(ToString::to_string),
+                surface_key: surface.to_string(),
+                risk_area: risk,
+                vector: vec_key,
+                actor: act,
+                status: norm_status,
+                priority_score: clamped_prio,
+                evidence_ref: ev_owned,
+                notes: notes.trim().to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+            },
+            false,
+        ))
+    }
+
+    /// Returns the highest-priority untested (`queued` / `degraded_err`) SRC frontier cells.
+    pub fn next_src_frontier_cells(
+        &self,
+        project_id: &str,
+        risk_area: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<SrcCoverageCellRecord>> {
+        self.ensure_src_coverage_schema()?;
+        let lim = limit.clamp(1, 50) as i64;
+        let mut out = Vec::new();
+        if let Some(risk) = risk_area.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, project_id, run_id, surface_key, risk_area, vector, actor, status,
+                        priority_score, evidence_ref, notes, created_at, updated_at
+                 FROM src_coverage_cells
+                 WHERE project_id = ?1 AND risk_area = ?2 AND status IN ('queued', 'degraded_err')
+                 ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END, priority_score DESC, updated_at ASC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(
+                params![project_id, risk.to_ascii_lowercase(), lim],
+                row_to_src_coverage_cell,
+            )?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn().prepare(
+                "SELECT id, project_id, run_id, surface_key, risk_area, vector, actor, status,
+                        priority_score, evidence_ref, notes, created_at, updated_at
+                 FROM src_coverage_cells
+                 WHERE project_id = ?1 AND status IN ('queued', 'degraded_err')
+                 ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END, priority_score DESC, updated_at ASC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![project_id, lim], row_to_src_coverage_cell)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Computes aggregate SRC coverage frontier progress metrics for a project.
+    pub fn summarize_src_coverage(&self, project_id: &str) -> StoreResult<SrcCoverageSummary> {
+        self.ensure_src_coverage_schema()?;
+        let mut summary = SrcCoverageSummary::default();
+        let mut stmt = self.conn().prepare(
+            "SELECT status, COUNT(*) FROM src_coverage_cells WHERE project_id = ?1 GROUP BY status",
+        )?;
+        let rows = stmt.query_map(params![project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
+        })?;
+        for row in rows {
+            let (st, cnt) = row?;
+            summary.total_cells += cnt;
+            match st.as_str() {
+                "queued" => summary.queued += cnt,
+                "testing" => summary.testing += cnt,
+                "verified_vuln" => summary.verified_vuln += cnt,
+                "clean" => summary.clean += cnt,
+                "blocked_waf" => summary.blocked_waf += cnt,
+                "degraded_err" => summary.degraded_err += cnt,
+                "ignored" => summary.ignored += cnt,
+                _ => {}
+            }
+        }
+        summary.distinct_surfaces = self.conn().query_row(
+            "SELECT COUNT(DISTINCT surface_key) FROM src_coverage_cells WHERE project_id = ?1",
+            params![project_id],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        Ok(summary)
+    }
+
+    /// Formats a <=250-token compact SRC Coverage Frontier digest for system prompt injection.
+    pub fn format_src_frontier_digest(&self, project_id: &str, top_n: usize) -> String {
+        let Ok(sum) = self.summarize_src_coverage(project_id) else {
+            return String::new();
+        };
+        if sum.total_cells == 0 {
+            return "### SRC Coverage Frontier\n- 覆盖矩阵尚未初始化：首轮侦察请使用 `code_mode` (`h.src.passive_recon` / `h.src.harvest_js`) 收集资产与路由，并调用 `src_frontier_record` 批量入队，再通过 `src_frontier_next` 驱动高优验证。".to_string();
+        }
+        let top = self
+            .next_src_frontier_cells(project_id, None, top_n.clamp(1, 6))
+            .unwrap_or_default();
+        let mut lines = vec![format!(
+            "### SRC Coverage Frontier (surfaces={}, cells={}, queued={}, verified={}, clean={}, waf={}, degraded={})",
+            sum.distinct_surfaces,
+            sum.total_cells,
+            sum.queued,
+            sum.verified_vuln,
+            sum.clean,
+            sum.blocked_waf,
+            sum.degraded_err
+        )];
+        for c in top {
+            lines.push(format!(
+                "- [p={:.2} {}] `{}` × `{}`/`{}` (actor=`{}`)",
+                c.priority_score, c.status, c.surface_key, c.risk_area, c.vector, c.actor
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+fn row_to_src_coverage_cell(r: &Row<'_>) -> rusqlite::Result<SrcCoverageCellRecord> {
+    Ok(SrcCoverageCellRecord {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        run_id: r.get(2)?,
+        surface_key: r.get(3)?,
+        risk_area: r.get(4)?,
+        vector: r.get(5)?,
+        actor: r.get(6)?,
+        status: r.get(7)?,
+        priority_score: r.get(8)?,
+        evidence_ref: r.get(9)?,
+        notes: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+    })
+}
+
 fn row_to_kb_proposal(r: &Row<'_>) -> rusqlite::Result<KbEvolutionProposalRecord> {
     Ok(KbEvolutionProposalRecord {
         id: r.get(0)?,
@@ -1095,5 +1430,102 @@ mod tests {
         let summary = store.summarize_asset_graph("proj-bili").unwrap();
         assert_eq!(summary.high_count, 1);
         assert_eq!(summary.suspected_honeypot_count, 1);
+    }
+
+    #[test]
+    fn v073_src_coverage_frontier_priority_degraded_and_dup_better() {
+        let store = GraphStore::open_in_memory().unwrap();
+
+        let (c1, up1) = store
+            .upsert_src_coverage_cell(
+                "proj-src",
+                Some("run-1"),
+                "GET /api/v2/orders/{id}",
+                "authz",
+                "bola_id_swap",
+                "user_b",
+                "queued",
+                0.92,
+                None,
+                "from js harvest",
+            )
+            .unwrap();
+        assert!(!up1);
+        assert_eq!(c1.status, "queued");
+
+        let _ = store
+            .upsert_src_coverage_cell(
+                "proj-src",
+                Some("run-1"),
+                "GET /api/v2/public/banner",
+                "info_leak",
+                "header_check",
+                "unauth",
+                "degraded_err",
+                0.40,
+                None,
+                "timeout on upstream",
+            )
+            .unwrap();
+
+        // Scanner-Failure Discipline: re-queueing a degraded_err cell must keep degraded_err until re-verified
+        let (degraded_kept, _) = store
+            .upsert_src_coverage_cell(
+                "proj-src",
+                Some("run-1"),
+                "GET /api/v2/public/banner",
+                "info_leak",
+                "header_check",
+                "unauth",
+                "queued",
+                0.40,
+                None,
+                "",
+            )
+            .unwrap();
+        assert_eq!(degraded_kept.status, "degraded_err");
+
+        let next = store.next_src_frontier_cells("proj-src", None, 5).unwrap();
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0].surface_key, "GET /api/v2/orders/{id}");
+
+        // Verify finding then upgrade via DUP_BETTER with stronger evidence hash
+        let (_, up_first) = store
+            .upsert_src_coverage_cell(
+                "proj-src",
+                Some("run-1"),
+                "GET /api/v2/orders/{id}",
+                "authz",
+                "bola_id_swap",
+                "user_b",
+                "verified_vuln",
+                0.92,
+                Some("sha256:aaa111"),
+                "initial proof",
+            )
+            .unwrap();
+        assert!(!up_first);
+
+        let (upgraded_rec, up_second) = store
+            .upsert_src_coverage_cell(
+                "proj-src",
+                Some("run-2"),
+                "GET /api/v2/orders/{id}",
+                "authz",
+                "bola_id_swap",
+                "user_b",
+                "verified_vuln",
+                0.98,
+                Some("sha256:bbb222"),
+                "full dual-account baseline diff",
+            )
+            .unwrap();
+        assert!(up_second);
+        assert!(upgraded_rec.notes.starts_with("[DUP_BETTER]"));
+        assert_eq!(upgraded_rec.evidence_ref.as_deref(), Some("sha256:bbb222"));
+
+        let digest = store.format_src_frontier_digest("proj-src", 5);
+        assert!(digest.contains("verified=1"));
+        assert!(digest.contains("degraded=1"));
     }
 }

@@ -303,6 +303,9 @@ pub struct TuiInteractiveView {
 
 /// Computes a 6-char `#xxxxxx` short thread code so headers never truncate raw UUIDs.
 pub fn short_thread_code(thread_id: &str) -> String {
+    if thread_id.trim().is_empty() {
+        return "draft".to_string();
+    }
     let stripped = thread_id
         .trim()
         .strip_prefix("run_")

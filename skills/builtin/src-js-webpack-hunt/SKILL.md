@@ -1,27 +1,32 @@
 ---
 name: src-js-webpack-hunt
-title: "SRC 前端 JS / Webpack 路由与配置审计"
+title: "SRC 双层 SPA / Webpack / SourceMap 路由与参数收割"
 category: src-audit
 stages: [surface_discovery, verification]
-triggers: [js, webpack, sourcemap, chunk, frontend, route, api, spa]
-summary: "结合浏览器渲染与静态分析提取前端 JS、Webpack Chunk 与 SourceMap 中的隐藏 API 路由、敏感参数与硬编码配置，并回灌项目资产母图。"
+triggers: [js, webpack, sourcemap, chunk, frontend, route, api, spa, 前端, 接口收集]
+summary: "通过 code_mode (`h.src.harvest_js`) 递归解析入口脚本、Webpack/Vite 异步 Chunk 与 SourceMap，提取规范化 API 路由、参数与鉴权线索，并结合内置浏览器抓包记录一键灌入四维覆盖前沿。"
 offline_ready: true
 author: Handler Official
 license: Apache-2.0
-version: "0.6.7"
+version: "0.7.3"
 os_support: [windows, wsl, linux]
 requires_bins: [python3]
 examples:
-  - "使用 /src-js-webpack-hunt 分析已采集的前端 JS 与 SourceMap 资产并提取 API 端点"
+  - "使用 /src-js-webpack-hunt 递归收割授权站点的 JS Chunk 与 SourceMap 接口并初始化覆盖前沿"
 ---
 
-# SRC 前端 JS / Webpack 路由与配置审计 (`src-js-webpack-hunt`)
+# SRC 双层 SPA / Webpack 路由收割 (`src-js-webpack-hunt`)
 
-## 技能目标
-对授权目标的前端打包资源（JS Bundle、Webpack Chunk、SourceMap）执行静态路由与配置审查，识别未文档化接口与敏感参数，并同步至项目资产母图 `endpoint` / `parameter` 节点。
+## 技能目标（ARTEX `api-recon` 范式）
+用 1 轮确定性 `code_mode` 取代 30 轮手工 `curl`/`grep`，全面盘点现代 SPA（React / Vue / Next.js / Vite）打包产物中的 API 路由、参数键名、角色判断标记与 SourceMap 线索。
 
-## 标准执行流程
-1. **资源清单收集**：核对 `scope.md` 后，通过 `playwright-mcp` 或只读抓包历史收集目标站点的前端 JS 资源清单。
-2. **静态端点提取**：调用 `scripts/audit_helper.py` 提取相对 API 路径（`/api/...`、`/v1/...`）、GraphQL 端点及查询参数名称。
-3. **敏感配置审查**：核查是否存在误打包的调试开关、测试环境地址或未脱敏的客户端密钥引用，避免外泄。
-4. **母图回灌与复核**：将规范化后的 `endpoint` 与 `parameter` 写入 `asset_nodes`，原始证据归档至 `runs/<run_id>/`。
+## 双层执行流程
+1. **Layer 1 — 确定性静态深挖（`code_mode`）**：
+   - 调用 `res = h.src.harvest_js("https://<in-scope-host>/", max_chunks=40)`（或传入本地下载目录 / 解包目录）。
+   - 自动递归抓取 `<script>` 标签、Webpack/Vite 异步 chunk 清单与 `.js.map` SourceMap `sourcesContent`，提取 `routes`、`normalized_routes`、`parameters`、`auth_hints` 与 `frontier_seed`。
+2. **Layer 2 — 浏览器运行时补充（只读导航）**：
+   - 对高度动态加载的 SPA，使用内置 `hacker_browser_navigate` + `hacker_browser_traffic`（走 `:6521` 代理）浏览授权功能模块，捕获异步加载的 XHR/Fetch/GraphQL 请求并自动落盘至 `traffic_evidence`。
+3. **资产母图与前沿闭环**：
+   - 使用 `report_asset` 批量写入 `endpoint` / `parameter`；
+   - 将 `res["frontier_seed"]` 直接传给 `src_frontier_record(cells=...)`，按业务敏感度（`admin`/`pay`/`oauth`/`export`/`upload` 优先）排序后进入权限与业务验证阶段。
+4. **敏感配置审查**：仅核查客户端公开打包中是否误暴露测试环境域名、调试开关或未脱敏密钥引用，输出中必须脱敏。

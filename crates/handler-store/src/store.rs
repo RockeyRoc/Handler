@@ -94,6 +94,51 @@ impl GraphStorePool {
         GraphStore::invalidate_schema_cache(db_path);
     }
 
+    /// Evicts and checkpoints every pooled SQLite connection residing under `root`
+    /// so workspace deletion on Windows/WSL never fails on open `-wal`/`-shm` handles.
+    pub fn evict_under(&self, root: &Path) -> usize {
+        let norm_root = root
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let matched_keys: Vec<PathBuf> = {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries
+                .keys()
+                .filter(|p| {
+                    let s = p
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase();
+                    s == norm_root || s.starts_with(&format!("{norm_root}/"))
+                })
+                .cloned()
+                .collect()
+        };
+        let mut handles = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+            for k in &matched_keys {
+                if let Some(h) = entries.remove(k) {
+                    handles.push(h);
+                }
+                lru.retain(|p| p != k);
+            }
+        }
+        for h in handles {
+            if let Ok(store) = h.lock() {
+                let _ = store.checkpoint_passive();
+            }
+            drop(h);
+        }
+        for k in &matched_keys {
+            GraphStore::invalidate_schema_cache(k);
+        }
+        matched_keys.len()
+    }
+
     /// Flushes WAL checkpoints across all pooled connections (call during graceful shutdown).
     pub fn checkpoint_and_clear(&self) {
         let handles: Vec<Arc<StdMutex<GraphStore>>> = {

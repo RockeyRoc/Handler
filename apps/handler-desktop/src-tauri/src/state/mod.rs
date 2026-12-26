@@ -155,6 +155,7 @@ pub struct DesktopState {
     pub persistent_mcp_hubs: Arc<Mutex<HashMap<String, PersistentMcpEntry>>>,
     pub tool_cache: Arc<handler_runtime::ReadOnlyToolCache>,
     pub execd: Arc<handler_execd::ExecdDaemon>,
+    pub code_mode: Arc<handler_runtime::CodeModeEngine>,
     pub side_chat: Arc<handler_runtime::SideChatEngine>,
     pub cluster_control: Arc<handler_swarm::ClusterControlPlane>,
 }
@@ -725,6 +726,10 @@ impl DesktopState {
             persistent_mcp_hubs: Arc::new(Mutex::new(HashMap::new())),
             tool_cache: Arc::new(handler_runtime::ReadOnlyToolCache::new()),
             execd: handler_execd::ExecdDaemon::new(),
+            code_mode: Arc::new(handler_runtime::CodeModeEngine::new(
+                kb_home.join("sdk"),
+                "http://127.0.0.1:6522",
+            )),
             side_chat: Arc::new(handler_runtime::SideChatEngine::new()),
             cluster_control: Arc::new(handler_swarm::ClusterControlPlane::new()),
         };
@@ -2138,7 +2143,15 @@ impl DesktopState {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.shell.wsl_distro.clone()
         };
-        delete_workspace_blocking(&self.brain_db_path, &wsl_distro, workspace_path, remove_files)?;
+        self.db_pool.evict_under(workspace_path);
+        let docker_work_root = self.docker_engine.work_root();
+        delete_workspace_blocking(
+            &self.brain_db_path,
+            &wsl_distro,
+            &docker_work_root,
+            workspace_path,
+            remove_files,
+        )?;
         self.list_workspaces()
     }
 
@@ -2152,8 +2165,16 @@ impl DesktopState {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.shell.wsl_distro.clone()
         };
+        self.db_pool.evict_under(&workspace_path);
+        let docker_work_root = self.docker_engine.work_root();
         tokio::task::spawn_blocking(move || {
-            delete_workspace_blocking(&brain_db_path, &wsl_distro, &workspace_path, remove_files)
+            delete_workspace_blocking(
+                &brain_db_path,
+                &wsl_distro,
+                &docker_work_root,
+                &workspace_path,
+                remove_files,
+            )
         })
         .await
         .map_err(|e| anyhow::anyhow!("delete workspace worker join error: {e}"))??;
@@ -4355,9 +4376,82 @@ fn unregister_workspace_path(brain_db_path: &Path, ws_path: &str, wsl_distro: &s
     }
 }
 
+fn parse_wsl_unc_distro_and_posix(path: &Path) -> Option<(String, String)> {
+    let raw = path.to_string_lossy();
+    let rest = raw
+        .strip_prefix("\\\\wsl.localhost\\")
+        .or_else(|| raw.strip_prefix("\\\\wsl$\\"))
+        .or_else(|| raw.strip_prefix("//wsl.localhost/"))
+        .or_else(|| raw.strip_prefix("//wsl$/"))?;
+    let normalized = rest.replace('\\', "/");
+    let mut parts = normalized.splitn(2, '/');
+    let distro = parts.next()?.trim();
+    let sub = parts.next()?.trim_matches('/');
+    if distro.is_empty() || sub.is_empty() {
+        return None;
+    }
+    Some((distro.to_string(), format!("/{sub}")))
+}
+
+fn is_safe_wsl_delete_target(posix_path: &str) -> bool {
+    let trimmed = posix_path.trim().trim_end_matches('/');
+    if !trimmed.starts_with('/') || trimmed.contains("..") {
+        return false;
+    }
+    let segs: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+    // Must be at least 3 segments deep (e.g. /home/<user>/handler-work/<proj> or /tmp/...)
+    // Never allow deleting /, /home, /home/<user>, /root, /etc, /usr, /var, /mnt/<drive>
+    if segs.len() < 3 {
+        return false;
+    }
+    if matches!(segs[0], "etc" | "usr" | "bin" | "sbin" | "lib" | "boot" | "dev" | "proc" | "sys") {
+        return false;
+    }
+    if segs[0] == "home" && segs.len() <= 3 && matches!(segs[2], "handler-work" | ".handler" | "Desktop" | "Documents") {
+        return false;
+    }
+    true
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+        if meta.is_dir() {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    clear_readonly_recursive(&entry.path());
+                }
+            }
+        }
+    }
+}
+
+fn compute_docker_stage_dir(ws_root: &Path, docker_work_root: &Path) -> Option<PathBuf> {
+    let ws_clean = handler_mcp::canonicalize_clean(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+    let root_clean =
+        handler_mcp::canonicalize_clean(docker_work_root).unwrap_or_else(|_| docker_work_root.to_path_buf());
+    let key = ws_clean.to_string_lossy();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let candidate = root_clean.join(format!("ws_{:012x}", hash & 0xffff_ffff_ffff));
+    if candidate.is_dir() && candidate != ws_clean {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 fn delete_workspace_blocking(
     brain_db_path: &Path,
     wsl_distro: &str,
+    docker_work_root: &Path,
     workspace_path: &Path,
     remove_files: bool,
 ) -> anyhow::Result<()> {
@@ -4369,29 +4463,40 @@ fn delete_workspace_blocking(
     let cfg_path = ws_opt
         .as_ref()
         .map(|ws| ws.config_path())
-        .unwrap_or_else(|| ws_root.join("workspace.toml"));
+        .unwrap_or_else(|| ws_root.join(".handler").join("workspace.toml"));
 
     // 1. Immediately unregister from workspace_registry.json so list_workspaces stops returning it
     //    even if the directory lives outside the default workspace root (e.g., WSL/custom folder).
     unregister_workspace_path(brain_db_path, &workspace_path.display().to_string(), wsl_distro);
     unregister_workspace_path(brain_db_path, &ws_root.display().to_string(), wsl_distro);
 
-    // 2. Neutralize `workspace.toml` FIRST so directory scans immediately ignore this workspace
-    //    even if Windows/WSL briefly holds a file lock on SQLite WAL or another file during deletion.
-    if cfg_path.is_file() {
-        let backup_cfg = ws_root.join("workspace.toml.deleted");
-        if backup_cfg.is_file() {
-            let _ = fs::remove_file(&backup_cfg);
-        }
-        if fs::rename(&cfg_path, &backup_cfg).is_err() {
-            let _ = fs::remove_file(&cfg_path);
+    // 2. Neutralize `workspace.toml` FIRST so directory scans immediately ignore this workspace.
+    for candidate_cfg in [cfg_path.clone(), ws_root.join("workspace.toml")] {
+        if candidate_cfg.is_file() {
+            let backup_cfg = candidate_cfg.with_extension("toml.deleted");
+            if backup_cfg.is_file() {
+                let _ = fs::remove_file(&backup_cfg);
+            }
+            if fs::rename(&candidate_cfg, &backup_cfg).is_err() {
+                let _ = fs::remove_file(&candidate_cfg);
+            }
         }
     }
 
-    // 3. Optionally remove the workspace directory with short retry backoff for Windows handle release.
-    if remove_files && ws_root.is_dir() {
+    // 3. Remove mirrored Docker ASCII stage directory if present.
+    if remove_files {
+        if let Some(stage_dir) = compute_docker_stage_dir(&ws_root, docker_work_root) {
+            clear_readonly_recursive(&stage_dir);
+            let _ = fs::remove_dir_all(&stage_dir);
+        }
+    }
+
+    // 4. Atomically remove the workspace directory with readonly-clear, retry backoff,
+    //    and native WSL `rm -rf` fallback when Windows 9P bridge rejects `.handler/scratch` or `.agent`.
+    if remove_files && ws_root.exists() {
+        clear_readonly_recursive(&ws_root);
         let mut last_err = None;
-        for delay_ms in [0u64, 60, 180] {
+        for delay_ms in [0u64, 80, 220] {
             if delay_ms > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
@@ -4405,17 +4510,33 @@ fn delete_workspace_blocking(
                 }
             }
         }
-        if let Some(err) = last_err {
-            // If workspace.toml was already neutralized, do not fail the UI removal;
-            // only surface an error if workspace.toml somehow survived on disk.
-            if cfg_path.is_file() {
-                return Err(anyhow::anyhow!("删除项目目录失败: {err}"));
+
+        #[cfg(windows)]
+        if ws_root.exists() {
+            if let Some((distro, posix_path)) = parse_wsl_unc_distro_and_posix(&ws_root) {
+                if is_safe_wsl_delete_target(&posix_path) {
+                    use std::os::windows::process::CommandExt;
+                    let mut cmd = std::process::Command::new("wsl.exe");
+                    cmd.args(["-d", &distro, "--", "rm", "-rf", "--", &posix_path])
+                        .creation_flags(0x0800_0000);
+                    if let Ok(out) = cmd.output() {
+                        if out.status.success() && !ws_root.exists() {
+                            last_err = None;
+                        }
+                    }
+                }
             }
-            tracing::warn!(
-                path = %ws_root.display(),
-                error = %err,
-                "workspace unregistered and workspace.toml neutralized, but residual locked files remained during remove_dir_all"
-            );
+        }
+
+        if ws_root.exists() {
+            let err_msg = last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "目录仍存在（可能被外部终端或进程占用）".to_string());
+            return Err(anyhow::anyhow!(
+                "项目已从列表移除，但彻底清理磁盘目录失败 `{}`: {}",
+                ws_root.display(),
+                err_msg
+            ));
         }
     }
     Ok(())
