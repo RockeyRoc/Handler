@@ -1,0 +1,8 @@
+skill_id: src-cloud-cdn-surface
+version: "0.7.3"
+tech_stack: ["cdn", "cors", "oauth", "sso", "cloud", "cache", "http"]
+keywords: ["cloud", "cdn", "cors", "cache", "oauth", "sso", "bucket", "cookie", "云安全", "缓存", "跨域"]
+file_magic: []
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["cloud-audit-mcp", "kali-mcp", "osint-mcp-server"]
+permission_ceiling: jev_auto

@@ -1,0 +1,9 @@
+{
+  "schema_version": "0.7.3",
+  "skill_id": "src-differential-triage",
+  "file_count": 2,
+  "resources": [
+    { "path": "SKILL.md", "kind": "doc" },
+    { "path": "agents/trigger.yaml", "kind": "trigger" }
+  ]
+}

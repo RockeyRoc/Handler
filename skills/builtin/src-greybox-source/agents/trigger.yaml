@@ -1,0 +1,8 @@
+skill_id: src-greybox-source
+version: "0.7.3"
+tech_stack: ["python3", "javascript", "typescript", "java", "go", "php"]
+keywords: ["greybox", "source", "sdk", "sourcemap", "routes", "sink", "灰盒", "源码审计", "代码路由"]
+file_magic: [".js.map", "package.json", "pom.xml", "go.mod"]
+stages: ["surface_discovery", "verification"]
+recommended_mcp: ["semgrep-mcp", "kali-mcp"]
+permission_ceiling: jev_auto

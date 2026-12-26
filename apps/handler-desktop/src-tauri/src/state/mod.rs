@@ -4521,14 +4521,16 @@ fn delete_workspace_blocking(
     unregister_workspace_path(brain_db_path, &workspace_path.display().to_string(), wsl_distro);
     unregister_workspace_path(brain_db_path, &ws_root.display().to_string(), wsl_distro);
 
-    // 2. Neutralize `workspace.toml` FIRST so directory scans immediately ignore this workspace.
+    // 2. Neutralize `workspace.toml` FIRST so directory scans immediately ignore this workspace
+    //    (preserving legacy `<ws_root>/workspace.toml.deleted` marker when `remove_files = false`).
+    let backup_cfg = ws_root.join("workspace.toml.deleted");
     for candidate_cfg in [cfg_path.clone(), ws_root.join("workspace.toml")] {
         if candidate_cfg.is_file() {
-            let backup_cfg = candidate_cfg.with_extension("toml.deleted");
-            if backup_cfg.is_file() {
-                let _ = fs::remove_file(&backup_cfg);
-            }
-            if fs::rename(&candidate_cfg, &backup_cfg).is_err() {
+            if !backup_cfg.is_file() {
+                if fs::rename(&candidate_cfg, &backup_cfg).is_err() {
+                    let _ = fs::remove_file(&candidate_cfg);
+                }
+            } else {
                 let _ = fs::remove_file(&candidate_cfg);
             }
         }

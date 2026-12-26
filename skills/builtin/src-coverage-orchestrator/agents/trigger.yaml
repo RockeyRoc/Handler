@@ -1,0 +1,8 @@
+skill_id: src-coverage-orchestrator
+version: "0.7.3"
+tech_stack: ["python3", "sqlite", "http", "spa", "api"]
+keywords: ["frontier", "coverage", "orchestrate", "src", "surface", "覆盖前沿", "漏洞挖掘", "系统排查"]
+file_magic: ["scope.md", "policy.json"]
+stages: ["surface_discovery", "verification", "reporting"]
+recommended_mcp: ["kali-mcp", "tscanplus-mcp", "pd-recon-mcp"]
+permission_ceiling: jev_auto

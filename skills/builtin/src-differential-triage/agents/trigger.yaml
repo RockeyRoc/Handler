@@ -1,0 +1,8 @@
+skill_id: src-differential-triage
+version: "0.7.3"
+tech_stack: ["python3", "http", "rest", "graphql"]
+keywords: ["validation", "differential", "baseline", "three-gate", "low-noise", "waf", "输入校验", "差分核验"]
+file_magic: []
+stages: ["verification"]
+recommended_mcp: ["kali-mcp", "burp-mcp", "yakit-mcp"]
+permission_ceiling: jev_auto
