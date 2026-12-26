@@ -22,9 +22,9 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use handler_core::{
-    derive_adaptive_title, is_placeholder_title, sanitize_llm_generated_title, ExecutionMode,
-    GlobalConfig, JudgeBackendConfig, JudgeChainEntry, LocalJudgeProtocol, ProviderConfig,
-    ReasoningEffort, Workspace,
+    derive_adaptive_title, is_placeholder_title, sanitize_llm_generated_title, AgentGroupConfig,
+    AgentMemberConfig, ExecutionMode, GlobalConfig, JudgeBackendConfig, JudgeChainEntry,
+    LocalJudgeProtocol, ProviderConfig, ReasoningEffort, SkillRegistry, Workspace,
 };
 use handler_execd::ExecdRequest;
 use handler_gateway::build_secret_store;
@@ -35,7 +35,8 @@ use handler_runtime::{
 use crate::tui_v072::{
     draw_v072_ui_interactive, PickerOption, PickerViewModel, ProviderFormField,
     ProviderFormViewModel, SidebarGroupMode, SidebarRow, SidebarRowKind, SidebarStatusFilter,
-    TuiFeedItem, TuiHitMap, TuiInteractiveView, TuiRenderModel, TuiSideChatLine,
+    SkillBrowserItem, SkillsBrowserViewModel, TuiFeedItem, TuiHitMap, TuiInteractiveView,
+    TuiRenderModel, TuiSideChatLine,
 };
 use ratatui::{backend::CrosstermBackend, Frame, Terminal};
 use std::io;
@@ -122,6 +123,59 @@ enum PendingDeleteTarget {
     },
 }
 
+#[derive(Debug, Clone)]
+struct SkillMenuWizardState {
+    selected: usize,
+    options: Vec<PickerOption>,
+}
+
+#[derive(Debug, Clone)]
+struct SkillsBrowserState {
+    query: String,
+    toggle_mode: bool,
+    all_items: Vec<SkillBrowserItem>,
+    selected: usize,
+    opened_from_menu: bool,
+}
+
+#[derive(Debug, Clone)]
+enum RouteWizardStep {
+    ListGroups,
+    GroupActions { group_id: String },
+}
+
+#[derive(Debug, Clone)]
+struct RouteWizardState {
+    step: RouteWizardStep,
+    selected: usize,
+    options: Vec<PickerOption>,
+}
+
+#[derive(Debug, Clone)]
+struct RouteFormWizardState {
+    editing_group_id: Option<String>,
+    form: ProviderWizardState,
+}
+
+#[derive(Debug, Clone)]
+enum JevWizardStep {
+    ListJudges,
+    JudgeActions { index: usize },
+}
+
+#[derive(Debug, Clone)]
+struct JevWizardState {
+    step: JevWizardStep,
+    selected: usize,
+    options: Vec<PickerOption>,
+}
+
+#[derive(Debug, Clone)]
+struct JevFormWizardState {
+    editing_index: Option<usize>,
+    form: ProviderWizardState,
+}
+
 enum BgHydrationMsg {
     DesktopLinked(bool),
     WorkspacesLoaded(Vec<DesktopWorkspaceItem>),
@@ -132,7 +186,12 @@ enum BgHydrationMsg {
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/model", "4-step picker: Model -> Mode -> Reasoning Effort -> Context"),
-    ("/host", "Interactive host selector: Local / WSL distros / Desktop SSH hosts"),
+    ("/host", "2-step host selector: Local / WSL / SSH / + Add SSH Host"),
+    ("/mcp", "Inspect MCP servers & status (`/mcp verbose` for full tool list)"),
+    ("/skill", "Skills menu: List / Search / Enable & Disable (`$` shortcut)"),
+    ("/route", "Routing Groups CRUD: create, edit, delete & activate groups"),
+    ("/group", "Routing Groups CRUD (alias of /route)"),
+    ("/jev", "JEV Judge CRUD wizard (`on|off|status` or interactive CRUD)"),
     ("/provider", "Add a new LLM provider interactively (OS Keyring encrypted)"),
     ("/btw", "Zero-pollution companion side chat (`/btw <question>`, Ctrl+B)"),
     ("/projects", "Open Projects & Tasks sidebar (← / Ctrl+G) or switch project"),
@@ -146,7 +205,6 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/new", "Start a new conversation thread in current workspace"),
     ("/mode", "Switch execution mode (`fast|solo|master|swarm`)"),
     ("/effort", "Switch reasoning effort (`low|medium|high|xhigh|max`)"),
-    ("/jev", "Configure JEV judge (`status|on|off|model|url|key|local`)"),
     ("/workspace", "Switch project directory (`/workspace <path>`)"),
     ("/diff", "Show git diff summary via warm handler-execd"),
     ("/init", "Create or inspect workspace `AGENTS.md` instructions"),
@@ -154,7 +212,6 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/goal", "Toggle autonomous Goal mode for multi-round convergence"),
     ("/compact", "Compact conversation context & keep key evidence anchors"),
     ("/small-model", "Toggle Guided small-model prompt profile vs Minimal"),
-    ("/mcp", "Inspect Lazy MCP Bus status or search schemas (`/mcp <query>`)"),
     ("/report", "Export structured security / CTF writeup report"),
     ("/clear", "Clear visible transcript feed"),
     ("/quit", "Exit Handler TUI cleanly"),
@@ -186,6 +243,9 @@ struct TuiState {
     cached_at_files_refreshed: Instant,
     sidebar_open: bool,
     sidebar_focused: bool,
+    sidebar_width: u16,
+    dragging_sidebar_border: bool,
+    sidebar_drag_offset: i16,
     sidebar_group_mode: SidebarGroupMode,
     sidebar_status_filter: SidebarStatusFilter,
     sidebar_working_count: usize,
@@ -199,6 +259,12 @@ struct TuiState {
     host_wizard: Option<HostWizardState>,
     provider_wizard: Option<ProviderWizardState>,
     ssh_host_wizard: Option<ProviderWizardState>,
+    skill_menu_wizard: Option<SkillMenuWizardState>,
+    skills_browser: Option<SkillsBrowserState>,
+    route_wizard: Option<RouteWizardState>,
+    route_form_wizard: Option<RouteFormWizardState>,
+    jev_wizard: Option<JevWizardState>,
+    jev_form_wizard: Option<JevFormWizardState>,
     pending_delete: Option<PendingDeleteTarget>,
     available_hosts: Vec<CliHostOption>,
     active_host_id: String,
@@ -335,6 +401,9 @@ impl TuiState {
             cached_at_files_refreshed: Instant::now() - Duration::from_secs(60),
             sidebar_open: false,
             sidebar_focused: false,
+            sidebar_width: 30,
+            dragging_sidebar_border: false,
+            sidebar_drag_offset: -1,
             sidebar_group_mode: SidebarGroupMode::Project,
             sidebar_status_filter: SidebarStatusFilter::All,
             sidebar_working_count: 0,
@@ -348,6 +417,12 @@ impl TuiState {
             host_wizard: None,
             provider_wizard: None,
             ssh_host_wizard: None,
+            skill_menu_wizard: None,
+            skills_browser: None,
+            route_wizard: None,
+            route_form_wizard: None,
+            jev_wizard: None,
+            jev_form_wizard: None,
             pending_delete: None,
             available_hosts: Vec::new(),
             active_host_id,
@@ -385,10 +460,10 @@ impl TuiState {
     }
 
     fn matching_slash_commands(&self) -> Vec<(&'static str, &'static str)> {
-        if !self.input.starts_with('/') {
+        if !self.input.starts_with('/') || self.input.contains(' ') {
             return Vec::new();
         }
-        let q = self.input.split_whitespace().next().unwrap_or("/");
+        let q = self.input.trim();
         SLASH_COMMANDS
             .iter()
             .copied()
@@ -924,11 +999,798 @@ impl TuiState {
         self.dirty = true;
     }
 
-    fn open_host_wizard(&mut self) {
+    fn close_all_wizards(&mut self) {
         self.model_wizard = None;
+        self.host_wizard = None;
         self.provider_wizard = None;
         self.ssh_host_wizard = None;
+        self.skill_menu_wizard = None;
+        self.skills_browser = None;
+        self.route_wizard = None;
+        self.route_form_wizard = None;
+        self.jev_wizard = None;
+        self.jev_form_wizard = None;
         self.command_palette_open = false;
+    }
+
+    fn disabled_skills_file() -> PathBuf {
+        handler_core::handler_home_dir().join("cli_disabled_skills.json")
+    }
+
+    fn load_disabled_skills() -> std::collections::HashSet<String> {
+        std::fs::read_to_string(Self::disabled_skills_file())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    }
+
+    fn save_disabled_skills(set: &std::collections::HashSet<String>) {
+        let mut sorted: Vec<String> = set.iter().cloned().collect();
+        sorted.sort();
+        let path = Self::disabled_skills_file();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&sorted) {
+            let _ = std::fs::write(path, raw);
+        }
+    }
+
+    /// Image 3: `/skill` -> `Skills / Choose an action` (`1. List skills`, `2. Enable/Disable Skills`)
+    fn open_skill_menu_wizard(&mut self) {
+        self.close_all_wizards();
+        self.skill_menu_wizard = Some(SkillMenuWizardState {
+            selected: 0,
+            options: vec![
+                PickerOption {
+                    id: "list".into(),
+                    label: "List skills".into(),
+                    description: "Tip: press $ to open this list directly".into(),
+                    is_current: false,
+                },
+                PickerOption {
+                    id: "toggle".into(),
+                    label: "Enable/Disable Skills".into(),
+                    description: "Enable or disable skills".into(),
+                    is_current: false,
+                },
+            ],
+        });
+        self.dirty = true;
+    }
+
+    /// Image 4: Searchable Skills Browser (used by `List skills`, `Enable/Disable Skills`, and `$` shortcut)
+    fn open_skills_browser(&mut self, toggle_mode: bool, opened_from_menu: bool) {
+        self.close_all_wizards();
+        let disabled = Self::load_disabled_skills();
+        let mut scan_dirs = vec![
+            self.runtime.skills_dir.clone(),
+            handler_core::handler_home_dir().join("skills"),
+        ];
+        if let Some(parent) = self.config_path.parent() {
+            scan_dirs.push(parent.join("skills"));
+        }
+        let mut items: Vec<SkillBrowserItem> = SkillRegistry::scan_dirs_deduped(&scan_dirs)
+            .map(|reg| {
+                reg.list()
+                    .iter()
+                    .map(|entry| {
+                        let slug = entry.meta.name.clone();
+                        let desc = if !entry.meta.summary.trim().is_empty() {
+                            entry.meta.summary.trim().to_string()
+                        } else {
+                            format!("{} skill", entry.meta.category)
+                        };
+                        SkillBrowserItem {
+                            enabled: !disabled.contains(&slug),
+                            slug,
+                            description: desc,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.sort_by(|a, b| a.slug.cmp(&b.slug));
+        self.skills_browser = Some(SkillsBrowserState {
+            query: String::new(),
+            toggle_mode,
+            all_items: items,
+            selected: 0,
+            opened_from_menu,
+        });
+        self.dirty = true;
+    }
+
+    fn filtered_skills_items(sb: &SkillsBrowserState) -> Vec<SkillBrowserItem> {
+        let q = sb.query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return sb.all_items.clone();
+        }
+        sb.all_items
+            .iter()
+            .filter(|it| {
+                it.slug.to_ascii_lowercase().contains(&q)
+                    || it.description.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn activate_selected_skill(&mut self) {
+        let Some(ref mut sb) = self.skills_browser else {
+            return;
+        };
+        let filtered = Self::filtered_skills_items(sb);
+        let Some(chosen) = filtered.get(sb.selected).cloned() else {
+            return;
+        };
+        if sb.toggle_mode {
+            let mut disabled = Self::load_disabled_skills();
+            let now_enabled = if disabled.contains(&chosen.slug) {
+                disabled.remove(&chosen.slug);
+                true
+            } else {
+                disabled.insert(chosen.slug.clone());
+                false
+            };
+            Self::save_disabled_skills(&disabled);
+            if let Some(it) = sb.all_items.iter_mut().find(|x| x.slug == chosen.slug) {
+                it.enabled = now_enabled;
+            }
+            self.status_hint = format!(
+                "• Skill `{}` -> {}",
+                chosen.slug,
+                if now_enabled { "已启用 (ON)" } else { "已停用 (OFF)" }
+            );
+        } else {
+            let slug = chosen.slug.clone();
+            let desc = chosen.description.clone();
+            self.skills_browser = None;
+            self.input = format!("/{slug} ");
+            self.cursor_pos = self.input.chars().count();
+            self.status_hint = format!("• 已选择技能 `/{slug}` — {desc}");
+        }
+        self.dirty = true;
+    }
+
+    // ---- Routing Groups CRUD Wizard (`/route`, `/group`) ----
+    fn open_route_wizard(&mut self) {
+        self.close_all_wizards();
+        let cfg = GlobalConfig::load_or_default(&self.config_path);
+        let mut opts: Vec<PickerOption> = Vec::new();
+        for (gname, gcfg) in &cfg.agent_groups {
+            let members_preview: String = gcfg
+                .members
+                .iter()
+                .take(2)
+                .map(|m| {
+                    if m.provider.is_empty() {
+                        m.model.clone()
+                    } else {
+                        format!("{}/{}", m.provider, m.model)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let built_tag = if gcfg.is_builtin || matches!(gname.as_str(), "legion" | "judge" | "local") {
+                " [内置]"
+            } else {
+                ""
+            };
+            opts.push(PickerOption {
+                is_current: self.model_name == format!("group/{gname}"),
+                id: gname.clone(),
+                label: format!("group/{gname}{built_tag}"),
+                description: format!(
+                    "{} · {} members{}",
+                    gcfg.strategy,
+                    gcfg.members.len(),
+                    if members_preview.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {members_preview}")
+                    }
+                ),
+            });
+        }
+        opts.push(PickerOption {
+            id: "__ADD_ROUTE_GROUP__".into(),
+            label: "+ Add Routing Group...".into(),
+            description: "新建路由组（同步写入 handler.toml，与 Desktop 共用）".into(),
+            is_current: false,
+        });
+        let selected = opts.iter().position(|o| o.is_current).unwrap_or(0);
+        self.route_wizard = Some(RouteWizardState {
+            step: RouteWizardStep::ListGroups,
+            selected,
+            options: opts,
+        });
+        self.dirty = true;
+    }
+
+    fn open_route_form(&mut self, editing_group_id: Option<String>) {
+        self.close_all_wizards();
+        let cfg = GlobalConfig::load_or_default(&self.config_path);
+        let existing = editing_group_id
+            .as_deref()
+            .and_then(|id| cfg.agent_groups.get(id));
+        let members_csv = existing
+            .map(|g| {
+                g.members
+                    .iter()
+                    .map(|m| {
+                        if m.provider.is_empty() {
+                            m.model.clone()
+                        } else {
+                            format!("{}/{}", m.provider, m.model)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        self.route_form_wizard = Some(RouteFormWizardState {
+            editing_group_id: editing_group_id.clone(),
+            form: ProviderWizardState {
+                fields: vec![
+                    ProviderFormField {
+                        label: "Group ID".into(),
+                        value: editing_group_id.unwrap_or_default(),
+                        placeholder: "e.g. fast_ctf / recon_team / legion".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "Display Name".into(),
+                        value: existing
+                            .and_then(|g| g.display_name.clone())
+                            .unwrap_or_default(),
+                        placeholder: "e.g. 快速 CTF 路由组".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "Strategy".into(),
+                        value: existing
+                            .map(|g| g.strategy.clone())
+                            .unwrap_or_else(|| "delegent_tiered".into()),
+                        placeholder: "delegent_tiered | fallback | round_robin | speed_first".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "Members (csv)".into(),
+                        value: members_csv,
+                        placeholder: "provider/model, provider2/model2".into(),
+                        is_secret: false,
+                    },
+                ],
+                active_field: 0,
+                error: None,
+            },
+        });
+        self.dirty = true;
+    }
+
+    fn save_route_form(&mut self) {
+        let Some(mut rf) = self.route_form_wizard.clone() else {
+            return;
+        };
+        let gid = rf.form.fields[0].value.trim().to_string();
+        let display = rf.form.fields[1].value.trim().to_string();
+        let strategy = rf.form.fields[2].value.trim().to_string();
+        let members_raw = rf.form.fields[3].value.trim().to_string();
+
+        if gid.is_empty() {
+            rf.form.error = Some("Group ID 不能为空".into());
+            self.route_form_wizard = Some(rf);
+            self.dirty = true;
+            return;
+        }
+        let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+        let default_provider = cfg
+            .providers
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "openai".into());
+        let members: Vec<AgentMemberConfig> = members_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|entry| {
+                let (prov, mdl) = match entry.split_once('/') {
+                    Some((p, m)) => (p.trim().to_string(), m.trim().to_string()),
+                    None => (default_provider.clone(), entry.to_string()),
+                };
+                AgentMemberConfig {
+                    kind: "llm".into(),
+                    provider: prov,
+                    model: mdl,
+                    max_ctx: 128_000,
+                    max_output_tokens: 4096,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        if members.is_empty() {
+            rf.form.error = Some("请至少填写 1 个成员（如 deepseek/deepseek-chat）".into());
+            self.route_form_wizard = Some(rf);
+            self.dirty = true;
+            return;
+        }
+        if let Some(ref old_id) = rf.editing_group_id {
+            if old_id != &gid {
+                cfg.agent_groups.remove(old_id);
+            }
+        }
+        let prev_builtin = cfg
+            .agent_groups
+            .get(&gid)
+            .map(|g| g.is_builtin)
+            .unwrap_or(false);
+        cfg.agent_groups.insert(
+            gid.clone(),
+            AgentGroupConfig {
+                strategy: if strategy.is_empty() {
+                    "fallback".into()
+                } else {
+                    strategy
+                },
+                display_name: if display.is_empty() {
+                    None
+                } else {
+                    Some(display)
+                },
+                is_builtin: prev_builtin,
+                members,
+                reviewer_member: None,
+                budget_limit_cents: None,
+            },
+        );
+        match save_config_toml(&cfg, &self.config_path) {
+            Ok(()) => {
+                self.route_form_wizard = None;
+                let msg = format!("• 已保存路由组 `group/{gid}` 并同步至 handler.toml");
+                self.status_hint = msg.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: msg,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+            Err(e) => {
+                rf.form.error = Some(format!("保存路由组失败: {e}"));
+                self.route_form_wizard = Some(rf);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn advance_route_wizard(&mut self) {
+        let Some(wiz) = self.route_wizard.clone() else {
+            return;
+        };
+        let Some(chosen) = wiz.options.get(wiz.selected) else {
+            return;
+        };
+        match wiz.step {
+            RouteWizardStep::ListGroups => {
+                if chosen.id == "__ADD_ROUTE_GROUP__" {
+                    self.open_route_form(None);
+                    return;
+                }
+                let gid = chosen.id.clone();
+                self.route_wizard = Some(RouteWizardState {
+                    step: RouteWizardStep::GroupActions {
+                        group_id: gid.clone(),
+                    },
+                    selected: 0,
+                    options: vec![
+                        PickerOption {
+                            id: "use".into(),
+                            label: format!("设为当前对话路由 (group/{gid})"),
+                            description: "立即切换当前会话使用此路由组".into(),
+                            is_current: self.model_name == format!("group/{gid}"),
+                        },
+                        PickerOption {
+                            id: "edit".into(),
+                            label: "编辑路由组 (修改策略/成员/名称)".into(),
+                            description: "修改后同步写入 handler.toml".into(),
+                            is_current: false,
+                        },
+                        PickerOption {
+                            id: "delete".into(),
+                            label: "删除此路由组".into(),
+                            description: "从 handler.toml 移除（内置组受保护）".into(),
+                            is_current: false,
+                        },
+                    ],
+                });
+            }
+            RouteWizardStep::GroupActions { group_id } => match chosen.id.as_str() {
+                "use" => {
+                    self.model_name = format!("group/{group_id}");
+                    self.route_wizard = None;
+                    let msg = format!("• 已切换当前模型路由至 `group/{group_id}`");
+                    self.status_hint = msg.clone();
+                    self.feed.push(FeedEntry {
+                        role: "SYSTEM".into(),
+                        body: msg,
+                        is_thought: false,
+                        meta_footer: None,
+                    });
+                }
+                "edit" => {
+                    self.open_route_form(Some(group_id));
+                }
+                "delete" => {
+                    let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+                    let is_builtin = cfg
+                        .agent_groups
+                        .get(&group_id)
+                        .is_some_and(|g| g.is_builtin)
+                        || matches!(group_id.as_str(), "legion" | "judge" | "local");
+                    if is_builtin {
+                        self.status_hint =
+                            format!("内置核心路由组 `{group_id}` 不可删除，但可选择「编辑」修改成员");
+                        self.open_route_wizard();
+                        return;
+                    }
+                    cfg.agent_groups.remove(&group_id);
+                    if let Err(e) = save_config_toml(&cfg, &self.config_path) {
+                        self.status_hint = format!("删除路由组失败: {e}");
+                    } else {
+                        let msg = format!("• 已删除路由组 `group/{group_id}`");
+                        self.status_hint = msg.clone();
+                        self.feed.push(FeedEntry {
+                            role: "SYSTEM".into(),
+                            body: msg,
+                            is_thought: false,
+                            meta_footer: None,
+                        });
+                    }
+                    self.open_route_wizard();
+                }
+                _ => {}
+            },
+        }
+        self.dirty = true;
+    }
+
+    // ---- JEV Judge CRUD Wizard (`/jev`) ----
+    fn open_jev_wizard(&mut self) {
+        self.close_all_wizards();
+        let cfg = GlobalConfig::load_or_default(&self.config_path);
+        let mut opts: Vec<PickerOption> = vec![PickerOption {
+            id: "__TOGGLE_JEV__".into(),
+            label: format!(
+                "Online JEV Judge: {}",
+                if cfg.judge.online_jev_enabled {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+            ),
+            description: format!(
+                "按 Enter 一键切换在线 JEV 裁判（hard_gate={}）",
+                if cfg.judge.hard_gate_first { "ON" } else { "OFF" }
+            ),
+            is_current: cfg.judge.online_jev_enabled,
+        }];
+        for (idx, entry) in cfg.judge.chain.iter().enumerate() {
+            let st = if entry.enabled { "ON" } else { "OFF" };
+            let detail = match &entry.backend {
+                JudgeBackendConfig::TypeSafeJev {
+                    api_url,
+                    model,
+                    api_key_ref,
+                } => format!("type_safe_jev · {model} · {api_url} ({api_key_ref})"),
+                JudgeBackendConfig::GeneralLlm { routing_group, .. } => {
+                    format!("general_llm · group/{routing_group}")
+                }
+                JudgeBackendConfig::Local {
+                    base_url, model, ..
+                } => format!("local · {model} · {base_url}"),
+            };
+            opts.push(PickerOption {
+                id: format!("judge:{idx}"),
+                label: format!("[{st}] {}", entry.name),
+                description: detail,
+                is_current: entry.enabled,
+            });
+        }
+        opts.push(PickerOption {
+            id: "__ADD_JEV_JUDGE__".into(),
+            label: "+ Add JEV Judge...".into(),
+            description: "添加新 JEV 裁判节点（TypeSafe JEV / 路由组 LLM / 本地模型）".into(),
+            is_current: false,
+        });
+        self.jev_wizard = Some(JevWizardState {
+            step: JevWizardStep::ListJudges,
+            selected: 0,
+            options: opts,
+        });
+        self.dirty = true;
+    }
+
+    fn open_jev_form(&mut self, editing_index: Option<usize>) {
+        self.close_all_wizards();
+        let cfg = GlobalConfig::load_or_default(&self.config_path);
+        let existing = editing_index.and_then(|i| cfg.judge.chain.get(i));
+        let (jname, jtype, jurl, jmodel, jkey) = match existing {
+            Some(entry) => match &entry.backend {
+                JudgeBackendConfig::TypeSafeJev {
+                    api_url,
+                    model,
+                    api_key_ref,
+                } => (
+                    entry.name.clone(),
+                    "type_safe_jev".into(),
+                    api_url.clone(),
+                    model.clone(),
+                    api_key_ref.clone(),
+                ),
+                JudgeBackendConfig::GeneralLlm { routing_group, .. } => (
+                    entry.name.clone(),
+                    "general_llm".into(),
+                    routing_group.clone(),
+                    String::new(),
+                    String::new(),
+                ),
+                JudgeBackendConfig::Local {
+                    base_url, model, ..
+                } => (
+                    entry.name.clone(),
+                    "local".into(),
+                    base_url.clone(),
+                    model.clone(),
+                    "local-no-key".into(),
+                ),
+            },
+            None => (
+                String::new(),
+                "type_safe_jev".into(),
+                cfg.judge.jev_api_url.clone(),
+                "jev-v1".into(),
+                String::new(),
+            ),
+        };
+        self.jev_form_wizard = Some(JevFormWizardState {
+            editing_index,
+            form: ProviderWizardState {
+                fields: vec![
+                    ProviderFormField {
+                        label: "Judge Name".into(),
+                        value: jname,
+                        placeholder: "e.g. primary-jev / local-judge".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "Type".into(),
+                        value: jtype,
+                        placeholder: "type_safe_jev | general_llm | local".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "URL / Group".into(),
+                        value: jurl,
+                        placeholder: "https://.../v1 或路由组名(judge)".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "Model".into(),
+                        value: jmodel,
+                        placeholder: "e.g. jev-v1 / deepseek-reasoner".into(),
+                        is_secret: false,
+                    },
+                    ProviderFormField {
+                        label: "API Key / Ref".into(),
+                        value: jkey,
+                        placeholder: "sk-... (自动存 Keyring) 或 env://VAR / local-no-key".into(),
+                        is_secret: true,
+                    },
+                ],
+                active_field: 0,
+                error: None,
+            },
+        });
+        self.dirty = true;
+    }
+
+    fn save_jev_form(&mut self) {
+        let Some(mut jf) = self.jev_form_wizard.clone() else {
+            return;
+        };
+        let name = jf.form.fields[0].value.trim().to_string();
+        let jtype = jf.form.fields[1].value.trim().to_ascii_lowercase();
+        let url_or_group = jf.form.fields[2].value.trim().to_string();
+        let model = jf.form.fields[3].value.trim().to_string();
+        let raw_key = jf.form.fields[4].value.trim().to_string();
+
+        if name.is_empty() || url_or_group.is_empty() {
+            jf.form.error = Some("Judge Name 与 URL / Group 均不能为空".into());
+            self.jev_form_wizard = Some(jf);
+            self.dirty = true;
+            return;
+        }
+        let key_ref = if raw_key.is_empty() || raw_key == "local-no-key" {
+            "local-no-key".to_string()
+        } else if raw_key.starts_with("env://") || raw_key.starts_with("secret://") {
+            raw_key.clone()
+        } else {
+            let safe: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                .collect();
+            let secret_name = format!("jev_judge_{safe}_api_key");
+            let store = build_secret_store("os_keyring");
+            if let Err(e) = store.set_secret(&secret_name, &raw_key) {
+                jf.form.error = Some(format!("写入 Keyring 失败: {e}"));
+                self.jev_form_wizard = Some(jf);
+                self.dirty = true;
+                return;
+            }
+            format!("secret://{secret_name}")
+        };
+
+        let backend = match jtype.as_str() {
+            "general_llm" | "group" => JudgeBackendConfig::GeneralLlm {
+                routing_group: url_or_group.trim_start_matches("group/").to_string(),
+                use_server_json_schema: true,
+                max_output_tokens: 1024,
+                cross_vote: false,
+            },
+            "local" | "ollama" => JudgeBackendConfig::Local {
+                protocol: LocalJudgeProtocol::OpenAiCompat,
+                base_url: url_or_group,
+                model: if model.is_empty() { "local-judge".into() } else { model },
+                max_output_tokens: 1024,
+            },
+            _ => JudgeBackendConfig::TypeSafeJev {
+                api_url: url_or_group,
+                model: if model.is_empty() { "jev-v1".into() } else { model },
+                api_key_ref: key_ref,
+            },
+        };
+
+        let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+        let entry = JudgeChainEntry {
+            name: name.clone(),
+            enabled: true,
+            backend,
+        };
+        if let Some(idx) = jf.editing_index {
+            if idx < cfg.judge.chain.len() {
+                cfg.judge.chain[idx] = entry;
+            } else {
+                cfg.judge.chain.push(entry);
+            }
+        } else {
+            cfg.judge.chain.push(entry);
+        }
+        match save_config_toml(&cfg, &self.config_path) {
+            Ok(()) => {
+                self.jev_form_wizard = None;
+                let msg = format!("• 已保存 JEV 裁判节点 `{name}` 并同步至 handler.toml");
+                self.status_hint = msg.clone();
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: msg,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+            Err(e) => {
+                jf.form.error = Some(format!("保存 JEV 裁判失败: {e}"));
+                self.jev_form_wizard = Some(jf);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn advance_jev_wizard(&mut self) {
+        let Some(wiz) = self.jev_wizard.clone() else {
+            return;
+        };
+        let Some(chosen) = wiz.options.get(wiz.selected) else {
+            return;
+        };
+        match wiz.step {
+            JevWizardStep::ListJudges => {
+                if chosen.id == "__TOGGLE_JEV__" {
+                    let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+                    let next = !cfg.judge.online_jev_enabled;
+                    cfg.judge.online_jev_enabled = next;
+                    if let Err(e) = save_config_toml(&cfg, &self.config_path) {
+                        self.status_hint = format!("切换 JEV 失败: {e}");
+                    } else {
+                        self.jev_online_enabled = next;
+                        self.status_hint = format!(
+                            "• Online JEV Judge -> {}",
+                            if next { "ON" } else { "OFF" }
+                        );
+                    }
+                    self.open_jev_wizard();
+                    return;
+                }
+                if chosen.id == "__ADD_JEV_JUDGE__" {
+                    self.open_jev_form(None);
+                    return;
+                }
+                if let Some(idx_s) = chosen.id.strip_prefix("judge:") {
+                    if let Ok(idx) = idx_s.parse::<usize>() {
+                        self.jev_wizard = Some(JevWizardState {
+                            step: JevWizardStep::JudgeActions { index: idx },
+                            selected: 0,
+                            options: vec![
+                                PickerOption {
+                                    id: "toggle".into(),
+                                    label: "启用 / 停用此裁判节点".into(),
+                                    description: "切换 enabled 状态并保存至 handler.toml".into(),
+                                    is_current: false,
+                                },
+                                PickerOption {
+                                    id: "edit".into(),
+                                    label: "编辑裁判节点配置".into(),
+                                    description: "修改名称 / 类型 / URL / 模型 / API Key".into(),
+                                    is_current: false,
+                                },
+                                PickerOption {
+                                    id: "delete".into(),
+                                    label: "删除此裁判节点".into(),
+                                    description: "从 JEV 裁判链中移除".into(),
+                                    is_current: false,
+                                },
+                            ],
+                        });
+                    }
+                }
+            }
+            JevWizardStep::JudgeActions { index } => match chosen.id.as_str() {
+                "toggle" => {
+                    let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+                    if let Some(e) = cfg.judge.chain.get_mut(index) {
+                        e.enabled = !e.enabled;
+                        let nm = e.name.clone();
+                        let on = e.enabled;
+                        if save_config_toml(&cfg, &self.config_path).is_ok() {
+                            self.status_hint = format!(
+                                "• JEV 裁判 `{nm}` -> {}",
+                                if on { "ON" } else { "OFF" }
+                            );
+                        }
+                    }
+                    self.open_jev_wizard();
+                }
+                "edit" => {
+                    self.open_jev_form(Some(index));
+                }
+                "delete" => {
+                    let mut cfg = GlobalConfig::load_or_default(&self.config_path);
+                    if index < cfg.judge.chain.len() {
+                        let removed = cfg.judge.chain.remove(index);
+                        if save_config_toml(&cfg, &self.config_path).is_ok() {
+                            let msg = format!("• 已删除 JEV 裁判节点 `{}`", removed.name);
+                            self.status_hint = msg.clone();
+                            self.feed.push(FeedEntry {
+                                role: "SYSTEM".into(),
+                                body: msg,
+                                is_thought: false,
+                                meta_footer: None,
+                            });
+                        }
+                    }
+                    self.open_jev_wizard();
+                }
+                _ => {}
+            },
+        }
+        self.dirty = true;
+    }
+
+    fn open_host_wizard(&mut self) {
+        self.close_all_wizards();
 
         if self.available_hosts.is_empty() {
             let cfg = GlobalConfig::load_or_default(&self.config_path);
@@ -2644,12 +3506,32 @@ impl TuiState {
                     });
                 }
             }
+            "/skill" => {
+                if rest.is_empty() {
+                    self.open_skill_menu_wizard();
+                } else if rest.eq_ignore_ascii_case("list") {
+                    self.open_skills_browser(false, false);
+                } else if rest.eq_ignore_ascii_case("toggle") || rest.eq_ignore_ascii_case("enable") || rest.eq_ignore_ascii_case("disable") {
+                    self.open_skills_browser(true, false);
+                } else {
+                    self.open_skills_browser(false, false);
+                    if let Some(ref mut sb) = self.skills_browser {
+                        sb.query = rest.to_string();
+                    }
+                }
+            }
+            "/route" | "/routes" | "/group" | "/groups" => {
+                self.open_route_wizard();
+            }
             "/jev" => {
                 let mut parts = rest.splitn(2, ' ');
                 let sub = parts.next().unwrap_or("").trim().to_ascii_lowercase();
                 let arg = parts.next().unwrap_or("").trim();
                 match sub.as_str() {
-                    "" | "status" => {
+                    "" => {
+                        self.open_jev_wizard();
+                    }
+                    "status" => {
                         let cfg = GlobalConfig::load_or_default(&self.config_path);
                         let mut lines = vec![format!(
                             "JEV Judge: hard_gate={} | online_jev={} | api_url={}\nConfig: `{}`",
@@ -3242,20 +4124,68 @@ impl TuiState {
                 self.status_hint = "Context compacted".into();
             }
             "/mcp" => {
-                let query = if rest.is_empty() { "sqli" } else { rest };
-                let hits = self.runtime.lazy_mcp.search_schema(query, 6);
-                let metrics = self.runtime.lazy_mcp.metrics();
-                let mut lines = vec![format!(
-                    "Lazy MCP Bus: {} servers / {} total tools | Turn-0 schema: ~{} tok",
-                    metrics.total_mounted_servers,
-                    metrics.total_registered_tools,
-                    metrics.first_turn_estimated_tokens
-                )];
-                for h in hits {
-                    lines.push(format!("  - {} : {}", h.qualified_name, h.description));
+                let arg = rest.trim();
+                let verbose = arg.eq_ignore_ascii_case("verbose") || arg == "-v";
+                if !arg.is_empty() && !verbose {
+                    // Explicit schema keyword search (`/mcp sqli`)
+                    let hits = self.runtime.lazy_mcp.search_schema(arg, 8);
+                    let mut lines = vec![
+                        format!("CMD:/mcp {arg}"),
+                        format!("HDR:MCP Schema Search ({} matches)", hits.len()),
+                    ];
+                    for h in hits {
+                        lines.push(format!("TOOL:{} — {}", h.qualified_name, h.description));
+                    }
+                    lines.push("FOOT:Use /mcp to view server statuses, or /mcp verbose for all tools.".into());
+                    self.feed.push(FeedEntry {
+                        role: "MCP_STATUS".into(),
+                        body: lines.join("\n"),
+                        is_thought: false,
+                        meta_footer: None,
+                    });
+                    return;
+                }
+                // Image 2 exact Codex `/mcp` server status view!
+                let cfg = GlobalConfig::load_or_default(&self.config_path);
+                let mut rows: std::collections::BTreeMap<String, (&'static str, usize)> =
+                    std::collections::BTreeMap::new();
+                for st in self.runtime.lazy_mcp.statuses() {
+                    let state_str = match format!("{:?}", st.state).as_str() {
+                        "Active" => "connected",
+                        "SkippedOffline" => "disabled",
+                        _ => "failed",
+                    };
+                    rows.insert(st.name.clone(), (state_str, st.tool_count));
+                }
+                for srv in &cfg.mcp_servers {
+                    rows.entry(srv.name.clone()).or_insert(("failed", 0));
+                }
+                let all_tools = if verbose {
+                    self.runtime.lazy_mcp.hub().list_tools()
+                } else {
+                    Vec::new()
+                };
+                let mut lines = vec![
+                    format!("CMD:/mcp{}", if verbose { " verbose" } else { "" }),
+                    "HDR:MCP Tools".to_string(),
+                ];
+                if rows.is_empty() {
+                    lines.push("FOOT:No MCP servers configured.".into());
+                } else {
+                    for (name, (state_str, count)) in &rows {
+                        lines.push(format!("SRV:{name}|{state_str}|{count}"));
+                        if verbose {
+                            for t in all_tools.iter().filter(|t| t.server_name == *name).take(16) {
+                                lines.push(format!("TOOL:{} — {}", t.tool_name, t.description));
+                            }
+                        }
+                    }
+                    if !verbose {
+                        lines.push("FOOT:Use /mcp verbose for tools and resources.".into());
+                    }
                 }
                 self.feed.push(FeedEntry {
-                    role: "MCP".into(),
+                    role: "MCP_STATUS".into(),
                     body: lines.join("\n"),
                     is_thought: false,
                     meta_footer: None,
@@ -3395,7 +4325,7 @@ async fn run_tui_event_loop(
     let stop_flag = stop_reader.clone();
     std::thread::spawn(move || {
         while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-            match event::poll(Duration::from_millis(25)) {
+            match event::poll(Duration::from_millis(8)) {
                 Ok(true) => match event::read() {
                     Ok(ev) => {
                         let keep = match &ev {
@@ -3403,6 +4333,8 @@ async fn run_tui_event_loop(
                             Event::Mouse(m) => matches!(
                                 m.kind,
                                 MouseEventKind::Down(_)
+                                    | MouseEventKind::Drag(MouseButton::Left)
+                                    | MouseEventKind::Up(MouseButton::Left)
                                     | MouseEventKind::ScrollUp
                                     | MouseEventKind::ScrollDown
                             ),
@@ -3498,9 +4430,17 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                         if state.sidebar_selected < state.sidebar_scroll {
                             state.sidebar_scroll = state.sidebar_selected;
                         }
+                    } else if let Some(ref mut sb) = state.skills_browser {
+                        sb.selected = sb.selected.saturating_sub(1);
                     } else if let Some(ref mut wiz) = state.model_wizard {
                         wiz.selected = wiz.selected.saturating_sub(1);
                     } else if let Some(ref mut wiz) = state.host_wizard {
+                        wiz.selected = wiz.selected.saturating_sub(1);
+                    } else if let Some(ref mut wiz) = state.skill_menu_wizard {
+                        wiz.selected = wiz.selected.saturating_sub(1);
+                    } else if let Some(ref mut wiz) = state.route_wizard {
+                        wiz.selected = wiz.selected.saturating_sub(1);
+                    } else if let Some(ref mut wiz) = state.jev_wizard {
                         wiz.selected = wiz.selected.saturating_sub(1);
                     } else {
                         state.auto_scroll = false;
@@ -3512,6 +4452,11 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                         if state.sidebar_selected + 1 < state.sidebar_rows.len() {
                             state.sidebar_selected += 1;
                         }
+                    } else if let Some(ref mut sb) = state.skills_browser {
+                        let len = TuiState::filtered_skills_items(sb).len();
+                        if sb.selected + 1 < len {
+                            sb.selected += 1;
+                        }
                     } else if let Some(ref mut wiz) = state.model_wizard {
                         if wiz.selected + 1 < wiz.options.len() {
                             wiz.selected += 1;
@@ -3520,13 +4465,85 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                         if wiz.selected + 1 < wiz.options.len() {
                             wiz.selected += 1;
                         }
+                    } else if let Some(ref mut wiz) = state.skill_menu_wizard {
+                        if wiz.selected + 1 < wiz.options.len() {
+                            wiz.selected += 1;
+                        }
+                    } else if let Some(ref mut wiz) = state.route_wizard {
+                        if wiz.selected + 1 < wiz.options.len() {
+                            wiz.selected += 1;
+                        }
+                    } else if let Some(ref mut wiz) = state.jev_wizard {
+                        if wiz.selected + 1 < wiz.options.len() {
+                            wiz.selected += 1;
+                        }
                     } else {
                         state.scroll_offset = state.scroll_offset.saturating_add(3);
                     }
                 }
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if state.dragging_sidebar_border && state.sidebar_open {
+                        let max_side = if hit.term_width >= 54 {
+                            (hit.term_width / 2).clamp(24, 64) as i16
+                        } else {
+                            48
+                        };
+                        let next_w = ((m.column as i16) - state.sidebar_drag_offset).clamp(18, max_side) as u16;
+                        if next_w != state.sidebar_width {
+                            state.sidebar_width = next_w;
+                            state.dirty = true;
+                        }
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    if state.dragging_sidebar_border {
+                        state.dragging_sidebar_border = false;
+                        state.dirty = true;
+                    }
+                }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    // 1. Click inside active `/model` or `/host` bottom-sheet picker
-                    if (state.model_wizard.is_some() || state.host_wizard.is_some())
+                    // 0. Grab sidebar vertical divider border to drag-resize left sidebar (exact 1:1 cursor tracking, zero jump!)
+                    if state.sidebar_open {
+                        if let Some(bx) = hit.sidebar_border_x {
+                            if m.column >= bx.saturating_sub(1) && m.column <= bx + 1 {
+                                let actual_w = hit
+                                    .sidebar_area
+                                    .map(|r| r.width)
+                                    .unwrap_or(state.sidebar_width);
+                                state.sidebar_width = actual_w;
+                                state.sidebar_drag_offset = (m.column as i16) - (actual_w as i16);
+                                state.dragging_sidebar_border = true;
+                                state.dirty = true;
+                                return;
+                            }
+                        }
+                    }
+                    // 0b. Click inside Searchable Skills Browser (Image 4)
+                    if state.skills_browser.is_some()
+                        && in_rect(hit.skills_list_area, m.column, m.row)
+                    {
+                        if m.row >= hit.skills_list_start_y {
+                            let idx = hit.skills_scroll + (m.row - hit.skills_list_start_y) as usize;
+                            let len = state
+                                .skills_browser
+                                .as_ref()
+                                .map(|sb| TuiState::filtered_skills_items(sb).len())
+                                .unwrap_or(0);
+                            if idx < len {
+                                if let Some(ref mut sb) = state.skills_browser {
+                                    sb.selected = idx;
+                                }
+                                state.activate_selected_skill();
+                            }
+                        }
+                        return;
+                    }
+                    // 1. Click inside any active bottom-sheet picker (`/model`, `/host`, `/skill`, `/route`, `/jev`)
+                    if (state.model_wizard.is_some()
+                        || state.host_wizard.is_some()
+                        || state.skill_menu_wizard.is_some()
+                        || state.route_wizard.is_some()
+                        || state.jev_wizard.is_some())
                         && in_rect(hit.picker_area, m.column, m.row)
                     {
                         if m.row >= hit.picker_list_start_y {
@@ -3541,13 +4558,28 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                                     wiz.selected = idx;
                                     state.advance_host_wizard();
                                 }
+                            } else if let Some(ref mut wiz) = state.skill_menu_wizard {
+                                if idx < wiz.options.len() {
+                                    let chosen_id = wiz.options[idx].id.clone();
+                                    state.open_skills_browser(chosen_id == "toggle", true);
+                                }
+                            } else if let Some(ref mut wiz) = state.route_wizard {
+                                if idx < wiz.options.len() {
+                                    wiz.selected = idx;
+                                    state.advance_route_wizard();
+                                }
+                            } else if let Some(ref mut wiz) = state.jev_wizard {
+                                if idx < wiz.options.len() {
+                                    wiz.selected = idx;
+                                    state.advance_jev_wizard();
+                                }
                             }
                         }
                         return;
                     }
                     // 2. Click inside slash palette
                     if in_rect(hit.slash_area, m.column, m.row) && m.row >= hit.slash_list_start_y {
-                        let idx = (m.row - hit.slash_list_start_y) as usize;
+                        let idx = hit.slash_scroll + (m.row - hit.slash_list_start_y) as usize;
                         let matches = state.matching_slash_commands();
                         if let Some((cmd, _)) = matches.get(idx) {
                             state.input = (*cmd).to_string();
@@ -3842,6 +4874,155 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                 return;
             }
 
+            // 3c. Interactive Routing Group CRUD Form (`/route` -> Add/Edit)
+            if let Some(ref mut rf) = state.route_form_wizard {
+                let total_fields = rf.form.fields.len();
+                match key.code {
+                    KeyCode::Esc => {
+                        state.route_form_wizard = None;
+                        state.open_route_wizard();
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        rf.form.active_field = (rf.form.active_field + 1) % total_fields;
+                        rf.form.error = None;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        rf.form.active_field = if rf.form.active_field == 0 {
+                            total_fields - 1
+                        } else {
+                            rf.form.active_field - 1
+                        };
+                        rf.form.error = None;
+                    }
+                    KeyCode::Left | KeyCode::Right if rf.form.active_field == 2 => {
+                        let next_s = match rf.form.fields[2].value.as_str() {
+                            "delegent_tiered" => "fallback",
+                            "fallback" => "round_robin",
+                            "round_robin" => "speed_first",
+                            _ => "delegent_tiered",
+                        };
+                        rf.form.fields[2].value = next_s.to_string();
+                    }
+                    KeyCode::Enter => {
+                        if rf.form.active_field + 1 < total_fields {
+                            rf.form.active_field += 1;
+                            rf.form.error = None;
+                        } else {
+                            state.save_route_form();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        rf.form.fields[rf.form.active_field].value.pop();
+                    }
+                    KeyCode::Char(c) => {
+                        rf.form.fields[rf.form.active_field].value.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 3d. Interactive JEV Judge CRUD Form (`/jev` -> Add/Edit)
+            if let Some(ref mut jf) = state.jev_form_wizard {
+                let total_fields = jf.form.fields.len();
+                match key.code {
+                    KeyCode::Esc => {
+                        state.jev_form_wizard = None;
+                        state.open_jev_wizard();
+                    }
+                    KeyCode::Tab | KeyCode::Down => {
+                        jf.form.active_field = (jf.form.active_field + 1) % total_fields;
+                        jf.form.error = None;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        jf.form.active_field = if jf.form.active_field == 0 {
+                            total_fields - 1
+                        } else {
+                            jf.form.active_field - 1
+                        };
+                        jf.form.error = None;
+                    }
+                    KeyCode::Left | KeyCode::Right if jf.form.active_field == 1 => {
+                        let next_t = match jf.form.fields[1].value.as_str() {
+                            "type_safe_jev" => "general_llm",
+                            "general_llm" => "local",
+                            _ => "type_safe_jev",
+                        };
+                        jf.form.fields[1].value = next_t.to_string();
+                    }
+                    KeyCode::Enter => {
+                        if jf.form.active_field + 1 < total_fields {
+                            jf.form.active_field += 1;
+                            jf.form.error = None;
+                        } else {
+                            state.save_jev_form();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        jf.form.fields[jf.form.active_field].value.pop();
+                    }
+                    KeyCode::Char(c) => {
+                        jf.form.fields[jf.form.active_field].value.push(c);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 3e. Interactive Searchable Skills Browser (Image 4: `/skill` -> List/Toggle or `$`)
+            if state.skills_browser.is_some() {
+                match key.code {
+                    KeyCode::Esc => {
+                        let back_to_menu = state
+                            .skills_browser
+                            .as_ref()
+                            .is_some_and(|sb| sb.opened_from_menu);
+                        state.skills_browser = None;
+                        if back_to_menu {
+                            state.open_skill_menu_wizard();
+                        }
+                    }
+                    KeyCode::Up => {
+                        if let Some(ref mut sb) = state.skills_browser {
+                            sb.selected = sb.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut sb) = state.skills_browser {
+                            let len = TuiState::filtered_skills_items(sb).len();
+                            if sb.selected + 1 < len {
+                                sb.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        state.activate_selected_skill();
+                    }
+                    KeyCode::Char(' ')
+                        if state
+                            .skills_browser
+                            .as_ref()
+                            .is_some_and(|sb| sb.toggle_mode && sb.query.is_empty()) =>
+                    {
+                        state.activate_selected_skill();
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(ref mut sb) = state.skills_browser {
+                            sb.query.pop();
+                            sb.selected = 0;
+                        }
+                    }
+                    KeyCode::Char(c) => {
+                        if let Some(ref mut sb) = state.skills_browser {
+                            sb.query.push(c);
+                            sb.selected = 0;
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
             // 4. Interactive 4-Step `/model` Picker (Model -> Mode -> Effort -> Context)
             if state.model_wizard.is_some() {
                 match key.code {
@@ -3913,6 +5094,143 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                                 wiz.selected = idx;
                             }
                             state.advance_host_wizard();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 4c. Interactive `/skill` Action Menu (Image 3: List skills / Enable-Disable Skills)
+            if state.skill_menu_wizard.is_some() {
+                match key.code {
+                    KeyCode::Up => {
+                        if let Some(ref mut wiz) = state.skill_menu_wizard {
+                            wiz.selected = wiz.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut wiz) = state.skill_menu_wizard {
+                            if wiz.selected + 1 < wiz.options.len() {
+                                wiz.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let chosen_id = state
+                            .skill_menu_wizard
+                            .as_ref()
+                            .and_then(|w| w.options.get(w.selected))
+                            .map(|o| o.id.clone())
+                            .unwrap_or_default();
+                        state.open_skills_browser(chosen_id == "toggle", true);
+                    }
+                    KeyCode::Esc => {
+                        state.skill_menu_wizard = None;
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                        let idx = (c as usize) - ('1' as usize);
+                        let chosen_id = state
+                            .skill_menu_wizard
+                            .as_ref()
+                            .and_then(|w| w.options.get(idx))
+                            .map(|o| o.id.clone());
+                        if let Some(cid) = chosen_id {
+                            state.open_skills_browser(cid == "toggle", true);
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 4d. Interactive Routing Groups CRUD Picker (`/route`, `/group`)
+            if state.route_wizard.is_some() {
+                match key.code {
+                    KeyCode::Up => {
+                        if let Some(ref mut wiz) = state.route_wizard {
+                            wiz.selected = wiz.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut wiz) = state.route_wizard {
+                            if wiz.selected + 1 < wiz.options.len() {
+                                wiz.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        state.advance_route_wizard();
+                    }
+                    KeyCode::Esc => {
+                        let back = state
+                            .route_wizard
+                            .as_ref()
+                            .is_some_and(|w| matches!(w.step, RouteWizardStep::GroupActions { .. }));
+                        if back {
+                            state.open_route_wizard();
+                        } else {
+                            state.route_wizard = None;
+                        }
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                        let idx = (c as usize) - ('1' as usize);
+                        let valid = state
+                            .route_wizard
+                            .as_ref()
+                            .is_some_and(|w| idx < w.options.len());
+                        if valid {
+                            if let Some(ref mut wiz) = state.route_wizard {
+                                wiz.selected = idx;
+                            }
+                            state.advance_route_wizard();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            // 4e. Interactive JEV Judge CRUD Picker (`/jev`)
+            if state.jev_wizard.is_some() {
+                match key.code {
+                    KeyCode::Up => {
+                        if let Some(ref mut wiz) = state.jev_wizard {
+                            wiz.selected = wiz.selected.saturating_sub(1);
+                        }
+                    }
+                    KeyCode::Down => {
+                        if let Some(ref mut wiz) = state.jev_wizard {
+                            if wiz.selected + 1 < wiz.options.len() {
+                                wiz.selected += 1;
+                            }
+                        }
+                    }
+                    KeyCode::Enter => {
+                        state.advance_jev_wizard();
+                    }
+                    KeyCode::Esc => {
+                        let back = state
+                            .jev_wizard
+                            .as_ref()
+                            .is_some_and(|w| matches!(w.step, JevWizardStep::JudgeActions { .. }));
+                        if back {
+                            state.open_jev_wizard();
+                        } else {
+                            state.jev_wizard = None;
+                        }
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                        let idx = (c as usize) - ('1' as usize);
+                        let valid = state
+                            .jev_wizard
+                            .as_ref()
+                            .is_some_and(|w| idx < w.options.len());
+                        if valid {
+                            if let Some(ref mut wiz) = state.jev_wizard {
+                                wiz.selected = idx;
+                            }
+                            state.advance_jev_wizard();
                         }
                     }
                     _ => {}
@@ -3995,6 +5313,14 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                     KeyCode::Left | KeyCode::Esc => {
                         state.sidebar_focused = false;
                         state.sidebar_open = false;
+                        return;
+                    }
+                    KeyCode::Char('[') | KeyCode::Char('-') => {
+                        state.sidebar_width = state.sidebar_width.saturating_sub(2).max(18);
+                        return;
+                    }
+                    KeyCode::Char(']') | KeyCode::Char('+') | KeyCode::Char('=') => {
+                        state.sidebar_width = (state.sidebar_width + 2).min(64);
                         return;
                     }
                     KeyCode::Char('?') => {
@@ -4112,6 +5438,9 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
                 KeyCode::Char('?') if state.input.is_empty() => {
                     state.shortcuts_help_open = true;
                 }
+                KeyCode::Char('$') if state.input.is_empty() => {
+                    state.open_skills_browser(false, false);
+                }
                 KeyCode::Char(c) => {
                     state.insert_char_at_cursor(c);
                 }
@@ -4123,7 +5452,9 @@ async fn handle_tui_event(state: &mut TuiState, ev: Event) {
 }
 
 fn draw_ui(f: &mut Frame, state: &mut TuiState) {
-    let has_user_message = state.feed.iter().any(|e| e.role == "USER" || e.body.starts_with("• "));
+    let has_user_message = state.feed.iter().any(|e| {
+        e.role == "USER" || e.role == "MCP_STATUS" || e.body.starts_with("• ")
+    });
     let feed_items: Vec<TuiFeedItem> = state
         .feed
         .iter()
@@ -4204,27 +5535,68 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
             options: w.options.clone(),
             selected: w.selected,
         })
+    } else if let Some(ref h) = state.host_wizard {
+        let (title, subtitle) = match &h.step {
+            HostWizardStep::SelectHost => (
+                "Select Execution Host".to_string(),
+                "Step 1/2 · 选择执行主机（本机 / WSL / SSH / + 添加 SSH）".to_string(),
+            ),
+            HostWizardStep::SelectHostConfig { chosen_host } => (
+                format!("Configure Host: {}", chosen_host.label),
+                if chosen_host.kind == "local" && cfg!(windows) {
+                    "Step 2/2 · 选择本机终端与作用范围".to_string()
+                } else {
+                    "Step 2/2 · 选择生效范围（当前会话 / 项目默认 / 全局默认）".to_string()
+                },
+            ),
+        };
+        Some(PickerViewModel {
+            title,
+            subtitle,
+            options: h.options.clone(),
+            selected: h.selected,
+        })
+    } else if let Some(ref sm) = state.skill_menu_wizard {
+        Some(PickerViewModel {
+            title: "Skills".to_string(),
+            subtitle: "Choose an action".to_string(),
+            options: sm.options.clone(),
+            selected: sm.selected,
+        })
+    } else if let Some(ref rw) = state.route_wizard {
+        let (title, subtitle) = match &rw.step {
+            RouteWizardStep::ListGroups => (
+                "Routing Groups (CRUD)".to_string(),
+                "选择路由组查看/编辑/删除，或新建路由组（同步 Desktop）".to_string(),
+            ),
+            RouteWizardStep::GroupActions { group_id } => (
+                format!("Manage Routing Group: group/{group_id}"),
+                "选择操作（切换使用 / 编辑 / 删除）".to_string(),
+            ),
+        };
+        Some(PickerViewModel {
+            title,
+            subtitle,
+            options: rw.options.clone(),
+            selected: rw.selected,
+        })
     } else {
-        state.host_wizard.as_ref().map(|h| {
-            let (title, subtitle) = match &h.step {
-                HostWizardStep::SelectHost => (
-                    "Select Execution Host".to_string(),
-                    "Step 1/2 · 选择执行主机（本机 / WSL / SSH / + 添加 SSH）".to_string(),
+        state.jev_wizard.as_ref().map(|jw| {
+            let (title, subtitle) = match &jw.step {
+                JevWizardStep::ListJudges => (
+                    "JEV Judge Configuration (CRUD)".to_string(),
+                    "开关在线 JEV 裁判，或管理/新增/编辑/删除裁判链节点".to_string(),
                 ),
-                HostWizardStep::SelectHostConfig { chosen_host } => (
-                    format!("Configure Host: {}", chosen_host.label),
-                    if chosen_host.kind == "local" && cfg!(windows) {
-                        "Step 2/2 · 选择本机终端与作用范围".to_string()
-                    } else {
-                        "Step 2/2 · 选择生效范围（当前会话 / 项目默认 / 全局默认）".to_string()
-                    },
+                JevWizardStep::JudgeActions { .. } => (
+                    "Manage JEV Judge Entry".to_string(),
+                    "选择操作（启用/停用 / 编辑配置 / 删除节点）".to_string(),
                 ),
             };
             PickerViewModel {
                 title,
                 subtitle,
-                options: h.options.clone(),
-                selected: h.selected,
+                options: jw.options.clone(),
+                selected: jw.selected,
             }
         })
     };
@@ -4236,14 +5608,48 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
             active_field: p.active_field,
             error: p.error.clone(),
         })
-    } else {
-        state.ssh_host_wizard.as_ref().map(|s| ProviderFormViewModel {
+    } else if let Some(ref s) = state.ssh_host_wizard {
+        Some(ProviderFormViewModel {
             title: "Add SSH Host".to_string(),
             fields: s.fields.clone(),
             active_field: s.active_field,
             error: s.error.clone(),
         })
+    } else if let Some(ref rf) = state.route_form_wizard {
+        Some(ProviderFormViewModel {
+            title: if rf.editing_group_id.is_some() {
+                "Edit Routing Group".to_string()
+            } else {
+                "Add Routing Group".to_string()
+            },
+            fields: rf.form.fields.clone(),
+            active_field: rf.form.active_field,
+            error: rf.form.error.clone(),
+        })
+    } else {
+        state.jev_form_wizard.as_ref().map(|jf| ProviderFormViewModel {
+            title: if jf.editing_index.is_some() {
+                "Edit JEV Judge".to_string()
+            } else {
+                "Add JEV Judge".to_string()
+            },
+            fields: jf.form.fields.clone(),
+            active_field: jf.form.active_field,
+            error: jf.form.error.clone(),
+        })
     };
+
+    let skills_browser_vm = state.skills_browser.as_ref().map(|sb| {
+        let items = TuiState::filtered_skills_items(sb);
+        let sel = sb.selected.min(items.len().saturating_sub(1));
+        SkillsBrowserViewModel {
+            title: "Skills".to_string(),
+            query: sb.query.clone(),
+            toggle_mode: sb.toggle_mode,
+            items,
+            selected: sel,
+        }
+    });
 
     let delete_confirm_vm = state.pending_delete.as_ref().map(|t| match t {
         PendingDeleteTarget::Task { label, .. } => (
@@ -4279,6 +5685,8 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
         tool_details_expanded: state.tool_details_expanded,
         sidebar_open: state.sidebar_open,
         sidebar_focused: state.sidebar_focused,
+        sidebar_width: state.sidebar_width,
+        dragging_sidebar_border: state.dragging_sidebar_border,
         sidebar_group_mode: state.sidebar_group_mode,
         sidebar_status_filter: state.sidebar_status_filter,
         sidebar_working_count: state.sidebar_working_count,
@@ -4288,6 +5696,7 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
         sidebar_scroll: state.sidebar_scroll,
         picker: picker_vm,
         provider_form: provider_vm,
+        skills_browser: skills_browser_vm,
         delete_confirm: delete_confirm_vm,
         shortcuts_help_open: state.shortcuts_help_open,
         spinner_tick: state.spinner_tick,

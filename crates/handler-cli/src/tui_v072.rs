@@ -201,10 +201,28 @@ pub struct ProviderFormViewModel {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SkillBrowserItem {
+    pub slug: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillsBrowserViewModel {
+    pub title: String,
+    pub query: String,
+    pub toggle_mode: bool,
+    pub items: Vec<SkillBrowserItem>,
+    pub selected: usize,
+}
+
 /// Interactive hit-test regions computed during rendering so mouse clicks map 1:1 to UI elements.
 #[derive(Debug, Clone, Default)]
 pub struct TuiHitMap {
+    pub term_width: u16,
     pub sidebar_area: Option<Rect>,
+    pub sidebar_border_x: Option<u16>,
     pub sidebar_group_toggle_y: Option<u16>,
     pub sidebar_filter_y: Option<u16>,
     /// Exact screen `y` -> `sidebar_rows` index mapping (supports mixed 1-line headers & 2-line Codex task cards).
@@ -214,8 +232,12 @@ pub struct TuiHitMap {
     pub picker_area: Option<Rect>,
     pub picker_list_start_y: u16,
     pub picker_scroll: usize,
+    pub skills_list_area: Option<Rect>,
+    pub skills_list_start_y: u16,
+    pub skills_scroll: usize,
     pub slash_area: Option<Rect>,
     pub slash_list_start_y: u16,
+    pub slash_scroll: usize,
     pub main_area: Option<Rect>,
     pub composer_area: Option<Rect>,
     pub thought_toggle_rows: Vec<u16>,
@@ -261,6 +283,8 @@ pub struct TuiInteractiveView {
     pub tool_details_expanded: bool,
     pub sidebar_open: bool,
     pub sidebar_focused: bool,
+    pub sidebar_width: u16,
+    pub dragging_sidebar_border: bool,
     pub sidebar_group_mode: SidebarGroupMode,
     pub sidebar_status_filter: SidebarStatusFilter,
     pub sidebar_working_count: usize,
@@ -270,6 +294,7 @@ pub struct TuiInteractiveView {
     pub sidebar_scroll: usize,
     pub picker: Option<PickerViewModel>,
     pub provider_form: Option<ProviderFormViewModel>,
+    pub skills_browser: Option<SkillsBrowserViewModel>,
     pub delete_confirm: Option<(String, String)>,
     pub shortcuts_help_open: bool,
     pub spinner_tick: usize,
@@ -317,6 +342,7 @@ pub fn draw_v072_ui_interactive(
 ) -> TuiHitMap {
     let area = f.area();
     let mut hit = TuiHitMap::default();
+    hit.term_width = area.width;
 
     // Base deep obsidian black fill (#111112)
     f.render_widget(
@@ -324,13 +350,20 @@ pub fn draw_v072_ui_interactive(
         area,
     );
 
-    // Optional Left Sidebar (Image 4: `Group: Project  ctrl+g`)
-    let main_rect = if extra.sidebar_open && area.width >= 60 {
-        let side_w = (area.width / 4).clamp(27, 36);
+    // Optional Left Sidebar (resizable via dragging divider border or `[` / `]`)
+    let main_rect = if extra.sidebar_open && area.width >= 54 {
+        let max_side = (area.width / 2).clamp(24, 64);
+        let default_w = (area.width / 4).clamp(27, 36);
+        let side_w = if extra.sidebar_width >= 18 {
+            extra.sidebar_width.clamp(18, max_side)
+        } else {
+            default_w
+        };
         let h_chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(side_w), Constraint::Min(36)])
+            .constraints([Constraint::Length(side_w), Constraint::Min(32)])
             .split(area);
+        hit.sidebar_border_x = Some(h_chunks[0].x + h_chunks[0].width.saturating_sub(1));
         draw_left_sidebar(f, h_chunks[0], extra, &mut hit);
         h_chunks[1]
     } else {
@@ -340,13 +373,23 @@ pub fn draw_v072_ui_interactive(
 
     let w = main_rect.width;
     let short_id = short_thread_code(&model.thread_id);
-    let show_splash = !model.has_user_message && main_rect.height >= 18 && extra.picker.is_none() && extra.provider_form.is_none();
+    let show_splash = !model.has_user_message
+        && main_rect.height >= 18
+        && extra.picker.is_none()
+        && extra.provider_form.is_none()
+        && extra.skills_browser.is_none();
 
-    // Reserve bottom area for picker/provider form OR normal composer (Image 3 / 4 / 5)
-    let bottom_h: u16 = if let Some(ref form) = extra.provider_form {
-        (form.fields.len() as u16 * 2 + 6).min(main_rect.height.saturating_sub(4)).max(10)
+    // Reserve bottom area for searchable skills browser, provider/CRUD form, picker, OR normal composer
+    let bottom_h: u16 = if extra.skills_browser.is_some() {
+        (main_rect.height.saturating_sub(3)).clamp(12, 24)
+    } else if let Some(ref form) = extra.provider_form {
+        (form.fields.len() as u16 * 2 + 6)
+            .min(main_rect.height.saturating_sub(4))
+            .max(10)
     } else if let Some(ref picker) = extra.picker {
-        (picker.options.len() as u16 + 6).min(main_rect.height.saturating_sub(4)).clamp(8, 16)
+        (picker.options.len() as u16 + 6)
+            .min(main_rect.height.saturating_sub(4))
+            .clamp(8, 16)
     } else {
         5 // 3-line shaded composer + 2-line Codex-style status footer
     };
@@ -361,18 +404,20 @@ pub fn draw_v072_ui_interactive(
         ])
         .split(main_rect);
 
-    // 1. Minimal Codex-Style Header (Image 3 top-left or crisp 1-line bar during conversation)
+    // 1. Minimal Codex-Style Header
     draw_header(f, v_chunks[0], model, extra, &short_id, show_splash);
 
-    // 2. Center Canvas: Centered Braille Handler Logo (Image 3) OR Borderless Stream Feed
+    // 2. Center Canvas: Centered Braille Handler Logo OR Borderless Stream Feed
     if show_splash {
         draw_braille_splash(f, v_chunks[1], model, &short_id);
     } else {
         draw_borderless_feed(f, v_chunks[1], model, extra, &mut hit);
     }
 
-    // 3. Bottom Area: Provider Form OR 4-Step `/model` Picker (Images 4/5) OR Shaded Composer (Image 3)
-    if let Some(ref form) = extra.provider_form {
+    // 3. Bottom Area: Skills Browser (Image 4) OR CRUD Form OR Picker (Image 3/4/5) OR Composer
+    if let Some(ref sb) = extra.skills_browser {
+        draw_skills_browser(f, v_chunks[2], sb, &mut hit);
+    } else if let Some(ref form) = extra.provider_form {
         draw_provider_form(f, v_chunks[2], form);
     } else if let Some(ref picker) = extra.picker {
         draw_bottom_picker(f, v_chunks[2], picker, &mut hit);
@@ -391,8 +436,8 @@ pub fn draw_v072_ui_interactive(
         draw_shortcuts_overlay(f, main_rect);
     }
 
-    // 6. `/` Slash Command Palette or `@` File Completion (only when no bottom picker is active)
-    if extra.picker.is_none() && extra.provider_form.is_none() {
+    // 6. `/` Slash Command Palette or `@` File Completion (only when no bottom overlay is active)
+    if extra.picker.is_none() && extra.provider_form.is_none() && extra.skills_browser.is_none() {
         if model.command_palette_open || !model.slash_matches.is_empty() {
             draw_slash_palette(f, main_rect, v_chunks[2], model, extra.slash_selected, &mut hit);
         } else if !model.at_matches.is_empty() {
@@ -581,7 +626,9 @@ fn draw_left_sidebar(
     hit.sidebar_area = Some(area);
     let block = Block::default()
         .borders(Borders::RIGHT)
-        .border_style(Style::default().fg(if extra.sidebar_focused {
+        .border_style(Style::default().fg(if extra.dragging_sidebar_border {
+            COLOR_AMBER
+        } else if extra.sidebar_focused {
             COLOR_EMERALD
         } else {
             COLOR_BORDER
@@ -843,16 +890,41 @@ fn draw_left_sidebar(
     }
     f.render_widget(Paragraph::new(rendered_lines), chunks[1]);
 
-    let footer_hint = if inner.width >= 30 {
-        " d/Del 删 · Tab 滤 · ^G 组 · → 聊"
+    let footer_hint = if inner.width >= 34 {
+        " d/Del 删 · [/] 宽 · Tab 滤 · ^G 组"
+    } else if inner.width >= 26 {
+        " d/Del 删 · [/] 宽 · ^G 组"
     } else {
-        " d/Del 删 · ^G 组 · → 聊"
+        " d 删 · [/] 宽 · ^G 组"
     };
     let footer = Paragraph::new(Line::from(Span::styled(
         footer_hint,
         Style::default().fg(COLOR_TEXT_MUTED),
     )));
     f.render_widget(footer, chunks[2]);
+}
+
+/// Wraps a line accurately to `max_cols` Unicode display columns so CJK / long prompts never clip or break layering.
+fn wrap_to_display_width(text: &str, max_cols: usize) -> Vec<String> {
+    let cap = max_cols.max(8);
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+    for ch in text.chars() {
+        let cw = char_display_width(ch);
+        if cur_w + cw > cap && !cur.is_empty() {
+            out.push(cur);
+            cur = String::new();
+            cur_w = 0;
+        }
+        cur.push(ch);
+        cur_w += cw;
+    }
+    out.push(cur);
+    out
 }
 
 /// Pads a line with trailing spaces to `target_cols` display columns (for full-width highlight strips).
@@ -979,25 +1051,126 @@ fn draw_borderless_feed(
     while i < model.feed.len() {
         let entry = &model.feed[i];
 
-        // 1. User Input Strip (Image 3 Codex: full-width white-tinted bar ` › <text>`)
+        // 1. User Input Strip (Image 1 fix: ONE unbroken contiguous shaded block with exact display-width wrap!)
+        // Using a non-whitespace left accent `▎` on every line prevents ratatui's WordWrapper from ever
+        // collapsing blank paragraph lines into black gaps, and explicit wrapping eliminates right-edge clipping.
         if entry.role == "USER" {
-            for (li, ln) in entry.body.lines().enumerate() {
-                let prefix = if li == 0 { " › " } else { "   " };
-                let raw = format!("{prefix}{ln}");
-                let padded = pad_to_display_width(&raw, full_w);
-                lines.push(Line::from(Span::styled(
-                    padded,
-                    Style::default()
-                        .fg(COLOR_TEXT_PRIMARY)
-                        .bg(COLOR_USER_STRIP_BG),
-                )));
+            let content_w = full_w.saturating_sub(5).max(16);
+            let mut is_first_visual_line = true;
+            for raw_ln in entry.body.lines() {
+                for seg in wrap_to_display_width(raw_ln, content_w) {
+                    let prefix_span = if is_first_visual_line {
+                        is_first_visual_line = false;
+                        Span::styled(
+                            " › ",
+                            Style::default()
+                                .fg(COLOR_EMERALD)
+                                .bg(COLOR_USER_STRIP_BG)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        Span::styled(
+                            "   ",
+                            Style::default()
+                                .fg(COLOR_TEXT_PRIMARY)
+                                .bg(COLOR_USER_STRIP_BG),
+                        )
+                    };
+                    let seg_padded = pad_to_display_width(&seg, full_w.saturating_sub(4));
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "▎",
+                            Style::default()
+                                .fg(COLOR_GREEN_DIM)
+                                .bg(COLOR_USER_STRIP_BG),
+                        ),
+                        prefix_span,
+                        Span::styled(
+                            seg_padded,
+                            Style::default()
+                                .fg(COLOR_TEXT_PRIMARY)
+                                .bg(COLOR_USER_STRIP_BG),
+                        ),
+                    ]));
+                }
             }
             lines.push(Line::from(""));
             i += 1;
             continue;
         }
 
-        // 2. Antigravity (AGY) Style Grouped Collapsible Thinking & Tool Activity (Image 3!)
+        // 1b. Codex-style `/mcp` Server Status View (Image 2 exact color-coded layout!)
+        if entry.role == "MCP_STATUS" {
+            for ln in entry.body.lines() {
+                if let Some(rest) = ln.strip_prefix("CMD:") {
+                    lines.push(Line::from(Span::styled(
+                        format!(" {rest}"),
+                        Style::default().fg(COLOR_EMERALD),
+                    )));
+                    lines.push(Line::from(""));
+                } else if let Some(rest) = ln.strip_prefix("HDR:") {
+                    lines.push(Line::from(vec![
+                        Span::styled(" 🔌 ", Style::default().fg(COLOR_EMERALD)),
+                        Span::styled(
+                            rest.to_string(),
+                            Style::default()
+                                .fg(COLOR_TEXT_PRIMARY)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                    lines.push(Line::from(""));
+                } else if let Some(rest) = ln.strip_prefix("SRV:") {
+                    // Format: `SRV:<name>|<state>|<tool_count>`
+                    let parts: Vec<&str> = rest.splitn(3, '|').collect();
+                    let sname = parts.first().copied().unwrap_or("");
+                    let sstate = parts.get(1).copied().unwrap_or("disabled");
+                    let scount = parts.get(2).copied().unwrap_or("0");
+                    let (dot_col, state_col) = match sstate {
+                        "connected" => (COLOR_EMERALD, COLOR_EMERALD),
+                        "failed" => (COLOR_ROSE, COLOR_ROSE),
+                        _ => (COLOR_TEXT_MUTED, COLOR_TEXT_MUTED),
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled("  • ", Style::default().fg(dot_col)),
+                        Span::styled(
+                            format!("{sname}: "),
+                            Style::default()
+                                .fg(COLOR_TEXT_PRIMARY)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            sstate.to_string(),
+                            Style::default().fg(state_col).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" ({scount} tools)"),
+                            Style::default().fg(COLOR_TEXT_MUTED),
+                        ),
+                    ]));
+                } else if let Some(rest) = ln.strip_prefix("TOOL:") {
+                    lines.push(Line::from(Span::styled(
+                        format!("      └ {rest}"),
+                        Style::default().fg(COLOR_TEXT_SECONDARY),
+                    )));
+                } else if let Some(rest) = ln.strip_prefix("FOOT:") {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(Span::styled(
+                        format!(" {rest}"),
+                        Style::default().fg(COLOR_TEXT_MUTED),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        format!(" {ln}"),
+                        Style::default().fg(COLOR_TEXT_SECONDARY),
+                    )));
+                }
+            }
+            lines.push(Line::from(""));
+            i += 1;
+            continue;
+        }
+
+        // 2. Image 5 + AGY Collapsible Thinking & Tool Stream (`Ctrl+O` / `Ctrl+T` / Click to fold/unfold!)
         if is_activity(entry) {
             let start = i;
             while i < model.feed.len() && is_activity(&model.feed[i]) {
@@ -1012,38 +1185,30 @@ fn draw_borderless_feed(
             let outer_arrow = if any_expanded { "▾" } else { "▸" };
             let count_note = match (thought_count, tool_count) {
                 (t, 0) => format!("思考 {t} 步"),
-                (0, c) => format!("执行 {c} 步"),
-                (t, c) => format!("思考 {t} 步 · 执行 {c} 步"),
+                (0, c) => format!("调用 {c} 步"),
+                (t, c) => format!("思考 {t} 步 · 工具 {c} 步"),
             };
 
-            // AGY Outer Header: ` 已工作 · 思考 1 步 · 执行 3 步 ▸` (click or Ctrl+O to expand)
+            // Outer collapsible group toggle bar
             raw_tool_line_indices.push(lines.len());
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("  已工作 ({count_note}) {outer_arrow} "),
-                    Style::default().fg(COLOR_TEXT_SECONDARY),
+                    format!(" {outer_arrow} 已工作 ({count_note}) "),
+                    Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
                     if any_expanded {
-                        "Ctrl+O 收起 · Ctrl+T 推理详情".to_string()
+                        "· Ctrl+O 收起全部 · Ctrl+T 展开/收起思考".to_string()
                     } else {
-                        format!("{summary_text}  (Ctrl+O / 点击展开)")
+                        format!("· {summary_text}  (Ctrl+O / 点击展开 · Ctrl+T 思考)")
                     },
                     Style::default().fg(COLOR_TEXT_MUTED),
                 ),
             ]));
 
             if any_expanded {
-                // AGY Nested Group Summary Line: `    思考推演、探索文件、执行命令 ⌄`
-                raw_tool_line_indices.push(lines.len());
-                lines.push(Line::from(Span::styled(
-                    format!("    {summary_text} ⌄"),
-                    Style::default().fg(COLOR_TEXT_MUTED),
-                )));
-
                 for item in &group {
-                    let (icon, icon_color, verb, label) = classify_agy_step(item);
-                    let clipped = truncate_to_display_width(&label, max_step_cols);
+                    let (_, _, verb, label) = classify_agy_step(item);
                     let extra_lines: Vec<&str> = item
                         .body
                         .lines()
@@ -1052,55 +1217,87 @@ fn draw_borderless_feed(
                         .collect();
 
                     if item.is_thought && !item.is_tool {
-                        let sub_arrow = if extra.thoughts_expanded { "⌄" } else { "›" };
+                        // Image 5 crisp thinking stream: `~ Thinking...` collapsible with Ctrl+T or click
+                        let sub_arrow = if extra.thoughts_expanded { "▾" } else { "▸" };
+                        let preview = truncate_to_display_width(&label, max_step_cols);
                         raw_thought_line_indices.push(lines.len());
                         lines.push(Line::from(vec![
-                            Span::styled("      ", Style::default()),
-                            Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+                            Span::styled("  ~ ", Style::default().fg(COLOR_TEXT_MUTED)),
                             Span::styled(
-                                format!("{verb} "),
+                                if extra.thoughts_expanded {
+                                    format!("Thinking ({} lines) {sub_arrow}", extra_lines.len().max(1))
+                                } else {
+                                    format!("{preview}  ({} lines) {sub_arrow}", extra_lines.len().max(1))
+                                },
                                 Style::default().fg(COLOR_TEXT_SECONDARY),
-                            ),
-                            Span::styled(clipped, Style::default().fg(COLOR_TEXT_PRIMARY)),
-                            Span::styled(
-                                format!(" ({} lines) {sub_arrow}", extra_lines.len().max(1)),
-                                Style::default().fg(COLOR_TEXT_MUTED),
                             ),
                         ]));
                         if extra.thoughts_expanded {
-                            for tl in extra_lines.iter().take(24) {
+                            for tl in extra_lines.iter().take(28) {
                                 lines.push(Line::from(Span::styled(
-                                    format!("        {tl}"),
-                                    Style::default().fg(COLOR_TEXT_MUTED),
+                                    format!("    {tl}"),
+                                    Style::default().fg(COLOR_TEXT_PRIMARY),
                                 )));
                             }
+                            lines.push(Line::from(""));
                         }
                     } else {
+                        // Image 5 crisp tool call rendering:
+                        //   Shell -> `$ <cmd>` + collapsible indented output
+                        //   Tool/MCP -> `⚙ <tool_name> [<args>]` + collapsible output
+                        let is_shell = item.role == "SHELL"
+                            || verb == "Ran"
+                            || label.starts_with("$ ");
                         let has_more = extra_lines.len() > 1;
                         let show_detail = extra.tool_details_expanded || model.tools_expanded;
                         let sub_arrow = if !has_more {
                             ""
                         } else if show_detail {
-                            " ⬡ ⌄"
+                            " ▾"
                         } else {
-                            " ⬡ ›"
+                            " ▸"
                         };
+                        let clean_cmd = label.trim_start_matches("$ ").trim();
+                        let clipped = truncate_to_display_width(clean_cmd, max_step_cols);
                         raw_detail_line_indices.push(lines.len());
-                        lines.push(Line::from(vec![
-                            Span::styled("      ", Style::default()),
-                            Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
-                            Span::styled(
-                                format!("{verb} "),
-                                Style::default().fg(COLOR_TEXT_SECONDARY),
-                            ),
-                            Span::styled(clipped, Style::default().fg(COLOR_TEXT_PRIMARY)),
-                            Span::styled(sub_arrow, Style::default().fg(COLOR_TEXT_MUTED)),
-                        ]));
+                        if is_shell {
+                            lines.push(Line::from(vec![
+                                Span::styled(
+                                    "  $ ",
+                                    Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    clipped,
+                                    Style::default()
+                                        .fg(COLOR_TEXT_PRIMARY)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(sub_arrow, Style::default().fg(COLOR_TEXT_MUTED)),
+                            ]));
+                        } else {
+                            let (tname, targs) = match clean_cmd.split_once(' ') {
+                                Some((n, a)) => (n, format!(" [{a}]")),
+                                None => (clean_cmd, String::new()),
+                            };
+                            let args_clipped =
+                                truncate_to_display_width(&targs, max_step_cols.saturating_sub(tname.len() + 4));
+                            lines.push(Line::from(vec![
+                                Span::styled("  ⚙ ", Style::default().fg(COLOR_AMBER)),
+                                Span::styled(
+                                    tname.to_string(),
+                                    Style::default()
+                                        .fg(COLOR_TEXT_PRIMARY)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(args_clipped, Style::default().fg(COLOR_TEXT_MUTED)),
+                                Span::styled(sub_arrow, Style::default().fg(COLOR_TEXT_MUTED)),
+                            ]));
+                        }
                         if show_detail && has_more {
-                            for dl in extra_lines.iter().skip(1).take(14) {
+                            for dl in extra_lines.iter().skip(1).take(16) {
                                 lines.push(Line::from(Span::styled(
-                                    format!("        {dl}"),
-                                    Style::default().fg(COLOR_TEXT_MUTED),
+                                    format!("    {dl}"),
+                                    Style::default().fg(COLOR_TEXT_SECONDARY),
                                 )));
                             }
                         }
@@ -1282,6 +1479,7 @@ fn draw_composer_and_footer(
     let composer_has_focus = !extra.sidebar_focused
         && extra.picker.is_none()
         && extra.provider_form.is_none()
+        && extra.skills_browser.is_none()
         && extra.delete_confirm.is_none()
         && !extra.shortcuts_help_open
         && model.pending_approval.is_none();
@@ -1464,6 +1662,10 @@ fn draw_provider_form(f: &mut Frame, area: Rect, form: &ProviderFormViewModel) {
 
     let subtitle_hint = if form.title.contains("SSH") {
         "  (SSH 密码自动加密存入系统 Keyring，同步写入 Desktop hosts.json)"
+    } else if form.title.contains("Routing") || form.title.contains("Route") {
+        "  (路由组配置同步写入 handler.toml，与 Desktop 100% 共用)"
+    } else if form.title.contains("JEV") {
+        "  (JEV 裁判配置同步写入 handler.toml，密钥自动存入系统 Keyring)"
     } else {
         "  (API Key 自动安全存入系统 Keyring / DPAPI，不落盘明文)"
     };
@@ -1551,6 +1753,182 @@ fn draw_provider_form(f: &mut Frame, area: Rect, form: &ProviderFormViewModel) {
     }
 }
 
+/// Image 4 Searchable Skills Browser (`/skill` -> List skills or Enable/Disable Skills, or `$` shortcut).
+fn draw_skills_browser(
+    f: &mut Frame,
+    area: Rect,
+    sb: &SkillsBrowserViewModel,
+    hit: &mut TuiHitMap,
+) {
+    hit.skills_list_area = Some(area);
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(COLOR_EMERALD))
+        .style(Style::default().bg(COLOR_BG_BLACK));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    if inner.height < 6 || inner.width < 20 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // Header: Skills     esc
+            Constraint::Length(1), // Blank
+            Constraint::Length(1), // Search skills...
+            Constraint::Length(1), // Blank
+            Constraint::Length(1), // Section header: Skills (N)
+            Constraint::Min(2),    // Scrollable skills list
+            Constraint::Length(1), // Footer hints
+        ])
+        .split(inner);
+
+    // Row 0: ` Skills` on left, `esc ` on right
+    let right_esc = "esc ";
+    let left_title = format!(" {}", sb.title);
+    let pad_mid = (inner.width as usize)
+        .saturating_sub(unicode_display_width(&left_title) + right_esc.len());
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                left_title,
+                Style::default()
+                    .fg(COLOR_TEXT_PRIMARY)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" ".repeat(pad_mid)),
+            Span::styled(right_esc, Style::default().fg(COLOR_TEXT_MUTED)),
+        ])),
+        chunks[0],
+    );
+
+    // Row 2: Live Search Input (`Search skills...`)
+    let search_line = if sb.query.is_empty() {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled("S", Style::default().fg(COLOR_TEXT_ON_GREEN).bg(COLOR_GREEN_SOLID)),
+            Span::styled("earch skills...", Style::default().fg(COLOR_TEXT_MUTED)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(sb.query.clone(), Style::default().fg(COLOR_TEXT_PRIMARY)),
+            Span::styled(" ", Style::default().bg(COLOR_GREEN_SOLID)),
+        ])
+    };
+    f.render_widget(Paragraph::new(search_line), chunks[2]);
+
+    // Position hardware cursor in search bar for CJK IME
+    let q_w = unicode_display_width(&sb.query);
+    let cx = (chunks[2].x + 1 + q_w as u16).min(chunks[2].x + chunks[2].width.saturating_sub(1));
+    f.set_cursor_position((cx, chunks[2].y));
+
+    // Row 4: Section Header (`Skills`)
+    let sec_title = if sb.toggle_mode {
+        format!(" Skills · Enable/Disable ({})", sb.items.len())
+    } else {
+        format!(" Skills ({})", sb.items.len())
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            sec_title,
+            Style::default()
+                .fg(COLOR_EMERALD)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        chunks[4],
+    );
+
+    // Row 5: Full-width scrollable list matching Image 4
+    let visible_h = chunks[5].height as usize;
+    let scroll = if sb.selected >= visible_h {
+        sb.selected + 1 - visible_h
+    } else {
+        0
+    };
+    hit.skills_list_start_y = chunks[5].y;
+    hit.skills_scroll = scroll;
+
+    let full_w = chunks[5].width as usize;
+    let slug_col = (full_w / 3).clamp(18, 34);
+    let mut rows: Vec<ListItem> = Vec::new();
+    if sb.items.is_empty() {
+        rows.push(ListItem::new(Line::from(Span::styled(
+            "  未找到匹配的技能，试试其他关键词或按 Backspace 清除搜索",
+            Style::default().fg(COLOR_TEXT_MUTED),
+        ))));
+    } else {
+        for (idx, item) in sb.items.iter().enumerate().skip(scroll).take(visible_h) {
+            let is_sel = idx == sb.selected;
+            let prefix = if sb.toggle_mode {
+                if item.enabled { " [✓] " } else { " [ ] " }
+            } else {
+                " "
+            };
+            let slug_disp = pad_to_display_width(
+                &format!("{prefix}{}", item.slug),
+                slug_col,
+            );
+            let desc_avail = full_w.saturating_sub(slug_col + 5);
+            let desc_trim = truncate_to_display_width(&item.description, desc_avail);
+            let full_line = pad_to_display_width(&format!("{slug_disp} ... {desc_trim}"), full_w);
+            if is_sel {
+                rows.push(ListItem::new(Line::from(Span::styled(
+                    full_line,
+                    Style::default()
+                        .fg(COLOR_TEXT_ON_GREEN)
+                        .bg(COLOR_GREEN_SOLID)
+                        .add_modifier(Modifier::BOLD),
+                ))));
+            } else {
+                let slug_col_style = if sb.toggle_mode && !item.enabled {
+                    Style::default().fg(COLOR_TEXT_MUTED)
+                } else {
+                    Style::default()
+                        .fg(COLOR_TEXT_PRIMARY)
+                        .add_modifier(Modifier::BOLD)
+                };
+                rows.push(ListItem::new(Line::from(vec![
+                    Span::styled(slug_disp, slug_col_style),
+                    Span::styled(
+                        format!(" ... {desc_trim}"),
+                        Style::default().fg(COLOR_TEXT_MUTED),
+                    ),
+                ])));
+            }
+        }
+    }
+    f.render_widget(List::new(rows), chunks[5]);
+
+    // Row 6: Footer
+    let foot = if sb.toggle_mode {
+        Line::from(vec![
+            Span::styled(" space/enter ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::styled("toggle · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("↑/↓ ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("move · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("type ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("search · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("esc ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("back", Style::default().fg(COLOR_TEXT_MUTED)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(" enter ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::styled("insert /skill · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("↑/↓ ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("move · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("type ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("search · ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("esc ", Style::default().fg(COLOR_TEXT_PRIMARY).add_modifier(Modifier::BOLD)),
+            Span::styled("back", Style::default().fg(COLOR_TEXT_MUTED)),
+        ])
+    };
+    f.render_widget(Paragraph::new(foot), chunks[6]);
+}
+
 fn draw_side_chat_overlay(f: &mut Frame, area: Rect, model: &TuiRenderModel, short_id: &str) {
     let overlay_h = (area.height / 2).max(8).min(area.height.saturating_sub(4));
     let overlay_w = area.width.saturating_sub(4).max(28);
@@ -1615,27 +1993,31 @@ fn draw_shortcuts_overlay(f: &mut Frame, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled(" ← / Ctrl+G  ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
-            Span::raw("打开/聚焦左侧项目与任务面板（支持鼠标点击切换）"),
+            Span::raw("打开/聚焦左侧栏（拖拽竖线或 [/] 可左右拉伸宽度）"),
         ]),
         Line::from(vec![
             Span::styled(" d / Del     ", Style::default().fg(COLOR_ROSE).add_modifier(Modifier::BOLD)),
             Span::raw("侧边栏删除选中任务或移除项目（带安全确认，保留源码）"),
         ]),
         Line::from(vec![
-            Span::styled(" → / Esc     ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
-            Span::raw("返回主对话输入 / 关闭浮层 / 取消运行"),
-        ]),
-        Line::from(vec![
             Span::styled(" /model      ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
-            Span::raw("四步交互配置：模型 → 模式 → 推理强度 → 上下文"),
+            Span::raw("四步配置：模型 → 模式 → 推理强度 → 上下文"),
         ]),
         Line::from(vec![
             Span::styled(" /host       ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
-            Span::raw("两步交互切换：选择主机（本机/WSL/SSH/+添加）→ 选项/范围"),
+            Span::raw("两步切换：主机（本机/WSL/SSH/+添加）→ 终端/范围"),
         ]),
         Line::from(vec![
-            Span::styled(" /provider   ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
-            Span::raw("交互式添加模型供应商（Keyring 安全加密存储）"),
+            Span::styled(" /mcp        ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::raw("查看 MCP 服务状态与工具数（/mcp verbose 看详情）"),
+        ]),
+        Line::from(vec![
+            Span::styled(" /skill / $  ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::raw("浏览、实时搜索、一键启用/停用本地技能"),
+        ]),
+        Line::from(vec![
+            Span::styled(" /route /jev ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
+            Span::raw("路由组与 JEV 裁判完整增删改查（同步 Desktop）"),
         ]),
         Line::from(vec![
             Span::styled(" Ctrl+B      ", Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD)),
@@ -1685,58 +2067,89 @@ fn draw_slash_palette(
     } else {
         vec![
             ("/model".into(), "4-step picker: Model -> Mode -> Effort -> Context".into()),
+            ("/host".into(), "2-step host selector: Local / WSL / SSH / + Add SSH".into()),
+            ("/mcp".into(), "List MCP servers & connection status (`/mcp verbose`)".into()),
+            ("/skill".into(), "Browse, search & enable/disable skills (`$` shortcut)".into()),
+            ("/route".into(), "Routing Groups CRUD (create/edit/delete/use)".into()),
+            ("/jev".into(), "JEV Judge CRUD (toggle/add/edit/delete judges)".into()),
             ("/provider".into(), "Add new LLM model provider interactively".into()),
             ("/btw".into(), "Open zero-pollution companion side chat (Ctrl+B)".into()),
-            ("/projects".into(), "Open Projects & Tasks sidebar (← / Ctrl+G)".into()),
-            ("/ctf".into(), "Inspect local 7-category CTF board".into()),
-            ("/writeup".into(), "Generate human-craft reproducible Writeup".into()),
         ]
     };
-    let popup_h = (items_src.len() as u16 + 2)
-        .min(main_rect.height.saturating_sub(6))
-        .max(4);
-    let popup_w = main_rect.width.saturating_sub(4).min(78).max(26);
+    // Cap strictly to 8 visible rows with scroll and NO full-screen `Clear` call -> zero ConPTY flicker!
+    let max_visible = 8usize.min(main_rect.height.saturating_sub(8) as usize).max(3);
+    let visible_count = items_src.len().min(max_visible);
+    let popup_h = (visible_count as u16 + 2).max(4);
+    let popup_w = main_rect.width.saturating_sub(4).min(80).max(28);
     let popup_area = Rect::new(
         main_rect.x + 2,
         composer_rect.y.saturating_sub(popup_h),
         popup_w,
         popup_h,
     );
+    let sel = selected_idx.min(items_src.len().saturating_sub(1));
+    let scroll = if sel >= visible_count {
+        sel + 1 - visible_count
+    } else {
+        0
+    };
     hit.slash_area = Some(popup_area);
     hit.slash_list_start_y = popup_area.y + 1;
+    hit.slash_scroll = scroll;
 
-    let sel = selected_idx.min(items_src.len().saturating_sub(1));
+    let inner_w = popup_w.saturating_sub(2) as usize;
     let list_items: Vec<ListItem> = items_src
-        .into_iter()
+        .iter()
         .enumerate()
+        .skip(scroll)
+        .take(visible_count)
         .map(|(i, (cmd, desc))| {
+            let line_txt = pad_to_display_width(&format!(" {cmd:<14} {desc}"), inner_w);
             if i == sel {
                 ListItem::new(Line::from(Span::styled(
-                    format!(" {cmd:<14} {desc}"),
+                    line_txt,
                     Style::default()
                         .fg(COLOR_TEXT_ON_GREEN)
                         .bg(COLOR_GREEN_SOLID)
                         .add_modifier(Modifier::BOLD),
                 )))
             } else {
+                let cmd_part = format!(" {cmd:<14} ");
+                let desc_part = pad_to_display_width(desc, inner_w.saturating_sub(cmd_part.len()));
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!(" {cmd:<14} "),
-                        Style::default().fg(COLOR_EMERALD).add_modifier(Modifier::BOLD),
+                        cmd_part,
+                        Style::default()
+                            .fg(COLOR_EMERALD)
+                            .bg(COLOR_SURFACE)
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(desc, Style::default().fg(COLOR_TEXT_SECONDARY)),
+                    Span::styled(
+                        desc_part,
+                        Style::default()
+                            .fg(COLOR_TEXT_SECONDARY)
+                            .bg(COLOR_SURFACE),
+                    ),
                 ]))
             }
         })
         .collect();
-    f.render_widget(Clear, popup_area);
+    let title = if items_src.len() > visible_count {
+        format!(
+            " Commands {}/{} (↑/↓ · Enter · Click) ",
+            sel + 1,
+            items_src.len()
+        )
+    } else {
+        " Commands (↑/↓ · Enter · Click) ".to_string()
+    };
     f.render_widget(
         List::new(list_items).block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(COLOR_EMERALD))
                 .style(Style::default().bg(COLOR_SURFACE))
-                .title(" Commands (↑/↓ · Enter · Click) "),
+                .title(title),
         ),
         popup_area,
     );

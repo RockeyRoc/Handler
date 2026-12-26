@@ -1,9 +1,9 @@
 # Handler v0.7.2 完整变更与功能总结
 
-* **发布日期**：`2026-12-25`
+* **发布日期**：`2026-12-26`
 * **版本标签**：`v0.7.2`
 * **许可证**：`Apache-2.0`
-* **本地部署路径**：`C:\Users\roc\AppData\Local\Handler`（含 `Handler.exe`、`handler.exe`、`handler-server.exe`）
+* **本地部署路径**：`C:\Users\roc\AppData\Local\Handler`（含 `Handler.exe` 桌面端、`handler-cli.exe` CLI、`handler-server.exe` 及 `icons\icon.ico`，桌面快捷方式 `Handler.lnk` 指向 `Handler.exe`）
 * **验证结果**：`T51–T68`（18/18 PASS）+ `T01–T50` 回归套件 + `npx tsc --noEmit && vite build` + Tauri `cargo check` / Release 编译部署全部通过
 
 ---
@@ -70,15 +70,20 @@
     - `/model`：依次串联选择 **模型 → 模式 → 推理强度 → 上下文**（上下文按 `16K / 32K / 128K / 256K / 512K / 1M` 排序，默认 `256K`）。
     - `/provider`：内置交互式**添加模型供应商**表单（支持名称、协议、Base URL、API Key、默认模型）。
     - `/host`：升级为与 `/model` 完全一致的**两步交互式主机向导**（Step 1 选择本机 / WSL / SSH / `+ Add SSH Host...` 表单，Step 2 选择本机终端或生效范围：当前会话 / 当前项目默认 / 全局默认，双向同步写入 `workspace.toml` / `handler.toml` / `hosts.json`），当前主机常驻底部状态栏。
-- **仿 Codex CLI 侧边栏、Desktop 100% 项目同步与安全删除快捷键**：
-  - 明确区分**独立对话（`~`）**与**项目分组**，离线扫描对齐 Desktop 三源发现（`workspace_root` + `default_work_dir`含 WSL 路径 + `workspace_registry.json` + `hidden`/`sort_order`），确保 Desktop 开关状态下项目与独立任务列表均 100% 一致。
+    - `/mcp`（含 `/mcp verbose`）：按 Codex 风格彩色分层展示所有内置/已配置 MCP 服务状态（绿 `connected` / 红 `failed` / 灰 `disabled` + 工具数），`/mcp verbose` 展开列出工具详情，`/mcp <关键词>` 支持检索工具 Schema。
+    - `/skill`（及空输入框快捷键 **`$`**）：两级技能管理菜单（Step 1 `Skills / Choose an action`：`List skills` 与 `Enable/Disable Skills` → Step 2 实时可搜索技能浏览器，支持实时过滤、一键插入 `/<skill>`、以及 `[✓]/[ ]` 启停持久化；已移除重复的 `/skills` 别名）。
+    - `/route`（别名 `/group`）与 `/jev` 完整交互式 CRUD 向导：支持路由组（查看/切换使用/新增/编辑/删除，保护内置 `legion`/`judge`/`local`）与 JEV 裁判链（一键开关 Online JEV、查看/启停/新增/编辑/删除裁判节点，API Key 自动写入系统 Keyring），所有配置实时同步写入 `handler.toml` 与 Desktop 共用。
+- **仿 Codex CLI 侧边栏、Desktop 100% 项目同步、安全删除与左右拉伸**：
+  - 明确区分**独立对话（`~`）**与**项目分组**，离线扫描对齐 Desktop 三源发现（`workspace_root` + `default_work_dir` 含 WSL 路径 + `workspace_registry.json` + `hidden`/`sort_order`），确保 Desktop 开关状态下项目与独立任务列表均 100% 一致。
   - 支持左右方向键与鼠标点击切换项目与任务（`HandlerRuntime::with_workspace` `<2ms` 瞬切）；侧边栏新增 **`d` / `Delete`** 删除快捷键（带居中二次确认框：删除任务清理 SQLite 及空独立目录；移除项目同步隐藏并注销且 100% 保留本地源码）。
-- **修复卡死与中文输入法（CJK IME）定位问题**：
-  - 根除事件循环阻塞导致的 CLI 卡死问题，实现 60fps 流畅流式渲染。
-  - 引入 `set_cursor_position` + `unicode_display_width` 精确同步终端硬件光标位置，修复输入中文时输入法候选框错位与遮挡问题。
-- **仿 AGY 可折叠思考与工具步骤 + 用户白条高亮**：
-  - 用户输入消息采用高对比度浅色/灰白高亮条展示，对话层次一目了然。
-  - 推理思考过程（`Ctrl+T` 或鼠标点击）与工具调用细节（`Ctrl+O` 或鼠标点击）均支持一键折叠与展开。
+  - 支持**鼠标直接按住拖拽侧边栏右侧竖线**（1:1 光标差值追踪，零偏移、`8ms`/125Hz 丝滑响应，拖动时竖线琥珀色高亮）及键盘 **`[` / `]`** 实时调节侧边栏宽度（18–64 列）。
+- **修复信息分层、`/` 闪屏、卡死与中文输入法（CJK IME）定位问题**：
+  - **修复多段用户长提示词断层与右缘截断**：新增 `wrap_to_display_width` Unicode 软换行与每行非空白左侧标尺 `▎` + 全宽灰底填充，整条多段用户输入渲染为一块连续无断层的消息卡片。
+  - **消除输入 `/` 时的命令面板闪现**：将命令面板严格限制为最多 8 行带滚动条，移除全屏 `Clear` 改为实色缓冲覆写，输入空格进入参数态自动收起。
+  - 根除事件循环阻塞导致的 CLI 卡死问题，实现流畅流式渲染；引入 `set_cursor_position` + `unicode_display_width` 精确同步终端硬件光标位置，修复输入中文时输入法候选框错位。
+- **终端原生可折叠思考过程与工具调用展示**：
+  - 折叠态显示紧凑的 `▸ 已工作 (思考 N 步 · 工具 M 步)`，按 `Ctrl+O` 或点击即可展开/收起。
+  - 展开后按终端原生风格分层展示：`~ Thinking (...) ▾/▸`（`Ctrl+T` 或点击展开/收起完整推理正文）、`⚙ tool_name [args] ▾/▸`、`$ command ▾/▸` 及缩进输出详情。
 
 ---
 
@@ -121,6 +126,10 @@
 - 参考演示视频优化 [ArsenalView.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/ArsenalView.tsx) 的 `Agent 网关` 标签页：
   - 上方「**已安装**」与下方「**未安装**」均改为**固定高度、独立内部滚动**的圆角卡片窗口（`已安装` 固定 `310px`、`未安装` 固定 `220px`），两个窗口同屏齐整展示、各自流畅滚动。
   - 优化单行紧凑排版，并在右上角提供一键**刷新检测**胶囊按钮。
+
+### 4. Windows 本地桌面快捷方式与可执行文件分离修复
+- 根除 Windows NTFS 大小写不敏感导致 `handler.exe` 覆盖桌面端 `Handler.exe` 的问题：桌面端固定部署为 `C:\Users\roc\AppData\Local\Handler\Handler.exe`，CLI 独立部署为 `handler-cli.exe`。
+- 重建桌面与开始菜单 `Handler.lnk` 指向桌面端 `Handler.exe` 与官方 `icons\icon.ico,0`，并通过 `SHChangeNotify` 即时刷新 Windows 桌面图标缓存。
 
 ---
 
