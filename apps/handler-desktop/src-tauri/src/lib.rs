@@ -2152,14 +2152,32 @@ mod tests {
             .expect("open real pty session");
         assert!(!opened.reused);
 
-        state
-            .write_host_pty("host_local", "echo $((400+52))\r\n")
-            .expect("write command to live pty");
+        // Wait briefly for slow Windows ConPTY / PowerShell PSReadLine prompt readiness on CI runners
+        let ready_deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < ready_deadline {
+            let ready = {
+                let bytes = captured.lock().unwrap();
+                let txt = handler_swarm::strip_ansi(&String::from_utf8_lossy(&bytes));
+                txt.contains('>') || txt.contains('$') || txt.contains('#')
+            };
+            if ready {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+
         state
             .resize_host_pty("host_local", 110, 34)
             .expect("resize live pty");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        state
+            .write_host_pty("host_local", "echo $((400+52))\r\n")
+            .expect("write command to live pty");
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut resent_enter = false;
+        let sent_at = Instant::now();
         let mut saw_eval = false;
         while Instant::now() < deadline {
             let text = {
@@ -2169,6 +2187,10 @@ mod tests {
             if text.lines().any(|line| line.trim() == "452") {
                 saw_eval = true;
                 break;
+            }
+            if !resent_enter && sent_at.elapsed() >= Duration::from_secs(4) {
+                resent_enter = true;
+                let _ = state.write_host_pty("host_local", "\r\n");
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
