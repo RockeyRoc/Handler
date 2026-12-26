@@ -28,8 +28,9 @@
 * **清理残留**：已彻底删除 `\\wsl.localhost\kali-linux\home\roc\handler-work\bsrc` 与 `\\wsl.localhost\kali-linux\home\roc\handler-work\2`。
 * **根因修复**（[Sidebar.tsx](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src/components/Sidebar.tsx)、[store.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/crates/handler-store/src/store.rs)、[state/mod.rs](file:///mnt/e/Projects/GitHub/Handler/Handler/apps/handler-desktop/src-tauri/src/state/mod.rs)）：
   * 删除项目弹窗默认勾选「同时清理磁盘隔离工作区目录」（`deleteFilesToo = true`）。
-  * `GraphStorePool` 新增 `evict_under(root)`，删除前先 checkpoint 并释放该项目下所有 SQLite WAL 句柄。
-  * `delete_workspace_blocking()` 升级为 4 步事务：注销列表与 `workspace.toml` → 清理镜像 Docker stage 目录 → 清除只读位并重试 `remove_dir_all` → 若 Windows 9P 桥遇锁残留且为 WSL UNC 路径，执行安全路径深度校验后调用 `wsl.exe -d <distro> -- rm -rf -- <posix_path>` 彻底清理；若仍失败则如实上报错误不再静默吞错。
+  * `GraphStorePool` 新增 `evict_under(root)`，删除前先 checkpoint 并释放该项目下所有 SQLite WAL 句柄（含 Windows 侧 WSL 映射库 `~/.handler/db_cache/<fnv1a_16hex>/handler.db`）。
+  * 新增 `SharedMemoryEngine::purge_project(project_id)`：彻底清除 `shared_memory.db` 与 `memory/projects/<slug>/` 中属于该项目的记忆（同时保留全局 `everywhere` 通用记忆），并在删除项目与初始化全新工作区时双保险清理孤儿 `db_cache` 与项目记忆，彻底杜绝删除同名 WSL 项目后重建时旧任务/旧态势图/旧记忆“复活”。
+  * `delete_workspace_blocking()` 升级为 4 步事务：注销列表与 `workspace.toml` → 清理镜像 Docker stage 与 `~/.handler/db_cache/<hash>/` 目录 → 清除只读位并重试 `remove_dir_all` → 若 Windows 9P 桥遇锁残留且为 WSL UNC 路径，执行安全路径深度校验后调用 `wsl.exe -d <distro> -- rm -rf -- <posix_path>` 彻底清理；若仍失败则如实上报错误不再静默吞错。
 
 ---
 

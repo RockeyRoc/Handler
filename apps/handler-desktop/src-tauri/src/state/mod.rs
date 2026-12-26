@@ -2037,6 +2037,17 @@ impl DesktopState {
             .map(handler_core::ProjectMode::parse)
             .unwrap_or(handler_core::ProjectMode::Pentest);
         let ws = Workspace::init_with_mode(&target_root, label, resolved_source, default_host, mode)?;
+        // Guarantee a brand-new project never inherits stale SQLite pool handles, WSL db_cache,
+        // or orphaned project memories from a previously deleted project with the same name/path.
+        self.db_pool.evict_under(ws.root());
+        if let Some(cache_dir) = Workspace::wsl_db_cache_dir_for_root(ws.root()) {
+            self.db_pool.evict_under(&cache_dir);
+            if cache_dir.exists() {
+                clear_readonly_recursive(&cache_dir);
+                let _ = fs::remove_dir_all(&cache_dir);
+            }
+        }
+        let _ = self.shared_memory.purge_project(&ws.config().project_slug);
         let _store = GraphStore::open(&ws.graph_db_path())?;
         register_workspace_path(&self.brain_db_path, &ws.root().display().to_string());
         Ok(WorkspaceSummaryDto {
@@ -2134,6 +2145,46 @@ impl DesktopState {
         self.list_workspaces()
     }
 
+    fn evict_workspace_caches(&self, workspace_path: &Path, remove_files: bool) {
+        let ws_opt = Workspace::open(workspace_path).ok();
+        let ws_root = ws_opt
+            .as_ref()
+            .map(|ws| ws.root().to_path_buf())
+            .unwrap_or_else(|| workspace_path.to_path_buf());
+        let project_slug = ws_opt
+            .as_ref()
+            .map(|ws| ws.config().project_slug.clone())
+            .or_else(|| {
+                ws_root
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string)
+            });
+
+        self.db_pool.evict_under(workspace_path);
+        self.db_pool.evict_under(&ws_root);
+        for candidate in [workspace_path, ws_root.as_path()] {
+            if let Some(cache_dir) = Workspace::wsl_db_cache_dir_for_root(candidate) {
+                self.db_pool.evict_under(&cache_dir);
+            }
+        }
+        {
+            let mut dirty = lock_or_recover(&self.mirror_dirty);
+            dirty.remove(workspace_path);
+            dirty.remove(&ws_root);
+        }
+        {
+            let mut standalone = lock_or_recover(&self.cached_standalone_runs);
+            standalone.remove(&workspace_path.display().to_string());
+            standalone.remove(&ws_root.display().to_string());
+        }
+        if remove_files {
+            if let Some(slug) = project_slug {
+                let _ = self.shared_memory.purge_project(&slug);
+            }
+        }
+    }
+
     pub fn delete_workspace(
         &self,
         workspace_path: &Path,
@@ -2143,7 +2194,7 @@ impl DesktopState {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.shell.wsl_distro.clone()
         };
-        self.db_pool.evict_under(workspace_path);
+        self.evict_workspace_caches(workspace_path, remove_files);
         let docker_work_root = self.docker_engine.work_root();
         delete_workspace_blocking(
             &self.brain_db_path,
@@ -2165,7 +2216,7 @@ impl DesktopState {
             let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             cfg.shell.wsl_distro.clone()
         };
-        self.db_pool.evict_under(&workspace_path);
+        self.evict_workspace_caches(&workspace_path, remove_files);
         let docker_work_root = self.docker_engine.work_root();
         tokio::task::spawn_blocking(move || {
             delete_workspace_blocking(
@@ -4483,11 +4534,34 @@ fn delete_workspace_blocking(
         }
     }
 
-    // 3. Remove mirrored Docker ASCII stage directory if present.
+    // 3. Remove mirrored Docker ASCII stage directory & Windows-side WSL SQLite db_cache
+    //    (`~/.handler/db_cache/<fnv1a_16hex>/handler.db`) so recreating a project at the same
+    //    WSL path NEVER resurrects old runs, chat history, or Global Asset Graph records!
     if remove_files {
         if let Some(stage_dir) = compute_docker_stage_dir(&ws_root, docker_work_root) {
             clear_readonly_recursive(&stage_dir);
             let _ = fs::remove_dir_all(&stage_dir);
+        }
+        let mut cache_dirs: Vec<PathBuf> = Vec::new();
+        for candidate in [workspace_path, ws_root.as_path()] {
+            if let Some(cd) = Workspace::wsl_db_cache_dir_for_root(candidate) {
+                if !cache_dirs.contains(&cd) {
+                    cache_dirs.push(cd);
+                }
+            }
+        }
+        for cache_dir in cache_dirs {
+            if cache_dir.exists() {
+                clear_readonly_recursive(&cache_dir);
+                for delay_ms in [0u64, 80, 220] {
+                    if delay_ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    }
+                    if fs::remove_dir_all(&cache_dir).is_ok() || !cache_dir.exists() {
+                        break;
+                    }
+                }
+            }
         }
     }
 

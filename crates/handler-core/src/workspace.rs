@@ -481,6 +481,15 @@ impl Workspace {
             );
         }
 
+        // Defense in depth: `create_minimal_v068_at` is only called when initializing a brand-new
+        // workspace. Wipe any orphaned Windows-side WSL `db_cache/<hash>/` left over from a
+        // previously deleted project at the same path so stale runs/assets can never resurrect.
+        if let Some(cache_dir) = Self::wsl_db_cache_dir_for_root(&root) {
+            if cache_dir.exists() {
+                let _ = fs::remove_dir_all(&cache_dir);
+            }
+        }
+
         let ws = Self {
             root,
             config,
@@ -1068,16 +1077,24 @@ impl Workspace {
         }
     }
 
+    /// Returns the Windows-side SQLite cache directory (`~/.handler/db_cache/<fnv1a_16hex>`)
+    /// used when `root` is a WSL UNC path (`\\wsl.localhost\...` or `\\wsl$\...`), or `None`
+    /// for native local workspaces whose `handler.db` lives inside `.handler/`.
+    pub fn wsl_db_cache_dir_for_root(root: &Path) -> Option<PathBuf> {
+        if !is_wsl_unc_path(root) {
+            return None;
+        }
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in root.to_string_lossy().as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        Some(expand_tilde("~/.handler/db_cache").join(format!("{hash:016x}")))
+    }
+
     pub fn graph_db_path(&self) -> PathBuf {
-        if is_wsl_unc_path(&self.root) {
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for b in self.root.to_string_lossy().as_bytes() {
-                hash ^= u64::from(*b);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            expand_tilde("~/.handler/db_cache")
-                .join(format!("{hash:016x}"))
-                .join(GRAPH_DB_FILE)
+        if let Some(cache_dir) = Self::wsl_db_cache_dir_for_root(&self.root) {
+            cache_dir.join(GRAPH_DB_FILE)
         } else {
             self.graph_dir().join(GRAPH_DB_FILE)
         }

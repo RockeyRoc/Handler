@@ -140,7 +140,7 @@
 1. **IDA (`re-mcp`) & REA (`rea-mcp`) MCP 修复**：恢复 `E:\Projects\GitHub\rea\runtime\ida-python` 缺失的 22 个 Python 3.11 运行时文件，修正过期 `REA` 路径配置并在 `mcp_bus.rs` 增加原生探测路径。
 2. **SRC ScopeGuard 精准化 & 原子项目删除**：
    - `ScopeGuard::check_command` 升级为命令意图感知拆段，彻底消除 `cd /...` 与本地文件误杀，并自动合并 `scope.md`、`workspace.toml` `target_scope` 与 `policy.json` 授权范围。
-   - 删除项目默认勾选清理磁盘目录，删除前先经 `GraphStorePool::evict_under()` 释放 SQLite WAL 句柄，并在 Windows 9P 桥受阻时通过安全校验的 WSL `rm -rf` 兜底彻底清理（同时已清理历史残留 `bsrc` / `2`）。
+   - 删除项目默认勾选清理磁盘目录，删除前先经 `GraphStorePool::evict_under()` 释放工作区与 Windows 侧 WSL 映射库 `~/.handler/db_cache/<hash>/` 的 SQLite WAL 句柄，调用 `SharedMemoryEngine::purge_project()` 清理项目级记忆（保留全局 `everywhere` 记忆），同步删除 `db_cache/<hash>/` 与 WSL 文件夹（并在新建全新工作区时双保险清理同名孤儿缓存，彻底根治删除同名项目后重建旧任务/旧态势图/旧记忆“复活”的问题；同时已清理历史残留 `bsrc` / `2`）。
 3. **彻底消除 `container_run` 误调**：在 `SRC / Pentest / Audit` 非 Docker 主机模式下从顶层 Tool Schema 剪枝 `container_*`（每轮直省 ~420 tokens），重写 Host-First 提示词并增加断网 Web 探测快返重定向护栏。
 4. **TUI 懒会话创建（Lazy Draft Session）**：启动、新建任务与无参 `/new` 均进入内存 Draft 态（0 SQLite 写入），首条消息提交时再懒创建并即时生成自适应标题。
 5. **借鉴 `BaaRai/ARTEX` 的 SRC 100× 确定性引擎（0 额外资源）**：

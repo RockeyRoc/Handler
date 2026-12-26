@@ -1230,6 +1230,77 @@ impl SharedMemoryEngine {
         Ok(changed > 0)
     }
 
+    /// Permanently purges all project-scoped memories (`shared_memories`, FTS, links, embeddings,
+    /// and on-disk Markdown files under `memory/projects/<project_id>`) when a project is deleted,
+    /// while leaving global `everywhere` memories untouched.
+    pub fn purge_project(&self, project_id: &str) -> BrainResult<usize> {
+        let pid = project_id.trim();
+        if pid.is_empty() {
+            return Ok(0);
+        }
+        let _mu = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let _flock = DirWriteLock::acquire(&self.memory_root)?;
+        let store = self.open_store()?;
+        let conn = store.conn();
+
+        let mut stmt = conn.prepare(
+            "SELECT slug, file_path FROM shared_memories
+             WHERE LOWER(COALESCE(project_id, '')) = LOWER(?1) AND scope != 'everywhere'",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![pid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+
+        let mut removed = 0usize;
+        for (slug, fp) in &rows {
+            if !fp.trim().is_empty() {
+                let p = PathBuf::from(fp);
+                if p.is_file() {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+            let _ = conn.execute("DELETE FROM shared_memories_fts WHERE slug = ?1", params![slug]);
+            let _ = conn.execute(
+                "DELETE FROM shared_memory_links WHERE from_slug = ?1 OR to_slug = ?1",
+                params![slug],
+            );
+            let _ = conn.execute(
+                "DELETE FROM shared_memory_embeddings WHERE slug = ?1",
+                params![slug],
+            );
+            let changed = conn.execute("DELETE FROM shared_memories WHERE slug = ?1", params![slug])?;
+            if changed > 0 {
+                removed += 1;
+            }
+        }
+
+        // Remove on-disk project memory folder if present (case-insensitive safe match)
+        let proj_root = self.memory_root.join("projects");
+        if let Ok(rd) = fs::read_dir(&proj_root) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.eq_ignore_ascii_case(pid) && entry.path().is_dir() {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+
+        if removed > 0 {
+            append_journal(
+                &self.memory_root,
+                serde_json::json!({
+                    "ts": Utc::now().timestamp(),
+                    "op": "purge_project",
+                    "project_id": pid,
+                    "removed": removed,
+                }),
+            );
+        }
+        Ok(removed)
+    }
+
     pub fn list_recent(
         &self,
         scope: Option<MemoryScope>,
