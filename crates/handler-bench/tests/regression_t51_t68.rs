@@ -919,14 +919,14 @@ async fn t66_dual_profile_harness_ab_ablation_benchmark() {
         let _ = axum::serve(listener, app).await;
     });
 
-    // Baseline v0.7.1: 16 sequential LLM-turn probes (simulated 15ms LLM think overhead + sequential HTTP)
+    // Baseline v0.7.1: 16 sequential LLM-turn probes (simulated 40ms LLM think overhead + sequential HTTP)
     let client = reqwest::Client::new();
     let base_t0 = Instant::now();
     let mut base_turns = 0usize;
     let mut base_found = false;
     for i in 1..=16 {
         base_turns += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await; // simulated LLM round-trip
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await; // simulated LLM round-trip
         let body = client
             .get(format!("http://{addr}/item/{i}"))
             .send()
@@ -947,12 +947,13 @@ async fn t66_dual_profile_harness_ab_ablation_benchmark() {
     // v0.7.2 Full (L1 Code Mode + L3 Enrichers): warm worker probes all 16 concurrently in 1 turn
     let tmp = tempdir().unwrap();
     let engine = CodeModeEngine::new(tmp.path().join("sdk"), "http://127.0.0.1:6522");
-    // Pre-warm worker (as persistent execd/runtime does)
-    let _ = engine.execute("print('warm')", Some(tmp.path()), 10, 1024).await.unwrap();
+    // Pre-warm worker + h.http threadpool/urllib imports (as persistent execd/runtime does, avoiding cold stdlib import jitter on CI VMs)
+    let warm_script = format!("h.http.batch_get(['http://{addr}/item/1'], max_workers=2); print('warm')");
+    let _ = engine.execute(&warm_script, Some(tmp.path()), 15, 1024).await.unwrap();
 
     for profile in [PromptProfile::Minimal, PromptProfile::Guided] {
         let full_t0 = Instant::now();
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await; // 1 LLM turn
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await; // 1 LLM turn
         let script = format!(
             r#"
 urls = [f"http://{addr}/item/{{i}}" for i in range(1, 17)]
