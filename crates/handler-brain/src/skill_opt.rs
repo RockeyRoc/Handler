@@ -253,6 +253,167 @@ impl SkillOptEngine {
         Ok(proposal)
     }
 
+    /// Distills key workflow steps, commands, and verified checkpoints from a conversation/run
+    /// (`ResearchGraph`) into a brand-new staged `SKILL.md` proposal under `user_skills_dir/<slug>/SKILL.md`.
+    pub fn distill_conversation_to_new_skill(
+        brain: &BrainStore,
+        raw_skill_name: Option<&str>,
+        category: &str,
+        user_skills_dir: &Path,
+        graph: &ResearchGraph,
+        focus_hint: Option<&str>,
+    ) -> BrainResult<SkillOptProposal> {
+        let base_title = raw_skill_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let seed = graph
+                    .run
+                    .title
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&graph.run.goal);
+                let slug: String = seed
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                let cleaned = slug
+                    .split('-')
+                    .filter(|p| !p.is_empty())
+                    .take(5)
+                    .collect::<Vec<_>>()
+                    .join("-");
+                if cleaned.is_empty() {
+                    format!("run-skill-{}", &graph.run.id.chars().take(8).collect::<String>())
+                } else {
+                    cleaned
+                }
+            });
+
+        let skill_slug: String = base_title
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let skill_slug = if skill_slug.is_empty() {
+            format!("distilled-{}", &Uuid::new_v4().simple().to_string()[..6])
+        } else {
+            skill_slug
+        };
+
+        let target_md = user_skills_dir.join(&skill_slug).join("SKILL.md");
+        let existing = fs::read_to_string(&target_md).unwrap_or_default();
+
+        // Extract key procedural milestones & verified checkpoints from the conversation graph
+        let mut key_steps: Vec<String> = Vec::new();
+        let mut verified_notes: Vec<String> = Vec::new();
+        let mut observed_tools: Vec<String> = Vec::new();
+        let mut seen_steps: HashSet<String> = HashSet::new();
+
+        for node in &graph.nodes {
+            let title = node.title.trim();
+            let summary = node.summary.trim();
+            if !title.is_empty() && seen_steps.insert(title.to_ascii_lowercase()) {
+                let bullet = if summary.is_empty() {
+                    format!("- **{}**", title)
+                } else {
+                    let short_sum: String = summary.chars().take(140).collect();
+                    format!("- **{}**: {}", title, short_sum)
+                };
+                if matches!(node.verdict_status, Some(VerdictStatus::Confirmed)) {
+                    verified_notes.push(bullet);
+                } else if key_steps.len() < 8 {
+                    key_steps.push(bullet);
+                }
+            }
+            if let Some(ref tool) = node.capability_id {
+                let t = tool.trim();
+                if !t.is_empty() && !observed_tools.iter().any(|x| x == t) {
+                    observed_tools.push(t.to_string());
+                }
+            }
+        }
+
+        if key_steps.is_empty() {
+            key_steps.push(format!(
+                "- 明确任务目标与授权范围：{}",
+                graph.run.goal.chars().take(120).collect::<String>()
+            ));
+            key_steps.push("- 按阶段采集结构化输出并保存可复核证据至工作区 `artifacts/`。".to_string());
+        }
+        if verified_notes.is_empty() {
+            verified_notes.push("- 所有结论必须绑定原始输出、请求/响应或确定性差分结果。".to_string());
+        }
+
+        let clean_cat = if category.trim().is_empty() {
+            "meta-orchestration"
+        } else {
+            category.trim()
+        };
+        let hint_line = focus_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|h| format!("\n## 重点约束与经验\n- {}\n", h))
+            .unwrap_or_default();
+        let tools_line = if observed_tools.is_empty() {
+            "标准工作区工具与结构化验证原语".to_string()
+        } else {
+            observed_tools.join(", ")
+        };
+        let desc: String = format!(
+            "从对话任务 {} 提炼的可复用流程技能：{}",
+            graph.run.id.chars().take(12).collect::<String>(),
+            graph.run.goal.chars().take(90).collect::<String>()
+        )
+        .replace('"', "'")
+        .replace('\n', " ");
+
+        let raw_md = format!(
+            "---\nname: {skill_slug}\ndisplay_name: {base_title}\ncategory: {clean_cat}\ndescription: \"{desc}\"\ntriggers:\n  - {skill_slug}\n  - {clean_cat}\noffline_ready: true\n---\n\n# {base_title}\n\n## 适用场景\n- 适用于与「{goal}」同类的多步骤分析与验证流程。\n- 关键工具与原语：{tools_line}\n\n## 核心执行流程\n{steps}\n{hint_line}\n## 验证与收尾检查\n{verified}\n",
+            goal = graph.run.goal.chars().take(120).collect::<String>(),
+            steps = key_steps.join("\n"),
+            verified = verified_notes.join("\n"),
+        );
+
+        let (proposed_markdown, _) = truncate_to_token_budget(&raw_md, SKILL_OPT_MAX_TOKENS);
+        let token_estimate = estimate_tokens(&proposed_markdown);
+        let staged_diff = render_unified_diff(&existing, &proposed_markdown, &target_md);
+        let now = Utc::now().to_rfc3339();
+        let ops = vec![SkillPatchOp {
+            kind: PatchOpKind::Add,
+            section: "SKILL.md".to_string(),
+            target_text: String::new(),
+            new_text: format!("从对话 {} 提炼新建技能 {}", graph.run.id, skill_slug),
+        }];
+
+        let proposal = SkillOptProposal {
+            id: format!("opt_{}", Uuid::new_v4().simple()),
+            skill_name: skill_slug,
+            skill_md_path: target_md.display().to_string(),
+            source_run_id: graph.run.id.clone(),
+            rationale: format!(
+                "从对话「{}」提炼 {} 个关键步骤与 {} 条已验证检查点，生成可复用技能草案",
+                graph.run.title.as_deref().unwrap_or(&graph.run.goal),
+                key_steps.len(),
+                verified_notes.len()
+            ),
+            ops,
+            staged_diff,
+            proposed_markdown,
+            token_estimate,
+            status: "staged".to_string(),
+            rejection_reason: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        Self::save_proposal(brain, &proposal)?;
+        Ok(proposal)
+    }
+
     pub fn list_proposals(
         brain: &BrainStore,
         status: Option<&str>,

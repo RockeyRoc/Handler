@@ -2115,7 +2115,149 @@ impl DesktopState {
         self.evict_persistent_mcp_hub_best_effort(&rec.id);
         self.mcp_bus_get_state()
     }
+}
 
+fn detect_github_token_fallback() -> Option<String> {
+    for var in ["GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(val) = std::env::var(var) {
+            let t = val.trim().to_string();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    // Check GitHub CLI hosts.yml (`~/.config/gh/hosts.yml` or `%APPDATA%\GitHub CLI\hosts.yml`)
+    let mut host_files: Vec<PathBuf> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        host_files.push(PathBuf::from(appdata).join("GitHub CLI").join("hosts.yml"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        host_files.push(PathBuf::from(&home).join(".config").join("gh").join("hosts.yml"));
+    }
+    for path in host_files {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("oauth_token:") {
+                    let tok = rest.trim().trim_matches('"').trim_matches('\'').to_string();
+                    if !tok.is_empty() {
+                        return Some(tok);
+                    }
+                }
+            }
+        }
+    }
+    // Fallback to `gh auth token` (hidden window, fast best-effort)
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args(["auth", "token"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let tok = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !tok.is_empty() {
+                return Some(tok);
+            }
+        }
+    }
+    None
+}
+
+fn enrich_mcp_server_runtime_config(
+    scfg: &McpServerConfig,
+    default_working_dir: Option<&Path>,
+) -> (McpServerConfig, Option<PathBuf>) {
+    let mut effective = scfg.clone();
+    let mut effective_wd = default_working_dir.map(Path::to_path_buf);
+    let low_name = scfg.name.trim().to_ascii_lowercase();
+
+    // 1. For local binaries like `tscanplus-mcp`, run with CWD = binary's parent directory
+    //    so TscanPlus always finds its local `config.yaml` (Engines, keys, templates).
+    if let Some(cmd_str) = scfg.command.as_deref() {
+        let cmd_path = Path::new(cmd_str.trim());
+        let resolved_bin = if cmd_path.is_file() {
+            Some(cmd_path.to_path_buf())
+        } else if low_name.contains("tscanplus") {
+            handler_runner::tools::detect_local_tscanplus_binary().map(PathBuf::from)
+        } else {
+            None
+        };
+        if let Some(bin_path) = resolved_bin {
+            if let Some(parent) = bin_path.parent() {
+                if parent.is_dir()
+                    && (low_name.contains("tscanplus")
+                        || parent.join("config.yaml").is_file()
+                        || parent.join("config.yml").is_file())
+                {
+                    effective_wd = Some(parent.to_path_buf());
+                    if low_name.contains("tscanplus") && !cmd_path.is_file() {
+                        effective.command = Some(bin_path.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. For `github-mcp`, auto-inject GITHUB_PERSONAL_ACCESS_TOKEN / GITHUB_TOKEN from
+    //    environment or `gh` CLI auth so it never hits the 60 req/hr unauthenticated rate limit.
+    if low_name.contains("github") {
+        let has_pat = effective
+            .env
+            .get("GITHUB_PERSONAL_ACCESS_TOKEN")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        let has_gt = effective
+            .env
+            .get("GITHUB_TOKEN")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if !has_pat && !has_gt {
+            if let Some(tok) = detect_github_token_fallback() {
+                effective
+                    .env
+                    .insert("GITHUB_PERSONAL_ACCESS_TOKEN".to_string(), tok.clone());
+                effective.env.insert("GITHUB_TOKEN".to_string(), tok);
+            }
+        } else if has_gt && !has_pat {
+            if let Some(tok) = effective.env.get("GITHUB_TOKEN").cloned() {
+                effective
+                    .env
+                    .insert("GITHUB_PERSONAL_ACCESS_TOKEN".to_string(), tok);
+            }
+        } else if has_pat && !has_gt {
+            if let Some(tok) = effective.env.get("GITHUB_PERSONAL_ACCESS_TOKEN").cloned() {
+                effective.env.insert("GITHUB_TOKEN".to_string(), tok);
+            }
+        }
+    }
+
+    (effective, effective_wd)
+}
+
+fn format_mcp_tool_self_heal_hint(server_name: &str, tool_name: &str, text: &str) -> String {
+    let low_srv = server_name.to_ascii_lowercase();
+    let low_txt = text.to_ascii_lowercase();
+    if low_srv.contains("github") && low_txt.contains("rate limit exceeded") {
+        return format!(
+            "{text}\n\n[Handler MCP 提示] github-mcp 未检测到有效的 GITHUB_PERSONAL_ACCESS_TOKEN，触发了 GitHub 匿名 60次/小时限流。请勿重复盲试 github-mcp；可改用 `osint_recon`/`cve_search_latest`/`run_shell`，或在「武器库 → MCP → github-mcp」配置 `GITHUB_PERSONAL_ACCESS_TOKEN`（或本机执行 `gh auth login`）后自动生效。"
+        );
+    }
+    if low_srv.contains("tscanplus") && (text.contains("未启用测绘引擎") || low_txt.contains("config.yaml")) {
+        return format!(
+            "{text}\n\n[Handler MCP 提示] `tscanplus-mcp` 的 `{tool_name}` 需要 TscanPlus 同目录 `config.yaml` 中配置 FOFA/Hunter/Quake API Key。请立即改用无需测绘 Key 的工具（如 `tscanplus-mcp` 的 `web_fingerprint`/`port_scan`/`poc_scan`/`dir_scan` 或内置 `osint_recon`/`kali_web_fingerprint`），避免重复调用 `cyber_search`。"
+        );
+    }
+    text.to_string()
+}
+
+impl DesktopState {
     pub async fn get_or_connect_persistent_mcp_hub(
         &self,
         scfg: &McpServerConfig,
@@ -2123,8 +2265,9 @@ impl DesktopState {
         timeout_secs: u64,
         working_dir: Option<&Path>,
     ) -> McpResult<Arc<McpHub>> {
-        let key = scfg.name.trim().to_ascii_lowercase();
-        let fp = mcp_server_config_fingerprint(scfg);
+        let (effective_cfg, effective_wd) = enrich_mcp_server_runtime_config(scfg, working_dir);
+        let key = effective_cfg.name.trim().to_ascii_lowercase();
+        let fp = mcp_server_config_fingerprint(&effective_cfg);
 
         let stale_hub = {
             let mut map = self.persistent_mcp_hubs.lock().await;
@@ -2140,10 +2283,10 @@ impl DesktopState {
         }
 
         let hub = McpHub::connect_from_configs(
-            std::slice::from_ref(scfg),
+            std::slice::from_ref(&effective_cfg),
             mode,
             timeout_secs,
-            working_dir,
+            effective_wd.as_deref(),
         )
         .await?;
 
@@ -2267,7 +2410,14 @@ impl DesktopState {
             )
             .await
         {
-            Ok(out) => Ok((out.is_error, out.inline_text)),
+            Ok(out) => {
+                let text = if out.is_error {
+                    format_mcp_tool_self_heal_hint(&scfg.name, tool_name, &out.inline_text)
+                } else {
+                    out.inline_text
+                };
+                Ok((out.is_error, text))
+            }
             Err(McpError::Transport(_)) => {
                 // Child stdio process exited or piped EOF: evict stale hub, reconnect once, and retry.
                 self.evict_persistent_mcp_hub(&scfg.name).await;
@@ -2284,9 +2434,22 @@ impl DesktopState {
                         max_inline_bytes,
                     )
                     .await?;
-                Ok((out.is_error, out.inline_text))
+                let text = if out.is_error {
+                    format_mcp_tool_self_heal_hint(&scfg.name, tool_name, &out.inline_text)
+                } else {
+                    out.inline_text
+                };
+                Ok((out.is_error, text))
             }
-            Err(err) => Err(err),
+            Err(err) => {
+                let raw_err = err.to_string();
+                let hinted = format_mcp_tool_self_heal_hint(&scfg.name, tool_name, &raw_err);
+                if hinted != raw_err {
+                    Err(McpError::Transport(hinted))
+                } else {
+                    Err(err)
+                }
+            }
         }
     }
 

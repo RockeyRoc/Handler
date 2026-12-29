@@ -23,7 +23,7 @@ use crate::schema::INIT_SQL;
 
 /// Current SQLite schema version gate (`PRAGMA user_version`) to avoid re-running
 /// 509 lines of `INIT_SQL` and 9 migration functions on every `GraphStore::open()`.
-const CURRENT_SCHEMA_VERSION: i64 = 68;
+const CURRENT_SCHEMA_VERSION: i64 = 69;
 
 /// Process-local cache of DB paths already verified at `CURRENT_SCHEMA_VERSION` in WAL mode.
 fn migrated_db_paths() -> &'static StdMutex<HashSet<PathBuf>> {
@@ -359,6 +359,9 @@ impl GraphStore {
     }
 
     pub fn create_run(&self, run: &RunRecord) -> StoreResult<()> {
+        let _ = self
+            .conn
+            .execute("DELETE FROM deleted_runs WHERE run_id = ?1", params![run.id]);
         self.conn.execute(
             "INSERT OR IGNORE INTO runs (id, target, goal, mode, model_profile, status, created_at, title, pinned, sort_order, model_id, subagent_model_id, effort, context_tier, execution_mode, jev_guard_mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
@@ -424,6 +427,18 @@ impl GraphStore {
                 .query_row("SELECT id FROM runs WHERE id = ?1", params![rid], |r| r.get(0))
                 .optional()?;
             if exists.is_some() {
+                continue;
+            }
+            let was_deleted: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT run_id FROM deleted_runs WHERE run_id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            if was_deleted.is_some() {
                 continue;
             }
             let created_at = val
@@ -550,6 +565,7 @@ impl GraphStore {
         if exists.is_none() {
             return Err(StoreError::RunNotFound(run_id.to_string()));
         }
+        let now = Utc::now().to_rfc3339();
         self.conn.execute_batch("BEGIN IMMEDIATE;")?;
         let res: StoreResult<()> = (|| {
             self.conn
@@ -570,14 +586,148 @@ impl GraphStore {
                 .execute("DELETE FROM graph_edges WHERE run_id = ?1", params![run_id])?;
             self.conn
                 .execute("DELETE FROM graph_nodes WHERE run_id = ?1", params![run_id])?;
+            // Global-sync cleanup across v0.6.5 / v0.6.7 / v0.6.8 tables
+            self.conn
+                .execute("DELETE FROM lane_outcomes WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM jev_verdict_history WHERE session_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM asset_anchors WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM traffic_evidence WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM kb_evolution_proposals WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM evolution_telemetry WHERE run_id = ?1", params![run_id])?;
+            self.conn
+                .execute("DELETE FROM src_coverage_cells WHERE run_id = ?1", params![run_id])?;
+            self.conn.execute(
+                "DELETE FROM missing_skills WHERE first_run_id = ?1 AND last_run_id = ?1",
+                params![run_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_messages WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)",
+                params![run_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_gates WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)",
+                params![run_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_dispatches WHERE task_id IN (SELECT id FROM orchestration_tasks WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1))",
+                params![run_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_tasks WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)",
+                params![run_id],
+            )?;
+            self.conn
+                .execute("DELETE FROM orchestration_runs WHERE session_id = ?1", params![run_id])?;
             self.conn
                 .execute("DELETE FROM runs WHERE id = ?1", params![run_id])?;
+            self.conn.execute(
+                "INSERT OR REPLACE INTO deleted_runs (run_id, deleted_at) VALUES (?1, ?2)",
+                params![run_id, now],
+            )?;
             Ok(())
         })();
         match res {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT;")?;
+                self.checkpoint_passive();
                 Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Records a tombstone in `deleted_runs` so historical `audit.jsonl` reconciliation
+    /// can never resurrect a deleted run ID.
+    pub fn record_deleted_run(&self, run_id: &str) -> StoreResult<()> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO deleted_runs (run_id, deleted_at) VALUES (?1, ?2)",
+            params![run_id, now],
+        )?;
+        self.checkpoint_passive();
+        Ok(())
+    }
+
+    /// Purges all orchestration/subagent records associated with `session_id` (a `run_id`)
+    /// from the global `orchestration.db` and returns all deleted dispatch IDs so their
+    /// `subagent_parts/<dispatch_id>.json` files can be removed in sync.
+    pub fn purge_orchestration_for_session(&self, session_id: &str) -> StoreResult<Vec<String>> {
+        let like_pat = format!("%{session_id}%");
+        let mut dispatch_ids = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT d.id
+                 FROM orchestration_dispatches d
+                 JOIN orchestration_tasks t ON t.id = d.task_id
+                 LEFT JOIN orchestration_runs r ON r.id = t.run_id
+                 WHERE r.session_id = ?1 OR t.evidence_path LIKE ?2",
+            )?;
+            let rows = stmt.query_map(params![session_id, like_pat], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                dispatch_ids.push(row?);
+            }
+        }
+
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res: StoreResult<()> = (|| {
+            self.conn.execute(
+                "DELETE FROM orchestration_messages WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)",
+                params![session_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_gates WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)",
+                params![session_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_dispatches
+                 WHERE task_id IN (
+                     SELECT t.id FROM orchestration_tasks t
+                     LEFT JOIN orchestration_runs r ON r.id = t.run_id
+                     WHERE r.session_id = ?1 OR t.evidence_path LIKE ?2
+                 )",
+                params![session_id, like_pat],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_tasks
+                 WHERE run_id IN (SELECT id FROM orchestration_runs WHERE session_id = ?1)
+                    OR evidence_path LIKE ?2",
+                params![session_id, like_pat],
+            )?;
+            self.conn.execute(
+                "DELETE FROM orchestration_runs WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            let _ = self.conn.execute(
+                "DELETE FROM lane_outcomes WHERE run_id = ?1",
+                params![session_id],
+            );
+            let _ = self.conn.execute(
+                "DELETE FROM jev_verdict_history WHERE session_id = ?1",
+                params![session_id],
+            );
+            let _ = self.conn.execute(
+                "DELETE FROM kb_evolution_proposals WHERE run_id = ?1",
+                params![session_id],
+            );
+            let _ = self.conn.execute(
+                "DELETE FROM evolution_telemetry WHERE run_id = ?1",
+                params![session_id],
+            );
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                self.checkpoint_passive();
+                Ok(dispatch_ids)
             }
             Err(e) => {
                 let _ = self.conn.execute_batch("ROLLBACK;");

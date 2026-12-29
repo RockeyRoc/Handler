@@ -1207,6 +1207,8 @@ struct KbAssetQuery {
     #[serde(default)]
     doc: String,
     src: String,
+    #[serde(default)]
+    root: Option<String>,
 }
 
 fn is_kb_secret_blacklisted(rel_norm: &str) -> bool {
@@ -1252,24 +1254,112 @@ fn mime_for_asset(path: &std::path::Path) -> &'static str {
     }
 }
 
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex_str, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn find_asset_by_basename(dir: &std::path::Path, target_name: &str, max_depth: usize) -> Option<std::path::PathBuf> {
+    if max_depth == 0 || target_name.is_empty() {
+        return None;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut subdirs = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with('.') {
+            continue;
+        }
+        if p.is_file() && name_str.eq_ignore_ascii_case(target_name) {
+            return Some(p);
+        } else if p.is_dir() {
+            subdirs.push(p);
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = find_asset_by_basename(&sub, target_name, max_depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn collect_allowed_kb_roots(state: &GatewayState, requested_root: Option<&str>) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    let mut push_unique = |p: std::path::PathBuf| {
+        if let Ok(c) = p.canonicalize() {
+            if c.is_dir() && !roots.iter().any(|x| x == &c) {
+                roots.push(c);
+            }
+        }
+    };
+    if let Some(r) = state.get_kb_root() {
+        push_unique(r);
+    }
+    // Also read registered external KB sources from `<HANDLER_HOME>/handler.db` so multi-source previews work safely.
+    let db_file = handler_core::paths::db_path();
+    if db_file.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open(&db_file) {
+            if let Ok(mut stmt) = conn.prepare("SELECT location FROM kb_v2_external_sources WHERE enabled = 1") {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for loc in rows.flatten() {
+                        let clean = loc.strip_prefix(r"\\?\").unwrap_or(&loc).trim();
+                        if !clean.is_empty() {
+                            push_unique(std::path::PathBuf::from(clean));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // If a specific `root` hint was passed and matches one of the registered roots, prioritize it first.
+    if let Some(req) = requested_root.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(req_canon) = std::path::PathBuf::from(req.strip_prefix(r"\\?\").unwrap_or(req)).canonicalize() {
+            if let Some(pos) = roots.iter().position(|r| r == &req_canon) {
+                let chosen = roots.remove(pos);
+                roots.insert(0, chosen);
+            }
+        }
+    }
+    roots
+}
+
 /// Serves local Knowledge Base images & attachments (`GET /api/kb/asset?doc=...&src=...`)
-/// with strict canonicalization + root containment + ARTEX `CVE-2026-145661` secret blacklist.
+/// with strict canonicalization + root containment + secret blacklist.
 async fn handle_kb_asset(
     State(state): State<Arc<GatewayState>>,
     Query(q): Query<KbAssetQuery>,
 ) -> Response {
-    let Some(kb_root) = state.get_kb_root() else {
+    let allowed_roots = collect_allowed_kb_roots(&state, q.root.as_deref());
+    if allowed_roots.is_empty() {
         return (StatusCode::NOT_FOUND, "KB root not mounted").into_response();
-    };
-    let Ok(canon_root) = kb_root.canonicalize() else {
-        return (StatusCode::NOT_FOUND, "KB root invalid").into_response();
-    };
-    let clean_src = q
+    }
+    let clean_raw = q
         .src
         .trim()
         .trim_matches('"')
         .trim_matches('\'')
         .replace('\\', "/");
+    let clean_src = percent_decode_utf8(&clean_raw);
     if clean_src.is_empty()
         || clean_src.starts_with("http://")
         || clean_src.starts_with("https://")
@@ -1277,63 +1367,85 @@ async fn handle_kb_asset(
     {
         return (StatusCode::BAD_REQUEST, "Invalid local asset src").into_response();
     }
+    let clean_src_no_query = clean_src
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&clean_src)
+        .trim_start_matches("./");
+    let doc_clean = percent_decode_utf8(&q.doc.trim().replace('\\', "/"));
 
-    let doc_clean = q.doc.trim().replace('\\', "/");
-    let doc_dir = if doc_clean.is_empty() {
-        canon_root.clone()
-    } else {
-        canon_root
-            .join(&doc_clean)
-            .parent()
-            .unwrap_or(&canon_root)
-            .to_path_buf()
-    };
-
-    let candidates = [
-        doc_dir.join(&clean_src),
-        doc_dir.join("assets").join(&clean_src),
-        canon_root.join(&clean_src),
-        canon_root.join("assets").join(&clean_src),
-    ];
-
-    for cand in candidates {
-        let Ok(canon) = cand.canonicalize() else {
-            continue;
+    for canon_root in &allowed_roots {
+        let doc_dir = if doc_clean.is_empty() {
+            canon_root.clone()
+        } else {
+            canon_root
+                .join(&doc_clean)
+                .parent()
+                .unwrap_or(canon_root)
+                .to_path_buf()
         };
-        if !canon.starts_with(&canon_root) || !canon.is_file() {
-            continue;
-        }
-        let rel_norm = canon
-            .strip_prefix(&canon_root)
-            .unwrap_or(&canon)
-            .to_string_lossy()
-            .replace('\\', "/");
-        if is_kb_secret_blacklisted(&rel_norm) {
-            return (
-                StatusCode::FORBIDDEN,
-                "Blocked by ARTEX CVE-2026-145661 secret path guard",
-            )
-                .into_response();
-        }
-        match tokio::fs::read(&canon).await {
-            Ok(bytes) => {
-                let mut resp = (StatusCode::OK, bytes).into_response();
-                let headers = resp.headers_mut();
-                headers.insert(
-                    axum::http::header::CONTENT_TYPE,
-                    HeaderValue::from_static(mime_for_asset(&canon)),
-                );
-                headers.insert(
-                    axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
-                    HeaderValue::from_static("*"),
-                );
-                headers.insert(
-                    axum::http::header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=300"),
-                );
-                return resp;
+
+        let mut candidates = vec![
+            doc_dir.join(clean_src_no_query),
+            doc_dir.join("assets").join(clean_src_no_query),
+            doc_dir.join("images").join(clean_src_no_query),
+            doc_dir.join("img").join(clean_src_no_query),
+            canon_root.join(clean_src_no_query),
+            canon_root.join("assets").join(clean_src_no_query),
+            canon_root.join("images").join(clean_src_no_query),
+            canon_root.join("attachments").join(clean_src_no_query),
+        ];
+
+        // Obsidian-style bare filename fallback (`![[image.png]]` or `![image.png](image.png)` stored in sibling/attachment dirs)
+        if !clean_src_no_query.contains('/') {
+            if let Some(found) = find_asset_by_basename(&doc_dir, clean_src_no_query, 3) {
+                candidates.push(found);
+            } else if doc_dir != *canon_root {
+                if let Some(found) = find_asset_by_basename(canon_root, clean_src_no_query, 4) {
+                    candidates.push(found);
+                }
             }
-            Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Read asset failed").into_response(),
+        }
+
+        for cand in candidates {
+            let Ok(canon) = cand.canonicalize() else {
+                continue;
+            };
+            if !canon.starts_with(canon_root) || !canon.is_file() {
+                continue;
+            }
+            let rel_norm = canon
+                .strip_prefix(canon_root)
+                .unwrap_or(&canon)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_kb_secret_blacklisted(&rel_norm) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Blocked by secret path guard",
+                )
+                    .into_response();
+            }
+            match tokio::fs::read(&canon).await {
+                Ok(bytes) => {
+                    let mut resp = (StatusCode::OK, bytes).into_response();
+                    let headers = resp.headers_mut();
+                    headers.insert(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static(mime_for_asset(&canon)),
+                    );
+                    headers.insert(
+                        axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                        HeaderValue::from_static("*"),
+                    );
+                    headers.insert(
+                        axum::http::header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=300"),
+                    );
+                    return resp;
+                }
+                Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Read asset failed").into_response(),
+            }
         }
     }
 

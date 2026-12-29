@@ -1036,3 +1036,103 @@ fn update_node_content_persists_title_summary_metadata_and_parents() {
     assert_eq!(reloaded.metadata_json.as_deref(), Some(meta));
     assert_eq!(reloaded.parent_node_ids, vec!["root_1".to_string()]);
 }
+
+#[test]
+fn deleted_run_tombstone_prevents_audit_jsonl_resurrection_and_cascades_all_tables() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("handler.db");
+    let store = GraphStore::open(&db_path).unwrap();
+
+    let mut run = RunRecord::new(
+        "http://target.local",
+        "Verify delete_run global sync",
+        RunMode::OfflineSolo,
+        "deepseek-chat",
+    );
+    run.id = "run_deleted_tombstone_1".to_string();
+    store.create_run(&run).unwrap();
+
+    // Seed dependent rows in lane_outcomes & orchestration tables
+    store
+        .conn()
+        .execute(
+            "INSERT INTO lane_outcomes (lane_id, run_id, agent_id, last_confirmed_at, updated_at)
+             VALUES ('lane_1', ?1, 'web_auditor', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z')",
+            rusqlite::params![&run.id],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO orchestration_runs (id, session_id, name, mode, status, created_at, updated_at)
+             VALUES ('orch_1', ?1, 'sub', 'worker', 'done', 1, 1)",
+            rusqlite::params![&run.id],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO orchestration_tasks (id, run_id, title, spec, status, created_at, updated_at)
+             VALUES ('task_1', 'orch_1', 't', 's', 'done', 1, 1)",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO orchestration_dispatches (id, task_id, worker_kind, host_id, status, started_at)
+             VALUES ('disp_1', 'task_1', 'web_auditor', 'local', 'completed', 1)",
+            [],
+        )
+        .unwrap();
+
+    // Delete run -> cascades all tables and records tombstone in `deleted_runs`
+    store.delete_run(&run.id).unwrap();
+    assert!(store.list_runs().unwrap().is_empty());
+    assert!(store.list_lane_outcomes(&run.id).unwrap().is_empty());
+
+    // Even if a stale audit.jsonl still mentions the deleted run_id, reconcile MUST NOT resurrect it
+    let audit = dir.path().join("audit.jsonl");
+    std::fs::write(
+        &audit,
+        concat!(
+            "{\"timestamp\":\"2026-12-27T00:00:00Z\",\"run_id\":\"run_deleted_tombstone_1\",\"cwd\":\"/tmp\"}\n",
+            "{\"timestamp\":\"2026-12-27T00:01:00Z\",\"run_id\":\"run_alive_2\",\"cwd\":\"/tmp\"}\n"
+        ),
+    )
+    .unwrap();
+    let restored = store.reconcile_runs_from_audit_jsonl(&audit).unwrap();
+    assert_eq!(restored, 1, "only non-deleted run_alive_2 should be reconciled");
+    let runs = store.list_runs().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].id, "run_alive_2");
+
+    // Verify purge_orchestration_for_session returns dispatch IDs and deletes rows
+    let orch = GraphStore::open_in_memory().unwrap();
+    orch.conn()
+        .execute(
+            "INSERT INTO orchestration_runs (id, session_id, name, mode, status, created_at, updated_at)
+             VALUES ('orch_g1', 'run_deleted_tombstone_1', 'sub', 'worker', 'done', 1, 1)",
+            [],
+        )
+        .unwrap();
+    orch.conn()
+        .execute(
+            "INSERT INTO orchestration_tasks (id, run_id, title, spec, status, created_at, updated_at)
+             VALUES ('task_g1', 'orch_g1', 't', 's', 'done', 1, 1)",
+            [],
+        )
+        .unwrap();
+    orch.conn()
+        .execute(
+            "INSERT INTO orchestration_dispatches (id, task_id, worker_kind, host_id, status, started_at)
+             VALUES ('disp_g1', 'task_g1', 'web_auditor', 'local', 'completed', 1)",
+            [],
+        )
+        .unwrap();
+    let purged = orch
+        .purge_orchestration_for_session("run_deleted_tombstone_1")
+        .unwrap();
+    assert_eq!(purged, vec!["disp_g1".to_string()]);
+    assert!(orch.list_dispatches(None).unwrap().is_empty());
+}

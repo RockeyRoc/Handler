@@ -4,10 +4,6 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Import,
   Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
   RefreshCw,
   Upload,
@@ -52,9 +48,20 @@ import { AssetTreeSidebar } from "./asset-graph/AssetTreeSidebar";
 import { ForceGraphCanvas } from "./asset-graph/ForceGraphCanvas";
 import { AssetInspectorPane } from "./asset-graph/AssetInspectorPane";
 import { SrcReportDrawer } from "./asset-graph/SrcReportDrawer";
+import {
+  UNIFIED_ASSET_META,
+  UNIFIED_ASSET_ORDER,
+  UNIFIED_STATUS_RINGS,
+  mapAssetNodeToBucket,
+  mapAssetNodeToPrimaryTab,
+  type UnifiedAssetBucket,
+} from "./asset-graph/assetSync";
 
 export interface AssetGraphModalProps {
   open: boolean;
+  embedded?: boolean;
+  initialFocusedNodeId?: string | null;
+  companiesCount?: number;
   workspace: WorkspaceSummaryDto;
   onClose: () => void;
   onJumpToRun: (runId: string) => void;
@@ -70,6 +77,9 @@ const RIGHT_MAX_W = 520;
 
 export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   open,
+  embedded = false,
+  initialFocusedNodeId = null,
+  companiesCount = 0,
   workspace,
   onClose,
   onJumpToRun,
@@ -79,7 +89,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
 }) => {
   const [data, setData] = useState<AssetGraphViewDto | null>(null);
   const [loading, setLoading] = useState(false);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(initialFocusedNodeId);
 
   // Smooth canvas focus request triggered when clicking left tree nodes
   const [focusRequestSeq, setFocusRequestSeq] = useState(0);
@@ -88,14 +98,15 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ExtendedStatusFilter>("all");
+  const [activeTypeFilter, setActiveTypeFilter] = useState<UnifiedAssetBucket | null>(null);
   const [activeSeverities, setActiveSeverities] = useState<Set<SeverityFilterKey>>(new Set());
   const [filterPendingVerify, setFilterPendingVerify] = useState(false);
 
-  // 3-Pane Collapsible & Resizable State
+  // 3-Pane Collapsible & Resizable State (both sidebars default collapsed when embedded)
   const [leftWidth, setLeftWidth] = useState(280);
   const [rightWidth, setRightWidth] = useState(392);
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(embedded);
+  const [rightCollapsed, setRightCollapsed] = useState(embedded);
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const resizeOriginRef = useRef<{ startX: number; startW: number }>({ startX: 0, startW: 0 });
 
@@ -144,6 +155,14 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     void loadGraph();
   }, [open, loadGraph]);
 
+  // Honor external focus request (e.g. clicking "定位节点 ↗" from 资产 or 发现)
+  useEffect(() => {
+    if (!initialFocusedNodeId) return;
+    setSelectedNodeId(initialFocusedNodeId);
+    setFocusTargetNodeId(initialFocusedNodeId);
+    setFocusRequestSeq((s) => s + 1);
+  }, [initialFocusedNodeId]);
+
   // Listen for live Tauri asset-graph & L3 honeypot security alerts
   useEffect(() => {
     if (!open) return;
@@ -190,21 +209,21 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     };
   }, [open, workspace.slug, workspace.path, loadGraph]);
 
-  // Escape key closes report drawer first, otherwise closes modal
+  // Escape key closes report drawer first, otherwise closes modal (modal mode only)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (generatedReport) {
           setGeneratedReport(null);
-        } else {
+        } else if (!embedded) {
           onClose();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, generatedReport, onClose]);
+  }, [open, embedded, generatedReport, onClose]);
 
   // Drag-resize handlers for left & right sidebars
   useEffect(() => {
@@ -263,12 +282,35 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     [fullGraph.enrichedNodes],
   );
 
-  // Real-time search (domain / path / fingerprint / vuln / notes) + status + severity filters
+  // Unified 7-bucket counts for Image 4 floating legend (aligned with 资产 tabs)
+  const legendTypeCounts = useMemo(() => {
+    const counts: Record<UnifiedAssetBucket, number> = {
+      company: companiesCount,
+      root_domain: 0,
+      ip: 0,
+      subdomain: 0,
+      app: 0,
+      service: 0,
+      endpoint: 0,
+    };
+    for (const item of fullGraph.enrichedNodes) {
+      const bucket = mapAssetNodeToPrimaryTab(item.node);
+      if (bucket) counts[bucket] += 1;
+    }
+    return counts;
+  }, [fullGraph.enrichedNodes, companiesCount]);
+
+  // Real-time search (domain / path / fingerprint / vuln / notes) + status + type + severity filters
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matchedIds = new Set<string>();
 
     const filteredEnriched = fullGraph.enrichedNodes.filter((item) => {
+      if (activeTypeFilter && activeTypeFilter !== "company") {
+        const b = mapAssetNodeToBucket(item.node);
+        if (b !== activeTypeFilter) return false;
+      }
+
       if (statusFilter === "suspected_honeypot") {
         if (!item.suspectedHoneypot) return false;
       } else if (statusFilter !== "all") {
@@ -320,7 +362,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
       forceNodes: filteredForceNodes,
       forceEdges: filteredForceEdges,
     };
-  }, [fullGraph, searchQuery, statusFilter, activeSeverities, filterPendingVerify]);
+  }, [fullGraph, searchQuery, statusFilter, activeTypeFilter, activeSeverities, filterPendingVerify]);
 
   const selectedEnriched = useMemo(() => {
     if (!selectedNodeId) return null;
@@ -600,25 +642,151 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   if (!open) return null;
 
   const summary = data?.summary;
+  const inScopeTotal =
+    summary?.total_in_scope ??
+    fullGraph.enrichedNodes.filter((n) => n.node.test_status !== "out_of_scope").length;
+  const testedTotal =
+    summary?.tested_in_scope ??
+    fullGraph.enrichedNodes.filter((n) => n.node.test_status === "tested").length;
 
-  const modalContent = (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4">
-      <div className="w-full max-w-[1600px] h-[92vh] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden animate-modal-in">
+  // Image 4 floating top-left legend card (100% color-aligned with 资产 & 发现)
+  const floatingLegendCard = (
+    <div className="w-[264px] rounded-2xl bg-[var(--bg-card)]/94 backdrop-blur-md border border-[var(--border-subtle)] shadow-xl p-3.5 space-y-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] tracking-tight">
+          In scope {inScopeTotal} · Tested {testedTotal}
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadGraph()}
+          className="p-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+          title="刷新态势图"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+        {UNIFIED_ASSET_ORDER.map((key) => {
+          const meta = UNIFIED_ASSET_META[key];
+          const active = activeTypeFilter === key;
+          const cnt = legendTypeCounts[key] ?? 0;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() =>
+                setActiveTypeFilter((prev) => (prev === key ? null : key))
+              }
+              className={`flex items-center justify-between gap-1 px-2.5 py-1 rounded-full border transition text-left ${
+                active
+                  ? "bg-[var(--bg-popover)] border-[var(--border-strong)] text-[var(--text-primary)] font-medium"
+                  : "bg-[var(--bg-canvas)]/90 border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)]"
+              }`}
+              title={`点击筛选「${meta.label}」节点`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: meta.color }}
+                />
+                <span className="truncate">{meta.label}</span>
+              </span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)] shrink-0">
+                {cnt}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between text-[10.5px]">
+        {UNIFIED_STATUS_RINGS.map((st) => {
+          const active = statusFilter === st.key;
+          return (
+            <button
+              key={st.key}
+              type="button"
+              onClick={() =>
+                setStatusFilter((prev) => (prev === st.key ? "all" : st.key))
+              }
+              className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full transition ${
+                active
+                  ? "bg-[var(--bg-popover)] text-[var(--text-primary)] font-medium"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+              title={`按「${st.label}」筛选`}
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full border-2 shrink-0"
+                style={{ borderColor: st.color }}
+              />
+              <span>{st.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const shellContent = (
+    <div
+      className={
+        embedded
+          ? "flex-1 min-h-0 h-full w-full flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
+          : "w-full max-w-[1600px] h-[calc(100vh-56px)] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl flex flex-col overflow-hidden animate-modal-in"
+      }
+    >
         {/* Top Toolbar */}
-        <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 flex items-center justify-between gap-3 shrink-0">
-          {/* Left: Collapse Toggle + Project Name + Mode Badge */}
+        <div className="px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/80 flex items-center justify-between gap-3 shrink-0">
+          {/* Left: Collapse Toggle (global icon style) + Project Name + Mode Badge */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setLeftCollapsed((v) => !v)}
-              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition shrink-0"
+              className={`p-1.5 rounded-full border transition shrink-0 ${
+                !leftCollapsed
+                  ? "bg-[var(--bg-pill-selected)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
               title={leftCollapsed ? "展开左侧资产树" : "收起左侧资产树"}
             >
-              {leftCollapsed ? (
-                <PanelLeftOpen className="w-3.5 h-3.5" />
-              ) : (
-                <PanelLeftClose className="w-3.5 h-3.5" />
-              )}
+              <svg className="w-4 h-4" viewBox="0 0 18 18" fill="none">
+                <rect
+                  x="2.2"
+                  y="2.2"
+                  width="13.6"
+                  height="13.6"
+                  rx="3"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                />
+                <line
+                  x1="6.6"
+                  y1="2.2"
+                  x2="6.6"
+                  y2="15.8"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                />
+                {leftCollapsed ? (
+                  <path
+                    d="M10.1 6.7L12.4 9L10.1 11.3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <path
+                    d="M12.2 6.7L9.9 9L12.2 11.3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+              </svg>
             </button>
 
             <Network className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -627,7 +795,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                 {workspace.display_name || workspace.slug}
               </h2>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono uppercase shrink-0">
-                {data?.project_mode || workspace.project_mode || "pentest"}
+                {data?.project_mode || workspace.project_mode || "src"}
               </span>
             </div>
           </div>
@@ -725,24 +893,61 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             <button
               type="button"
               onClick={() => setRightCollapsed((v) => !v)}
-              className="p-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+              className={`p-1.5 rounded-full border transition ${
+                !rightCollapsed
+                  ? "bg-[var(--bg-pill-selected)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-card)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
               title={rightCollapsed ? "展开右侧详情面板" : "收起右侧详情面板"}
             >
-              {rightCollapsed ? (
-                <PanelRightOpen className="w-3.5 h-3.5" />
-              ) : (
-                <PanelRightClose className="w-3.5 h-3.5" />
-              )}
+              <svg className="w-4 h-4" viewBox="0 0 18 18" fill="none">
+                <rect
+                  x="2.2"
+                  y="2.2"
+                  width="13.6"
+                  height="13.6"
+                  rx="3"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                />
+                <line
+                  x1="11.4"
+                  y1="2.2"
+                  x2="11.4"
+                  y2="15.8"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                />
+                {rightCollapsed ? (
+                  <path
+                    d="M7.9 6.7L5.6 9L7.9 11.3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : (
+                  <path
+                    d="M5.8 6.7L8.1 9L5.8 11.3"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+              </svg>
             </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-              title="关闭工作台 (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                title="关闭工作台 (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -907,17 +1112,20 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             focusTargetNodeId={focusTargetNodeId}
             activeSeverities={activeSeverities}
             filterPendingVerify={filterPendingVerify}
+            topLeftOverlay={floatingLegendCard}
             onToggleSeverity={handleToggleSeverity}
             onClearSeverities={() => {
               setActiveSeverities(new Set());
               setFilterPendingVerify(false);
+              setActiveTypeFilter(null);
+              setStatusFilter("all");
             }}
             onSelectNode={(id) => handleSelectNode(id, false)}
             onLaunchWithTarget={
               onLaunchWithTarget
                 ? (target) => {
                     onLaunchWithTarget(target);
-                    onClose();
+                    if (!embedded) onClose();
                   }
                 : undefined
             }
@@ -963,7 +1171,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
                 onSelectTraffic={handleSelectTraffic}
                 onJumpToRun={(runId) => {
                   onJumpToRun(runId);
-                  onClose();
+                  if (!embedded) onClose();
                 }}
                 onStatusToast={onStatusToast}
               />
@@ -971,6 +1179,24 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {shellContent}
+        <SrcReportDrawer
+          report={generatedReport}
+          onClose={() => setGeneratedReport(null)}
+          onCopied={(label) => onStatusToast(`已复制「${label}」到剪贴板`)}
+        />
+      </>
+    );
+  }
+
+  const modalContent = (
+    <div className="fixed top-9 inset-x-0 bottom-0 z-[80] flex items-center justify-center bg-black/72 backdrop-blur-xs p-3 sm:p-4">
+      {shellContent}
 
       {/* SRC Standard Report Preview & Per-Field One-Click Copy Drawer */}
       <SrcReportDrawer

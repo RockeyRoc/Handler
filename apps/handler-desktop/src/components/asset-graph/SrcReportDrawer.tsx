@@ -118,7 +118,7 @@ export const SrcReportDrawer: React.FC<SrcReportDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-end bg-black/55 backdrop-blur-xs"
+      className="fixed top-9 inset-x-0 bottom-0 z-[60] flex items-center justify-end bg-black/55 backdrop-blur-xs"
       onClick={onClose}
     >
       <div

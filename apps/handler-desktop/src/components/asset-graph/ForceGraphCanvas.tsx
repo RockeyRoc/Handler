@@ -23,6 +23,7 @@ import {
   type EnrichedAssetNode,
   type SeverityFilterKey,
 } from "./graphHelpers";
+import { UNIFIED_ASSET_META, mapAssetNodeToBucket } from "./assetSync";
 
 interface ForceGraphCanvasProps {
   nodes: EnrichedAssetNode[];
@@ -33,6 +34,7 @@ interface ForceGraphCanvasProps {
   focusTargetNodeId: string | null;
   activeSeverities: Set<SeverityFilterKey>;
   filterPendingVerify?: boolean;
+  topLeftOverlay?: React.ReactNode;
   onToggleSeverity: (sev: SeverityFilterKey) => void;
   onClearSeverities: () => void;
   onSelectNode: (nodeId: string | null) => void;
@@ -53,21 +55,31 @@ const SEVERITY_LEGEND: Array<{ key: SeverityFilterKey; label: string; dotVar: st
 ];
 
 const SEV_COLORS: Record<string, { fill: string; stroke: string; glow: string }> = {
-  critical: { fill: "#ef4444", stroke: "#fca5a5", glow: "rgba(239,68,68,0.28)" },
-  high: { fill: "#f97316", stroke: "#fdba74", glow: "rgba(249,115,22,0.26)" },
-  medium: { fill: "#eab308", stroke: "#fde047", glow: "rgba(234,179,8,0.22)" },
-  low: { fill: "#38bdf8", stroke: "#7dd3fc", glow: "rgba(56,189,248,0.22)" },
+  critical: { fill: "#fb7185", stroke: "#fda4af", glow: "rgba(251,113,133,0.32)" },
+  high: { fill: "#fb923c", stroke: "#fdba74", glow: "rgba(251,146,60,0.28)" },
+  medium: { fill: "#fbbf24", stroke: "#fde047", glow: "rgba(251,191,36,0.25)" },
+  low: { fill: "#38bdf8", stroke: "#7dd3fc", glow: "rgba(56,189,248,0.24)" },
 };
 
 const TYPE_COLORS: Record<string, { fill: string; stroke: string }> = {
-  root_domain: { fill: "#6366f1", stroke: "#a5b4fc" },
-  subdomain: { fill: "#3b82f6", stroke: "#93c5fd" },
-  site: { fill: "#10b981", stroke: "#6ee7b7" },
-  service: { fill: "#14b8a6", stroke: "#5eead4" },
-  endpoint: { fill: "#64748b", stroke: "#cbd5e1" },
-  parameter: { fill: "#8b5cf6", stroke: "#c4b5fd" },
-  fingerprint: { fill: "#06b6d4", stroke: "#67e8f9" },
-  credential_ref: { fill: "#f43f5e", stroke: "#fda4af" },
+  root_domain: { fill: UNIFIED_ASSET_META.root_domain.color, stroke: UNIFIED_ASSET_META.root_domain.stroke },
+  ip: { fill: UNIFIED_ASSET_META.ip.color, stroke: UNIFIED_ASSET_META.ip.stroke },
+  subdomain: { fill: UNIFIED_ASSET_META.subdomain.color, stroke: UNIFIED_ASSET_META.subdomain.stroke },
+  site: { fill: UNIFIED_ASSET_META.app.color, stroke: UNIFIED_ASSET_META.app.stroke },
+  app: { fill: UNIFIED_ASSET_META.app.color, stroke: UNIFIED_ASSET_META.app.stroke },
+  service: { fill: UNIFIED_ASSET_META.service.color, stroke: UNIFIED_ASSET_META.service.stroke },
+  endpoint: { fill: UNIFIED_ASSET_META.endpoint.color, stroke: UNIFIED_ASSET_META.endpoint.stroke },
+  parameter: { fill: UNIFIED_ASSET_META.endpoint.color, stroke: UNIFIED_ASSET_META.endpoint.stroke },
+  fingerprint: { fill: UNIFIED_ASSET_META.app.color, stroke: UNIFIED_ASSET_META.app.stroke },
+  credential_ref: { fill: UNIFIED_ASSET_META.company.color, stroke: UNIFIED_ASSET_META.company.stroke },
+};
+
+const TEST_STATUS_RING_COLORS: Record<string, string> = {
+  tested: "#34d399",
+  in_progress: "#f59e0b",
+  testing: "#f59e0b",
+  untested: "#71717a",
+  out_of_scope: "#52525b",
 };
 
 function shortLabel(text: string, max = 22): string {
@@ -90,6 +102,7 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
   focusTargetNodeId,
   activeSeverities,
   filterPendingVerify = false,
+  topLeftOverlay,
   onToggleSeverity,
   onClearSeverities,
   onSelectNode,
@@ -269,20 +282,26 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
       const inFocus = !hopSet || hopSet.has(id);
 
       const sevPalette = item.highestSeverity ? SEV_COLORS[item.highestSeverity] : null;
-      const typePalette = TYPE_COLORS[item.node.asset_type] ?? TYPE_COLORS.site;
-      const fill = sevPalette ? sevPalette.fill : typePalette.fill;
+      const unifiedBucket = mapAssetNodeToBucket(item.node);
+      const typePalette =
+        (unifiedBucket ? TYPE_COLORS[unifiedBucket] : null) ??
+        TYPE_COLORS[item.node.asset_type] ??
+        TYPE_COLORS.site;
+      const statusRing =
+        TEST_STATUS_RING_COLORS[item.node.test_status] ?? TEST_STATUS_RING_COLORS.untested;
+      const fill = typePalette.fill;
       const stroke = isSelected
         ? "#ffffff"
         : sevPalette
           ? sevPalette.stroke
-          : typePalette.stroke;
+          : statusRing;
 
       ctx.globalAlpha = inFocus ? 1 : 0.2;
 
       // Lightweight halo ring (zero expensive Gaussian blur filter!)
       if (sevPalette || isSelected || isHovered) {
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r + (isSelected ? 7 : 5), 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, r + (isSelected ? 7 : 5.5), 0, Math.PI * 2);
         ctx.fillStyle = sevPalette
           ? sevPalette.glow
           : isSelected
@@ -303,22 +322,32 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         ctx.restore();
       }
 
-      // Main node circle
+      // Main node circle (fill = unified asset type color; stroke = test status ring)
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
       ctx.fillStyle = fill;
       ctx.fill();
-      ctx.lineWidth = isSelected ? 2.6 : isHovered ? 2.1 : 1.3;
+      ctx.lineWidth = isSelected ? 2.8 : isHovered ? 2.4 : 2.1;
       ctx.strokeStyle = stroke;
       ctx.stroke();
 
-      // Vulnerability count badge inside/top-right of node
-      if (item.vulns.length > 0 && r >= 10) {
+      // Vulnerability count badge in aligned severity color
+      if (item.vulns.length > 0) {
+        const badgeR = Math.max(5.5, Math.min(8, r * 0.55));
+        const bx = pt.x + r * 0.78;
+        const by = pt.y - r * 0.78;
+        ctx.beginPath();
+        ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+        ctx.fillStyle = sevPalette ? sevPalette.fill : "#fb7185";
+        ctx.fill();
+        ctx.strokeStyle = isLight ? "#ffffff" : "#090c11";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
         ctx.fillStyle = "#ffffff";
-        ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(r * 0.65)))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.font = `700 ${Math.max(8, Math.round(badgeR * 1.15))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(String(item.vulns.length), pt.x, pt.y + 0.5);
+        ctx.fillText(String(item.vulns.length), bx, by + 0.5);
       }
 
       // Manual override lock dot (top-right amber pip)
@@ -818,42 +847,48 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         }}
       />
 
-      {/* Top-Left Minimal Status & Focus HUD */}
-      <div className="pointer-events-none absolute top-3 left-3.5 z-10 flex items-center gap-2 flex-wrap">
-        <div className="pointer-events-auto inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-popover)]/85 backdrop-blur-md border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] shadow-sm">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          <span className="font-medium text-[var(--text-primary)]">
-            {layoutMode === "force" ? "力导向网状视图" : "分层拓扑视图"}
-          </span>
-          <span className="text-[var(--text-muted)]">·</span>
-          <span className="font-mono text-[10px]">
-            {nodes.length} 节点 / {forceEdges.length} 连线
-          </span>
-        </div>
-
-        {focalId && dimUnrelated && (
-          <button
-            type="button"
-            onClick={() => setDimUnrelated(false)}
-            className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-popover)]/90 backdrop-blur-md border border-[var(--border-strong)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition shadow-sm"
-            title="点击恢复全部节点 100% 透明度"
-          >
-            <span>1跳邻域聚焦</span>
-            <RotateCcw className="w-2.5 h-2.5" />
-          </button>
-        )}
-
-        {(activeSeverities.size > 0 || filterPendingVerify) && (
-          <button
-            type="button"
-            onClick={onClearSeverities}
-            className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-popover)]/90 border border-[var(--border-strong)] text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-          >
-            <span>
-              清除过滤 ({activeSeverities.size + (filterPendingVerify ? 1 : 0)})
+      {/* Top-Left Legend / Status HUD */}
+      <div className="pointer-events-none absolute top-3.5 left-3.5 z-10 flex flex-col items-start gap-2">
+        {topLeftOverlay ? (
+          <div className="pointer-events-auto">{topLeftOverlay}</div>
+        ) : (
+          <div className="pointer-events-auto inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[var(--bg-popover)]/85 backdrop-blur-md border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] shadow-sm">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            <span className="font-medium text-[var(--text-primary)]">
+              {layoutMode === "force" ? "力导向网状视图" : "分层拓扑视图"}
             </span>
-          </button>
+            <span className="text-[var(--text-muted)]">·</span>
+            <span className="font-mono text-[10px]">
+              {nodes.length} 节点 / {forceEdges.length} 连线
+            </span>
+          </div>
         )}
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {focalId && dimUnrelated && (
+            <button
+              type="button"
+              onClick={() => setDimUnrelated(false)}
+              className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-popover)]/90 backdrop-blur-md border border-[var(--border-strong)] text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition shadow-sm"
+              title="点击恢复全部节点 100% 透明度"
+            >
+              <span>1跳邻域聚焦</span>
+              <RotateCcw className="w-2.5 h-2.5" />
+            </button>
+          )}
+
+          {(activeSeverities.size > 0 || filterPendingVerify) && (
+            <button
+              type="button"
+              onClick={onClearSeverities}
+              className="pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-popover)]/90 border border-[var(--border-strong)] text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+            >
+              <span>
+                清除过滤 ({activeSeverities.size + (filterPendingVerify ? 1 : 0)})
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Top-Right Compact Edge Legend */}

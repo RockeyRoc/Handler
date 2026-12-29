@@ -8,7 +8,10 @@ use crate::assets::{desktop_control_base_url, is_desktop_running, resolve_all_as
 use anyhow::Result;
 use clap::Args;
 use handler_brain::{MemoryCleanReport, SharedMemoryEngine};
-use handler_core::{handler_home_dir, GlobalConfig, Workspace};
+use handler_core::{
+    handler_home_dir, normalize_project_workspace, DoctorNormalizationReport, GlobalConfig,
+    Workspace, DEFAULT_ARCHIVE_BYTES_THRESHOLD, DEFAULT_ARCHIVE_FILE_COUNT_THRESHOLD,
+};
 use handler_execd::ExecdRequest;
 use handler_runtime::{HandlerRuntime, RuntimeClientSurface};
 use serde::{Deserialize, Serialize};
@@ -29,6 +32,12 @@ pub struct DoctorArgs {
     /// Optional explicit path to `shared_memory.db` when running `--clean-memory`
     #[arg(long)]
     pub memory_db: Option<PathBuf>,
+    /// Inspect or normalize a project workspace (defaults to safe dry-run; pass `--apply` to execute)
+    #[arg(long)]
+    pub normalize_project: Option<PathBuf>,
+    /// Explicitly approve applying `--normalize-project` moves (otherwise strictly dry-run)
+    #[arg(long, default_value_t = false)]
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,6 +56,8 @@ pub struct DoctorReport {
     pub total_mcp_tools: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_clean: Option<MemoryCleanReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_normalization: Option<DoctorNormalizationReport>,
 }
 
 pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
@@ -54,6 +65,43 @@ pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
     let cfg = GlobalConfig::load_or_default(&assets.config_path);
     let mut rows = Vec::new();
     let mut memory_clean_report: Option<MemoryCleanReport> = None;
+    let mut project_normalization: Option<DoctorNormalizationReport> = None;
+
+    if let Some(ref proj_path) = args.normalize_project {
+        let dry_run = !args.apply;
+        match normalize_project_workspace(
+            proj_path,
+            dry_run,
+            args.apply,
+            DEFAULT_ARCHIVE_FILE_COUNT_THRESHOLD,
+            DEFAULT_ARCHIVE_BYTES_THRESHOLD,
+        ) {
+            Ok(rep) => {
+                rows.push(DoctorCheckRow {
+                    category: "Doctor".into(),
+                    item: "Normalize Project".into(),
+                    status: "OK".into(),
+                    detail: format!(
+                        "dry_run={} scanned={} items={} moved={} silent_deletions=0 [{}]",
+                        rep.dry_run,
+                        rep.total_files_scanned,
+                        rep.items.len(),
+                        rep.moved_count,
+                        proj_path.display()
+                    ),
+                });
+                project_normalization = Some(rep);
+            }
+            Err(e) => {
+                rows.push(DoctorCheckRow {
+                    category: "Doctor".into(),
+                    item: "Normalize Project".into(),
+                    status: "FAIL".into(),
+                    detail: format!("failed: {e}"),
+                });
+            }
+        }
+    }
 
     if args.clean_memory {
         let home = handler_home_dir();
@@ -287,6 +335,7 @@ pub async fn run_doctor(args: DoctorArgs) -> Result<DoctorReport> {
         lazy_mcp_first_turn_tokens: metrics.first_turn_estimated_tokens,
         total_mcp_tools: metrics.total_registered_tools,
         memory_clean: memory_clean_report,
+        project_normalization,
     };
 
     if args.json {

@@ -881,6 +881,55 @@ impl DesktopState {
                 env_map.insert("OPENCODE_CONFIG_CONTENT".to_string(), inline_cfg);
             }
         }
+        let mut _temp_codex_home_guard: Option<TempDirCleanup> = None;
+        if matches!(lower.as_str(), "codex" | "codex_cli") {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "handler_codex_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..10]
+            ));
+            if fs::create_dir_all(&tmp_dir).is_ok() {
+                let toml_body = format!(
+                    "model_provider = \"handler\"\nmodel = \"{}\"\n\n[model_providers.handler]\nname = \"Handler\"\nbase_url = \"{}\"\nenv_key = \"OPENAI_API_KEY\"\nwire_api = \"responses\"\n",
+                    gw_model_id.replace('"', ""),
+                    endpoint.replace('"', "")
+                );
+                let _ = fs::write(tmp_dir.join("config.toml"), toml_body);
+                env_map.insert("CODEX_HOME".to_string(), tmp_dir.to_string_lossy().to_string());
+                _temp_codex_home_guard = Some(TempDirCleanup(tmp_dir));
+            }
+        }
+        let mut _temp_openclaw_guard: Option<TempDirCleanup> = None;
+        if lower == "openclaw" {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "handler_openclaw_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..10]
+            ));
+            if fs::create_dir_all(&tmp_dir).is_ok() {
+                let oc_cfg = serde_json::json!({
+                    "models": {
+                        "providers": {
+                            "handler": {
+                                "baseUrl": endpoint,
+                                "apiKey": "handler-local-gateway",
+                                "api": "openai-completions",
+                                "models": [{ "id": gw_model_id, "name": "Handler Gateway" }]
+                            }
+                        }
+                    },
+                    "agents": {
+                        "defaults": {
+                            "model": { "primary": format!("handler/{gw_model_id}") }
+                        }
+                    }
+                })
+                .to_string();
+                let cfg_file = tmp_dir.join("openclaw.json");
+                let _ = fs::write(&cfg_file, oc_cfg);
+                env_map.insert("OPENCLAW_CONFIG_PATH".to_string(), cfg_file.to_string_lossy().to_string());
+                env_map.insert("OPENCLAW_GATEWAY_URL".to_string(), endpoint.clone());
+                _temp_openclaw_guard = Some(TempDirCleanup(tmp_dir));
+            }
+        }
         let mut _temp_grok_home_guard: Option<TempDirCleanup> = None;
         if matches!(lower.as_str(), "grok" | "gork" | "grok_cli" | "grok-cli") {
             let tmp_dir = std::env::temp_dir().join(format!(
@@ -1055,13 +1104,10 @@ impl DesktopState {
                 a
             }
             "codex" | "codex_cli" => {
-                // Per-process isolated Codex CLI launch: ignore global ~/.codex/config.toml and route
-                // OpenAI Responses API (/v1/responses) directly into Handler's local gateway & active model.
-                // H-07: Removed hardcoded `--dangerously-bypass-approvals-and-sandbox`; use explicit sandbox mode.
+                // Per-process isolated Codex CLI launch via isolated `CODEX_HOME` (compatible across all Codex CLI versions).
                 let mut a = vec![
                     "exec".to_string(),
                     "--json".to_string(),
-                    "--ignore-user-config".to_string(),
                     "--skip-git-repo-check".to_string(),
                     "--ephemeral".to_string(),
                     "--sandbox".to_string(),
@@ -1255,7 +1301,9 @@ impl DesktopState {
                     .args(&args);
                 c
             } else if ext == "mjs" || ext == "js" || ext == "cjs" {
-                let mut c = hidden_command("node");
+                let node_bin = resolve_cli_binary_path("node")
+                    .unwrap_or_else(|| PathBuf::from("node"));
+                let mut c = hidden_command(&node_bin);
                 c.arg(resolved).args(&args);
                 c
             } else if cfg!(windows) && (ext == "cmd" || ext == "bat") {
@@ -1700,7 +1748,7 @@ impl DesktopState {
             if let Ok(client) = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(15))
-                .user_agent("Handler-Desktop/0.8.0")
+                .user_agent("Handler-Desktop/0.9.0")
                 .build()
             {
                 // 1. Prefer single-file registry.json first (avoids 60 req/h GitHub Contents API rate limit)
@@ -2151,7 +2199,7 @@ impl DesktopState {
             let client = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(8))
                 .timeout(Duration::from_secs(25))
-                .user_agent("Handler-Desktop/0.8.0")
+                .user_agent("Handler-Desktop/0.9.0")
                 .build()?;
 
             // 1a. v0.6.6 §6.4: Full recursive directory download via GitHub Trees API (NEVER download only single SKILL.md!).
@@ -2728,6 +2776,38 @@ impl DesktopState {
         )?)
     }
 
+    pub fn distill_conversation_to_skill(
+        &self,
+        workspace_path: &Path,
+        run_id: Option<&str>,
+        skill_name: Option<&str>,
+        category: Option<&str>,
+        focus_hint: Option<&str>,
+    ) -> anyhow::Result<SkillOptProposal> {
+        let ws = Workspace::open(workspace_path)?;
+        let gstore = GraphStore::open(&ws.graph_db_path())?;
+        let target_run = match run_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => gstore
+                .list_runs()?
+                .into_iter()
+                .next()
+                .map(|r| r.id)
+                .ok_or_else(|| anyhow::anyhow!("当前工作区暂无可提炼的对话任务记录"))?,
+        };
+        let graph = gstore.load_graph(&target_run)?;
+        let brain = BrainStore::open(&self.brain_db_path)?;
+        let cat = category.unwrap_or("meta-orchestration");
+        Ok(SkillOptEngine::distill_conversation_to_new_skill(
+            &brain,
+            skill_name,
+            cat,
+            &self.user_skills_dir,
+            &graph,
+            focus_hint,
+        )?)
+    }
+
     pub fn list_skill_opt_proposals(
         &self,
         status: Option<&str>,
@@ -3038,6 +3118,35 @@ fn resolve_native_bundled_cli_path(target: &str) -> Option<PathBuf> {
         for root in roots {
             for ext in exts {
                 let cand = root.join(format!("agy{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    } else if target == "opencode" || target == "cyberstrike" {
+        let exts: &[&str] = if cfg!(windows) {
+            &[".exe", ".ps1", ".cmd", ".bat", ""]
+        } else {
+            &[""]
+        };
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(ref h) = home {
+            roots.push(h.join(format!(".{target}")).join("bin"));
+            roots.push(h.join(".local").join("bin"));
+            roots.push(h.join(".bun").join("bin"));
+        }
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let la = PathBuf::from(local_app);
+            roots.push(la.join(target));
+            roots.push(la.join(target).join("bin"));
+            roots.push(la.join("Programs").join(target));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            roots.push(PathBuf::from(appdata).join("npm"));
+        }
+        for root in roots {
+            for ext in exts {
+                let cand = root.join(format!("{target}{ext}"));
                 if cand.is_file() {
                     return Some(cand);
                 }

@@ -1123,14 +1123,39 @@ pub fn master_worker_extra_tools_for_state(_state: &DesktopState) -> Vec<Value> 
     master_worker_extra_tools_builtin_only()
 }
 
+/// Lists all specialist + user-custom agent slugs from `AgentRegistryManager` so Commander
+/// subagent dispatch stays 100% consistent with the `智能体` management center.
+pub fn list_registry_specialist_slugs() -> String {
+    let mgr = handler_core::agents_registry::AgentRegistryManager::default();
+    let mut slugs: Vec<String> = mgr
+        .list_all()
+        .into_iter()
+        .filter(|a| {
+            matches!(
+                a.group,
+                handler_core::agents_registry::AgentGroup::SpecialistPreset
+                    | handler_core::agents_registry::AgentGroup::Custom
+            ) || matches!(a.slug.as_str(), "worker" | "reviewer" | "judge")
+        })
+        .map(|a| format!("{} ({})", a.slug, a.name))
+        .collect();
+    if slugs.is_empty() {
+        slugs.push(
+            "recon, web_auditor, crypto_decoder, pwn_reverse, worker, reviewer, ai_security_auditor"
+                .to_string(),
+        );
+    }
+    slugs.join(", ")
+}
+
 fn master_worker_extra_tools_builtin_only() -> Vec<Value> {
-    let specialist_ids = "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor";
+    let specialist_ids = list_registry_specialist_slugs();
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": "delegate_to_worker",
-                "description": "Delegate a focused micro-task to a built-in Specialist Subagent (`recon_scout`, `web_auditor`, `crypto_decoder`, `pwn_reverse`, `exploit_builder`, `forensics_observer`, `ai_security_auditor`) following the active main route (or using the Handler routing group's Soldier slot when a Handler routing group is selected). External CLIs are restricted to Cluster (Swarm) mode only.",
+                "description": format!("Delegate a focused micro-task to a built-in Specialist or user Custom Agent ({specialist_ids}) following the active main route (or Soldier slot when a Handler routing group is selected). External CLIs are restricted to Cluster (Swarm) mode only."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1195,15 +1220,16 @@ pub fn swarm_extra_tools_for_state(state: &DesktopState) -> Vec<Value> {
 }
 
 fn swarm_extra_tools_with_clis(installed_clis: &[(String, String, String)]) -> Vec<Value> {
+    let specialists = list_registry_specialist_slugs();
     let role_hint = if installed_clis.is_empty() {
-        "recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor".to_string()
+        specialists
     } else {
         let cli_list: Vec<String> = installed_clis
             .iter()
             .map(|(id, label, env)| format!("{id} ({label} @ {env})"))
             .collect();
         format!(
-            "External CLI (installed NOW: {}), or builtin specialist: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor",
+            "External CLI (installed NOW: {}), or Built-in/Custom Agent: {specialists}",
             cli_list.join(", ")
         )
     };
@@ -1295,12 +1321,12 @@ pub fn resolve_preset_specialist(
         "crypto_decoder" | "crypto" | "decoder" => (
             "crypto_decoder",
             "Crypto Decoder",
-            "You specialize in encoding/decoding, JWT/signature auditing, cipher/hash analysis, and cryptographic protocols. ALWAYS call `cyberchef_magic`, `cyberchef_bake`, or `cyberchef_jwt_inspect` FIRST before writing custom Python/Sage scripts (`container_*` sage slot for lattice/RSA math).",
+            "You specialize in encoding/decoding, JWT/signature auditing, cipher/hash analysis, and cryptographic protocols. ALWAYS call `cyberchef_magic`, `cyberchef_bake`, or `cyberchef_jwt_inspect` FIRST before running Python scripts in Kali bash (`run_shell`) or using Docker `container_*` (`sage` slot) when SageMath is needed.",
         ),
         "pwn_reverse" | "pwn" | "reverse" => (
             "pwn_reverse",
             "Pwn & Reverse",
-            "You specialize in ELF/PE/APK/WASM/firmware reverse engineering, disassembly, and binary exploitation. FIRST invoke `kali_binary_triage` and `mcp_discover_tools` -> `mcp_call_server` for `ghidra-mcp`/`radare2-mcp`, using Docker `container_*` (`pwn`/`forensics`) for isolated debugging and pwntools verification.",
+            "You specialize in ELF/PE/APK/WASM/firmware reverse engineering, disassembly, and binary exploitation. FIRST invoke `kali_binary_triage` and `mcp_discover_tools` -> `mcp_call_server` for `ghidra-reva-mcp`/`re-mcp`/`pwndbg-mcp`/`jadx-mcp`; run GDB/radare2/pwntools directly in Kali bash (`run_shell`), or use Docker `container_*` (`pwn`/`forensics`) when specific glibc/environment isolation is needed.",
         ),
         "exploit_builder" | "exploit" | "general" => (
             "exploit_builder",
@@ -1541,14 +1567,121 @@ fn update_subagent_live_parts(
     state.emit_subagents_updated(run_id);
 }
 
-fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &str) -> Vec<Value> {
+fn resolve_agent_profile_for_worker(
+    worker_id: &str,
+    role: &str,
+) -> Option<handler_core::agents_registry::AgentProfile> {
+    let mgr = handler_core::agents_registry::AgentRegistryManager::default();
+    let candidates = [
+        worker_id.trim().to_ascii_lowercase().replace('-', "_"),
+        role.trim().to_ascii_lowercase().replace('-', "_"),
+    ];
+    for cand in &candidates {
+        if let Some(p) = mgr.get(cand) {
+            return Some(p);
+        }
+        let mapped = match cand.as_str() {
+            "recon_scout" | "scout" => Some("recon"),
+            "exploit_builder" | "soldier" => Some("worker"),
+            "forensics_observer" | "observer" => Some("reviewer"),
+            "ai_security" | "aig" | "llm_auditor" => Some("ai_security_auditor"),
+            "crypto" | "decoder" => Some("crypto_decoder"),
+            "pwn" | "reverse" => Some("pwn_reverse"),
+            "web" => Some("web_auditor"),
+            _ => None,
+        };
+        if let Some(m) = mapped {
+            if let Some(p) = mgr.get(m) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn tool_matches_agent_profile(
+    tool_name: &str,
+    profile: &handler_core::agents_registry::AgentProfile,
+) -> bool {
+    // 1. Direct match (or legacy alias match) against profile.allowed_tools
+    for allowed in &profile.allowed_tools {
+        let a = allowed.trim();
+        if a.is_empty() {
+            continue;
+        }
+        if tool_name.eq_ignore_ascii_case(a) {
+            return true;
+        }
+        match a.to_ascii_lowercase().as_str() {
+            "bash" if tool_name == "run_shell" => return true,
+            "kb_get" if tool_name == "kb_read" || tool_name == "kb_search" => return true,
+            "http_replay"
+                if tool_name == "mcp__kali_mcp__kali_http_raw_replay"
+                    || tool_name == "mcp__kali_mcp__kali_http_request" =>
+            {
+                return true;
+            }
+            "probe_body_contract" | "verify_timing"
+                if tool_name.starts_with("mcp__kali_mcp__") || tool_name == "run_shell" =>
+            {
+                return true;
+            }
+            "kb_backfill" if tool_name == "kb_create" || tool_name == "memory_write" => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    // 2. Expose Skill tool whenever the agent has preloaded Arsenal skills
+    if tool_name == "Skill" && !profile.preloaded_skills.is_empty() {
+        return true;
+    }
+
+    // 3. Expose direct MCP tools + mcp_discover_tools/mcp_call_server for all bound Arsenal MCP servers
+    if !profile.mcp_servers.is_empty()
+        && matches!(tool_name, "mcp_discover_tools" | "mcp_call_server")
+    {
+        return true;
+    }
+    for srv in &profile.mcp_servers {
+        let s = srv.trim().to_ascii_lowercase();
+        let norm_prefix = format!("mcp__{}__", s.replace('-', "_"));
+        if tool_name.to_ascii_lowercase().starts_with(&norm_prefix) {
+            return true;
+        }
+        match s.as_str() {
+            "kali-mcp" | "kali_mcp" if tool_name.starts_with("mcp__kali_mcp__") => return true,
+            "cyberchef-mcp" | "cyberchef" if tool_name.starts_with("mcp__cyberchef__") => return true,
+            "osint-mcp-server" | "osint" if tool_name.starts_with("osint_") => return true,
+            "cve" | "cve-mcp" if tool_name.starts_with("cve_") || tool_name == "osv_batch" => return true,
+            "kb" | "kb-mcp" if tool_name.starts_with("kb_") => return true,
+            "memory" | "memory-mcp" if tool_name.starts_with("memory_") => return true,
+            "docker" | "docker-mcp" if tool_name.starts_with("container_") => return true,
+            "semgrep-mcp" | "semgrep" if tool_name == "semgrep_scan" => return true,
+            "aig-mcp-scan" | "aig" if tool_name == "aig_audit" || tool_name.starts_with("mcp__aig") => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
+fn filter_tools_for_specialist(
+    all_tools: Vec<Value>,
+    worker_id: &str,
+    role: &str,
+    profile: Option<&handler_core::agents_registry::AgentProfile>,
+) -> Vec<Value> {
     let key = format!("{} {}", worker_id.to_ascii_lowercase(), role.to_ascii_lowercase());
     if key.contains("observer") {
         return all_tools
             .into_iter()
             .filter(|t| {
                 let n = t["function"]["name"].as_str().unwrap_or("");
-                matches!(
+                if matches!(
                     n,
                     "Read"
                         | "read_file"
@@ -1559,9 +1692,33 @@ fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &st
                         | "kb_read"
                         | "memory_search"
                         | "memory_read"
+                        | "Skill"
                 ) || n.starts_with("mcp__cyberchef__")
+                {
+                    return true;
+                }
+                profile.map(|p| tool_matches_agent_profile(n, p)).unwrap_or(false)
             })
             .collect();
+    }
+    if let Some(prof) = profile {
+        let matched: Vec<Value> = all_tools
+            .iter()
+            .filter(|t| {
+                let n = t["function"]["name"].as_str().unwrap_or("");
+                if matches!(
+                    n,
+                    "record_wp_step" | "AskUserQuestion" | "deliver_files" | "read_file" | "write_file" | "code_mode"
+                ) {
+                    return false;
+                }
+                tool_matches_agent_profile(n, prof)
+            })
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            return matched;
+        }
     }
     let is_ai_sec = key.contains("ai_security") || key.contains("aig") || key.contains("llm");
     let is_recon = key.contains("recon") || key.contains("scout");
@@ -1575,7 +1732,7 @@ fn filter_tools_for_specialist(all_tools: Vec<Value>, worker_id: &str, role: &st
             let n = t["function"]["name"].as_str().unwrap_or("");
             if matches!(
                 n,
-                "record_wp_step" | "AskUserQuestion" | "deliver_files" | "read_file" | "write_file"
+                "record_wp_step" | "AskUserQuestion" | "deliver_files" | "read_file" | "write_file" | "code_mode"
             ) {
                 return false;
             }
@@ -1917,11 +2074,125 @@ where
         }
     };
 
+    // Compute live tools FIRST so the exact callable tool names & live Arsenal MCP servers
+    // can be injected directly into the subagent's system prompt!
+    let agent_profile = resolve_agent_profile_for_worker(worker_id, role);
+    let all_tools = crate::agent::build_runtime_tools_schema(state);
+    let tools = filter_tools_for_specialist(all_tools, worker_id, role, agent_profile.as_ref());
+
+    // Build real-time Arsenal MCP + Callable Tool + Installed CLI Tool + Preloaded Skill prompt block
+    let profile_binding_md = {
+        let mut lines: Vec<String> = Vec::new();
+        let live_mcp_state = state.mcp_bus_get_state().ok();
+        let enabled_mcp_ids: std::collections::HashSet<String> = live_mcp_state
+            .as_ref()
+            .map(|s| {
+                s.library
+                    .iter()
+                    .filter(|srv| srv.enabled)
+                    .map(|srv| srv.id.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(ref prof) = agent_profile {
+            lines.push(format!("## Bound Arsenal Profile (`{}` · {})", prof.slug, prof.name));
+            if !prof.system_prompt.trim().is_empty() {
+                lines.push(prof.system_prompt.trim().to_string());
+            }
+            if !prof.mcp_servers.is_empty() {
+                let formatted_mcps: Vec<String> = prof
+                    .mcp_servers
+                    .iter()
+                    .map(|id| {
+                        let low = id.to_ascii_lowercase();
+                        let is_ready = matches!(
+                            low.as_str(),
+                            "kb" | "memory" | "cve" | "docker" | "kali-mcp" | "cyberchef-mcp" | "osint-mcp-server"
+                        ) || enabled_mcp_ids.contains(&low);
+                        if is_ready {
+                            format!("`{id}` [已启用]")
+                        } else {
+                            format!("`{id}` [按需探测]")
+                        }
+                    })
+                    .collect();
+                lines.push(format!(
+                    "- **Assigned Arsenal MCP Servers (优先调用)**: {} — 使用直接暴露的 `mcp__<server>__*` 工具，或通过 `mcp_discover_tools(query)` → `mcp_call_server(server, tool_name, arguments)` 立即调用已启用 MCP（如逆向优先用 `re-mcp`/`ghidra-reva-mcp`/`pwndbg-mcp`/`jadx-mcp` 与 Kali 逆向插件）。",
+                    formatted_mcps.join(", ")
+                ));
+            }
+            if !prof.preloaded_skills.is_empty() {
+                lines.push(format!(
+                    "- **Preloaded Arsenal Skills**: {} — 需要专项打法/手法手册时直接调用 `Skill(name=\"<slug>\")` 载入。",
+                    prof.preloaded_skills
+                        .iter()
+                        .map(|s| format!("`{s}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        } else if !enabled_mcp_ids.is_empty() {
+            let mut list: Vec<String> = enabled_mcp_ids.iter().map(|s| format!("`{s}`")).collect();
+            list.sort();
+            lines.push(format!(
+                "- **Live Enabled Arsenal MCP Servers**: {}",
+                list.join(", ")
+            ));
+        }
+
+        // Inject the EXACT callable function tool names currently exposed to this subagent
+        let mut direct_mcp_tools: Vec<String> = Vec::new();
+        let mut core_tools: Vec<String> = Vec::new();
+        for t in &tools {
+            if let Some(name) = t["function"]["name"].as_str() {
+                if name.starts_with("mcp__") || name.starts_with("cve_") || name.starts_with("osint_") || name == "semgrep_scan" || name == "aig_audit" {
+                    direct_mcp_tools.push(name.to_string());
+                } else {
+                    core_tools.push(name.to_string());
+                }
+            }
+        }
+        if !core_tools.is_empty() {
+            lines.push(format!(
+                "- **Directly Callable Core Tools (本轮已注入，可直接调用)**: {}",
+                core_tools.join(", ")
+            ));
+        }
+        if !direct_mcp_tools.is_empty() {
+            let preview: Vec<String> = direct_mcp_tools.iter().take(28).cloned().collect();
+            let more = direct_mcp_tools.len().saturating_sub(preview.len());
+            lines.push(format!(
+                "- **Directly Callable MCP Tools (免发现直调)**: {}{}",
+                preview.join(", "),
+                if more > 0 { format!(" (+{more} more)") } else { String::new() }
+            ));
+        }
+
+        // Inject installed local Arsenal CLI tools so subagents know what is already installed on host/WSL
+        let installed_cli: Vec<String> = state
+            .list_security_tools()
+            .into_iter()
+            .filter(|t| t.installed)
+            .map(|t| t.binary)
+            .take(36)
+            .collect();
+        if !installed_cli.is_empty() {
+            lines.push(format!(
+                "- **Installed Arsenal CLI Tools (已安装，可直接经 `run_shell` 调用)**: {}",
+                installed_cli.join(", ")
+            ));
+        }
+
+        lines.join("\n")
+    };
+
     let worker_sys = format!(
-        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.8.0).\n\
+        "You are Handler Specialist Subagent `{worker_id}` (role: `{role}`, v0.9.0).\n\
          {role_guidance}\n\
+         {profile_binding_md}\n\
          ## High-Speed ReAct, MCP-First & Anti-Stall Discipline (MANDATORY)\n\
-         1. **MCP & Specialized Tools First**: Prefer direct MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for `tscanplus-mcp`/`burp-mcp`/`caido-mcp`/`yakit-mcp`/`pd-recon-mcp`/`trivy-mcp`/`ghidra-mcp`) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\
+         1. **MCP & Specialized Tools First**: Prefer your injected MCP tools (`kali_*`, `cyberchef_*`, `cve_search_latest`/`cve_enrich`, `osint_*`, `semgrep_scan`, `aig_audit`, `memory_search`, `kb_search`, `report_asset`, `hacker_browser_get_cookies`) and `mcp_discover_tools` -> `mcp_call_server` (for your bound Arsenal MCP servers above) plus dedicated file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) and `Skill` playbooks BEFORE raw shell commands. Emit 2–5 independent read-only probes in ONE turn.\n\
          2. **Batch Scripting over HTTP Spam**: NEVER loop >3 single HTTP probes turn-by-turn! Write ONE concise Python (`urllib.request`) script under `scratch/` and run it once via `run_shell` to test 50–500 payloads in <2s.\n\
          3. **Long Scans & Fast Pivot**: Run `>20s` scans via `start_background_task`. Stop immediately on repeated 502/503/429 target backpressure or after 2–3 identical dead-end errors—pivot or report cleanly instead of looping.\n\
          4. **Zero Duplicate Work & Intel Sync**: Check the Unlocked Capabilities Backpack & Workspace Artifact Index below BEFORE calling `Read`. Log every newly discovered domain/URL/endpoint/tech via `report_asset`; verify response bodies (bare HTTP 200 is not proof).\n\
@@ -1944,9 +2215,6 @@ where
 
     // Reuse connection-pooled HTTP client with the resolved `worker_target`.
     let http = &state.shared_http;
-
-    let all_tools = crate::agent::build_runtime_tools_schema(state);
-    let tools = filter_tools_for_specialist(all_tools, worker_id, role);
 
     let mut worker_steps = Vec::new();
     let mut final_summary = String::new();

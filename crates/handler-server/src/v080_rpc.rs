@@ -26,6 +26,8 @@ pub struct UnifiedV080Config {
     #[serde(default = "default_worker_count")]
     pub worker_count: usize,
     #[serde(default)]
+    pub concurrency_limit_enabled: bool,
+    #[serde(default)]
     pub proxy_compat_path: bool,
     #[serde(default = "default_true")]
     pub proxy_enabled: bool,
@@ -41,14 +43,15 @@ pub struct UnifiedV080Config {
     pub revision: u64,
 }
 
-fn default_worker_count() -> usize { 4 }
+fn default_worker_count() -> usize { 16 }
 fn default_true() -> bool { true }
 fn default_prompt_tier() -> String { "guided".into() }
 
 impl Default for UnifiedV080Config {
     fn default() -> Self {
         Self {
-            worker_count: 4,
+            worker_count: 16,
+            concurrency_limit_enabled: false,
             proxy_compat_path: false,
             proxy_enabled: true,
             turbo_mode: false,
@@ -87,8 +90,21 @@ impl V080ControlPlane {
         let kb = KnowledgeBaseStore::open(&sqlite_file)
             .or_else(|_| KnowledgeBaseStore::open_in_memory())
             .expect("open handler-kb");
+        let _ = kb.purge_legacy_prefixed_codes();
+        if !kb.has_builtin_markdown_entries() {
+            let kb_root_candidates = [
+                PathBuf::from("kb"),
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kb"),
+            ];
+            for kb_root in kb_root_candidates {
+                if kb_root.exists() {
+                    let _ = kb.seed_from_builtin_markdown(&kb_root);
+                    break;
+                }
+            }
+        }
         if let Ok(st) = kb.stats() {
-            if st.total == 0 {
+            if st.total < 80 {
                 let candidates = [
                     PathBuf::from("kb/artex-taxonomy"),
                     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kb/artex-taxonomy"),
@@ -97,6 +113,41 @@ impl V080ControlPlane {
                     if dir.exists() {
                         let _ = kb.seed_from_artex_taxonomy(&dir, 40);
                         break;
+                    }
+                }
+            }
+        }
+        // Auto-bridge user's mounted external KB root from `<HANDLER_HOME>/kb_config.json` (e.g. local Obsidian vault)
+        if let Some(home_dir) = cfg_file.parent() {
+            let kb_cfg_path = home_dir.join("kb_config.json");
+            if let Ok(raw) = fs::read_to_string(&kb_cfg_path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(raw_active_root) = val.get("active_root").and_then(|v| v.as_str()) {
+                        let clean_root = raw_active_root
+                            .strip_prefix(r"\\?\")
+                            .unwrap_or(raw_active_root)
+                            .trim();
+                        let ext_path = PathBuf::from(clean_root);
+                        let default_kb = home_dir.join("kb");
+                        if ext_path.is_dir() && ext_path != default_kb {
+                            let existing = kb.list_external_sources().unwrap_or_default();
+                            if let Some(found) = existing.iter().find(|s| PathBuf::from(&s.location) == ext_path) {
+                                // Fast SHA-256 sync backfills relative `asset_target` paths for image previews
+                                let _ = kb.sync_external_source(&found.id);
+                            } else {
+                                let label = ext_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or("本地外部知识库");
+                                let _ = kb.add_external_source(
+                                    label,
+                                    ExternalKbSourceKind::LocalDir,
+                                    clean_root,
+                                    1.2,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -145,7 +196,7 @@ impl V080ControlPlane {
         cfg.revision = cfg.revision.saturating_add(1);
         let encoded = toml::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
         atomic_write_file(&self.config_file, encoded.as_bytes()).map_err(|e| e.to_string())?;
-        let _ = self.concurrency.set_worker_count(cfg.worker_count.min(50));
+        let _ = self.concurrency.set_worker_count(cfg.worker_count.min(100));
         if let Ok(mut gp) = self.guard_policy.write() {
             gp.turbo_mode = cfg.turbo_mode;
             gp.sensitive_redline_enabled = cfg.sensitive_redline_enabled;
@@ -168,7 +219,10 @@ impl V080ControlPlane {
             "config/set" => {
                 let mut cfg = self.load_config();
                 if let Some(v) = params.get("worker_count").and_then(|v| v.as_u64()) {
-                    cfg.worker_count = (v as usize).min(50);
+                    cfg.worker_count = (v as usize).min(100);
+                }
+                if let Some(v) = params.get("concurrency_limit_enabled").and_then(|v| v.as_bool()) {
+                    cfg.concurrency_limit_enabled = v;
                 }
                 if let Some(v) = params.get("proxy_compat_path").and_then(|v| v.as_bool()) {
                     cfg.proxy_compat_path = v;
@@ -226,8 +280,14 @@ impl V080ControlPlane {
             }
             "kb/stats" => Some(self.kb.lock().unwrap().stats().map(|s| json!(s)).map_err(|e| e.to_string())),
             "kb/search" | "kb/list" => {
+                let query_str = params
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 let filter = KbListFilter {
-                    query: params.get("query").and_then(|v| v.as_str()).map(str::to_string),
+                    query: query_str.clone(),
                     category: params.get("category").and_then(|v| v.as_str()).map(str::to_string),
                     entry_type: params.get("entry_type").and_then(|v| v.as_str()).map(KbEntryType::parse),
                     tier: params.get("tier").and_then(|v| v.as_str()).map(KbTier::parse),
@@ -236,7 +296,23 @@ impl V080ControlPlane {
                     match_body: params.get("match_body").and_then(|v| v.as_bool()).unwrap_or(true),
                     limit: params.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize),
                 };
-                Some(self.kb.lock().unwrap().list_and_search(&filter).map(|r| json!(r)).map_err(|e| e.to_string()))
+                let res = self.kb.lock().unwrap().list_and_search(&filter);
+                match res {
+                    Ok(mut entries) => {
+                        if let Some(q) = query_str {
+                            if entries.len() > 1 {
+                                rerank_kb_entries_with_embedding_rrf(
+                                    self.config_file.parent(),
+                                    &q,
+                                    &mut entries,
+                                )
+                                .await;
+                            }
+                        }
+                        Some(Ok(json!(entries)))
+                    }
+                    Err(e) => Some(Err(e.to_string())),
+                }
             }
             "kb/get" => {
                 let code = params.get("code").and_then(|v| v.as_str()).unwrap_or("");
@@ -403,6 +479,26 @@ impl V080ControlPlane {
                 let archived = params.get("archived").and_then(|v| v.as_bool()).unwrap_or(true);
                 Some(self.pentest.lock().unwrap().set_task_archived(id, archived).map(|ok| json!({ "updated": ok })).map_err(|e| e.to_string()))
             }
+            "pentest/category/list" => {
+                let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                Some(self.pentest.lock().unwrap().list_task_categories(pid).map(|r| json!(r)).map_err(|e| e.to_string()))
+            }
+            "pentest/category/create" => {
+                let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                Some(self.pentest.lock().unwrap().create_task_category(pid, name).map(|c| json!(c)).map_err(|e| e.to_string()))
+            }
+            "pentest/category/rename" => {
+                let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let cid = params.get("category_id").and_then(|v| v.as_str()).unwrap_or("");
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                Some(self.pentest.lock().unwrap().rename_task_category(pid, cid, name).map(|ok| json!({ "updated": ok })).map_err(|e| e.to_string()))
+            }
+            "pentest/category/delete" => {
+                let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let cid = params.get("category_id").and_then(|v| v.as_str()).unwrap_or("");
+                Some(self.pentest.lock().unwrap().delete_task_category(pid, cid).map(|ok| json!({ "deleted": ok })).map_err(|e| e.to_string()))
+            }
             "pentest/finding/list" => {
                 let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
                 Some(self.pentest.lock().unwrap().list_findings(pid).map(|r| json!(r)).map_err(|e| e.to_string()))
@@ -473,13 +569,22 @@ impl V080ControlPlane {
                 let _ = self.save_config(cfg);
                 Some(Ok(json!({ "turbo_mode": enabled })))
             }
-            "concurrency/get" => Some(Ok(json!({ "worker_count": self.concurrency.current() }))),
+            "concurrency/get" => {
+                let cfg = self.load_config();
+                Some(Ok(json!({
+                    "worker_count": self.concurrency.current(),
+                    "enabled": cfg.concurrency_limit_enabled,
+                })))
+            }
             "concurrency/set" => {
-                let next = params.get("worker_count").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+                let next = params.get("worker_count").and_then(|v| v.as_u64()).unwrap_or(16) as usize;
                 let res = self.concurrency.set_worker_count(next);
                 if res.is_ok() {
                     let mut cfg = self.load_config();
                     cfg.worker_count = next;
+                    if let Some(en) = params.get("enabled").and_then(|v| v.as_bool()) {
+                        cfg.concurrency_limit_enabled = en;
+                    }
                     let _ = self.save_config(cfg);
                 }
                 Some(res.map(|ev| json!(ev)))
@@ -506,4 +611,134 @@ impl V080ControlPlane {
             _ => None,
         }
     }
+}
+
+/// Optional `/v1/embeddings` RRF hybrid reranker for `kb/search`, reading the shared
+/// `<HANDLER_HOME>/memory/embedding_config.json` configured in Settings.
+async fn rerank_kb_entries_with_embedding_rrf(
+    home_dir: Option<&Path>,
+    query: &str,
+    entries: &mut Vec<handler_kb::KbEntry>,
+) {
+    let Some(home) = home_dir else {
+        return;
+    };
+    let cfg_path = home.join("memory").join("embedding_config.json");
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let base_url = val
+        .get("base_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/');
+    let api_key = val.get("api_key").and_then(Value::as_str).unwrap_or("").trim();
+    let model = val.get("model").and_then(Value::as_str).unwrap_or("").trim();
+    if !enabled || base_url.is_empty() || model.is_empty() {
+        return;
+    }
+
+    // Batch-embed [query, top <= 24 candidates] in a single fast `/v1/embeddings` call.
+    let take_n = entries.len().min(24);
+    let mut inputs: Vec<String> = Vec::with_capacity(take_n + 1);
+    inputs.push(query.chars().take(1000).collect());
+    for e in entries.iter().take(take_n) {
+        let doc_text = format!("{}\n{}\n{}", e.title, e.summary, e.tags.join(" "));
+        inputs.push(doc_text.chars().take(1200).collect());
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+    else {
+        return;
+    };
+    let mut req = client
+        .post(format!("{base_url}/embeddings"))
+        .json(&json!({ "model": model, "input": inputs }));
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let Ok(resp) = req.send().await else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    let Ok(body) = resp.json::<Value>().await else {
+        return;
+    };
+    let Some(data) = body.get("data").and_then(Value::as_array) else {
+        return;
+    };
+    if data.len() < 2 {
+        return;
+    }
+    let to_vec = |v: &Value| -> Vec<f32> {
+        v.get("embedding")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_f64().map(|f| f as f32))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let qvec = to_vec(&data[0]);
+    if qvec.is_empty() {
+        return;
+    }
+    let cos = |a: &[f32], b: &[f32]| -> f64 {
+        if a.is_empty() || a.len() != b.len() {
+            return 0.0;
+        }
+        let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (x, y) in a.iter().zip(b.iter()) {
+            let (xf, yf) = (*x as f64, *y as f64);
+            dot += xf * yf;
+            na += xf * xf;
+            nb += yf * yf;
+        }
+        if na == 0.0 || nb == 0.0 {
+            0.0
+        } else {
+            dot / (na.sqrt() * nb.sqrt())
+        }
+    };
+
+    let mut vec_ranked: Vec<(usize, f64)> = (0..take_n)
+        .filter_map(|idx| {
+            let item = data.get(idx + 1)?;
+            Some((idx, cos(&qvec, &to_vec(item))))
+        })
+        .collect();
+    vec_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut vec_rank_map = vec![take_n; take_n];
+    for (rank, (orig_idx, _)) in vec_ranked.iter().enumerate() {
+        vec_rank_map[*orig_idx] = rank;
+    }
+
+    let mut head: Vec<(usize, f64)> = (0..take_n)
+        .map(|fts_rank| {
+            let vr = vec_rank_map[fts_rank];
+            let rrf = 1.0 / (60.0 + fts_rank as f64) + 1.0 / (60.0 + vr as f64);
+            (fts_rank, rrf)
+        })
+        .collect();
+    head.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let tail = entries.split_off(take_n);
+    let mut old_head = std::mem::take(entries);
+    let mut slots: Vec<Option<handler_kb::KbEntry>> = old_head.drain(..).map(Some).collect();
+    for (orig_idx, _) in head {
+        if let Some(e) = slots.get_mut(orig_idx).and_then(Option::take) {
+            entries.push(e);
+        }
+    }
+    entries.extend(tail);
 }

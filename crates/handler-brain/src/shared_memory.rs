@@ -2398,13 +2398,173 @@ fn slugify_simple(raw: &str) -> String {
     }
 }
 
+/// Status report returned by `test_and_sync_embeddings` for live UI feedback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingSyncReport {
+    pub connected: bool,
+    pub enabled: bool,
+    pub model: String,
+    pub dim: usize,
+    pub indexed: usize,
+    pub skipped: usize,
+    pub total: usize,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+impl SharedMemoryEngine {
+    /// Verifies connectivity to the configured `/v1/embeddings` endpoint and backfills
+    /// missing vectors for all existing `shared_memories` rows so RRF hybrid search works immediately.
+    pub async fn test_and_sync_embeddings(
+        &self,
+        override_cfg: Option<&EmbeddingConfig>,
+    ) -> EmbeddingSyncReport {
+        let cfg = override_cfg
+            .cloned()
+            .unwrap_or_else(|| self.load_embedding_config());
+        let started = std::time::Instant::now();
+        if cfg.base_url.trim().is_empty() || cfg.model.trim().is_empty() {
+            return EmbeddingSyncReport {
+                connected: false,
+                enabled: cfg.enabled,
+                model: cfg.model,
+                dim: 0,
+                indexed: 0,
+                skipped: 0,
+                total: 0,
+                latency_ms: 0,
+                error: Some("请先填写 Base URL 和 Embedding Model 名称".to_string()),
+            };
+        }
+        let probe = match fetch_openai_embedding(&cfg, "Handler Shared Memory semantic search probe").await {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => {
+                return EmbeddingSyncReport {
+                    connected: false,
+                    enabled: cfg.enabled,
+                    model: cfg.model,
+                    dim: 0,
+                    indexed: 0,
+                    skipped: 0,
+                    total: 0,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    error: Some("Embedding 接口返回了空向量".to_string()),
+                };
+            }
+            Err(e) => {
+                return EmbeddingSyncReport {
+                    connected: false,
+                    enabled: cfg.enabled,
+                    model: cfg.model,
+                    dim: 0,
+                    indexed: 0,
+                    skipped: 0,
+                    total: 0,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    error: Some(e.to_string()),
+                };
+            }
+        };
+        let dim = probe.len();
+
+        // Collect all memories & check which already have embeddings for this model
+        let items: Vec<(String, String, String, bool)> = {
+            let Ok(store) = self.open_store() else {
+                return EmbeddingSyncReport {
+                    connected: true,
+                    enabled: cfg.enabled,
+                    model: cfg.model,
+                    dim,
+                    indexed: 0,
+                    skipped: 0,
+                    total: 0,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    error: Some("无法打开共享记忆数据库".to_string()),
+                };
+            };
+            let conn = store.conn();
+            let mut existing_models: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            if let Ok(mut stmt) = conn.prepare("SELECT slug, model FROM shared_memory_embeddings") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (s, m) in rows.flatten() {
+                        existing_models.insert(s, m);
+                    }
+                }
+            }
+            let mut list = Vec::new();
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT slug, title, file_path FROM shared_memories ORDER BY updated_at DESC LIMIT 200")
+            {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for (slug, title, fp) in rows.flatten() {
+                        let has_same_model = existing_models
+                            .get(&slug)
+                            .map(|m| m == &cfg.model)
+                            .unwrap_or(false);
+                        list.push((slug, title, fp, has_same_model));
+                    }
+                }
+            }
+            list
+        };
+
+        let total = items.len();
+        let mut indexed = 0usize;
+        let mut skipped = 0usize;
+        let mut last_err: Option<String> = None;
+
+        for (slug, title, file_path, has_same) in items {
+            if has_same {
+                skipped += 1;
+                continue;
+            }
+            let body = fs::read_to_string(&file_path).unwrap_or_default();
+            let clean_body = strip_frontmatter(&body);
+            let combined: String = format!("{title}\n{clean_body}").chars().take(4000).collect();
+            match fetch_openai_embedding(&cfg, &combined).await {
+                Ok(vec) if !vec.is_empty() => {
+                    if self.store_embedding(&slug, &cfg.model, &vec).is_ok() {
+                        indexed += 1;
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+
+        EmbeddingSyncReport {
+            connected: true,
+            enabled: cfg.enabled,
+            model: cfg.model,
+            dim,
+            indexed,
+            skipped,
+            total,
+            latency_ms: started.elapsed().as_millis() as u64,
+            error: last_err,
+        }
+    }
+}
+
 async fn fetch_openai_embedding(cfg: &EmbeddingConfig, input: &str) -> BrainResult<Vec<f32>> {
     let url = format!("{}/embeddings", cfg.base_url.trim_end_matches('/'));
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| BrainError::InvalidInput(e.to_string()))?;
-    let mut req = client.post(url).json(&serde_json::json!({
+    let mut req = client.post(&url).json(&serde_json::json!({
         "model": cfg.model,
         "input": input,
     }));
@@ -2414,14 +2574,28 @@ async fn fetch_openai_embedding(cfg: &EmbeddingConfig, input: &str) -> BrainResu
     let resp = req
         .send()
         .await
-        .map_err(|e| BrainError::InvalidInput(e.to_string()))?;
-    let val: serde_json::Value = resp
-        .json()
+        .map_err(|e| BrainError::InvalidInput(format!("请求 {url} 失败: {e}")))?;
+    let status = resp.status();
+    let text = resp
+        .text()
         .await
         .map_err(|e| BrainError::InvalidInput(e.to_string()))?;
+    if !status.is_success() {
+        let preview: String = text.chars().take(240).collect();
+        return Err(BrainError::InvalidInput(format!(
+            "Embedding 接口返回 HTTP {}: {}",
+            status.as_u16(),
+            preview
+        )));
+    }
+    let val: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| BrainError::InvalidInput(format!("解析 /v1/embeddings JSON 失败: {e}")))?;
     let arr = val["data"][0]["embedding"]
         .as_array()
-        .ok_or_else(|| BrainError::InvalidInput("invalid /v1/embeddings response".to_string()))?;
+        .ok_or_else(|| {
+            let preview: String = text.chars().take(200).collect();
+            BrainError::InvalidInput(format!("响应缺少 data[0].embedding 字段: {preview}"))
+        })?;
     Ok(arr
         .iter()
         .filter_map(|v| v.as_f64().map(|x| x as f32))

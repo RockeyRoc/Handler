@@ -560,11 +560,107 @@ pub fn delete_cli_task(workspace_path: &Path, thread_id: &str, wsl_distro: &str)
         .with_context(|| format!("open workspace {}", workspace_path.display()))?;
     let ws_root = ws.root().to_path_buf();
     let is_standalone = ws.config().is_standalone;
+    let run_artifacts = ws.run_artifacts_dir(thread_id);
+    let audit_primary = ws.artifacts_dir().join("audit.jsonl");
     let remaining = {
         let store = handler_store::GraphStore::open(&ws.graph_db_path())?;
-        store.delete_run(thread_id)?;
+        match store.delete_run(thread_id) {
+            Ok(()) => {}
+            Err(handler_store::StoreError::RunNotFound(_)) => {
+                let _ = store.record_deleted_run(thread_id);
+            }
+            Err(e) => return Err(e.into()),
+        }
         store.list_runs()?.len()
     };
+
+    // Global synchronized cleanup: audit.jsonl, topic/challenge dirs, CTF ledger, orchestration.db & pentest store
+    if run_artifacts.is_dir() {
+        let _ = std::fs::remove_dir_all(&run_artifacts);
+    }
+    let strip_audit = |p: &Path| {
+        if !p.is_file() {
+            return;
+        }
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            return;
+        };
+        let mut kept = Vec::new();
+        let mut dropped = 0usize;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let is_target = serde_json::from_str::<serde_json::Value>(trimmed)
+                .ok()
+                .and_then(|v| v.get("run_id").and_then(|r| r.as_str()).map(|s| s.trim() == thread_id))
+                .unwrap_or(false);
+            if is_target {
+                dropped += 1;
+            } else {
+                kept.push(line);
+            }
+        }
+        if dropped > 0 {
+            let body = if kept.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", kept.join("\n"))
+            };
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = p.with_extension(format!("jsonl.tmp.{}.{nonce}", std::process::id()));
+            if std::fs::write(&tmp, body).is_ok() {
+                if std::fs::rename(&tmp, p).is_err() {
+                    let _ = std::fs::copy(&tmp, p);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+    };
+    strip_audit(&audit_primary);
+    strip_audit(&ws_root.join(".handler").join("runs").join("audit.jsonl"));
+    strip_audit(&ws_root.join("runs").join("audit.jsonl"));
+    let _ = std::fs::remove_dir_all(ws_root.join(".handler").join("runs").join(thread_id));
+    let _ = std::fs::remove_dir_all(ws_root.join("runs").join(thread_id));
+    let topics_dir = ws_root.join(".handler").join("topics");
+    if let Ok(entries) = std::fs::read_dir(&topics_dir) {
+        let prefix = format!("{thread_id}.");
+        for ent in entries.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name == thread_id || name.starts_with(&prefix) {
+                let _ = std::fs::remove_file(ent.path());
+            }
+        }
+    }
+    let challenges_dir = ws_root.join("challenges");
+    if let Ok(cats) = std::fs::read_dir(&challenges_dir) {
+        for cat in cats.flatten() {
+            let p = cat.path();
+            if p.is_dir() {
+                let target = p.join(thread_id);
+                if target.is_dir() {
+                    let _ = std::fs::remove_dir_all(&target);
+                }
+            }
+        }
+    }
+    let _ = handler_core::CtfLedger::remove_run_records(&ws_root, thread_id);
+    if let Ok(pt_store) = handler_store::PentestStore::open(&handler_core::paths::db_path()) {
+        let _ = pt_store.delete_task_and_findings(thread_id);
+    }
+    let home = handler_core::paths::handler_home();
+    if let Ok(orch_store) = handler_store::GraphStore::open(&home.join("orchestration.db")) {
+        if let Ok(dids) = orch_store.purge_orchestration_for_session(thread_id) {
+            let parts_dir = home.join("subagent_parts");
+            for did in dids {
+                let _ = std::fs::remove_file(parts_dir.join(format!("{did}.json")));
+            }
+        }
+    }
 
     if is_standalone && remaining == 0 {
         let shared_standalone = Workspace::default_workspaces_root().join("standalone");

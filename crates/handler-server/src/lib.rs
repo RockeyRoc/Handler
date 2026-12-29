@@ -1,4 +1,4 @@
-//! `handler-server` — Authoritative Single-Core Codex App Server (Handler v0.8.0).
+//! `handler-server` — Authoritative Single-Core Codex App Server (Handler v0.9.0).
 //!
 //! Default bind: `127.0.0.1:6522`
 //! - `GET  /health`  — liveness & protocol version
@@ -6,7 +6,7 @@
 //! - `GET  /ws/rpc`  — Duplex WebSocket JSON-RPC 2.0 (live event broadcast + commands)
 //! - `POST /mcp`     — L4 Fault-Shielded Aggregated MCP Gateway (consumed by `h.mcp.*` & Armory Projection)
 //!
-//! Full v0.8.0 JSON-RPC 2.0 protocol family:
+//! Full v0.9.0 JSON-RPC 2.0 protocol family:
 //! - `thread/{create, start, list, attach, resume}`
 //! - `turn/{submit, start, cancel, interrupt, steer}`
 //! - `side_chat/{ask, list, steer_main, pin_blackboard}`
@@ -30,6 +30,11 @@ use axum::{
 };
 use handler_core::{
     BrowserStateManager, ExecutionMode, HumanWriteupEngine, ThreadBrowserSnapshot, WriteupInput,
+};
+use handler_exec::probe_platform_isolation;
+use handler_policy::{PermissionCeiling, PolicyEngine};
+use handler_protocol::{
+    normalize_rpc_method, ProtocolSessionStore, ThreadItemPayload, TurnStatus, PROTOCOL_VERSION,
 };
 use handler_runtime::{
     ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface,
@@ -116,6 +121,10 @@ pub struct AppServer {
     pub cluster: Arc<ClusterControlPlane>,
     pub runners: Arc<ZeroTrustRunnerPool>,
     pub v080: V080ControlPlane,
+    /// v0.9.0 authoritative session protocol store (exclusive write leases, fork/archive/compact/steer, typed items).
+    pub protocol: ProtocolSessionStore,
+    /// v0.9.0 authoritative policy & hook engine.
+    pub policy: PolicyEngine,
 }
 
 impl AppServer {
@@ -125,6 +134,8 @@ impl AppServer {
             cluster: Arc::new(ClusterControlPlane::new()),
             runners: Arc::new(ZeroTrustRunnerPool::new()),
             v080: V080ControlPlane::open_default(),
+            protocol: ProtocolSessionStore::new(),
+            policy: PolicyEngine::default(),
         }
     }
 
@@ -160,7 +171,8 @@ impl AppServer {
     /// Dispatches a single JSON-RPC 2.0 request to the authoritative `HandlerRuntime` + Cluster plane.
     pub async fn dispatch(&self, req: RpcRequest) -> RpcResponse {
         let id = req.id.clone().unwrap_or(Value::Null);
-        match req.method.as_str() {
+        let canonical_method = normalize_rpc_method(&req.method).to_string();
+        match canonical_method.as_str() {
             "initialize" => {
                 let surface = parse_surface(
                     req.params
@@ -169,15 +181,133 @@ impl AppServer {
                         .unwrap_or("cli_tui"),
                 );
                 let manifest = self.runtime.capability_manifest(surface);
+                let isolation = probe_platform_isolation();
                 RpcResponse::ok(
                     id,
                     json!({
                         "protocol": "handler-app-server/2.0",
+                        "protocol_version": PROTOCOL_VERSION,
                         "server_version": env!("CARGO_PKG_VERSION"),
                         "default_addr": DEFAULT_APP_SERVER_ADDR,
+                        "single_core": true,
+                        "policy_revision": self.policy.current_revision(),
+                        "isolation_readiness": isolation,
                         "capabilities": manifest,
                     }),
                 )
+            }
+            "isolation/readiness" => {
+                let isolation = probe_platform_isolation();
+                RpcResponse::ok(id, serde_json::to_value(isolation).unwrap_or(Value::Null))
+            }
+            "policy/revision" => {
+                RpcResponse::ok(id, json!({ "policy_revision": self.policy.current_revision() }))
+            }
+            "thread/lease/acquire" => {
+                let thread_id = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                let holder = req.params.get("runtime_holder").and_then(|v| v.as_str()).unwrap_or("unknown");
+                match self.protocol.acquire_write_lease(thread_id, holder) {
+                    Ok(lease) => RpcResponse::ok(id, serde_json::to_value(lease).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32009, e.to_string()),
+                }
+            }
+            "thread/lease/release" => {
+                let thread_id = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                let holder = req.params.get("runtime_holder").and_then(|v| v.as_str()).unwrap_or("unknown");
+                self.protocol.release_write_lease(thread_id, holder);
+                RpcResponse::ok(id, json!({ "released": true, "thread_id": thread_id }))
+            }
+            "thread/fork" => {
+                let parent_id = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                let pin = req.params.get("pin_prompt_snapshot").and_then(|v| v.as_bool()).unwrap_or(true);
+                match self.protocol.fork_thread(parent_id, PermissionCeiling::TopicBoundedExec, pin) {
+                    Ok(child) => RpcResponse::ok(id, serde_json::to_value(child).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32004, e.to_string()),
+                }
+            }
+            "thread/archive" => {
+                let tid = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                match self.protocol.archive_thread(tid) {
+                    Ok(thr) => RpcResponse::ok(id, serde_json::to_value(thr).unwrap_or(Value::Null)),
+                    Err(e) => RpcResponse::err(id, -32004, e.to_string()),
+                }
+            }
+            "thread/compact/start" => {
+                let tid = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                let turn_id = req.params.get("turn_id").and_then(|v| v.as_str()).unwrap_or("compact_turn");
+                let summary = req.params.get("summary").and_then(|v| v.as_str()).unwrap_or("Context compacted preserving verified anchors.");
+                let kept_anchors = req.params.get("kept_anchors").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let pruned_items = req.params.get("pruned_items").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let compaction_id = format!("cmp_{}", &Uuid::new_v4().simple().to_string()[..10]);
+                match self.protocol.append_item(
+                    tid,
+                    turn_id,
+                    ThreadItemPayload::ContextCompaction {
+                        compaction_id: compaction_id.clone(),
+                        kept_anchors,
+                        pruned_items,
+                        summary: summary.to_string(),
+                    },
+                    "completed",
+                ) {
+                    Ok(item) => RpcResponse::ok(id, json!({ "compaction_id": compaction_id, "item": item })),
+                    Err(e) => RpcResponse::err(id, -32004, e.to_string()),
+                }
+            }
+            "protocol/items" => {
+                let tid = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                RpcResponse::ok(id, json!({ "items": self.protocol.list_items(tid) }))
+            }
+            "protocol/thread/start" => {
+                let project_id = req.params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let topic_id = req.params.get("topic_id").and_then(|v| v.as_str()).map(ToString::to_string);
+                let workspace_id = req.params.get("workspace_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let pin = req.params.get("prompt_snapshot_pinned").and_then(|v| v.as_bool()).unwrap_or(true);
+                let thr = self.protocol.start_thread(
+                    project_id,
+                    topic_id,
+                    workspace_id,
+                    self.policy.current_revision(),
+                    PermissionCeiling::TopicBoundedExec,
+                    pin,
+                    req.params.get("prompt_snapshot_sha256").and_then(|v| v.as_str()).map(ToString::to_string),
+                    "v0.9.0",
+                );
+                RpcResponse::ok(id, serde_json::to_value(thr).unwrap_or(Value::Null))
+            }
+            "protocol/turn/commit" => {
+                let tid = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("");
+                let holder = req.params.get("client_surface").and_then(|v| v.as_str()).unwrap_or("desktop");
+                let prompt = req.params.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+                match self.protocol.start_turn(tid, holder, 1) {
+                    Ok(turn) => {
+                        let _ = self.protocol.append_item(
+                            tid,
+                            &turn.turn_id,
+                            ThreadItemPayload::UserMessage { text: prompt.to_string() },
+                            "completed",
+                        );
+                        let _ = self.protocol.append_item(
+                            tid,
+                            &turn.turn_id,
+                            ThreadItemPayload::AgentMessage {
+                                text: format!("single_core_ack:{}:{prompt}", self.policy.current_revision()),
+                            },
+                            "completed",
+                        );
+                        let done = self.protocol.complete_turn(tid, &turn.turn_id, TurnStatus::Completed).ok();
+                        self.protocol.release_write_lease(tid, holder);
+                        RpcResponse::ok(
+                            id,
+                            json!({
+                                "turn": done,
+                                "items": self.protocol.list_items(tid),
+                                "authoritative_server": true,
+                            }),
+                        )
+                    }
+                    Err(e) => RpcResponse::err(id, -32009, e.to_string()),
+                }
             }
             "runtime/capabilities" => {
                 let surface = parse_surface(

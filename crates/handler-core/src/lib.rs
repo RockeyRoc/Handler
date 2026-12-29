@@ -6,7 +6,9 @@ pub mod artex_probes;
 pub mod assets;
 pub mod browser_state;
 pub mod config;
+pub mod ctf_intake;
 pub mod ctf_ledger;
+pub mod doctor;
 pub mod error;
 pub mod graph;
 pub mod orca_sync;
@@ -55,10 +57,22 @@ pub use config::{
     TeamProfile, TeamRole, WindowsShellKind, BUILTIN_ROUTE_GROUP_IDS, DEFAULT_GATEWAY_PORT,
     GATEWAY_PORT_PROBE_MAX, LEGACY_ROUTE_PRESET_IDS,
 };
+pub use ctf_intake::{
+    classify_ctf_challenge, ensure_non_empty_ctf_title, AttachmentDedupRegistry,
+    AttachmentIngestResult, AttachmentIntegrityReport, AttachmentManifestEntry, AttachmentProbe,
+    CtfClassificationResult,
+};
 pub use ctf_ledger::{
     format_challenge_switch_boundary, CtfBoardChallengeStatus, CtfBoardSnapshot,
-    CtfCategorySummary, CtfChallengeLedgerEntry, CtfContainerState, CtfLedger, FlagScanVerdict,
-    FlagSourceGuard, FlagSubmissionReceipt, PlatformSubmitResponse, SubmitFlagOutcome,
+    CtfCategorySummary, CtfChallengeLedgerEntry, CtfContainerState, CtfLedger,
+    FlagCandidateInput, FlagCausalEvaluation, FlagLifecycleStage, FlagProvenanceReport,
+    FlagScanVerdict, FlagSourceGuard, FlagSubmissionReceipt, PlatformSubmitResponse,
+    SubmitFlagOutcome, tokenize_shell_words,
+};
+pub use doctor::{
+    normalize_project_workspace, rollback_project_normalization, DoctorActionKind,
+    DoctorManifestItem, DoctorNormalizationReport, DEFAULT_ARCHIVE_BYTES_THRESHOLD,
+    DEFAULT_ARCHIVE_FILE_COUNT_THRESHOLD,
 };
 pub use error::{CoreError, CoreResult};
 pub use graph::{
@@ -83,9 +97,11 @@ pub use scoring_policy::{
 };
 pub use secret::SecretRef;
 pub use skills::{
-    normalize_skill_slug, parse_skill_markdown_lenient, LoadedSkill, MatchedSkillCard,
-    NormalizedSkillBundleReport, SkillBundleNormalizer, SkillIndexEntry, SkillMetadata,
-    SkillRegistry, SkillRouter, SkillTriggerSpec,
+    extract_slash_skill_tokens, has_exact_slash_command, is_composer_slash_trigger,
+    normalize_skill_slug, parse_skill_markdown_lenient, plan_skill_router_injection,
+    skill_router_activation_card_text, LoadedSkill,
+    MatchedSkillCard, NormalizedSkillBundleReport, SkillBundleNormalizer, SkillIndexEntry,
+    SkillMetadata, SkillRegistry, SkillRouter, SkillRouterPlan, SkillTriggerSpec,
 };
 pub use title::{derive_adaptive_title, is_placeholder_title, sanitize_llm_generated_title};
 pub use trust::{

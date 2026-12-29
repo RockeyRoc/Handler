@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface V080Config {
   worker_count: number;
+  concurrency_limit_enabled?: boolean;
   proxy_compat_path: boolean;
   proxy_enabled: boolean;
   turbo_mode: boolean;
@@ -9,6 +10,14 @@ export interface V080Config {
   default_prompt_tier: string;
   external_kb_paths: string[];
   revision: number;
+}
+
+export interface PentestTaskCategoryDto {
+  id: string;
+  project_id: string;
+  name: string;
+  task_count: number;
+  created_at: string;
 }
 
 export interface KbEntryDto {

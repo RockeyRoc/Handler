@@ -43,6 +43,8 @@ import {
   pickLocalFilesDialog,
   stageLocalAttachmentPaths,
 } from "../api/bridge";
+import { v080Rpc, type AgentProfileDto } from "../api/v080Rpc";
+import { AgentRoleLogo } from "./agents/AgentRoleLogo";
 import {
   extractFilesFromDataTransfer,
   isExternalFileDrag,
@@ -305,6 +307,41 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   const plusBtnRef = useRef<HTMLButtonElement>(null);
   const dragDepthRef = useRef(0);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
+  const [registeredAgents, setRegisteredAgents] = useState<AgentProfileDto[]>([]);
+
+  useEffect(() => {
+    void v080Rpc<AgentProfileDto[]>("agent/list", {})
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) setRegisteredAgents(list);
+      })
+      .catch(() => {});
+  }, [configMenuOpen]);
+
+  const syncedSubagentItems = useMemo(() => {
+    if (registeredAgents.length === 0) {
+      return PRESET_SUBAGENTS.map((p) => ({
+        id: p.id,
+        label: p.label,
+        description: p.description,
+        icon: undefined as string | undefined,
+        isCustom: false,
+        mcpCount: 0,
+        skillCount: 0,
+      }));
+    }
+    // Expose all Specialist Presets + user Custom Agents from AgentRegistryManager (consistent with 智能体)
+    return registeredAgents
+      .filter((a) => a.group === "specialist_preset" || a.group === "custom" || !a.is_builtin)
+      .map((a) => ({
+        id: a.slug,
+        label: `${a.name} · ${a.slug}`,
+        description: a.summary,
+        icon: a.icon,
+        isCustom: !a.is_builtin,
+        mcpCount: a.mcp_servers.length,
+        skillCount: a.preloaded_skills.length,
+      }));
+  }, [registeredAgents]);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const [jevMenuOpen, setJevMenuOpen] = useState(false);
   const [popoverDir, setPopoverDir] = useState<"up" | "down">("down");
@@ -400,13 +437,16 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   // Goal autonomous mode is strictly opt-in (via explicit GOAL toggle or `/goal` command).
   const goalAutoActive = Boolean(goalModeEnabled);
 
-  // Unified `/` Slash Command Palette (Core Commands + Mode-filtered Skills)
+  // Unified `/` Slash Command Palette (Core Commands + Mode-filtered Skills).
+  // Strictly aligned with T93/T108/UI-2: URLs and local filesystem paths (`/etc/passwd`, `/foo.py`) never open the palette.
   const slashQuery = useMemo(() => {
     const trimmed = prompt.trimStart();
     if (!trimmed.startsWith("/")) return null;
-    // Only show palette while typing the slash command token (before first space)
     if (/\s/.test(trimmed)) return null;
-    return trimmed.slice(1);
+    const rest = trimmed.slice(1);
+    if (/[\\/.:?#]/.test(rest)) return null;
+    if (rest.length > 0 && !/^[A-Za-z0-9_-]+$/.test(rest)) return null;
+    return rest;
   }, [prompt]);
 
   const slashResults = useMemo(() => {
@@ -1169,11 +1209,11 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             });
           }
         }}
-        className="relative rounded-[22px] bg-[var(--bg-composer)] ring-1 ring-[var(--ring-card)] focus-within:ring-[var(--ring-card-focus)] transition-all duration-200 shadow-[0_8px_28px_rgba(0,0,0,0.14)]"
+        className="relative rounded-[20px] bg-[var(--bg-composer)] border border-[var(--border-strong)] focus-within:border-white/[0.18] transition-colors duration-200 shadow-[0_6px_24px_rgba(0,0,0,0.22)]"
       >
 
-        {/* Top 3-Capsule Binding Bar (Theme-adaptive recessed matte strip matching ClawsGO composer header) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2.5 pb-2 rounded-t-[22px] bg-[var(--bg-composer-bar)] border-b border-[var(--divider-hairline)]">
+        {/* Top 3-Capsule Binding Bar (Quiet warm-charcoal header strip matching reference composer) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2 pb-1.5 rounded-t-[20px] bg-transparent border-b border-[var(--divider-hairline)]">
           <div className="flex flex-wrap items-center gap-1.5">
             {/* Capsule 1: Host Environment */}
             <div className="relative">
@@ -1550,10 +1590,10 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                   setPlusMenuOpen((v) => !v);
                   setConfigMenuOpen(false);
                 }}
-                className={`w-8 h-8 rounded-full flex items-center justify-center border transition ${
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition ${
                   plusMenuOpen
-                    ? "bg-[var(--bg-popover)] text-[var(--text-primary)] border-[var(--border-strong)]"
-                    : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                    ? "bg-[var(--bg-popover)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
                 }`}
                 title="上传文件"
               >
@@ -1592,10 +1632,10 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                   setConfigMenuOpen((v) => !v);
                 }}
                 title={`${displayedModel} · ${modeOption.shortLabel} · ${effortOption.label} · ${contextBudget}`}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs transition min-w-0 max-w-full overflow-hidden whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition min-w-0 max-w-full overflow-hidden whitespace-nowrap ${
                   configMenuOpen
-                    ? "bg-[var(--bg-popover)] border-[var(--border-strong)] text-[var(--text-primary)]"
-                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                    ? "bg-white/[0.08] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Atom className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
@@ -1878,39 +1918,57 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                         </button>
 
                         <div className="px-2 pt-1 text-[10px] font-semibold text-[var(--text-muted)]">
-                          预设专业子智能体（内置专家路由）
+                          专业与自定义子智能体（与「智能体」中心同步）
                         </div>
-                        {PRESET_SUBAGENTS.filter(
-                          (p) =>
-                            !subagentSearch.trim() ||
-                            `${p.label} ${p.id} ${p.description}`
-                              .toLowerCase()
-                              .includes(subagentSearch.trim().toLowerCase()),
-                        ).map((p) => {
-                          const active = subagent === p.id;
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => {
-                                onChangeSubagent(p.id);
-                                setConfigMenuOpen(false);
-                              }}
-                              title={p.description}
-                              className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
-                                active
-                                  ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70"
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <SubagentGlyphIcon kind={p.id} size={18} />
-                                <span className="truncate">{p.label}</span>
-                              </span>
-                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
+                        {syncedSubagentItems
+                          .filter(
+                            (p) =>
+                              !subagentSearch.trim() ||
+                              `${p.label} ${p.id} ${p.description}`
+                                .toLowerCase()
+                                .includes(subagentSearch.trim().toLowerCase()),
+                          )
+                          .map((p) => {
+                            const active = subagent === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  onChangeSubagent(p.id);
+                                  setConfigMenuOpen(false);
+                                }}
+                                title={p.description}
+                                className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-full text-xs transition ${
+                                  active
+                                    ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70"
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  {p.icon ? (
+                                    <AgentRoleLogo slug={p.id} icon={p.icon} size="sm" />
+                                  ) : (
+                                    <SubagentGlyphIcon kind={p.id} size={18} />
+                                  )}
+                                  <span className="truncate">{p.label}</span>
+                                </span>
+                                <span className="flex items-center gap-1.5 shrink-0">
+                                  {p.isCustom && (
+                                    <span className="text-[9.5px] px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-300">
+                                      自定义
+                                    </span>
+                                  )}
+                                  {p.mcpCount > 0 && (
+                                    <span className="text-[9.5px] font-mono text-[var(--text-muted)]">
+                                      MCP {p.mcpCount}
+                                    </span>
+                                  )}
+                                  {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                </span>
+                              </button>
+                            );
+                          })}
 
                         {executionMode === "swarm" ? (
                           <>
@@ -2335,10 +2393,14 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 type="button"
                 disabled={!prompt.trim() && attachedFiles.length === 0}
                 onClick={handleSendWithAttachments}
-                className="w-8 h-8 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed hover:opacity-90 transition"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition ${
+                  prompt.trim() || attachedFiles.length > 0
+                    ? "bg-[#d97757] hover:bg-[#c86747] text-white shadow-sm"
+                    : "bg-white/[0.06] text-[var(--text-muted)] cursor-not-allowed"
+                }`}
                 title="发送执行"
               >
-                <ArrowUp className="w-4 h-4" />
+                <ArrowUp className="w-4 h-4 stroke-[2.2]" />
               </button>
             )}
           </div>

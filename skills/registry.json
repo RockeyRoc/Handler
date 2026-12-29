@@ -1224,7 +1224,7 @@
     },
     {
       "slug": "grounded-report-writer",
-      "name": "零幻觉渗透测试与复现报告撰写",
+      "name": "零幻觉安全测试与复现报告撰写",
       "category": "meta-orchestration",
       "requires_bins": [],
       "triggers": [
@@ -1610,7 +1610,7 @@
     {
       "slug": "src-scope-recon",
       "name": "SRC 授权边界与多源资产测绘",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "curl"
       ],
@@ -1643,7 +1643,7 @@
     {
       "slug": "src-js-webpack-hunt",
       "name": "SRC 前端 JS / Webpack 路由与配置审计",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "python3"
       ],
@@ -1676,7 +1676,7 @@
     {
       "slug": "src-authz-idor-matrix",
       "name": "SRC 双账号越权与鉴权矩阵核验",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "curl"
       ],
@@ -1708,7 +1708,7 @@
     {
       "slug": "src-business-logic",
       "name": "SRC 业务逻辑与状态机完整性审查",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "python3"
       ],
@@ -1740,7 +1740,7 @@
     {
       "slug": "src-api-graphql-audit",
       "name": "SRC OpenAPI / GraphQL 接口规范与数据暴露审计",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "python3"
       ],
@@ -1773,7 +1773,7 @@
     {
       "slug": "src-report-composer",
       "name": "SRC 合规漏洞报告与证据链编排",
-      "category": "src-audit",
+      "category": "src-bounty",
       "requires_bins": [
         "python3"
       ],
@@ -2348,7 +2348,7 @@
     {
       "slug": "pwn-env-triage-patch",
       "name": "Pwn 起手环境对齐与保护面体检",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "readelf",
@@ -2394,7 +2394,7 @@
     {
       "slug": "pwn-stack-rop-ret2libc",
       "name": "栈溢出到 ret2libc / ret2csu / 栈迁移",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2437,7 +2437,7 @@
     {
       "slug": "pwn-fmtstr-exploitation",
       "name": "格式化字符串：偏移实测到任意读写",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2479,7 +2479,7 @@
     {
       "slug": "pwn-shellcode-seccomp-orw",
       "name": "Shellcode 与 seccomp 沙箱 ORW 逃逸",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2522,7 +2522,7 @@
     {
       "slug": "pwn-srop-dlresolve-advanced",
       "name": "无 Leak 栈利用：SROP / ret2dlresolve / 部分覆盖 / BROP",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2566,7 +2566,7 @@
     {
       "slug": "pwn-heap-tcache-fastbin",
       "name": "glibc 2.27–2.39 小堆：tcache poisoning / fastbin dup / Botcake",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2609,7 +2609,7 @@
     {
       "slug": "pwn-heap-unsorted-largebin",
       "name": "大堆三件套：Unsorted Leak / Off-by-NULL 重叠 / Largebin Attack",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2651,7 +2651,7 @@
     {
       "slug": "pwn-heap-fsop-iofile",
       "name": "FSOP：House of Apple 2 / stdout 任意读 / setcontext ORW",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2692,7 +2692,7 @@
     {
       "slug": "pwn-cross-arch-mips-arm",
       "name": "跨架构 Pwn：AArch64/MIPS/RISC-V",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "qemu-user",
@@ -2738,7 +2738,7 @@
     {
       "slug": "pwn-kernel-lpe-basics",
       "name": "Linux 内核提权入门：QEMU + UAF → creds",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gcc",
@@ -2785,7 +2785,7 @@
     {
       "slug": "pwn-vm-jit-interpreter",
       "name": "自定义 VM/解释器/JIT：OOB 转 AAR-AAW 与 RWX 覆盖",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2829,7 +2829,7 @@
     {
       "slug": "pwn-exploit-stabilize-debug",
       "name": "Exploit 工程化：本地到远端的稳定打通",
-      "category": "binary-pwn",
+      "category": "binary-re",
       "requires_bins": [
         "python3",
         "gdb",
@@ -2872,7 +2872,7 @@
     {
       "slug": "writeup-human-craft",
       "name": "人工级全流程可复现 Writeup 写作",
-      "category": "reporting",
+      "category": "meta-orchestration",
       "requires_bins": [],
       "triggers": [
         "writeup",
@@ -2881,7 +2881,7 @@
         "漏洞报告",
         "/writeup"
       ],
-      "description": "面向 SRC 漏洞提交、授权渗透报告与 CTF 赛题复盘的人工级全流程可复现 Writeup 写作技能，优先使用浏览器交互步骤、:6521 抓包原始 HTTP 报文、关键改包高亮、脱敏截图与 SHA-256 校验。",
+      "description": "面向 SRC 漏洞提交、授权安全测试报告与 CTF 赛题复盘的人工级全流程可复现 Writeup 写作技能，优先使用浏览器交互步骤、:6521 抓包原始 HTTP 报文、关键改包高亮、脱敏截图与 SHA-256 校验。",
       "path": "writeup-human-craft/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -2903,7 +2903,7 @@
     {
       "slug": "ad-network-audit",
       "name": "ad-network-audit",
-      "category": "artex-pentest",
+      "category": "internal-ad",
       "requires_bins": [],
       "triggers": [
         "ad-network-audit",
@@ -2934,7 +2934,7 @@
     {
       "slug": "ai-app-security",
       "name": "ai-app-security",
-      "category": "artex-pentest",
+      "category": "ai-security",
       "requires_bins": [],
       "triggers": [
         "ai-app-security",
@@ -2965,7 +2965,7 @@
     {
       "slug": "android-device",
       "name": "android-device",
-      "category": "artex-pentest",
+      "category": "mobile-iot",
       "requires_bins": [],
       "triggers": [
         "android-device",
@@ -2996,7 +2996,7 @@
     {
       "slug": "android-surface",
       "name": "android-surface",
-      "category": "artex-pentest",
+      "category": "mobile-iot",
       "requires_bins": [],
       "triggers": [
         "android-surface",
@@ -3027,7 +3027,7 @@
     {
       "slug": "api-recon",
       "name": "api-recon",
-      "category": "artex-pentest",
+      "category": "web-api",
       "requires_bins": [],
       "triggers": [
         "api-recon",
@@ -3058,7 +3058,7 @@
     {
       "slug": "api-security",
       "name": "api-security",
-      "category": "artex-pentest",
+      "category": "web-api",
       "requires_bins": [],
       "triggers": [
         "api-security",
@@ -3089,7 +3089,7 @@
     {
       "slug": "bbot-recon",
       "name": "bbot-recon",
-      "category": "artex-pentest",
+      "category": "src-bounty",
       "requires_bins": [],
       "triggers": [
         "bbot-recon",
@@ -3120,7 +3120,7 @@
     {
       "slug": "binary-security-review",
       "name": "binary-security-review",
-      "category": "artex-pentest",
+      "category": "binary-re",
       "requires_bins": [],
       "triggers": [
         "binary-security-review",
@@ -3151,7 +3151,7 @@
     {
       "slug": "cloud-k8s-audit",
       "name": "cloud-k8s-audit",
-      "category": "artex-pentest",
+      "category": "cloud-native",
       "requires_bins": [],
       "triggers": [
         "cloud-k8s-audit",
@@ -3182,7 +3182,7 @@
     {
       "slug": "codeaudit",
       "name": "codeaudit",
-      "category": "artex-pentest",
+      "category": "code-audit",
       "requires_bins": [],
       "triggers": [
         "codeaudit",
@@ -3213,7 +3213,7 @@
     {
       "slug": "edr-bypass-re",
       "name": "edr-bypass-re",
-      "category": "artex-pentest",
+      "category": "binary-re",
       "requires_bins": [],
       "triggers": [
         "edr-bypass-re",
@@ -3244,7 +3244,7 @@
     {
       "slug": "electron-fuses",
       "name": "electron-fuses",
-      "category": "artex-pentest",
+      "category": "code-audit",
       "requires_bins": [],
       "triggers": [
         "electron-fuses",
@@ -3275,7 +3275,7 @@
     {
       "slug": "finding-evidence",
       "name": "finding-evidence",
-      "category": "artex-pentest",
+      "category": "meta-orchestration",
       "requires_bins": [],
       "triggers": [
         "finding-evidence",
@@ -3283,7 +3283,7 @@
         "pentest",
         "src"
       ],
-      "description": "Invoke when recording, reporting, or verifying a vulnerability finding in ARTEX, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns",
+      "description": "Invoke when recording, reporting, or verifying a vulnerability finding in Handler, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns",
       "path": "artex/finding-evidence/SKILL.md",
       "license": "Apache-2.0",
       "stages": [
@@ -3306,7 +3306,7 @@
     {
       "slug": "ghidra",
       "name": "ghidra",
-      "category": "artex-pentest",
+      "category": "binary-re",
       "requires_bins": [],
       "triggers": [
         "ghidra",
@@ -3337,7 +3337,7 @@
     {
       "slug": "greybox-source",
       "name": "greybox-source",
-      "category": "artex-pentest",
+      "category": "code-audit",
       "requires_bins": [],
       "triggers": [
         "greybox-source",
@@ -3368,7 +3368,7 @@
     {
       "slug": "gsc-sast",
       "name": "gsc-sast",
-      "category": "artex-pentest",
+      "category": "code-audit",
       "requires_bins": [],
       "triggers": [
         "gsc-sast",
@@ -3399,7 +3399,7 @@
     {
       "slug": "homoglyph",
       "name": "homoglyph",
-      "category": "artex-pentest",
+      "category": "web-api",
       "requires_bins": [],
       "triggers": [
         "homoglyph",
@@ -3430,7 +3430,7 @@
     {
       "slug": "nuclei-scan",
       "name": "nuclei-scan",
-      "category": "artex-pentest",
+      "category": "src-bounty",
       "requires_bins": [],
       "triggers": [
         "nuclei-scan",
@@ -3461,7 +3461,7 @@
     {
       "slug": "patch-diff",
       "name": "patch-diff",
-      "category": "artex-pentest",
+      "category": "binary-re",
       "requires_bins": [],
       "triggers": [
         "patch-diff",
@@ -3492,7 +3492,7 @@
     {
       "slug": "playwright-cli",
       "name": "playwright-cli",
-      "category": "artex-pentest",
+      "category": "web-api",
       "requires_bins": [],
       "triggers": [
         "playwright-cli",
@@ -3523,7 +3523,7 @@
     {
       "slug": "rea",
       "name": "rea",
-      "category": "artex-pentest",
+      "category": "binary-re",
       "requires_bins": [],
       "triggers": [
         "rea",
@@ -3554,7 +3554,7 @@
     {
       "slug": "scopesentry",
       "name": "scopesentry",
-      "category": "artex-pentest",
+      "category": "src-bounty",
       "requires_bins": [],
       "triggers": [
         "scopesentry",
@@ -3585,7 +3585,7 @@
     {
       "slug": "third-party-code-review",
       "name": "third-party-code-review",
-      "category": "artex-pentest",
+      "category": "code-audit",
       "requires_bins": [],
       "triggers": [
         "third-party-code-review",

@@ -31,7 +31,7 @@ const PROJECT_MODE_OPTIONS: {
   },
   {
     value: "pentest",
-    label: "常规渗透",
+    label: "安全评估",
     badge: "PENTEST",
     hint: "均衡调度 Web / 内网 / 提权与常见 CVE 技能，启用标准背压与目标段范围提醒",
   },

@@ -1,0 +1,17 @@
+[package]
+name = "handler-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+handler-policy = { path = "../handler-policy" }
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true

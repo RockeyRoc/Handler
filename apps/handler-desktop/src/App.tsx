@@ -69,6 +69,7 @@ import {
   toggleEgressLock,
   updateSessionModelState,
 } from "./api/bridge";
+import { v080Rpc } from "./api/v080Rpc";
 import {
   extractFilesFromDataTransfer,
   isExternalFileDrag,
@@ -192,10 +193,11 @@ function resolveWorkspaceView(
   const standalone = bootstrap?.standalone_runs?.some(
     (item) => item.workspace_path === path && item.run.id === runId,
   );
-  const showTaskGraph = workspace
-    ? Boolean(workspace.project_mode && workspace.project_mode !== "ctf")
-    : Boolean(standalone);
-  const showAssetGraph = Boolean(showTaskGraph && workspace && !workspace.is_standalone);
+  // Every conversation (SRC / Pentest / CTF / Audit / Standalone) keeps its per-conversation motivation attack graph
+  const showTaskGraph = Boolean(workspace || standalone || runId);
+  const showAssetGraph = Boolean(
+    workspace && !workspace.is_standalone && workspace.project_mode !== "ctf",
+  );
   return { workspace, showTaskGraph, showAssetGraph };
 }
 
@@ -229,7 +231,52 @@ export function App() {
 
   // Navigation & Borderless Layout State
   const [surface, setSurface] = useState<AppSurface>("welcome");
-  const [pentestSubView, setPentestSubView] = useState<PentestSubView>("dashboard");
+  const [pentestSubView, setPentestSubView] = useState<PentestSubView>("home");
+  const [navHistory, setNavHistory] = useState<Array<{ surface: AppSurface; pentestSubView: PentestSubView }>>([
+    { surface: "welcome", pentestSubView: "home" },
+  ]);
+  const [navIndex, setNavIndex] = useState(0);
+  const navigatingHistoryRef = useRef(false);
+
+  useEffect(() => {
+    if (navigatingHistoryRef.current) {
+      navigatingHistoryRef.current = false;
+      return;
+    }
+    setNavHistory((prev) => {
+      const cur = prev[navIndex];
+      if (cur && cur.surface === surface && cur.pentestSubView === pentestSubView) {
+        return prev;
+      }
+      const next = prev.slice(0, navIndex + 1);
+      next.push({ surface, pentestSubView });
+      const trimmed = next.length > 40 ? next.slice(next.length - 40) : next;
+      setNavIndex(trimmed.length - 1);
+      return trimmed;
+    });
+  }, [surface, pentestSubView]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleNavBack = useCallback(() => {
+    if (navIndex <= 0) return;
+    const nextIdx = navIndex - 1;
+    const entry = navHistory[nextIdx];
+    if (!entry) return;
+    navigatingHistoryRef.current = true;
+    setNavIndex(nextIdx);
+    setSurface(entry.surface);
+    setPentestSubView(entry.pentestSubView);
+  }, [navHistory, navIndex]);
+
+  const handleNavForward = useCallback(() => {
+    if (navIndex >= navHistory.length - 1) return;
+    const nextIdx = navIndex + 1;
+    const entry = navHistory[nextIdx];
+    if (!entry) return;
+    navigatingHistoryRef.current = true;
+    setNavIndex(nextIdx);
+    setSurface(entry.surface);
+    setPentestSubView(entry.pentestSubView);
+  }, [navHistory, navIndex]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
@@ -311,6 +358,52 @@ export function App() {
   });
   const [operatorName, setOperatorName] = useState("Operator");
   const [toast, setToast] = useState<string | null>(null);
+  const [archivedRunIds, setArchivedRunIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!selectedWorkspace) {
+      setArchivedRunIds(new Set());
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`handler:archived-runs:${selectedWorkspace}`);
+      const arr = raw ? (JSON.parse(raw) as string[]) : [];
+      setArchivedRunIds(new Set(Array.isArray(arr) ? arr : []));
+    } catch {
+      setArchivedRunIds(new Set());
+    }
+  }, [selectedWorkspace]);
+
+  const handleToggleArchiveRun = useCallback(
+    async (runId: string, archived: boolean) => {
+      setArchivedRunIds((prev) => {
+        const next = new Set(prev);
+        if (archived) next.add(runId);
+        else next.delete(runId);
+        if (selectedWorkspace) {
+          try {
+            window.localStorage.setItem(
+              `handler:archived-runs:${selectedWorkspace}`,
+              JSON.stringify(Array.from(next)),
+            );
+          } catch {
+            // ignore storage quota
+          }
+        }
+        return next;
+      });
+      await v080Rpc("pentest/task/archive", {
+        task_id: runId,
+        archived,
+      }).catch(() => {});
+      setToast(
+        archived
+          ? "已归档任务（可在「测试项目 → 任务 → 已归档」查看或恢复）"
+          : "已恢复任务至当前任务列表",
+      );
+    },
+    [selectedWorkspace],
+  );
 
   useEffect(() => {
     void getUserProfile()
@@ -1227,6 +1320,31 @@ export function App() {
     }
   }, [rightDrawerWidth]);
 
+  // UI-4 (§7.1.2 & §7.1.3): Auto-yield left sidebar when right drawer opens, and auto-fold
+  // bottom PTY terminal into compact status strip on management surfaces (restoring on task/hosts).
+  const prevBottomTerminalBeforeMgmtRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (rightDrawerOpen && !sidebarCollapsed) {
+      setSidebarCollapsed(true);
+    }
+  }, [rightDrawerOpen]);
+
+  useEffect(() => {
+    const isManagementSurface =
+      surface === "agents" || surface === "arsenal" || surface === "kb" || surface === "settings";
+    if (isManagementSurface) {
+      if (bottomTerminalOpen) {
+        prevBottomTerminalBeforeMgmtRef.current = true;
+        setBottomTerminalOpen(false);
+      }
+    } else if (surface === "task" || surface === "hosts") {
+      if (prevBottomTerminalBeforeMgmtRef.current) {
+        prevBottomTerminalBeforeMgmtRef.current = null;
+        setBottomTerminalOpen(true);
+      }
+    }
+  }, [surface]);
+
   const startLeftSidebarResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -2074,7 +2192,7 @@ export function App() {
     const trimmedPrompt =
       livePrompt.trim() ||
       `请分析附带的 ${attachments!.length} 个文件：${attachments!.map((a) => a.name).join(", ")}`;
-    // v0.8.0: `/btw <question>` bypasses main-thread queue & opens zero-pollution Side Chat immediately
+    // v0.9.0: `/btw <question>` bypasses main-thread queue & opens zero-pollution Side Chat immediately
     if (/^\/btw(\s|$)/i.test(trimmedPrompt)) {
       const sideQ = trimmedPrompt.replace(/^\/btw\s*/i, "").trim();
       setPrompt("");
@@ -2637,7 +2755,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.8.0 工作台与 6522 单核引擎 / 6520 路由网关...
+        正在初始化 Handler v0.9.0 工作台与 6522 单核引擎 / 6520 路由网关...
       </div>
     );
   }
@@ -2787,6 +2905,13 @@ export function App() {
             ? runBackgroundTasks.filter((t) => t.status === "running").length
             : 0
         }
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+        canGoBack={navIndex > 0}
+        canGoForward={navIndex < navHistory.length - 1}
+        onGoBack={handleNavBack}
+        onGoForward={handleNavForward}
+        onOpenGlobalSearch={() => setSearchOpen(true)}
         onSelectTab={(tab) => {
           void openTaskSurface(tab.workspacePath, tab.runId, tab.label);
         }}
@@ -2870,8 +2995,8 @@ export function App() {
         }
       />
 
-      {/* Body: Left Rail + Center Rounded Capsule Card (+ Independent Right Drawer in task mode) */}
-      <div className="flex-1 flex min-h-0 overflow-hidden pr-2 pb-1.5 bg-[var(--bg-rail)]">
+      {/* Body: Left Rail + Full-Bleed Seamless Main Canvas (1:1 reference video layout) */}
+      <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--bg-rail)]">
         <Sidebar
           collapsed={sidebarCollapsed}
           width={sidebarWidth}
@@ -2970,6 +3095,7 @@ export function App() {
             setGoal("");
             setPrompt("");
             setActiveTabId(null);
+            setPentestSubView("home");
             setSurface("project");
             void refreshWorkspaceData(wsPath, null);
           }}
@@ -2985,6 +3111,7 @@ export function App() {
             setGoal("");
             setPrompt("");
             setActiveTabId(null);
+            setPentestSubView("home");
             setSurface("project");
             void refreshWorkspaceData(wsPath, null);
             pushToast("已切换项目上下文，请输入新任务");
@@ -3044,6 +3171,7 @@ export function App() {
             }
           }}
           runs={runs}
+          archivedRunIds={archivedRunIds}
           standaloneRuns={bootstrap.standalone_runs ?? []}
           runningRunIds={runningRunIds}
           selectedRunId={selectedRunId}
@@ -3072,18 +3200,69 @@ export function App() {
             setRuns(updated);
             pushToast(pinned ? "已置顶任务" : "已取消置顶");
           }}
+          onToggleArchiveRun={handleToggleArchiveRun}
           onDeleteRun={async (runId) => {
             if (!selectedWorkspace) return;
             try {
               const updated = await deleteRun(selectedWorkspace, runId);
               setRuns(updated);
               setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
+              // Globally purge per-run localStorage metadata (archived, CTF category override, task category/star)
+              setArchivedRunIds((prev) => {
+                if (!prev.has(runId)) return prev;
+                const next = new Set(prev);
+                next.delete(runId);
+                try {
+                  window.localStorage.setItem(
+                    `handler:archived-runs:${selectedWorkspace}`,
+                    JSON.stringify(Array.from(next)),
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+              try {
+                const projKey = activeWsObj?.slug || selectedWorkspace;
+                for (const key of [
+                  `handler:ctf-cat-overrides:${selectedWorkspace}`,
+                  `handler:task-cats:${projKey}`,
+                  `handler:task-stars:${projKey}`,
+                  `handler:task-cats:${selectedWorkspace}`,
+                  `handler:task-stars:${selectedWorkspace}`,
+                ]) {
+                  const raw = window.localStorage.getItem(key);
+                  if (!raw) continue;
+                  const parsed = JSON.parse(raw) as Record<string, unknown>;
+                  if (parsed && typeof parsed === "object" && runId in parsed) {
+                    delete parsed[runId];
+                    window.localStorage.setItem(key, JSON.stringify(parsed));
+                  }
+                }
+              } catch {
+                // ignore storage errors
+              }
               if (selectedRunId === runId) {
                 setSelectedRunId(updated[0]?.id ?? null);
                 setGraph(null);
-                if (updated.length === 0) setSurface("welcome");
+                setChatMessages([]);
+                setSubagents([]);
+                setRunBackgroundTasks([]);
+                setPendingInjections([]);
+                setSessionCapabilities([]);
+                setExecutionSteps([]);
+                if (updated.length === 0) setSurface("project");
+              } else {
+                setSubagents((prev) => prev.filter((s) => s.run_id !== runId));
               }
-              pushToast("任务已删除（项目根目录已保留）");
+              void listWorkspaceFiles(
+                selectedWorkspace,
+                showHiddenHandlerDirRef.current,
+              )
+                .then(setWorkspaceFiles)
+                .catch(() => {});
+              setProjectMetaNonce((n) => n + 1);
+              pushToast("任务及其全部关联记录已全局同步删除（项目根目录已保留）");
             } catch (err) {
               pushToast(`删除任务失败: ${String(err)}`);
             }
@@ -3146,13 +3325,41 @@ export function App() {
                 };
               });
               setOpenTabs((prev) => prev.filter((t) => t.runId !== runId));
+              try {
+                for (const key of [
+                  `handler:archived-runs:${wsPath}`,
+                  `handler:ctf-cat-overrides:${wsPath}`,
+                ]) {
+                  const raw = window.localStorage.getItem(key);
+                  if (!raw) continue;
+                  const parsed = JSON.parse(raw);
+                  if (Array.isArray(parsed)) {
+                    window.localStorage.setItem(
+                      key,
+                      JSON.stringify(parsed.filter((id) => id !== runId)),
+                    );
+                  } else if (parsed && typeof parsed === "object" && runId in parsed) {
+                    delete (parsed as Record<string, unknown>)[runId];
+                    window.localStorage.setItem(key, JSON.stringify(parsed));
+                  }
+                }
+              } catch {
+                // ignore storage errors
+              }
               if (selectedRunId === runId) {
                 setSelectedRunId(null);
                 setGraph(null);
                 setChatMessages([]);
+                setSubagents([]);
+                setRunBackgroundTasks([]);
+                setPendingInjections([]);
+                setSessionCapabilities([]);
+                setExecutionSteps([]);
                 setSurface("welcome");
+              } else {
+                setSubagents((prev) => prev.filter((s) => s.run_id !== runId));
               }
-              pushToast("独立任务及其本地托管目录已同步删除");
+              pushToast("独立任务及其全部关联记录与托管目录已全局同步删除");
             } catch (err) {
               pushToast(`删除独立任务失败: ${String(err)}`);
             }
@@ -3186,14 +3393,12 @@ export function App() {
           </div>
         )}
 
-        {/* Center Column: Top Surface Card + Bottom Docked VSCode-Style Terminal */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Center Column: Seamless Full-Bleed Surface + Bottom Docked Terminal */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden border-l border-[var(--border-subtle)]">
         <main
-          className={`flex-1 min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 ${
-            surface === "task"
-              ? "bg-transparent"
-              : "my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)]"
-          } ${resizingLeft ? "pointer-events-none select-none" : ""}`}
+          className={`flex-1 w-full min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 bg-[var(--bg-canvas)] ${
+            resizingLeft ? "pointer-events-none select-none" : ""
+          }`}
         >
           {/* Center-only Open Task Tabs ONLY on 新任务 (welcome) and 项目 (project) — hidden on 主机/武器库/知识库/设置 (Figure 1) */}
           {(surface === "welcome" || surface === "project") && openTabs.length > 0 && (
@@ -3328,7 +3533,10 @@ export function App() {
           )}
           {surface === "project" &&
             activeWsObj &&
-            (activeWsObj.project_mode === "src" || activeWsObj.project_mode === "pentest") && (
+            (activeWsObj.project_mode === "src" ||
+              activeWsObj.project_mode === "pentest" ||
+              activeWsObj.project_mode === "ctf") &&
+            pentestSubView !== "home" && (
               <Suspense
                 fallback={
                   <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">
@@ -3339,16 +3547,43 @@ export function App() {
                 <PentestWorkbenchView
                   projectId={activeWsObj.slug || activeWsObj.path}
                   projectName={activeWsObj.display_name || activeWsObj.slug}
+                  workspace={activeWsObj}
+                  runs={runs}
+                  archivedRunIds={archivedRunIds}
                   activeView={pentestSubView}
                   onChangeView={setPentestSubView}
+                  onSelectRun={(runId) => {
+                    const matched = runs.find((r) => r.id === runId);
+                    void openTaskSurface(
+                      selectedWorkspace,
+                      runId,
+                      (matched?.title || matched?.goal || "").slice(0, 18),
+                      matched,
+                    );
+                  }}
+                  onToggleArchiveRun={handleToggleArchiveRun}
+                  onTogglePinRun={async (runId, pinned) => {
+                    if (!selectedWorkspace) return;
+                    const updated = await setRunPinned(selectedWorkspace, runId, pinned);
+                    setRuns(updated);
+                  }}
+                  onLaunchWithTarget={(assetTarget) => {
+                    setTarget(assetTarget);
+                    setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
+                    setPentestSubView("home");
+                    setSurface("project");
+                    pushToast(`已将 ${assetTarget} 设为当前靶标`);
+                  }}
                   onStatusToast={pushToast}
                 />
               </Suspense>
             )}
           {surface === "project" &&
             activeWsObj &&
-            activeWsObj.project_mode !== "src" &&
-            activeWsObj.project_mode !== "pentest" && (
+            (pentestSubView === "home" ||
+              (activeWsObj.project_mode !== "src" &&
+                activeWsObj.project_mode !== "pentest" &&
+                activeWsObj.project_mode !== "ctf")) && (
             <ProjectOverview
               key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode])}
               workspace={activeWsObj}
@@ -3367,6 +3602,10 @@ export function App() {
                   runId,
                   runs.find((r) => r.id === runId)?.goal.slice(0, 18),
                 );
+              }}
+              onNavigateWorkbench={(view) => {
+                setPentestSubView(view);
+                setSurface("project");
               }}
               onLaunchWithTarget={(assetTarget) => {
                 setTarget(assetTarget);
@@ -3525,13 +3764,19 @@ export function App() {
 
           {surface === "agents" && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载智能体中心...</div>}>
-              <AgentsCenterView />
+              <AgentsCenterView
+                availableSkills={bootstrap.skills}
+                availableMcps={bootstrap.mcp_servers}
+                availableSecurityTools={bootstrap.security_tools}
+                availableModels={bootstrap.providers.flatMap((p) => p.models ?? [])}
+              />
             </Suspense>
           )}
 
           {surface === "kb" && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载三档实战知识库...</div>}>
             <TacticalKbView
+              gatewayListen={bootstrap.gateway_status.listen}
               onStatusToast={pushToast}
             />
             </Suspense>

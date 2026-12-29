@@ -82,6 +82,11 @@ impl FlagSourceGuard {
             return false;
         }
         let low = inner.to_ascii_lowercase();
+        // Reject printf format specifiers (e.g. `%016llx`, `%x`, `%p`, `%s`), hex format templates,
+        // and template substitutions (`${...}`, `{...}`).
+        if looks_like_format_placeholder(inner) {
+            return false;
+        }
         if low.contains("...")
             || low.contains("example_flag")
             || low.contains("your_flag")
@@ -142,6 +147,153 @@ impl FlagSourceGuard {
             return Some(full.as_str().to_string());
         }
         None
+    }
+
+    /// Scans a tool output with full source-path protection, Shell AST/path extraction, exit-code
+    /// gating, format-string rejection, and cross-topic / staged-file provenance checks (v0.9.0 T94).
+    pub fn scan_tool_output_with_context(input: &FlagCandidateInput<'_>) -> FlagProvenanceReport {
+        let mut reasons = Vec::new();
+        let mut source_paths = Vec::new();
+        let mut provenance_kind = "direct_command".to_string();
+
+        let tool_low = input.tool_name.trim().to_ascii_lowercase();
+        if is_meta_or_memory_tool_name(&tool_low) {
+            reasons.push(format!("blocked_memory_or_meta_tool:{}", input.tool_name));
+        }
+
+        // Collect explicit path fields + paths parsed from shell command AST/tokens.
+        for key in ["file_path", "path", "target_file", "file", "filename", "output_path", "save_to"] {
+            if let Some(p) = input.args.get(key).and_then(|v| v.as_str()) {
+                if !p.trim().is_empty() {
+                    source_paths.push(p.trim().to_string());
+                }
+            }
+        }
+
+        let shell_cmd = extract_shell_command_from_args(input.args);
+        if let Some(ref cmd) = shell_cmd {
+            let ast_paths = extract_shell_source_and_sink_paths(cmd);
+            let has_write_redirect = ast_paths.1;
+            let refs_sibling_topic = ast_paths.2;
+            for p in ast_paths.0 {
+                if !source_paths.contains(&p) {
+                    source_paths.push(p);
+                }
+            }
+            if has_write_redirect {
+                // Output may have been staged/transferred into or out of a file (`cat x > f`, `... > out.txt`).
+                provenance_kind = "staged_or_redirected".to_string();
+                reasons.push("staged_or_redirected_shell_output".to_string());
+            }
+            if refs_sibling_topic {
+                provenance_kind = "cross_topic".to_string();
+                reasons.push("shell_references_sibling_topic_or_parent_escape".to_string());
+            }
+        }
+
+        for p in &source_paths {
+            if Self::is_blocked_source_path(p) {
+                if provenance_kind == "direct_command" {
+                    provenance_kind = "blocked_source".to_string();
+                }
+                reasons.push(format!("blocked_source_path:{p}"));
+            }
+            if is_staged_temp_path(p) {
+                if provenance_kind != "cross_topic" {
+                    provenance_kind = "staged_file".to_string();
+                }
+                reasons.push(format!("staged_or_transferred_file:{p}"));
+            }
+            if let (Some(ws_root), Some(topic_id)) = (input.workspace_root, input.current_topic_id) {
+                if is_path_outside_current_ctf_topic(ws_root, topic_id, p, input.tool_cwd) {
+                    provenance_kind = "cross_topic".to_string();
+                    reasons.push(format!("cross_topic_path:{p}"));
+                }
+            }
+            // Symlink / canonical target check: resolve symlink if it exists and verify target scope.
+            if let Some(resolved_blocked) = check_symlink_escape(p, input.workspace_root, input.current_topic_id, input.tool_cwd) {
+                provenance_kind = "cross_topic".to_string();
+                reasons.push(resolved_blocked);
+            }
+        }
+
+        if input.timed_out {
+            reasons.push("command_timed_out".to_string());
+        }
+        if let Some(code) = input.exit_code {
+            if code != 0 {
+                provenance_kind = "nonzero_exit".to_string();
+                reasons.push(format!("nonzero_exit_code:{code}"));
+            }
+        } else if shell_cmd.is_some() {
+            reasons.push("missing_exit_code_for_shell_command".to_string());
+        }
+
+        let candidate = Self::extract_valid_flag(input.output);
+        if candidate.is_none() && has_flag_like_wrapper(input.output) {
+            reasons.push("placeholder_or_format_string_rejected".to_string());
+        }
+
+        // Eligible for JEV ONLY when:
+        // - regex candidate exists and is not placeholder/format
+        // - exit_code == Some(0), not timed out
+        // - not blocked source, not cross-topic, not staged/redirected copy
+        let hard_block = reasons.iter().any(|r| {
+            r.starts_with("blocked_")
+                || r.starts_with("cross_topic")
+                || r.starts_with("nonzero_exit")
+                || r.starts_with("command_timed_out")
+                || r.starts_with("missing_exit_code")
+                || r.starts_with("staged_or_")
+                || r == "shell_references_sibling_topic_or_parent_escape"
+                || r == "placeholder_or_format_string_rejected"
+        });
+        let eligible_for_jev = candidate.is_some() && !hard_block;
+        if candidate.is_some() && !eligible_for_jev {
+            reasons.push("candidate_only_not_eligible_for_auto_confirm".to_string());
+        }
+
+        FlagProvenanceReport {
+            candidate,
+            eligible_for_jev,
+            provenance_kind,
+            source_paths,
+            reasons,
+        }
+    }
+
+    /// Evaluates the full causal chain from raw tool output -> FlagSourceGuard -> independent JEV verdict.
+    /// Guarantees:
+    /// - Raw output is NEVER discarded (captured as hash + provenance).
+    /// - `exit_code == 0` alone NEVER produces `Confirmed` without an independent `Verdict::Confirmed`.
+    /// - Non-zero exits, format strings, cross-topic paths, and staged transfers NEVER become `Confirmed`.
+    pub fn evaluate_flag_causal_chain(
+        input: &FlagCandidateInput<'_>,
+        jev_verdict: Option<&crate::verdict::Verdict>,
+    ) -> FlagCausalEvaluation {
+        let provenance = Self::scan_tool_output_with_context(input);
+        let raw_output_hash = crate::trust::sha256_hex(input.output.as_bytes());
+        let bound_topic_id = input.current_topic_id.map(ToString::to_string);
+
+        let stage = if provenance.candidate.is_none() {
+            FlagLifecycleStage::Rejected
+        } else if !provenance.eligible_for_jev {
+            FlagLifecycleStage::CandidateOnly
+        } else {
+            match jev_verdict {
+                Some(crate::verdict::Verdict::Confirmed { .. }) => FlagLifecycleStage::Confirmed,
+                Some(_) => FlagLifecycleStage::Rejected,
+                None => FlagLifecycleStage::PendingJev,
+            }
+        };
+
+        FlagCausalEvaluation {
+            stage,
+            provenance,
+            raw_output_hash,
+            bound_topic_id,
+            memory_write_allowed: stage == FlagLifecycleStage::Confirmed,
+        }
     }
 
     /// Scans a tool output with full source-path protection and placeholder/empty-flag filtering.
@@ -464,6 +616,80 @@ impl CtfLedger {
             entry.total_flags = 1;
         }
         self.challenges.insert(entry.challenge_id.clone(), entry);
+    }
+
+    /// Removes all CTF ledger entries and submission receipts associated with `run_id`
+    /// so deleting a CTF task synchronously removes its board/ledger footprint.
+    pub fn remove_run_records(workspace_root: &Path, run_id: &str) -> CoreResult<usize> {
+        let rid = run_id.trim();
+        if rid.is_empty() {
+            return Ok(0);
+        }
+        let mut removed = 0usize;
+        let handler_dir = workspace_root.join(".handler");
+        let ledger_path = handler_dir.join("ctf_ledger.json");
+        if ledger_path.is_file() {
+            let mut ledger = Self::load_or_default(workspace_root);
+            let suffix = format!("/{rid}");
+            let before = ledger.challenges.len();
+            ledger.challenges.retain(|k, entry| {
+                let key_match = k == rid || k.ends_with(&suffix);
+                let run_match = entry.run_id.as_deref() == Some(rid);
+                let id_match = entry.challenge_id == rid || entry.challenge_id.ends_with(&suffix);
+                let dir_match = entry.challenge_dir.as_deref().is_some_and(|d| {
+                    let norm = d.replace('\\', "/");
+                    norm == rid || norm.ends_with(&suffix)
+                });
+                !(key_match || run_match || id_match || dir_match)
+            });
+            let delta = before.saturating_sub(ledger.challenges.len());
+            if delta > 0 {
+                ledger.save_atomic(workspace_root)?;
+                removed += delta;
+            }
+        }
+        let receipts_path = handler_dir.join("submissions.jsonl");
+        if receipts_path.is_file() {
+            if let Ok(raw) = fs::read_to_string(&receipts_path) {
+                let mut kept = Vec::new();
+                let mut dropped = 0usize;
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let matches = serde_json::from_str::<serde_json::Value>(trimmed)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("run_id")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.trim() == rid)
+                        })
+                        .unwrap_or(false);
+                    if matches {
+                        dropped += 1;
+                    } else {
+                        kept.push(line);
+                    }
+                }
+                if dropped > 0 {
+                    let body = if kept.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}\n", kept.join("\n"))
+                    };
+                    let tmp = handler_dir.join(format!(
+                        "submissions.{}.tmp",
+                        uuid::Uuid::new_v4().simple()
+                    ));
+                    if fs::write(&tmp, body).is_ok() {
+                        let _ = fs::rename(&tmp, &receipts_path);
+                    }
+                    removed += dropped;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// Returns `true` in O(1) (`0ms`) if `flag` was already submitted (anywhere in the contest)
@@ -866,4 +1092,299 @@ pub fn format_challenge_switch_boundary(
          </challenge_switch>",
         normalize_ctf_category(next_category)
     )
+}
+
+
+/// Full context for provenance-aware Flag candidate evaluation (`design-v0-9-0.md` T94).
+#[derive(Debug, Clone)]
+pub struct FlagCandidateInput<'a> {
+    pub tool_name: &'a str,
+    pub args: &'a serde_json::Value,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub output: &'a str,
+    pub workspace_root: Option<&'a Path>,
+    pub current_topic_id: Option<&'a str>,
+    pub tool_cwd: Option<&'a Path>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagProvenanceReport {
+    pub candidate: Option<String>,
+    /// True only when candidate may be *submitted* to independent JEV — never sufficient alone to Confirm.
+    pub eligible_for_jev: bool,
+    pub provenance_kind: String,
+    pub source_paths: Vec<String>,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagLifecycleStage {
+    CandidateOnly,
+    PendingJev,
+    Confirmed,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagCausalEvaluation {
+    pub stage: FlagLifecycleStage,
+    pub provenance: FlagProvenanceReport,
+    pub raw_output_hash: String,
+    pub bound_topic_id: Option<String>,
+    pub memory_write_allowed: bool,
+}
+
+fn has_flag_like_wrapper(text: &str) -> bool {
+    static WRAPPER_RE: OnceLock<Regex> = OnceLock::new();
+    let re = WRAPPER_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:flag|ctf\d*|tsec|tsecbench|[a-z0-9]{1,12}ctf|awdp|picoctf|htb|thm)\{[^}\r\n]{0,160}\}")
+            .expect("valid wrapper regex")
+    });
+    re.is_match(text)
+}
+
+fn is_meta_or_memory_tool_name(tool_low: &str) -> bool {
+    matches!(
+        tool_low,
+        "skill" | "load_skill" | "search_skills" | "kb_search" | "kb_read" | "kb_get" | "kb_list_tree"
+            | "memory_read" | "memory_search" | "memory_write" | "memory_edit" | "memory_read_graph"
+            | "report_finding" | "record_wp_step" | "report_capability" | "writeup_generate"
+    )
+}
+
+fn extract_shell_command_from_args(args: &serde_json::Value) -> Option<String> {
+    for k in ["command", "cmd", "script"] {
+        if let Some(s) = args.get(k).and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn looks_like_format_placeholder(inner: &str) -> bool {
+    if inner.contains('{') || inner.contains('}') || inner.contains('<') || inner.contains('>') {
+        return true;
+    }
+    let bytes = inner.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'%' {
+            let rest = &inner[i + 1..];
+            let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_digit() || "$#-+ .*".contains(c));
+            if let Some(next) = trimmed.chars().next() {
+                if matches!(next, 'x' | 'X' | 's' | 'p' | 'd' | 'i' | 'u' | 'f' | 'l' | 'n' | '%') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_staged_temp_path(p: &str) -> bool {
+    let norm = p.replace('\\', "/").to_ascii_lowercase();
+    norm.starts_with("/tmp/") || norm.starts_with("/var/tmp/") || norm.starts_with("/dev/shm/") || norm.contains("/tmp/staged")
+}
+
+/// Lightweight shell tokenization respecting quotes, command separators, pipes, and redirections.
+pub fn tokenize_shell_words(cmd: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_s = false;
+    let mut in_d = false;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_s {
+            if c == '\'' { in_s = false; } else { cur.push(c); }
+            continue;
+        }
+        if in_d {
+            match c {
+                '"' => in_d = false,
+                '\\' => { if let Some(n) = chars.next() { cur.push(n); } }
+                _ => cur.push(c),
+            }
+            continue;
+        }
+        match c {
+            '\'' => in_s = true,
+            '"' => in_d = true,
+            '\\' => { if let Some(n) = chars.next() { cur.push(n); } }
+            c if c.is_whitespace() => {
+                if !cur.is_empty() { tokens.push(std::mem::take(&mut cur)); }
+            }
+            ';' | '|' | '&' | '(' | ')' | '`' => {
+                if !cur.is_empty() { tokens.push(std::mem::take(&mut cur)); }
+                tokens.push(c.to_string());
+            }
+            '>' | '<' => {
+                if !cur.is_empty() { tokens.push(std::mem::take(&mut cur)); }
+                let mut op = c.to_string();
+                if chars.peek() == Some(&'>') || (c == '>' && chars.peek() == Some(&'&')) {
+                    op.push(chars.next().unwrap());
+                }
+                tokens.push(op);
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() { tokens.push(cur); }
+    tokens
+}
+
+/// Extracts (candidate_path_tokens, has_write_redirection, references_parent_or_sibling_topic).
+fn extract_shell_source_and_sink_paths(cmd: &str) -> (Vec<String>, bool, bool) {
+    let tokens = tokenize_shell_words(cmd);
+    let mut paths = Vec::new();
+    let mut has_redirect_write = false;
+    let mut sibling_escape = false;
+    let reader_cmds = [
+        "cat", "head", "tail", "grep", "rg", "less", "more", "strings", "xxd", "hexdump", "base64",
+        "type", "get-content", "gc", "cp", "mv", "scp", "tee", "dd", "curl", "wget", "python", "python3", "sh", "bash",
+    ];
+    let mut prev_op: Option<String> = None;
+    for (idx, t) in tokens.iter().enumerate() {
+        let t_low = t.to_ascii_lowercase();
+        if matches!(t.as_str(), ">" | ">>" | ">&") {
+            has_redirect_write = true;
+            prev_op = Some(t.clone());
+            continue;
+        }
+        if matches!(t.as_str(), "<") {
+            prev_op = Some(t.clone());
+            continue;
+        }
+        // Detect staging commands (`cp`, `mv`, `tee`, `dd of=...`)
+        let base = program_base(t);
+        if matches!(base.as_str(), "cp" | "mv" | "tee") {
+            has_redirect_write = true;
+        }
+        if let Some(of_path) = t.strip_prefix("of=") {
+            has_redirect_write = true;
+            if !of_path.is_empty() {
+                paths.push(of_path.to_string());
+            }
+        }
+        if let Some(if_path) = t.strip_prefix("if=") {
+            if !if_path.is_empty() {
+                paths.push(if_path.to_string());
+                if if_path.contains("..") || if_path.contains("/challenges/") {
+                    sibling_escape = true;
+                }
+            }
+        }
+        // Inspect inline script bodies (e.g. `python3 -c 'open("../sibling/flag.txt")'`, `bash -c '...'`)
+        if t.contains("../") || t.contains("..\\") || t_low.contains("/challenges/") {
+            sibling_escape = true;
+            if !paths.contains(t) {
+                paths.push(t.clone());
+            }
+        }
+        if t_low.contains("/memory/")
+            || t_low.contains("shared_memory.db")
+            || t_low.contains("ctf_ledger.json")
+            || t_low.contains("submissions.jsonl")
+            || t_low.contains("transcript.jsonl")
+            || t_low.contains("/writeups/")
+            || t_low.contains("/tmp/")
+            || t_low.contains("/dev/shm/")
+        {
+            if !paths.contains(t) {
+                paths.push(t.clone());
+            }
+        }
+        let is_path_like = (t.contains('/') || t.contains('\\'))
+            && !t.starts_with("http://")
+            && !t.starts_with("https://")
+            && !t.starts_with('-');
+        let prev_cmd = idx.checked_sub(1).and_then(|i| tokens.get(i)).map(|s| program_base(s));
+        let prev_is_reader = prev_cmd.as_deref().is_some_and(|c| reader_cmds.contains(&c));
+        let prev_is_redirect = prev_op.as_deref().is_some_and(|o| matches!(o, ">" | ">>" | "<"));
+
+        if prev_is_redirect || (is_path_like && (prev_is_reader || idx <= 2)) {
+            if t.starts_with('-') {
+                prev_op = None;
+                continue;
+            }
+            if !paths.contains(t) {
+                paths.push(t.clone());
+            }
+            if t.contains("..") || t.contains("/challenges/") || t.starts_with("../") {
+                sibling_escape = true;
+            }
+        }
+        if matches!(t.as_str(), ";" | "|" | "&" | "&&" | "||") {
+            prev_op = None;
+            continue;
+        }
+        prev_op = None;
+    }
+    (paths, has_redirect_write, sibling_escape)
+}
+
+fn program_base(s: &str) -> String {
+    s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase()
+}
+
+fn is_path_outside_current_ctf_topic(
+    ws_root: &Path,
+    topic_id: &str,
+    raw_path: &str,
+    cwd: Option<&Path>,
+) -> bool {
+    if raw_path.starts_with("http://") || raw_path.starts_with("https://") {
+        return false;
+    }
+    let norm_low = raw_path.replace('\\', "/").to_ascii_lowercase();
+    // Sibling topic under `challenges/<cat>/<other_id>` or sibling topic root reference
+    if let Some(pos) = norm_low.find("/challenges/") {
+        let tail = &norm_low[pos + "/challenges/".len()..];
+        let mut parts = tail.split('/');
+        let _cat = parts.next().unwrap_or("");
+        let other_id = parts.next().unwrap_or("");
+        if !other_id.is_empty() && other_id != topic_id.to_ascii_lowercase() && !other_id.contains('.') {
+            return true;
+        }
+    }
+    if raw_path.contains("..") {
+        // Check resolved candidate against topic dir
+        let base = cwd.map(Path::to_path_buf).unwrap_or_else(|| ws_root.to_path_buf());
+        let cand = if Path::new(raw_path).is_absolute() { PathBuf::from(raw_path) } else { base.join(raw_path) };
+        if let Ok(canon) = cand.canonicalize() {
+            if let Ok(topic_dir) = ws_root.join("challenges").canonicalize() {
+                if canon.starts_with(&topic_dir) {
+                    // Inside challenges, must match one of current topic's allowed roots; be conservative:
+                    return !canon.to_string_lossy().contains(&topic_id.to_ascii_lowercase());
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn check_symlink_escape(
+    raw_path: &str,
+    _ws_root: Option<&Path>,
+    _topic_id: Option<&str>,
+    cwd: Option<&Path>,
+) -> Option<String> {
+    let p = Path::new(raw_path);
+    if !p.exists() {
+        return None;
+    }
+    let meta = fs::symlink_metadata(p).ok()?;
+    if meta.file_type().is_symlink() {
+        if let Ok(target) = fs::canonicalize(p) {
+            let tnorm = target.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            if tnorm.contains("memory") || tnorm.contains("writeups") || tnorm.contains("transcript") || tnorm.contains(".handler/") {
+                return Some(format!("symlink_escapes_to_blocked_source:{}", target.display()));
+            }
+        }
+    }
+    let _ = cwd;
+    None
 }

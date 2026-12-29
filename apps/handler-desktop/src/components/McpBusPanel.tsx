@@ -533,7 +533,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
       });
       setBus(updated);
       await onRefreshBootstrap();
-      onStatusToast(`已添加并点亮 ${item.name}（ARTEX 安全校验通过）`);
+      onStatusToast(`已添加并点亮 ${item.name}（安全校验通过）`);
     } catch (err) {
       onStatusToast(`添加 ${item.name} 失败: ${String(err)}`);
     } finally {
@@ -1480,7 +1480,7 @@ export const McpBusPanel: React.FC<McpBusPanelProps> = ({
                             />
                             <p className="text-[11px] text-[var(--text-muted)]">
                               {formTransport === "sse"
-                                ? "SSE 端点地址（受 ARTEX 同源 SSRF 护栏保护）"
+                                ? "SSE 端点地址（受同源 SSRF 护栏保护）"
                                 : "Streamable HTTP MCP 服务端点 URL"}
                             </p>
                           </>

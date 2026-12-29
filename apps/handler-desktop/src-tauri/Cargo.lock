@@ -1453,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "handler-brain"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "handler-collab"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "handler-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "handler-desktop"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1555,8 +1555,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "handler-exec"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "handler-core",
+ "handler-policy",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "handler-execd"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1573,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "handler-gateway"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1588,6 +1603,7 @@ dependencies = [
  "keyring",
  "regex",
  "reqwest 0.12.28",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1599,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "handler-judge"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -1615,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "handler-kb"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1628,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "handler-llm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -1643,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "handler-mcp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1667,8 +1683,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "handler-memory"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "handler-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "handler-policy"
+version = "0.9.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "handler-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "handler-protocol"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "handler-core",
+ "handler-exec",
+ "handler-policy",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "handler-runner"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1685,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "handler-runtime"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1713,17 +1770,22 @@ dependencies = [
 
 [[package]]
 name = "handler-server"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
  "chrono",
  "handler-core",
+ "handler-exec",
  "handler-gateway",
  "handler-kb",
+ "handler-memory",
+ "handler-policy",
+ "handler-protocol",
  "handler-runtime",
  "handler-store",
  "handler-swarm",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tokio",
@@ -1735,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "handler-store"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1750,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "handler-swarm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",

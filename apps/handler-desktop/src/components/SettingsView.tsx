@@ -34,7 +34,9 @@ import {
   fetchProviderModels,
   getHostPoolConfig,
   memoryGetEmbeddingConfig,
+  memoryTestAndSyncEmbeddings,
   memoryUpdateEmbeddingConfig,
+  type EmbeddingSyncReportDto,
   openLocalPath,
   pickLocalDirectory,
   previewPrivacyMasking,
@@ -231,6 +233,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     api_key: "",
     model: "text-embedding-3-small",
   });
+  const [embeddingTesting, setEmbeddingTesting] = useState(false);
+  const [embeddingReport, setEmbeddingReport] = useState<EmbeddingSyncReportDto | null>(null);
 
   useEffect(() => {
     void Promise.all([detectWindowsShells(), getHostPoolConfig(), memoryGetEmbeddingConfig()])
@@ -1204,14 +1208,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <label className="space-y-1">
-                  <span className="text-[var(--text-secondary)]">默认并发数（主从 / 集群上限 1–16）</span>
+                  <span className="text-[var(--text-secondary)]">默认并发数（主从 / 集群上限 1–100，默认 16）</span>
                   <input
                     type="number"
                     min={1}
-                    max={16}
+                    max={100}
                     value={settings.max_concurrency}
                     onChange={(e) => {
-                      const v = Math.max(1, Math.min(16, Number(e.target.value) || 16));
+                      const v = Math.max(1, Math.min(100, Number(e.target.value) || 16));
                       setSettings({
                         ...settings,
                         max_concurrency: v,
@@ -1418,22 +1422,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="px-3 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] outline-none"
                   />
                 </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const saved = await memoryUpdateEmbeddingConfig(embeddingCfg);
-                        setEmbeddingCfg(saved);
-                        onStatusToast("Shared Memory 向量检索配置已保存");
-                      } catch (e) {
-                        onStatusToast(`保存 Embedding 配置失败: ${String(e)}`);
-                      }
-                    }}
-                    className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] font-medium"
-                  >
-                    保存 Memory Embedding 配置
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-mono">
+                    {embeddingReport && (
+                      embeddingReport.connected && !embeddingReport.error ? (
+                        <span className="text-emerald-400">
+                          ✓ 向量检索已就绪 · 维度 {embeddingReport.dim} · 已向量化{" "}
+                          {embeddingReport.indexed + embeddingReport.skipped}/{embeddingReport.total}{" "}
+                          条记忆 ({embeddingReport.latency_ms}ms) · 同步赋能 Shared Memory 与知识库 RRF
+                        </span>
+                      ) : (
+                        <span className="text-rose-400 break-all">
+                          ✕ {embeddingReport.error || "连接失败"}
+                        </span>
+                      )
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      disabled={embeddingTesting}
+                      onClick={async () => {
+                        setEmbeddingTesting(true);
+                        try {
+                          const rep = await memoryTestAndSyncEmbeddings(embeddingCfg);
+                          setEmbeddingReport(rep);
+                          if (rep.connected && !rep.error) {
+                            onStatusToast(
+                              `向量检索测试通过 (dim=${rep.dim})，已向量化 ${rep.indexed + rep.skipped}/${rep.total} 条记忆`,
+                            );
+                          } else {
+                            onStatusToast(`Embedding 测试失败: ${rep.error || "未知错误"}`);
+                          }
+                        } catch (e) {
+                          onStatusToast(`Embedding 测试失败: ${String(e)}`);
+                        } finally {
+                          setEmbeddingTesting(false);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 hover:bg-emerald-500/25 text-[11px] text-emerald-300 font-medium disabled:opacity-50"
+                    >
+                      {embeddingTesting ? "测试与向量化中..." : "测试连接并向量化同步"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const saved = await memoryUpdateEmbeddingConfig(embeddingCfg);
+                          setEmbeddingCfg(saved);
+                          onStatusToast(
+                            saved.enabled
+                              ? "Shared Memory & 知识库向量检索配置已保存，后台已触发向量同步"
+                              : "Shared Memory 向量检索配置已保存",
+                          );
+                        } catch (e) {
+                          onStatusToast(`保存 Embedding 配置失败: ${String(e)}`);
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] font-medium"
+                    >
+                      保存 Memory Embedding 配置
+                    </button>
+                  </div>
                 </div>
               </div>
 

@@ -497,7 +497,7 @@ export const BackgroundTasksDrawer: React.FC<BackgroundTasksDrawerProps> = ({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/45"
+          className="fixed top-9 inset-x-0 bottom-0 z-50 flex justify-end bg-black/45"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}

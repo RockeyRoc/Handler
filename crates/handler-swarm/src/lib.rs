@@ -7,6 +7,7 @@ pub mod orchestrator;
 pub mod pty_channel;
 pub mod scheduler;
 pub mod types;
+pub mod v090_collab;
 pub mod watchdog;
 pub mod wsl_tmux_channel;
 
@@ -51,6 +52,11 @@ pub use types::{
     detect_rate_limit_signal, now_epoch_ms, strip_ansi, AgentTaskOutcome, CliAgentKind, ExecEnv,
     HandoffSummary, StepStreamItem, SwarmEvent, SwarmTask, TaskStreamEvent, VisitedSurfaceKey,
     WorkerHeartbeat, WorkerLifecycleState, WorkerOutputChunk, BUILTIN_SPECIALIST_IDS,
+};
+pub use v090_collab::{
+    AsyncOrchestrationHub, AsyncSubagentRecord, AsyncTaskLifecycle, AuditedMergeReceipt,
+    BridgedApproval, CollabError, MailboxMessage, MailboxMsgState, OrchestrationLayer,
+    OutcomeVerification, TaskClaim, TeamCoordinator,
 };
 pub use watchdog::{SupervisionReport, WatchdogConfig, ZeroStrategyWatchdog};
 pub use wsl_tmux_channel::{run_wsl_tmux, WslTmuxCommandSpec, WslTmuxExecutionResult};

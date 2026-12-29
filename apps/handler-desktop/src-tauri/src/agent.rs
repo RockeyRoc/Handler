@@ -680,7 +680,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_shell",
-                "description": "Primary shell executor on the active execution host (WSL2 Kali bash / PowerShell / SSH) inside the conversation workspace. Prefer `code_mode` (`h.http` / `h.src`) for batch probing (>2 requests), dedicated MCP tools (`kali_*`, `cyberchef_*`, `cve_*`, `kb_*`, `mcp_call_server`) for structured security ops, and file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) for workspace files. For long scans >20s (ffuf/dirsearch/nmap/nuclei), prefer `start_background_task`.",
+                "description": "Primary shell executor on the active execution host (WSL2 Kali bash / PowerShell / SSH) inside the conversation workspace. In WSL Kali projects, execute all commands and Python scripts directly via Kali bash (`run_shell`); use dedicated MCP tools (`kali_*`, `cyberchef_*`, `cve_*`, `kb_*`, `mcp_call_server`) for structured security ops, file tools (`Read`/`Write`/`Edit`/`Glob`/`Grep`) for workspace files, and `start_background_task` for scans >20s.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1142,7 +1142,7 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "container_run",
-                "description": "Run a fast command inside a Docker tool slot (java8/java/pwn/forensics/iot/sage/deno/python) or any local image. Automatically mirrors the active conversation workspace (including WSL & non-ASCII paths) into `/work` and syncs artifacts back; reuses warm session containers when active.",
+                "description": "Run a command inside a Docker tool slot (java8/java/pwn/forensics/iot/sage/deno/python) or any local image when the host lacks a runtime or isolation is needed. Automatically mirrors the active workspace into `/work` and syncs artifacts back; reuses warm session containers when active.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1361,21 +1361,6 @@ pub(crate) fn openai_tools_schema() -> Vec<Value> {
                         "requires_capability_ids": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["title", "summary", "evidence_path"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "code_mode",
-                "description": "Execute a short Python script inside the persistent warm L1 Code Mode worker (<2ms startup) with preloaded `h` SDK (`h.http`, `h.src`, `h.re`, `h.mcp`, `h.blackboard`). Prefer `code_mode` to collapse >2 requests, passive asset discovery (`h.src.passive_recon`), SPA/JS route harvesting (`h.src.harvest_js`), zero-request proxy identity diff (`h.src.diff_identity`), greybox source route extraction (`h.src.extract_source_surface`), or response differential analysis into ONE high-SNR turn.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "code": { "type": "string", "description": "Python script to execute (`h` is pre-imported). Print only high-SNR filtered results." },
-                        "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds (default 45, max 180)." }
-                    },
-                    "required": ["code"]
                 }
             }
         }),
@@ -1795,17 +1780,17 @@ pub(crate) fn build_agent_system_prompt(
         let docker_summary = if docker_ok {
             if prefer_host_shell {
                 format!(
-                    "Docker standby ({}) — isolated slots only (NEVER use container_run for Web/SRC recon; execute directly on active host `{host_env}` via run_shell / code_mode / MCPs)",
+                    "Docker standby ({}) — available via `docker` MCP & `container_*` when isolated runtime slots (java8/sage/pwn/forensics) are needed; for routine Web/SRC commands execute directly on active host `{host_env}` via `run_shell` (WSL Kali bash) & Arsenal MCPs",
                     docker_ver.unwrap_or_else(|| "ready".to_string())
                 )
             } else {
                 format!(
-                    "Docker ONLINE ({}) — available for isolated slots (java8/pwn/forensics/sage) when host lacks runtime",
+                    "Docker ONLINE ({}) — available via `docker` MCP & `container_*` for tool slots (java8/pwn/forensics/sage); for standard Kali commands run directly in WSL Kali bash (`run_shell`)",
                     docker_ver.unwrap_or_else(|| "ready".to_string())
                 )
             }
         } else {
-            "Docker offline (use WSL2 Kali / builtin Rust MCPs)".to_string()
+            format!("Direct host execution on `{host_env}` via `run_shell` (WSL Kali bash) and Arsenal MCPs (Docker daemon offline)")
         };
         let installed_cli_summary = if exec_mode == ExecutionMode::Swarm {
             let clis = list_available_external_cli_agents(state);
@@ -4000,7 +3985,7 @@ pub(crate) async fn execute_agent_tool(
                     || cmd_joined.contains("ffuf")
                     || cmd_joined.contains("requests.");
                 if req_net == "none" && looks_like_web_probe {
-                    let msg = "SRC 模式下禁止对 Web/外网探测调用断网 Docker `container_run`（默认 `--network none`）。请直接改用当前执行主机的 `code_mode` (`h.http` / `h.src`)、`run_shell` 或 `kali-mcp`/`tscanplus-mcp`。".to_string();
+                    let msg = "SRC 模式下禁止对 Web/外网探测调用断网 Docker `container_run`（默认 `--network none`）。请直接改用当前执行主机的 `run_shell`（Kali bash）或 `kali-mcp`/`tscanplus-mcp`。".to_string();
                     let item = StepStreamItem {
                         id: call.id.clone(),
                         kind: "guard".to_string(),
@@ -4840,8 +4825,16 @@ pub(crate) async fn execute_agent_tool(
                 human_confirmed: false,
                 strict_gate: false,
             };
+            let embed_payload = format!("{title}\n{}", req_w.body);
             match state.shared_memory.write(req_w) {
                 Ok(rec) => {
+                    let mem_engine = Arc::clone(&state.shared_memory);
+                    let slug_emb = rec.slug.clone();
+                    tokio::spawn(async move {
+                        let _ = mem_engine
+                            .maybe_compute_and_store_embedding(&slug_emb, &embed_payload)
+                            .await;
+                    });
                     state.emit_app_event(
                         "handler://memory-updated",
                         &json!({
@@ -6944,9 +6937,13 @@ where
     let prefer_host_shell_tools = ws.config().project_mode != ProjectMode::Ctf
         && !active_host_ref.to_ascii_lowercase().contains("docker");
     let mut all_runtime_tools = build_runtime_tools_schema_for_session(state, &mounted_mcps);
+    // Keep L1 `code_mode` removed globally; execute directly on active host bash (`run_shell`) + Docker MCP/containers on demand.
+    all_runtime_tools.retain(|t| {
+        let n = t["function"]["name"].as_str().unwrap_or("");
+        n != "code_mode"
+    });
     if prefer_host_shell_tools {
-        // Prune top-level `container_*` schemas in SRC/Pentest/Audit on non-Docker hosts
-        // (~420 tok/turn saved + zero spurious container_run loops; still callable via mcp_call_server("docker", ...)).
+        // In SRC/Pentest on non-Docker hosts, keep Docker callable via `mcp_call_server("docker", ...)` while preferring host bash.
         all_runtime_tools.retain(|t| {
             let n = t["function"]["name"].as_str().unwrap_or("");
             !n.starts_with("container_")
@@ -6979,7 +6976,6 @@ where
                             | "Skill"
                             | "deliver_files"
                             | "record_wp_step"
-                            | "code_mode"
                             | "src_frontier_next"
                             | "src_frontier_record"
                             | "report_asset"
@@ -7197,15 +7193,27 @@ where
     if !req.target.trim().is_empty() {
         observed_fingerprints.push(req.target.trim().to_string());
     }
-    let workspace_file_names: Vec<String> = fs::read_dir(ws.root())
-        .ok()
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .take(40)
-                .collect()
-        })
-        .unwrap_or_default();
+    let workspace_file_names: Vec<String> = {
+        let scan_dir_opt = if ws.is_ctf_project() {
+            // T93 / B2 hard isolation: in CTF projects, NEVER fall back to scanning ws.root()
+            // (which may contain unrelated sibling challenges).
+            ws.local_topic(run_id).ok().flatten().map(|t| {
+                let att = t.join("attachments");
+                if att.is_dir() { att } else { t }
+            })
+        } else {
+            Some(ws.root().to_path_buf())
+        };
+        scan_dir_opt
+            .and_then(|scan_dir| fs::read_dir(scan_dir).ok())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .take(40)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let mut budget_warned = false;
     let mut ctf_l1_soft_hint_emitted = false;
     let injection_notify = state.injection_notifier(run_id);
@@ -7224,29 +7232,39 @@ where
         // - Cap auto-activations to MAX_AUTO_SKILLS_PER_TURN (1) to keep token usage lean;
         //   explicit `/slug` invocations always bypass the cap.
         // - Never insert a system message mid-turn (iter > 0), preserving LLM KV prompt cache.
-        let has_explicit_slash_skill = trimmed_prompt.contains('/');
+        let has_explicit_slash_skill = !handler_core::extract_slash_skill_tokens(trimmed_prompt).is_empty();
         let should_run_skill_router = exec_mode != ExecutionMode::Fast
             && (iter == 0 || observed_fingerprints.len() != last_skill_router_fp_len)
             && (activated_skill_slugs.len() < MAX_AUTO_SKILLS_PER_TURN || has_explicit_slash_skill);
         if should_run_skill_router {
             last_skill_router_fp_len = observed_fingerprints.len();
             let router_top_k = if has_explicit_slash_skill { 2 } else { 1 };
-            let matched_cards = handler_core::SkillRouter::match_skills_for_mode(
+            let plan = handler_core::plan_skill_router_injection(
                 &skill_dirs_for_router,
                 trimmed_prompt,
                 &observed_fingerprints,
                 &workspace_file_names,
                 ws.config().project_mode,
                 router_top_k,
+                iter,
+                MAX_AUTO_SKILLS_PER_TURN,
+                &activated_skill_slugs,
             );
-            let mut newly_activated_cards = Vec::new();
-            for card in matched_cards {
-                let is_explicit = card.score >= 20;
-                if !is_explicit && activated_skill_slugs.len() >= MAX_AUTO_SKILLS_PER_TURN {
-                    break;
+            let mut newly_activated_cards: Vec<String> = Vec::new();
+            let mut selected_cards = Vec::new();
+            for card in plan.selected {
+                let slug = card.slug.clone();
+                if activated_skill_slugs.insert(slug) {
+                    selected_cards.push(card);
                 }
-                if activated_skill_slugs.insert(card.slug.clone()) {
-                    let rendered_card = card.render_activation_card();
+            }
+            if !selected_cards.is_empty() {
+                newly_activated_cards = selected_cards
+                    .iter()
+                    .map(handler_core::skill_router_activation_card_text)
+                    .collect();
+                for card in &selected_cards {
+                    let rendered_card = handler_core::skill_router_activation_card_text(card);
                     let step_item = StepStreamItem {
                         id: format!("skill_auto_{}_{}", iter, card.slug),
                         kind: format!("skill:auto:{}", card.slug),
@@ -7277,7 +7295,6 @@ where
                         "label": "SkillRouter 轻量指针",
                         "items": [step_item],
                     }));
-                    newly_activated_cards.push(rendered_card);
                 }
             }
             if !newly_activated_cards.is_empty() {
@@ -7285,8 +7302,7 @@ where
                     "[SkillRouter 轻量指针]\n{}",
                     newly_activated_cards.join("")
                 );
-                if iter == 0 {
-                    // Before first LLM call: place right after static Layer-1 system prompt so prefix caches cleanly.
+                if plan.injection_role == "system" {
                     let insert_pos = messages
                         .iter()
                         .position(|m| m.get("role").and_then(Value::as_str) != Some("system"))
@@ -7296,14 +7312,13 @@ where
                     messages.insert(
                         insert_pos,
                         json!({
-                            "role": "system",
+                            "role": plan.injection_role,
                             "content": pointer_body,
                         }),
                     );
                 } else {
-                    // Mid-turn activation: append at tail to preserve 100% of prior LLM KV prompt cache.
                     messages.push(json!({
-                        "role": "user",
+                        "role": plan.injection_role,
                         "content": pointer_body,
                     }));
                 }
@@ -8925,7 +8940,7 @@ where
                             let msg = "code_mode 需要非空 `code` 参数。".to_string();
                             let item = StepStreamItem {
                                 id: call.id.clone(),
-                                kind: "shell".to_string(),
+                                kind: "shell:code_mode".to_string(),
                                 title: "L1 Code Mode 参数为空".to_string(),
                                 detail: msg.clone(),
                                 status: Some("error".to_string()),
@@ -8963,68 +8978,25 @@ where
                                 };
                                 (reason, item)
                             } else {
-                                let timeout_secs = args_val
-                                    .get("timeout_secs")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(45)
-                                    .clamp(5, 180);
-                                match state
-                                    .code_mode
-                                    .execute(code_str, Some(ws.root()), timeout_secs, 16_384)
-                                    .await
-                                {
-                                    Ok(res) => {
-                                        let mut out = res.stdout.clone();
-                                        if !res.stderr.trim().is_empty() {
-                                            if !out.is_empty() {
-                                                out.push('\n');
-                                            }
-                                            out.push_str("[stderr]\n");
-                                            out.push_str(&res.stderr);
-                                        }
-                                        let enriched = handler_runtime::ZeroTurnEnricherChain::enrich(&out);
-                                        if let Some(hints) = enriched.format_block() {
-                                            out.push_str("\n\n");
-                                            out.push_str(&hints);
-                                        }
-                                        let item = StepStreamItem {
-                                            id: call.id.clone(),
-                                            kind: "shell".to_string(),
-                                            title: format!(
-                                                "L1 Code Mode ({}ms{})",
-                                                res.elapsed_ms,
-                                                if res.reused_worker { ", warm" } else { ", cold" }
-                                            ),
-                                            detail: format!(
-                                                "exit={} · {}B -> {}B",
-                                                res.exit_code, res.raw_output_bytes, res.returned_bytes
-                                            ),
-                                            status: Some(if res.exit_code == 0 { "done" } else { "error" }.to_string()),
-                                            output_preview: Some(truncate_preview(&out, 2200)),
-                                            exit_code: Some(res.exit_code),
-                                            verdict_status: None,
-                                            evidence_path: None,
-                                            elapsed_ms: Some(res.elapsed_ms),
-                                        };
-                                        (out, item)
-                                    }
-                                    Err(e) => {
-                                        let msg = format!("code_mode execution error: {e}");
-                                        let item = StepStreamItem {
-                                            id: call.id.clone(),
-                                            kind: "shell".to_string(),
-                                            title: "L1 Code Mode 失败".to_string(),
-                                            detail: msg.clone(),
-                                            status: Some("error".to_string()),
-                                            output_preview: Some(msg.clone()),
-                                            exit_code: Some(1),
-                                            verdict_status: None,
-                                            evidence_path: None,
-                                            elapsed_ms: Some(1),
-                                        };
-                                        (msg, item)
-                                    }
-                                }
+                                // Always execute Python directly via active host bash (`run_shell`) — never spawn a separate sandbox worker
+                                let bash_cmd = format!(
+                                    "python3 -u - <<'__HANDLER_PY__'\n{code_str}\n__HANDLER_PY__"
+                                );
+                                let bash_call = ParsedToolCall {
+                                    id: call.id.clone(),
+                                    name: "run_shell".to_string(),
+                                    arguments_json: json!({ "command": bash_cmd }).to_string(),
+                                };
+                                execute_agent_tool(
+                                    state,
+                                    ws,
+                                    run_id,
+                                    &cfg,
+                                    &host_env,
+                                    &bash_call,
+                                    on_swarm_event,
+                                )
+                                .await
                             }
                         }
                     }
@@ -10591,83 +10563,92 @@ where
                     }
                 }
 
-                // JEV Trigger ①: Flag / confirmed finding check via FlagSourceGuard (blocks memory/writeups/reports/ledgers/transcripts & empty/placeholder flags)
+                // JEV Trigger ①: Flag / confirmed finding check via FlagSourceGuard v0.9.0 full provenance chain
+                // (Shell AST paths, exit_code == 0 gating, format-string & placeholder filtering, cross-topic & staged-file guard).
+                // Raw output is always preserved; non-eligible candidates are never auto-confirmed.
                 if !is_non_evidence_meta_tool(&call.name) {
-                    let source_path_opt = args_val
-                        .get("file_path")
-                        .or_else(|| args_val.get("path"))
-                        .or_else(|| args_val.get("target_file"))
-                        .and_then(Value::as_str);
-                    if let Some(flag_hit) = handler_core::FlagSourceGuard::scan_tool_output(
-                        &call.name,
-                        source_path_opt,
-                        &tool_output,
-                    )
-                    .flag
-                    {
-                        let flag_norm = flag_hit.trim().to_ascii_lowercase();
-                        if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
-                            let evp_owned = ensure_evidence_file(
-                                ws,
-                                run_id,
-                                step_item.evidence_path.as_deref(),
-                                "flag_capture",
-                                &tool_output,
-                            );
-                            if let Some(v) = run_jev_finding_validation(
-                                state,
-                                ws,
-                                store,
-                                run_id,
-                                &milestone_id,
-                                &cfg,
-                                &format!("Tool output matched flag {flag_hit}"),
-                                args_val.get("command").and_then(Value::as_str).unwrap_or(&call.name),
-                                &tool_output,
-                                &evp_owned,
-                            )
-                            .await
-                            {
-                                if matches!(v, Verdict::Confirmed { .. }) {
-                                    captured_flags.insert(flag_norm);
-                                    wp_step_index += 1;
-                                    steps_in_milestone = 0;
-                                    core_state.phase = "jev_validation".to_string();
-                                    let mut flag_node = GraphNode::new(
-                                        run_id,
-                                        NodeType::Capability,
-                                        format!("#{wp_step_index} [Flag 捕获] {flag_hit}"),
-                                        format!("已通过 HardGate/JEV 验证：{}", truncate_preview(&step_item.title, 120)),
-                                    )
-                                    .with_evidence_path(&evp_owned);
-                                    flag_node.verdict_status = Some(handler_core::VerdictStatus::Confirmed);
-                                    let fid = flag_node.id.clone();
-                                    {
-                                        let g = store.lock().await;
-                                        if g.insert_node(&flag_node).is_ok() {
-                                            let _ = g.insert_edge(&GraphEdge::new(
-                                                run_id,
-                                                &milestone_id,
-                                                &fid,
-                                                handler_core::EdgeRelation::Produces,
-                                            ));
-                                            prev_milestone_id = Some(milestone_id.clone());
-                                            milestone_id = fid;
+                    let timed_out = step_item.status.as_deref() == Some("timeout")
+                        || tool_output.contains("[timeout]")
+                        || tool_output.contains("timed out");
+                    let topic_dir_opt = ws.local_topic(run_id).ok().flatten();
+                    let prov = handler_core::FlagSourceGuard::scan_tool_output_with_context(
+                        &handler_core::FlagCandidateInput {
+                            tool_name: &call.name,
+                            args: &args_val,
+                            exit_code: step_item.exit_code,
+                            timed_out,
+                            output: &tool_output,
+                            workspace_root: Some(ws.root()),
+                            current_topic_id: ws.is_ctf_project().then_some(run_id),
+                            tool_cwd: topic_dir_opt.as_deref().or(Some(ws.root())),
+                        },
+                    );
+                    if prov.eligible_for_jev {
+                        if let Some(flag_hit) = prov.candidate {
+                            let flag_norm = flag_hit.trim().to_ascii_lowercase();
+                            if !flag_norm.is_empty() && !captured_flags.contains(&flag_norm) {
+                                let evp_owned = ensure_evidence_file(
+                                    ws,
+                                    run_id,
+                                    step_item.evidence_path.as_deref(),
+                                    "flag_capture",
+                                    &tool_output,
+                                );
+                                if let Some(v) = run_jev_finding_validation(
+                                    state,
+                                    ws,
+                                    store,
+                                    run_id,
+                                    &milestone_id,
+                                    &cfg,
+                                    &format!("Tool output matched flag {flag_hit}"),
+                                    args_val.get("command").and_then(Value::as_str).unwrap_or(&call.name),
+                                    &tool_output,
+                                    &evp_owned,
+                                )
+                                .await
+                                {
+                                    if matches!(v, Verdict::Confirmed { .. }) {
+                                        captured_flags.insert(flag_norm);
+                                        wp_step_index += 1;
+                                        steps_in_milestone = 0;
+                                        core_state.phase = "jev_validation".to_string();
+                                        let mut flag_node = GraphNode::new(
+                                            run_id,
+                                            NodeType::Capability,
+                                            format!("#{wp_step_index} [Flag 捕获] {flag_hit}"),
+                                            format!("已通过 HardGate/JEV 验证：{}", truncate_preview(&step_item.title, 120)),
+                                        )
+                                        .with_evidence_path(&evp_owned);
+                                        flag_node.verdict_status = Some(handler_core::VerdictStatus::Confirmed);
+                                        let fid = flag_node.id.clone();
+                                        {
+                                            let g = store.lock().await;
+                                            if g.insert_node(&flag_node).is_ok() {
+                                                let _ = g.insert_edge(&GraphEdge::new(
+                                                    run_id,
+                                                    &milestone_id,
+                                                    &fid,
+                                                    handler_core::EdgeRelation::Produces,
+                                                ));
+                                                prev_milestone_id = Some(milestone_id.clone());
+                                                milestone_id = fid;
+                                            }
+                                            let _ = g.upsert_core_state_block(&core_state);
                                         }
-                                        let _ = g.upsert_core_state_block(&core_state);
-                                    }
-                                    core_state.confirmed_anchors.push(StateAnchor {
-                                        node_id: milestone_id.clone(),
-                                        title: format!("Flag: {flag_hit}"),
-                                        summary: truncate_preview(&step_item.title, 100),
-                                        evidence_path: Some(evp_owned),
-                                    });
-                                    let _ = store.lock().await.upsert_core_state_block(&core_state);
-                                    if ws.is_ctf_project() {
-                                        state.emit_app_event(
-                                            "handler://ctf-board-updated",
-                                            &json!({ "workspace_path": ws.root().display().to_string() }),
-                                        );
+                                        core_state.confirmed_anchors.push(StateAnchor {
+                                            node_id: milestone_id.clone(),
+                                            title: format!("Flag: {flag_hit}"),
+                                            summary: truncate_preview(&step_item.title, 100),
+                                            evidence_path: Some(evp_owned),
+                                        });
+                                        let _ = store.lock().await.upsert_core_state_block(&core_state);
+                                        if ws.is_ctf_project() {
+                                            state.emit_app_event(
+                                                "handler://ctf-board-updated",
+                                                &json!({ "workspace_path": ws.root().display().to_string() }),
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -12212,6 +12193,14 @@ fn persist_conversation_memory_and_assets(
     };
 
     if let Ok(Some((rec, _))) = state.shared_memory.write_session_report_gated(&report_input) {
+        let mem_engine = Arc::clone(&state.shared_memory);
+        let slug_emb = rec.slug.clone();
+        let embed_text = format!("{}\n{}", rec.title, report_input.jev_summary);
+        tokio::spawn(async move {
+            let _ = mem_engine
+                .maybe_compute_and_store_embedding(&slug_emb, &embed_text)
+                .await;
+        });
         state.emit_app_event(
             "handler://memory-updated",
             &json!({

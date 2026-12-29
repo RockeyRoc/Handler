@@ -5,60 +5,88 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-rail: #1c1c1e;
-  --bg-rail-deep: #161618;
-  --bg-canvas: #111112;
-  --bg-card: #1d1d20;
-  --bg-card-hover: #252529;
-  --bg-popover: #222226;
-  --bg-composer: #1e1e21;
-  --bg-composer-bar: #19191c;
-  --bg-pill-active: #252529;
-  --bg-pill-dock: rgba(255, 255, 255, 0.04);
-  --bg-pill-hover: rgba(255, 255, 255, 0.055);
-  --bg-pill-selected: rgba(255, 255, 255, 0.085);
-  --bg-bubble: #202023;
-  --bg-bento: #1a1a1d;
-  --bg-bento-hover: #222226;
-  --bg-code-block: #141417;
-  --bg-code-inline: #1b1b20;
-  --text-code-inline: #7dd3fc;
-  --text-markdown: #e4e4e7;
-  --ring-canvas: rgba(255, 255, 255, 0.035);
-  --ring-card: rgba(255, 255, 255, 0.06);
-  --ring-card-focus: rgba(255, 255, 255, 0.12);
-  --divider-hairline: rgba(255, 255, 255, 0.06);
-  --tab-ring-idle: rgba(255, 255, 255, 0.25);
-  --tab-ring-active: rgba(255, 255, 255, 0.5);
-  --graph-edge-bg: #18181b;
-  --graph-edge-text: #a1a1aa;
-  --sev-critical-bg: rgba(225, 29, 72, 0.16);
-  --sev-critical-border: rgba(244, 63, 94, 0.34);
+  /* Reference Video 1:1 Warm Dark Charcoal Palette (Claude Desktop Cowork/Code) */
+  --bg-rail: #1f1f1d;
+  --bg-rail-deep: #191918;
+  --bg-canvas: #191918;
+  --bg-card: #262624;
+  --bg-card-hover: #2f2f2c;
+  --bg-card-active: #343430;
+  --bg-popover: #282826;
+  --bg-composer: #262624;
+  --bg-composer-bar: #262624;
+  --bg-pill-active: #363632;
+  --bg-pill-dock: rgba(255, 255, 255, 0.045);
+  --bg-pill-hover: rgba(255, 255, 255, 0.06);
+  --bg-pill-selected: #32322e;
+  --bg-bubble: #2c2c29;
+  --bg-bento: #232321;
+  --bg-bento-hover: #2c2c29;
+  --bg-code-block: #1e1e1c;
+  --bg-code-inline: #2b2b28;
+  --text-code-inline: #e6c9a8;
+  --text-markdown: #e8e6e0;
+  --ring-canvas: rgba(255, 255, 255, 0.04);
+  --ring-card: rgba(255, 255, 255, 0.08);
+  --ring-card-focus: rgba(255, 255, 255, 0.16);
+  --divider-hairline: rgba(255, 255, 255, 0.07);
+  --tab-ring-idle: rgba(255, 255, 255, 0.22);
+  --tab-ring-active: rgba(255, 255, 255, 0.48);
+  --graph-edge-bg: #232321;
+  --graph-edge-text: #b4b2a9;
+  --sev-critical-bg: rgba(225, 29, 72, 0.15);
+  --sev-critical-border: rgba(244, 63, 94, 0.32);
   --sev-critical-text: #fda4af;
   --sev-critical-sub: rgba(254, 205, 211, 0.8);
-  --sev-high-bg: rgba(249, 115, 22, 0.16);
-  --sev-high-border: rgba(249, 115, 22, 0.34);
-  --sev-high-text: #fdba74;
-  --sev-high-sub: rgba(254, 215, 170, 0.8);
-  --sev-medium-bg: rgba(245, 158, 11, 0.16);
-  --sev-medium-border: rgba(245, 158, 11, 0.34);
+  --sev-high-bg: rgba(217, 119, 87, 0.16);
+  --sev-high-border: rgba(217, 119, 87, 0.36);
+  --sev-high-text: #f3b199;
+  --sev-high-sub: rgba(243, 177, 153, 0.82);
+  --sev-medium-bg: rgba(245, 158, 11, 0.14);
+  --sev-medium-border: rgba(245, 158, 11, 0.32);
   --sev-medium-text: #fcd34d;
   --sev-medium-sub: rgba(253, 230, 138, 0.8);
-  --sev-low-bg: rgba(14, 165, 233, 0.16);
-  --sev-low-border: rgba(14, 165, 233, 0.34);
-  --sev-low-text: #7dd3fc;
-  --sev-low-sub: rgba(186, 230, 253, 0.8);
-  --border-subtle: rgba(255, 255, 255, 0.055);
-  --border-strong: rgba(255, 255, 255, 0.105);
-  --text-primary: #f2f2f3;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
-  --accent-primary: #ececef;
-  --accent-fg: #111112;
-  --brand-logo-primary: #e5e7eb;
+  --sev-low-bg: rgba(59, 130, 246, 0.14);
+  --sev-low-border: rgba(59, 130, 246, 0.32);
+  --sev-low-text: #93c5fd;
+  --sev-low-sub: rgba(191, 219, 254, 0.8);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text-primary: #ecebe6;
+  --text-secondary: #b4b2a9;
+  --text-muted: #85837a;
+  --accent-primary: #ecebe6;
+  --accent-fg: #191918;
+  --accent-coral: #d97757;
+  --accent-coral-hover: #c86747;
+  --accent-skill-blue: #3b82f6;
+  --brand-logo-primary: #ecebe6;
   --brand-logo-accent: #38bdf8;
+  --font-serif: "Source Serif 4", "Georgia", "Noto Serif SC", "Songti SC", "STSong", "Times New Roman", serif;
   --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.font-editorial-serif {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+}
+
+.kbd-cap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: 0.3rem;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  line-height: 1;
 }
 
 [data-theme="light"] {

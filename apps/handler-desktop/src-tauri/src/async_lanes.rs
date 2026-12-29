@@ -1228,19 +1228,20 @@ pub fn async_lane_extra_tools_for_state(
         return Vec::new();
     }
     let allow_external_cli = exec_mode == ExecutionMode::Swarm;
+    let dynamic_specialists = crate::agent_modes::list_registry_specialist_slugs();
     let agent_choices = if allow_external_cli {
         let clis = list_available_external_cli_agents(state);
         if clis.is_empty() {
-            "Built-in: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor".to_string()
+            format!("Built-in & Custom Agents: {dynamic_specialists}")
         } else {
             let ext: Vec<String> = clis.iter().map(|(id, _, _)| id.clone()).collect();
             format!(
-                "External CLIs (Cluster): {} | Built-in: recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor",
+                "External CLIs (Cluster): {} | Built-in & Custom Agents: {dynamic_specialists}",
                 ext.join(", ")
             )
         }
     } else {
-        "Built-in ONLY (MasterWorker): recon_scout, web_auditor, crypto_decoder, pwn_reverse, exploit_builder, forensics_observer, ai_security_auditor".to_string()
+        format!("Built-in & Custom Agents ONLY (MasterWorker): {dynamic_specialists}")
     };
 
     let mut tools = vec![

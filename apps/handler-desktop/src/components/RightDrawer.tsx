@@ -1236,15 +1236,15 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               ? { duration: 0 }
               : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
           }
-          className={`shrink-0 h-full bg-[var(--bg-rail)] overflow-hidden min-w-0 will-change-[width,opacity] ${
+          className={`shrink-0 h-full bg-[var(--bg-canvas)] border-l border-[var(--border-subtle)] overflow-hidden min-w-0 will-change-[width,opacity] ${
             isResizing ? "pointer-events-none select-none transition-none" : ""
           }`}
         >
           {/* Fixed inner width prevents text wrapping jitter during smooth horizontal glide */}
           <div style={{ width: `${width}px` }} className="h-full flex flex-col overflow-hidden min-w-0">
-          {/* Drawer Tab Header (ClawsGO unified capsule dock, adaptive dark & light theme) */}
-          <div className="h-11 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0">
-            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[var(--bg-pill-dock)]">
+          {/* Drawer Tab Header (Clean editorial hairline strip matching frame_012.png) */}
+          <div className="h-10 px-3 flex items-center overflow-x-auto no-scrollbar shrink-0 border-b border-[var(--border-subtle)]">
+            <div className="inline-flex items-center gap-0.5">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -1945,16 +1945,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   )}
                 </div>
 
-                {/* 4. 交付物 */}
-                <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
+                {/* 4. 交付物 (frame_012.png compact uppercase extension row list) */}
+                <div className="rounded-xl bg-[var(--bg-rail)] border border-[var(--border-subtle)] overflow-hidden">
                   <button
                     type="button"
                     onClick={() => toggleSection("deliverables")}
-                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-[var(--bg-card-hover)] transition"
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-white/[0.03] transition"
                   >
-                    <span className="inline-flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-                      <FileCode2 className="w-3.5 h-3.5 text-indigo-300" />
-                      <span>交付物</span>
+                    <span className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                      <FileCode2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <span>Outputs · 交付物</span>
                     </span>
                     <span className="inline-flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)]">
                       <span>{deliverables.length}</span>
@@ -1966,33 +1966,40 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                     </span>
                   </button>
                   {openSections.deliverables && (
-                    <div className="px-3.5 pb-3 pt-1.5 border-t border-[var(--border-subtle)] space-y-1">
+                    <div className="px-2 pb-2.5 pt-1 border-t border-[var(--border-subtle)] space-y-0.5">
                       {deliverables.length === 0 ? (
-                        <div className="text-[11px] text-[var(--text-muted)]">
+                        <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
                           暂无 PoC 脚本或报告交付物。
                         </div>
                       ) : (
                         <>
-                          {(showAllDeliverables ? deliverables : deliverables.slice(0, 8)).map((f) => (
-                            <button
-                              key={f.relative_path}
-                              type="button"
-                              onClick={() => onOpenWorkspaceFile?.(f.relative_path)}
-                              className="w-full min-w-0 overflow-hidden flex items-center justify-between gap-2 px-3 py-1.5 rounded-full bg-[var(--bg-canvas)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[11px] font-mono transition text-left"
-                            >
-                              <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                                {f.relative_path}
-                              </span>
-                              <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                                {formatBytes(f.size_bytes)}
-                              </span>
-                            </button>
-                          ))}
+                          {(showAllDeliverables ? deliverables : deliverables.slice(0, 8)).map((f) => {
+                            const baseName = f.relative_path.split(/[\\/]/).pop() || f.relative_path;
+                            const ext = baseName.includes(".")
+                              ? baseName.split(".").pop()?.toUpperCase() || "FILE"
+                              : "FILE";
+                            return (
+                              <button
+                                key={f.relative_path}
+                                type="button"
+                                onClick={() => onOpenWorkspaceFile?.(f.relative_path)}
+                                title={`${f.relative_path} (${formatBytes(f.size_bytes)})`}
+                                className="w-full min-w-0 overflow-hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/[0.04] text-[12px] transition text-left"
+                              >
+                                <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                                  {baseName}
+                                </span>
+                                <span className="text-[10px] font-mono text-[var(--text-muted)] tracking-wider shrink-0">
+                                  {ext}
+                                </span>
+                              </button>
+                            );
+                          })}
                           {deliverables.length > 8 && (
                             <button
                               type="button"
                               onClick={() => setShowAllDeliverables((v) => !v)}
-                              className="w-full py-1 rounded-full text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition"
+                              className="w-full py-1 rounded-lg text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.04] transition"
                             >
                               {showAllDeliverables
                                 ? "收起交付物列表"
@@ -2003,6 +2010,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       )}
                     </div>
                   )}
+                </div>
+
+                {/* Used in this session (frame_012.png bottom context summary) */}
+                <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5 px-1">
+                  <div className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                    Used in this session
+                  </div>
+                  <div className="space-y-1 text-[11.5px]">
+                    <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
+                      <span>Files</span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                        {visibleWorkspaceFiles.length} workspace files
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
+                      <span>Verified</span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                        {trustCounts.confirmed} confirmed · {trustCounts.verify} verify
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
+                      <span>Context</span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                        {contextUsage ? `${usageLabel} (${formatTok(contextUsage.used_tokens)})` : "Ready"}
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 {/* 5. 子智能体 */}

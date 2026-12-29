@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Handler v0.8.0 M1 GitHub Hygiene Gate (`scripts/hygiene_check.py`).
+"""Handler v0.9.0 M1 GitHub Hygiene Gate (`scripts/hygiene_check.py`).
 
 Scans staged files, explicit paths, or the tracked repository tree and returns a
 non-zero exit code if any local privacy leak, absolute OS path, private hostname,

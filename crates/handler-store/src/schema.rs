@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS runs (
     sort_order INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS deleted_runs (
+    run_id TEXT PRIMARY KEY,
+    deleted_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS graph_nodes (
     id TEXT PRIMARY KEY,
     run_id TEXT NOT NULL,

@@ -1,0 +1,13 @@
+[package]
+name = "handler-memory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+handler-core = { path = "../handler-core" }
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

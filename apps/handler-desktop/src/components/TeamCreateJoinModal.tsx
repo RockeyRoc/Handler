@@ -27,7 +27,7 @@ const TEAM_ICONS = [
   { id: "shield", label: "红队盾牌", Icon: Shield },
   { id: "crosshair", label: "精确靶点", Icon: Crosshair },
   { id: "flame", label: "突击尖兵", Icon: Flame },
-  { id: "terminal", label: "渗透终端", Icon: Terminal },
+  { id: "terminal", label: "协作终端", Icon: Terminal },
 ];
 
 export const TeamCreateJoinModal: React.FC<TeamCreateJoinModalProps> = ({

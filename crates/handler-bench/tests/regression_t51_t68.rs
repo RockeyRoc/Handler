@@ -188,7 +188,7 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     assert!(codex_bundle.instructions_path.ends_with("AGENTS.md"));
     assert!(codex_bundle.h_sdk_path.is_file());
     let agents_md = fs::read_to_string(&codex_bundle.instructions_path).unwrap();
-    assert!(agents_md.contains("Minimal（精简利刃 · v0.8.0）"));
+    assert!(agents_md.contains("Minimal（精简利刃 · v0.9.0）"));
     assert!(agents_md.contains("127.0.0.1:6522/mcp"));
 
     // 2. Claude Code CLI -> projects into `CLAUDE.md`
@@ -229,7 +229,7 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     .unwrap();
     assert_eq!(pi_bundle.prompt_profile, "guided");
     let pi_md = fs::read_to_string(&pi_bundle.instructions_path).unwrap();
-    assert!(pi_md.contains("Guided（强工具引导 · v0.8.0）"));
+    assert!(pi_md.contains("Guided（强工具引导 · v0.9.0）"));
 }
 
 /// T54: Bottom PTY external CLI launch & Swarm PTY human takeover / return-to-cluster toggle.

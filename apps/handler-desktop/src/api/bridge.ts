@@ -2724,7 +2724,7 @@ const demoHostsStore: HostOverviewDto[] = [
     username: "kali",
     host: "localhost",
     port: null,
-    notes: "默认渗透与离线工具执行环境（持久 Bash 池 <20ms）",
+    notes: "默认安全评估与离线工具执行环境（持久 Bash 池 <20ms）",
     sync_ssh_config: false,
     has_private_key: false,
     status: "online",
@@ -3296,6 +3296,25 @@ export async function rejectSkillOpt(
   return structuredClone(hit);
 }
 
+export async function skilloptDistillFromRun(params: {
+  workspacePath: string;
+  runId?: string | null;
+  skillName?: string | null;
+  category?: string | null;
+  focusHint?: string | null;
+}): Promise<SkillOptProposal> {
+  if (isTauriRuntime()) {
+    return invoke<SkillOptProposal>("skillopt_distill_from_run", {
+      workspacePath: params.workspacePath,
+      runId: params.runId ?? null,
+      skillName: params.skillName ?? null,
+      category: params.category ?? null,
+      focusHint: params.focusHint ?? null,
+    });
+  }
+  return structuredClone(demoSkillOptStore[0]);
+}
+
 export async function searchOnlineSkills(
   query: string,
 ): Promise<OnlineSkillCandidateDto[]> {
@@ -3573,7 +3592,7 @@ export async function getAboutInfo(): Promise<AboutInfoDto> {
     return invoke<AboutInfoDto>("get_about_info");
   }
   return {
-    version: "0.8.0",
+    version: "0.9.0",
     license: "Apache-2.0",
     repo_url: "https://github.com/RockeyRoc/Handler",
     releases_url: "https://github.com/RockeyRoc/Handler/releases",
@@ -3606,7 +3625,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
     return {
       status: "skipped_offline",
       skipped_offline: true,
-      current_version: "0.8.0",
+      current_version: "0.9.0",
       latest_version: null,
       release_notes: null,
       download_url: null,
@@ -3618,13 +3637,13 @@ export async function checkForUpdates(): Promise<UpdateCheckResultDto> {
   return {
     status: "up_to_date",
     skipped_offline: false,
-    current_version: "0.8.0",
-    latest_version: "0.8.0",
-    release_notes: "当前已是最新稳定版本 v0.8.0。",
+    current_version: "0.9.0",
+    latest_version: "0.9.0",
+    release_notes: "当前已是最新稳定版本 v0.9.0。",
     download_url: null,
     asset_name: null,
     html_url: "https://github.com/RockeyRoc/Handler/releases",
-    message: "已是最新版本 (v0.8.0)。",
+    message: "已是最新版本 (v0.9.0)。",
   };
 }
 
@@ -4081,6 +4100,18 @@ export async function memoryGetEmbeddingConfig(): Promise<EmbeddingConfig> {
   return { enabled: false, base_url: "", api_key: "", model: "text-embedding-3-small" };
 }
 
+export interface EmbeddingSyncReportDto {
+  connected: boolean;
+  enabled: boolean;
+  model: string;
+  dim: number;
+  indexed: number;
+  skipped: number;
+  total: number;
+  latency_ms: number;
+  error?: string | null;
+}
+
 export async function memoryUpdateEmbeddingConfig(
   config: EmbeddingConfig,
 ): Promise<EmbeddingConfig> {
@@ -4088,6 +4119,27 @@ export async function memoryUpdateEmbeddingConfig(
     return invoke<EmbeddingConfig>("memory_update_embedding_config", { config });
   }
   return config;
+}
+
+export async function memoryTestAndSyncEmbeddings(
+  config?: EmbeddingConfig,
+): Promise<EmbeddingSyncReportDto> {
+  if (isTauriRuntime()) {
+    return invoke<EmbeddingSyncReportDto>("memory_test_and_sync_embeddings", {
+      config: config ?? null,
+    });
+  }
+  return {
+    connected: false,
+    enabled: Boolean(config?.enabled),
+    model: config?.model ?? "",
+    dim: 0,
+    indexed: 0,
+    skipped: 0,
+    total: 0,
+    latency_ms: 0,
+    error: "预览模式无法调用本地向量同步",
+  };
 }
 
 export async function readProjectInstructions(
@@ -5689,7 +5741,7 @@ export async function migrateProjectToV068(
     already_v068: false,
     moved_entries: [],
     warnings: [],
-    layout_version: "v0.8.0",
+    layout_version: "v0.9.0",
   };
 }
 
@@ -5703,7 +5755,7 @@ export async function getProjectLayoutStatus(
   }
   return {
     workspace_path: workspacePath,
-    layout_version: "v0.8.0",
+    layout_version: "v0.9.0",
     is_legacy: false,
     has_hidden_handler_dir: true,
     has_policy_json: false,
@@ -6151,7 +6203,7 @@ export async function subscribeCliFocusSession(
   );
 }
 
-// ---- v0.8.0 /btw Companion Side Chat, Cluster PTY Takeover, Browser Snapshots & Human Writeup ----
+// ---- v0.9.0 /btw Companion Side Chat, Cluster PTY Takeover, Browser Snapshots & Human Writeup ----
 
 const demoSideChatStore = new Map<
   string,

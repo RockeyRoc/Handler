@@ -316,7 +316,7 @@ export const BrowserSettingsPanel: React.FC<BrowserSettingsPanelProps> = ({
             <div>
               <div className="font-medium text-[var(--text-primary)]">Profile 隔离策略</div>
               <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                与本机 Edge 彻底隔离，防止不同渗透项目的登录态 Cookie 串号
+                与本机 Edge 彻底隔离，防止不同安全评估项目的登录态 Cookie 串号
               </div>
             </div>
             <CapsuleSelect

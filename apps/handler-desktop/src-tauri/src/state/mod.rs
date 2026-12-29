@@ -326,12 +326,12 @@ pub fn ensure_embedded_builtin_skills(skills_root: &Path) -> anyhow::Result<usiz
     let reg_path = skills_root.join("registry.json");
     let refresh_reg = !reg_path.is_file()
         || fs::read_to_string(&reg_path)
-            .map(|r| !r.contains("\"version\": \"0.8.0\""))
+            .map(|r| !r.contains("\"version\": \"0.9.0\""))
             .unwrap_or(true);
     if refresh_reg {
         let _ = fs::write(&reg_path, builtin_skills_data::BUILTIN_SKILLS_REGISTRY_JSON);
     }
-    let _ = fs::write(&md_stamp, b"0.8.0");
+    let _ = fs::write(&md_stamp, b"0.9.0");
 
     Ok(written)
 }
@@ -505,7 +505,7 @@ pub(crate) fn ensure_embedded_prompts(prompts_dir: &Path) -> anyhow::Result<()> 
             fs::read_to_string(&target)
                 .map(|existing| {
                     let first_line = existing.lines().next().unwrap_or("");
-                    !existing.contains("v0.8.0")
+                    !existing.contains("v0.9.0")
                         && (first_line.contains("v0.6.")
                             || first_line.contains("Handler")
                             || first_line.contains("Scoped Execution Worker")
@@ -605,7 +605,7 @@ impl DesktopState {
             .unwrap_or(handler_core::DEFAULT_GATEWAY_PORT);
         let general_settings = GeneralSettingsDto {
             gateway_port: initial_port,
-            max_concurrency: cfg.runtime.max_concurrency.clamp(1, 16),
+            max_concurrency: cfg.runtime.max_concurrency.clamp(1, 100),
             default_timeout_secs: cfg.runtime.default_timeout_secs,
             workspace_root: cfg.workspace_root_path().display().to_string(),
             default_work_dir: cfg.runtime.default_work_dir.clone(),
@@ -2505,19 +2505,61 @@ impl DesktopState {
                 let _ = self.cancel_background_task(&bg.id);
             }
         }
+        lock_or_recover(&self.run_background_tasks).remove(run_id);
+        lock_or_recover(&self.pending_user_injections).remove(run_id);
 
         let ws = Workspace::open(workspace_path)?;
         let is_standalone = ws.config().is_standalone;
         let ws_root = ws.root().to_path_buf();
         let run_artifacts = ws.run_artifacts_dir(run_id);
-        let run_meta_dir = ws.root().join(".handler").join("runs").join(run_id);
+        let audit_primary = ws.artifacts_dir().join("audit.jsonl");
 
         let updated = {
             let store = GraphStore::open(&ws.graph_db_path())?;
-            store.delete_run(run_id)?;
+            match store.delete_run(run_id) {
+                Ok(()) => {}
+                Err(handler_store::StoreError::RunNotFound(_)) => {
+                    // Idempotent tombstone so stale audit logs can never resurrect this run.
+                    let _ = store.record_deleted_run(run_id);
+                }
+                Err(e) => return Err(e.into()),
+            }
             store.list_runs()?
             // `store` drops here so SQLite closes its file lock before directory removal on Windows!
         };
+
+        // 2. Purge global orchestration.db + subagent_parts/<dispatch_id>.json for this run
+        if let Ok(orch_store) = GraphStore::open(&self.orchestration_db_path()) {
+            if let Ok(dispatch_ids) = orch_store.purge_orchestration_for_session(run_id) {
+                let parts_dir = self.subagent_parts_dir();
+                let mut active_guard = lock_or_recover(&self.active_subagent_dispatches);
+                for did in dispatch_ids {
+                    active_guard.remove(&did);
+                    let part_file = parts_dir.join(format!("{did}.json"));
+                    if part_file.is_file() {
+                        let _ = fs::remove_file(&part_file);
+                    }
+                }
+            }
+        }
+
+        // 3. Purge global PentestStore task & findings (pt_tasks / pt_findings)
+        if let Ok(pt_store) = handler_store::PentestStore::open(&handler_core::paths::db_path()) {
+            let _ = pt_store.delete_task_and_findings(run_id);
+        }
+
+        // 4. Clean workspace run artifacts, audit.jsonl lines, topic markers, CTF challenge dir & ledger
+        if run_artifacts.is_dir() {
+            let _ = fs::remove_dir_all(&run_artifacts);
+        }
+        strip_run_id_from_audit_jsonl(&audit_primary, run_id);
+        cleanup_run_filesystem_artifacts(&ws_root, run_id);
+
+        // 5. Mirror-clean Docker staging directory under CTF_WORK_ROOT if present
+        let docker_work_root = self.docker_engine.work_root();
+        if let Some(stage_dir) = compute_docker_stage_dir(&ws_root, &docker_work_root) {
+            cleanup_run_filesystem_artifacts(&stage_dir, run_id);
+        }
 
         if is_standalone {
             let ws_str = ws_root.display().to_string();
@@ -2553,15 +2595,6 @@ impl DesktopState {
                         );
                     }
                 }
-            }
-        } else {
-            // Project Task: NEVER delete the user's custom project directory!
-            // Clean ONLY run-specific artifacts/run-meta directories.
-            if run_artifacts.is_dir() {
-                let _ = fs::remove_dir_all(&run_artifacts);
-            }
-            if run_meta_dir.is_dir() {
-                let _ = fs::remove_dir_all(&run_meta_dir);
             }
         }
         Ok(updated)
@@ -4497,6 +4530,114 @@ fn compute_docker_stage_dir(ws_root: &Path, docker_work_root: &Path) -> Option<P
     } else {
         None
     }
+}
+
+/// Removes every JSONL line matching `run_id` from an `audit.jsonl` file atomically,
+/// preventing historical audit entries from re-appearing or resurrecting a deleted task.
+fn strip_run_id_from_audit_jsonl(audit_path: &Path, run_id: &str) {
+    let rid = run_id.trim();
+    if rid.is_empty() || !audit_path.is_file() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(audit_path) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut dropped = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_target = serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|v| {
+                v.get("run_id")
+                    .and_then(|r| r.as_str())
+                    .map(|s| s.trim() == rid)
+            })
+            .unwrap_or(false);
+        if is_target {
+            dropped += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    if dropped == 0 {
+        return;
+    }
+    let body = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    let tmp = audit_path.with_extension(format!("jsonl.tmp.{}", uuid::Uuid::new_v4().simple()));
+    if fs::write(&tmp, body).is_ok() {
+        if fs::rename(&tmp, audit_path).is_err() {
+            // Windows / UNC fallback if rename over existing file fails
+            let _ = fs::copy(&tmp, audit_path);
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// Removes all run-specific directories, topic markers, audit lines, CTF challenge folders,
+/// and CTF ledger entries under `root` without touching the project root or any other run.
+fn cleanup_run_filesystem_artifacts(root: &Path, run_id: &str) {
+    let rid = run_id.trim();
+    if rid.is_empty() || rid.contains(['/', '\\']) || rid == "." || rid == ".." {
+        return;
+    }
+    let run_meta_dir = root.join(".handler").join("runs").join(rid);
+    if run_meta_dir.is_dir() {
+        let _ = fs::remove_dir_all(&run_meta_dir);
+    }
+    let legacy_run_dir = root.join("runs").join(rid);
+    if legacy_run_dir.is_dir() {
+        let _ = fs::remove_dir_all(&legacy_run_dir);
+    }
+    strip_run_id_from_audit_jsonl(&root.join(".handler").join("runs").join("audit.jsonl"), rid);
+    strip_run_id_from_audit_jsonl(&root.join("runs").join("audit.jsonl"), rid);
+
+    // Clean `.handler/topics/<run_id>.category` (and any `<run_id>.*` marker)
+    let topics_dir = root.join(".handler").join("topics");
+    if let Ok(entries) = fs::read_dir(&topics_dir) {
+        let prefix = format!("{rid}.");
+        for ent in entries.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name == rid || name.starts_with(&prefix) {
+                let p = ent.path();
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
+
+    // Clean `challenges/<category>/<run_id>` (and direct `challenges/<run_id>`) so CTF board sync stays clean
+    let challenges_dir = root.join("challenges");
+    if challenges_dir.is_dir() {
+        let direct = challenges_dir.join(rid);
+        if direct.is_dir() {
+            let _ = fs::remove_dir_all(&direct);
+        }
+        if let Ok(cats) = fs::read_dir(&challenges_dir) {
+            for cat in cats.flatten() {
+                let p = cat.path();
+                if p.is_dir() {
+                    let target = p.join(rid);
+                    if target.is_dir() {
+                        let _ = fs::remove_dir_all(&target);
+                    }
+                }
+            }
+        }
+    }
+
+    // Clean `.handler/ctf_ledger.json` and `.handler/submissions.jsonl`
+    let _ = handler_core::CtfLedger::remove_run_records(root, rid);
 }
 
 fn delete_workspace_blocking(

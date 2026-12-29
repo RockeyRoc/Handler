@@ -54,6 +54,62 @@ pub fn normalize_skill_slug(raw: &str) -> String {
         .to_string()
 }
 
+/// Extracts candidate `/slug` tokens that are syntactically valid skill invocations.
+/// Rejects URLs (`http://`, `https://`, `//`), filesystem paths (`/etc/passwd`, `./run.sh`),
+/// dotted names (`/foo.py`), and multi-segment paths.
+pub fn extract_slash_skill_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_tok in text.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '(' | ')' | '[' | ']' | '（' | '）' | '，' | '。' | ',' | ';' | '；'
+            )
+        });
+        let Some(rest) = tok.strip_prefix('/') else {
+            continue;
+        };
+        if rest.is_empty()
+            || rest.starts_with('/')
+            || rest.contains('/')
+            || rest.contains('\\')
+            || rest.contains(':')
+            || rest.contains('.')
+            || rest.contains('?')
+            || rest.contains('#')
+        {
+            continue;
+        }
+        let first_ok = rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+        if first_ok && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            let low = rest.to_ascii_lowercase();
+            if !out.contains(&low) {
+                out.push(low);
+            }
+        }
+    }
+    out
+}
+
+/// Returns true iff `text` contains an exact standalone `/slug` invocation for `slug`.
+pub fn has_exact_slash_command(text: &str, slug: &str) -> bool {
+    let target = normalize_skill_slug(slug).to_ascii_lowercase();
+    !target.is_empty() && extract_slash_skill_tokens(text).iter().any(|t| *t == target)
+}
+
+/// Whether live composer text should open the `/` skill palette. URLs and paths never match.
+pub fn is_composer_slash_trigger(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('/') || trimmed.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    let rest = &trimmed[1..];
+    if rest.contains('/') || rest.contains('\\') || rest.contains('.') || rest.contains(':') {
+        return false;
+    }
+    rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn source_priority(group: &str) -> u8 {
     match group {
         "local" | "library" | "~/.agents/skills" => 3,
@@ -844,6 +900,9 @@ pub struct MatchedSkillCard {
     pub title: String,
     pub source_group: String,
     pub score: usize,
+    /// True ONLY when the user prompt contains an exact standalone `/slug` token matching this skill.
+    #[serde(default)]
+    pub is_explicit: bool,
     pub matched_signals: Vec<String>,
     pub summary: String,
     pub skill_dir: String,
@@ -989,7 +1048,7 @@ impl SkillRouter {
 
         for entry in registry.list() {
             let slug_low = entry.meta.name.to_ascii_lowercase();
-            let explicit_mention = task_low.contains(&format!("/{slug_low}"));
+            let explicit_mention = has_exact_slash_command(task_text, &slug_low);
 
             // SRC mode silently suppresses `ctf-*` skills unless explicitly invoked via `/ctf-...`
             if project_mode == ProjectMode::Src && slug_low.starts_with("ctf-") && !explicit_mention {
@@ -1186,6 +1245,7 @@ impl SkillRouter {
                     .clone()
                     .unwrap_or_else(|| "builtin".to_string()),
                 score,
+                is_explicit: explicit_mention,
                 matched_signals: signals.into_iter().take(6).collect(),
                 summary: entry.meta.summary.clone(),
                 skill_dir: host_dir,
@@ -1208,6 +1268,81 @@ impl SkillRouter {
         });
         scored.truncate(cap);
         scored
+    }
+}
+
+/// Pure, auditable plan produced by `plan_skill_router_injection` — used identically by Desktop
+/// and by T93/T108 acceptance tests to assert selected slugs, injection role, and body text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRouterPlan {
+    pub selected: Vec<MatchedSkillCard>,
+    pub activation_cards: Vec<String>,
+    pub injection_role: &'static str,
+    pub injection_position: &'static str,
+    pub has_explicit_skill: bool,
+}
+
+pub fn skill_router_activation_card_text(card: &MatchedSkillCard) -> String {
+    card.render_activation_card()
+}
+
+/// Computes which skills (if any) would be selected and how their lightweight pointers
+/// would be injected into the message stream for the given `iter`.
+/// URLs and local paths in `task_text` never produce explicit activations.
+pub fn plan_skill_router_injection(
+    skills_dirs: &[PathBuf],
+    task_text: &str,
+    observed_fingerprints: &[String],
+    workspace_files: &[String],
+    project_mode: crate::assets::ProjectMode,
+    top_k: usize,
+    iter: usize,
+    max_auto_per_turn: usize,
+    already_activated: &std::collections::HashSet<String>,
+) -> SkillRouterPlan {
+    let tokens = extract_slash_skill_tokens(task_text);
+    let has_explicit = if tokens.is_empty() {
+        false
+    } else {
+        SkillRegistry::scan_dirs_deduped(skills_dirs)
+            .ok()
+            .is_some_and(|r| {
+                tokens.iter().any(|tok| {
+                    r.get_index(tok).is_some()
+                        || r.list()
+                            .iter()
+                            .any(|e| normalize_skill_slug(&e.meta.name).eq_ignore_ascii_case(tok))
+                })
+            })
+    };
+    let matched = SkillRouter::match_skills_for_mode(
+        skills_dirs,
+        task_text,
+        observed_fingerprints,
+        workspace_files,
+        project_mode,
+        if has_explicit { top_k.max(2) } else { top_k },
+    );
+    let mut selected = Vec::new();
+    for card in matched {
+        if already_activated.contains(&card.slug) {
+            continue;
+        }
+        if !card.is_explicit && selected.len() >= max_auto_per_turn {
+            continue;
+        }
+        selected.push(card);
+    }
+    let activation_cards = selected
+        .iter()
+        .map(|c| format!("[SkillRouter 轻量指针]\n{}", c.render_activation_card()))
+        .collect();
+    SkillRouterPlan {
+        selected,
+        activation_cards,
+        injection_role: if iter == 0 { "system" } else { "user" },
+        injection_position: if iter == 0 { "after_layer1_system_prefix" } else { "tail_append_user_event" },
+        has_explicit_skill: has_explicit,
     }
 }
 

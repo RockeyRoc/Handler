@@ -228,7 +228,7 @@ pub fn run() {
             ) {
                 if let Ok(tray_menu) = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]) {
                     let mut tray_builder = TrayIconBuilder::with_id("handler-tray")
-                        .tooltip("Handler v0.8.0")
+                        .tooltip("Handler v0.9.0")
                         .menu(&tray_menu)
                         .show_menu_on_left_click(false)
                         .on_menu_event(|app_handle, event| match event.id.as_ref() {
@@ -380,6 +380,7 @@ pub fn run() {
             commands::list_skill_opt_proposals,
             commands::approve_skill_opt,
             commands::reject_skill_opt,
+            commands::skillopt_distill_from_run,
             commands::reorder_workspaces,
             commands::rename_run,
             commands::set_run_pinned,
@@ -445,6 +446,7 @@ pub fn run() {
             commands::memory_link,
             commands::memory_get_embedding_config,
             commands::memory_update_embedding_config,
+            commands::memory_test_and_sync_embeddings,
             commands::read_project_instructions,
             commands::write_project_instructions,
             commands::answer_permission,
@@ -3576,7 +3578,7 @@ mod tests {
         assert!(shown.iter().any(|f| f.name == ".handler"));
 
         let layout_status = state.get_project_layout_status(&root).expect("layout status");
-        assert_eq!(layout_status.layout_version, "v0.8.0");
+        assert_eq!(layout_status.layout_version, "v0.9.0");
         assert!(!layout_status.is_legacy);
 
         // 2. Policy PDF/Markdown import -> get -> save

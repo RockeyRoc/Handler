@@ -16,12 +16,9 @@ import {
   FolderOpen,
   FolderPlus,
   Network,
-  Play,
   Plug,
-  Plus,
   RefreshCw,
   Scale,
-  Search,
   Settings,
   Sparkles,
   Wand2,
@@ -59,9 +56,10 @@ const AssetGraphModal = lazy(() =>
   import("./AssetGraphModal").then((m) => ({ default: m.AssetGraphModal })),
 );
 import type { ProjectSettingsTab } from "./ProjectSettingsModal";
-import { CtfBoardPanel } from "./CtfBoardPanel";
 import { MemoryEditorModal, type MemoryEditorDraft } from "./MemoryEditorModal";
 import { MemoryListView } from "./MemoryListView";
+import { ProjectConsoleDashboard } from "./pentest/ProjectConsoleDashboard";
+import type { PentestSubView } from "./pentest/PentestWorkbenchView";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
 
 interface ProjectOverviewProps {
@@ -76,6 +74,7 @@ interface ProjectOverviewProps {
   mcpCount?: number;
   metaRefreshNonce?: number;
   onSelectRun: (runId: string) => void;
+  onNavigateWorkbench?: (view: PentestSubView) => void;
   onOpenProjectGraph?: () => void;
   onOpenSituationCanvas?: () => void;
   onLaunchWithTarget?: (target: string) => void;
@@ -171,6 +170,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   mcpCount = 0,
   metaRefreshNonce = 0,
   onSelectRun,
+  onNavigateWorkbench,
   onOpenSituationCanvas,
   onLaunchWithTarget,
   onOpenProjectSettings,
@@ -185,8 +185,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     goal_url: "",
     goal_prompt: "",
   });
-  const [taskFilter, setTaskFilter] = useState("");
-  const [taskStatusTab, setTaskStatusTab] = useState<"all" | "running" | "done">("all");
   const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
   const [editingMemory, setEditingMemory] = useState<MemoryEditorDraft | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
@@ -488,18 +486,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     }
   };
 
-  const filteredRuns = useMemo(() => {
-    const q = taskFilter.trim().toLowerCase();
-    return safeRuns.filter((r) => {
-      if (taskStatusTab === "running" && r.status !== "running") return false;
-      if (taskStatusTab === "done" && r.status === "running") return false;
-      if (!q) return true;
-      return `${r.title || ""} ${r.goal} ${r.target} ${r.id}`
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [safeRuns, taskFilter, taskStatusTab]);
-
   const handleCreateEntry = async () => {
     if (!creatingEntry || !newEntryPath.trim()) return;
     const rel = newEntryPath.trim().replace(/^\/+/, "");
@@ -596,23 +582,23 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   );
 
   return (
-    <div className="h-full flex gap-4 px-5 py-5 min-h-0 overflow-hidden">
-      {/* Col 1 (Left): Project Main Area (Title, Composer, Tasks) */}
+    <div className="h-full flex gap-8 px-7 py-6 min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Col 1 (Left): Project Main Area (Editorial Serif Title, Composer, Tasks) */}
       <div className="flex-1 min-w-[290px] h-full overflow-y-auto pr-1">
         <div
           className={`${
-            activeEditorFile ? "max-w-none" : "max-w-3xl mx-auto"
-          } space-y-5`}
+            activeEditorFile ? "max-w-none" : "max-w-[680px] mx-auto"
+          } space-y-6`}
         >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2.5">
-                  <h1 className="text-xl font-semibold text-[var(--text-primary)] tracking-tight truncate">
+                  <h1 className="font-editorial-serif text-[28px] sm:text-[32px] font-normal text-[var(--text-primary)] tracking-[-0.015em] leading-tight truncate">
                     {workspace.display_name || workspace.slug}
                   </h1>
                 </div>
-                <div className="text-xs font-mono text-[var(--text-muted)] mt-1 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 text-emerald-300">
+                <div className="text-[11.5px] font-mono text-[var(--text-muted)] mt-1.5 flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                     {workspace.default_host || "local"}
                   </span>
@@ -624,7 +610,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                         onStatusToast(`打开项目目录失败: ${String(e)}`),
                       )
                     }
-                    className="hover:text-sky-400 underline-offset-2 hover:underline text-left truncate max-w-md"
+                    className="hover:text-[var(--text-primary)] underline-offset-2 hover:underline text-left truncate max-w-md transition-colors"
                     title="点击在资源管理器中打开项目工作目录"
                   >
                     {workspace.path}
@@ -632,11 +618,11 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0 pt-1">
                 <button
                   type="button"
                   onClick={() => onOpenProjectSettings("basics")}
-                  className="p-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                  className="p-2 rounded-lg hover:bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
                   title="项目设置"
                 >
                   <Settings className="w-4 h-4" />
@@ -647,89 +633,15 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             {/* Embedded Composer */}
             {composerElement}
 
-            {/* Project Tasks Section (ClawsGO filter pills + search) */}
-            <div className="space-y-3 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    任务
-                  </h2>
-                  <div className="inline-flex items-center p-0.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px]">
-                    {(
-                      [
-                        { id: "all", label: "全部" },
-                        { id: "running", label: "进行中" },
-                        { id: "done", label: "已完成" },
-                      ] as const
-                    ).map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setTaskStatusTab(t.id)}
-                        className={`px-3 py-1 rounded-full transition ${
-                          taskStatusTab === t.id
-                            ? "bg-[var(--bg-popover)] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                  <input
-                    value={taskFilter}
-                    onChange={(e) => setTaskFilter(e.target.value)}
-                    placeholder="搜索任务"
-                    className="bg-transparent text-xs text-[var(--text-primary)] outline-none w-36"
-                  />
-                </div>
-              </div>
-
-              {filteredRuns.length === 0 ? (
-                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                  没有符合条件的任务
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {filteredRuns.map((run) => (
-                    <button
-                      key={run.id}
-                      type="button"
-                      onClick={() => onSelectRun(run.id)}
-                      className="w-full px-4 py-3 rounded-2xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left flex items-center justify-between gap-3 transition"
-                    >
-                      <div className="min-w-0 flex items-center gap-2.5">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            run.status === "running"
-                              ? "bg-amber-400 animate-pulse"
-                              : run.status === "completed"
-                                ? "bg-emerald-400"
-                                : "bg-zinc-500"
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-[var(--text-primary)] truncate">
-                            {(run.title && run.title.trim()) || run.goal || run.target}
-                          </div>
-                          <div className="text-[10px] font-mono text-[var(--text-muted)] mt-0.5 truncate">
-                            {run.target} · {run.model_profile}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] text-[10px] font-mono text-[var(--text-secondary)] shrink-0">
-                        <Play className="w-2.5 h-2.5 text-emerald-400" />
-                        {run.status}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Image 1 Console Dashboard placed in the former Tasks section slot */}
+            <ProjectConsoleDashboard
+              projectId={workspace.slug || workspace.path}
+              workspacePath={workspace.path}
+              projectMode={workspace.project_mode}
+              runs={safeRuns}
+              onSelectRun={onSelectRun}
+              onNavigateWorkbench={onNavigateWorkbench}
+            />
           </div>
       </div>
 
@@ -753,48 +665,43 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Col 3 (Right): Fixed-edge Scrollable Cards (人格与指令 / 文件 / 记忆 / 能力) */}
-      <div className="w-[300px] xl:w-[330px] shrink-0 h-full overflow-y-auto space-y-3.5 pr-0.5">
-            {/* Card 1: 人格与指令 Prompt */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+      {/* Col 3 (Right): Serene Reference Metadata Column (人格与指令 / 文件 / 记忆 / 能力) */}
+      <div className="w-[300px] xl:w-[324px] shrink-0 h-full overflow-y-auto divide-y divide-[var(--border-subtle)] pr-1">
+            {/* Section 1: 人格与指令 Prompt */}
+            <div className="py-3.5 first:pt-1 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                <span className="text-[13px] font-medium text-[var(--text-primary)] flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   <span>人格与指令</span>
-                  <span className="text-[11px] font-normal text-[var(--text-muted)]">
-                    Prompt
-                  </span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectSettings("persona")}
+                  className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                >
+                  {hasInstructions ? "编辑" : "添加"}
+                </button>
               </div>
 
               {hasInstructions ? (
-                <div className="space-y-1.5 text-xs">
+                <div className="space-y-1.5 text-xs pl-5">
                   {meta.goal_url?.trim() && (
-                    <div className="px-2.5 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10px] text-sky-300 truncate">
+                    <div className="px-2 py-0.5 rounded-md bg-white/[0.04] font-mono text-[10.5px] text-[var(--text-secondary)] truncate">
                       Goal: {meta.goal_url.trim()}
                     </div>
                   )}
-                  <p className="text-[11px] text-[var(--text-secondary)] line-clamp-3 leading-relaxed whitespace-pre-wrap">
+                  <p className="text-[12px] text-[var(--text-muted)] line-clamp-3 leading-relaxed whitespace-pre-wrap">
                     {meta.custom_prompt.trim() || meta.goal_prompt?.trim()}
                   </p>
                 </div>
               ) : (
-                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                  写下课题背景、术语和工作约定。这个项目里的每个任务开始前，智能体都会先读一遍。
+                <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed pl-5">
+                  写下课题背景、术语与工作约定，每次会话前自动读取。
                 </p>
               )}
-
-              <button
-                type="button"
-                onClick={() => onOpenProjectSettings("persona")}
-                className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] hover:bg-[var(--bg-popover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11px] font-medium text-[var(--text-primary)] transition"
-              >
-                <Plus className="w-3 h-3" />
-                <span>{hasInstructions ? "编辑指令" : "写指令"}</span>
-              </button>
             </div>
 
-            {/* Card 2: 文件 (ClawsGO live tree + click to view & edit + native WebView2 HTML5 drag-drop upload!) */}
+            {/* Section 2: 文件 (Live tree + click to view & edit + native WebView2 drag-drop upload) */}
             <div
               data-drop-zone="files"
               onDragOver={(e) => {
@@ -826,7 +733,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   });
                 }
               }}
-              className="relative p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5"
+              className="relative py-3.5 space-y-2.5"
             >
               {filesDragOver && (
                 <div className="absolute inset-0 z-30 rounded-2xl bg-[var(--bg-card)]/90 border-2 border-dashed border-zinc-400/75 flex items-center justify-center pointer-events-none">
@@ -949,14 +856,8 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               </div>
             </div>
 
-            {/* Card 2.5 (v0.7.1): 真实数据驱动 7 大类 CTF 赛题进度看板 vs 非 CTF 全局态势图 */}
-            {isCtf ? (
-              <CtfBoardPanel
-                workspacePath={workspace.path}
-                onSelectRun={onSelectRun}
-                onStatusToast={onStatusToast}
-              />
-            ) : showAssetGraph && (
+            {/* Card 2.5: CTF 赛题进度看板已移至左侧「竞赛项目 → 看板」，SRC 全局态势图已移至「测试项目 → 态势图」，仅在普通项目显示 */}
+            {!isCtf && showAssetGraph && workspace.project_mode !== "src" && workspace.project_mode !== "pentest" && (
             <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -1071,11 +972,11 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             </div>
             )}
 
-            {/* Card 3: 记忆 (v0.6.8 Minimalist Single-Column Cards + Direct Click-to-Edit Modal) */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+            {/* Section 3: 记忆 */}
+            <div className="py-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Brain className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                <span className="text-[13px] font-medium text-[var(--text-primary)] flex items-center gap-2">
+                  <Brain className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                   <span>{isCtf ? "历史项目记忆（不自动载入）" : "记忆"}</span>
                   {!isCtf && (
                     <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
@@ -1086,10 +987,9 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenProjectSettings("memory")}
-                  className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                  className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
                 >
-                  <span>管理</span>
-                  <ChevronRight className="w-3 h-3" />
+                  查看
                 </button>
               </div>
 
@@ -1116,20 +1016,20 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               )}
             </div>
 
-            {/* Card 4: 能力 (Skills / MCP / Docker / Agent Gateway) */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+            {/* Section 4: 能力 (Skills / MCP / Docker / Agent Gateway) */}
+            <div className="py-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                  <span>能力</span>
+                <span className="text-[13px] font-medium text-[var(--text-primary)] flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <span>能力与扩展</span>
                 </span>
                 <button
                   type="button"
                   onClick={() => onOpenProjectSettings("mcp")}
-                  className="p-1 rounded-full hover:bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                  className="text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
                   title="配置项目能力"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  配置
                 </button>
               </div>
 

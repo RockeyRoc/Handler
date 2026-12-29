@@ -23,10 +23,13 @@ import {
   exportRunWriteup,
   readAttachmentDataUrl,
   readEvidenceFile,
+  skilloptDistillFromRun,
   subscribePermissionRequested,
 } from "../api/bridge";
 import { useStickToBottomSpring } from "../hooks/useStickToBottomSpring";
+import { relativizeWorkspacePath } from "../hooks/useProtocolSwr";
 import { SubagentGlyphIcon } from "./BrandIcons";
+import { ScopedApprovalModal } from "./ScopedApprovalModal";
 import { ShimmerText } from "./ShimmerText";
 import type {
   ActivityLogEntry,
@@ -148,8 +151,20 @@ function shellStepBadge(item: StepStreamItem) {
     case "execd_powershell":
       environment = "Windows · PowerShell (Execd)";
       break;
+    case "code_mode_wsl": {
+      const distro = parts[index + 1]?.trim() || "kali-linux";
+      environment = `WSL · ${distro} · Bash`;
+      break;
+    }
+    case "code_mode":
+      environment = "Host · Bash / Python";
+      break;
     default:
-      environment = item.status === "running" ? "执行环境待确认" : "执行环境未知";
+      if (/L1 Code Mode/i.test(item.title || "")) {
+        environment = "Host · Bash / Python";
+      } else {
+        environment = item.status === "running" ? "执行环境待确认" : "执行环境未知";
+      }
   }
   return {
     label: fallback ? `WSL 不可用，已尝试回退 · ${environment}` : environment,
@@ -1048,9 +1063,12 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 type="button"
                 onClick={() => void handleOpenEvidence(item.evidence_path!)}
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-400 hover:underline max-w-full truncate"
+                title={item.evidence_path}
               >
                 <Terminal className="w-3 h-3 shrink-0" />
-                <span className="truncate">{item.evidence_path}</span>
+                <span className="truncate">
+                  {relativizeWorkspacePath(item.evidence_path, workspacePath)}
+                </span>
               </button>
             )}
           </div>
@@ -1119,7 +1137,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             )}
 
             {mergedThinking && (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1132,12 +1150,11 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                       }));
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                  className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                  {isRunning ? <ShimmerText text="深度思考过程" /> : <span>深度思考过程</span>}
+                  {isRunning ? <ShimmerText text="思考过程" /> : <span>思考过程</span>}
                   {elapsedMs > 0 && (
-                    <span className="font-mono text-[11px]">
+                    <span className="font-mono text-[11.5px] opacity-80">
                       ({formatDurationMs(elapsedMs)})
                     </span>
                   )}
@@ -1148,7 +1165,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                   )}
                 </button>
                 {thinkOpen && (
-                  <div className="px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/60 text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                  <div className="pl-4 border-l border-white/[0.12] text-[13px] text-[var(--text-muted)] whitespace-pre-wrap leading-[1.68] max-h-72 overflow-y-auto">
                     {mergedThinking}
                   </div>
                 )}
@@ -1225,12 +1242,12 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden bg-[var(--bg-rail)]">
-      {/* Left/Center Column: Rounded Chat Card + Optional Seamless Bottom Terminal (matches ClawsGO Images 5 & 6 — RightDrawer stays full-height!) */}
-      <div className="flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-hidden">
-      {/* Independent Center Panel (Theme-adaptive tonal contrast, ZERO harsh lines) */}
+    <div ref={containerRef} className="h-full flex min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Left/Center Column: Seamless Editorial Chat Canvas + Optional Bottom Terminal */}
+      <div className="flex-1 flex flex-col min-w-[330px] max-w-full min-h-0 overflow-hidden border-l border-[var(--border-subtle)]">
+      {/* Independent Center Panel */}
       <div
-        className={`flex-1 flex flex-col min-w-0 max-w-full min-h-0 my-1.5 rounded-[20px] bg-[var(--bg-canvas)] shadow-[inset_0_0_0_1px_var(--ring-canvas)] overflow-hidden transition-[margin,border-radius] duration-200 ${
+        className={`flex-1 flex flex-col min-w-0 max-w-full min-h-0 bg-[var(--bg-canvas)] overflow-hidden transition-[margin,border-radius] duration-200 ${
           resizingDrawer ? "pointer-events-none select-none" : ""
         }`}
       >
@@ -1376,6 +1393,29 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           )}
           {openTabs.length === 0 && <div className="flex-1" />}
 
+          {runId && workspacePath && (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const prop = await skilloptDistillFromRun({
+                    workspacePath,
+                    runId,
+                  });
+                  onStatusToast(
+                    `已将当前对话关键步骤提炼为 SkillOpt 草案 /${prop.skill_name}，请前往武器库 → SkillOpt 审阅保存`,
+                  );
+                } catch (e) {
+                  onStatusToast(`提炼 Skill 失败: ${String(e)}`);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-pill-hover)] border border-[var(--border-subtle)] text-[11px] text-amber-300 transition shrink-0"
+              title="将当前对话过程中的关键步骤与已验证检查点提炼为可复用 Skill"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>提炼 Skill</span>
+            </button>
+          )}
           {showTaskGraph && (
             <button
               type="button"
@@ -1393,10 +1433,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           key={runId || "new-conv"}
           ref={streamScrollRef}
           className={`animate-view-enter flex-1 overflow-y-auto overflow-x-hidden ${
-            activeEditorFile ? "px-4" : "px-6"
-          } py-5 space-y-5 min-w-0`}
+            activeEditorFile ? "px-4" : "px-7"
+          } py-6 space-y-6 min-w-0`}
         >
-          <div className="max-w-3xl mx-auto space-y-5 min-w-0 max-w-full break-words">
+          <div className="max-w-[740px] mx-auto space-y-6 min-w-0 max-w-full break-words">
             {chatMessages.map((msg) => {
               if (msg.role === "user") {
                 const isMidRunInjection = msg.model_used === "user_injection";
@@ -1450,10 +1490,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                     )}
 
                     <div
-                      className={`w-fit max-w-full rounded-[20px] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words ${
+                      className={`w-fit max-w-full rounded-[18px] px-4 py-2.5 text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${
                         isMidRunInjection
-                          ? "bg-sky-500/12 ring-1 ring-sky-400/30 text-[var(--text-primary)]"
-                          : "bg-[var(--bg-bubble)] ring-1 ring-[var(--border-subtle)] text-[var(--text-primary)]"
+                          ? "bg-sky-500/12 border border-sky-400/25 text-[var(--text-primary)]"
+                          : "bg-[var(--bg-bubble)] text-[var(--text-primary)]"
                       }`}
                     >
                       {isMidRunInjection && (
@@ -1510,7 +1550,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                     )
                   ) : (
                     msg.thinking && (
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/60 overflow-hidden">
+                      <div className="space-y-1.5">
                         <button
                           type="button"
                           onClick={() =>
@@ -1519,25 +1559,22 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                               [msg.id]: !prev[msg.id],
                             }))
                           }
-                          className="w-full px-3.5 py-2 flex items-center justify-between text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                          className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition"
                         >
-                          <span className="inline-flex items-center gap-1.5">
-                            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                            <span>深度思考过程</span>
-                            {msg.elapsed_ms ? (
-                              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                                ({formatDurationMs(msg.elapsed_ms)})
-                              </span>
-                            ) : null}
-                          </span>
+                          <span>思考过程</span>
+                          {msg.elapsed_ms ? (
+                            <span className="font-mono text-[11.5px] opacity-80">
+                              ({formatDurationMs(msg.elapsed_ms)})
+                            </span>
+                          ) : null}
                           {thinkOpen ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                            <ChevronDown className="w-3.5 h-3.5" />
                           ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                            <ChevronRight className="w-3.5 h-3.5" />
                           )}
                         </button>
                         {thinkOpen && (
-                          <div className="px-3.5 pb-3 pt-1.5 border-t border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed">
+                          <div className="pl-4 border-l border-white/[0.12] text-[13px] text-[var(--text-muted)] whitespace-pre-wrap leading-[1.68]">
                             {msg.thinking}
                           </div>
                         )}
@@ -1547,21 +1584,18 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
 
                   <div className="px-1 space-y-2.5 min-w-0 max-w-full break-words">
                     {cachedMsg?.renderedMd ?? renderMarkdownBlocks(msg.content)}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
-                      <span className="font-mono">
-                        {msg.model_used || "Handler"}
-                        {msg.elapsed_ms ? ` · ${formatDurationMs(msg.elapsed_ms)}` : ""}
-                      </span>
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 text-[11.5px] text-[var(--text-muted)]">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={() => void handleCopyText(msg.id, msg.content)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                          title="复制回复"
                         >
                           {copiedId === msg.id ? (
-                            <Check className="w-3 h-3 text-emerald-400" />
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
                           ) : (
-                            <Copy className="w-3 h-3" />
+                            <Copy className="w-3.5 h-3.5" />
                           )}
                           <span>{copiedId === msg.id ? "已复制" : "复制"}</span>
                         </button>
@@ -1569,13 +1603,18 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleExportWriteup()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                            title="导出 Markdown 报告"
                           >
-                            <FileDown className="w-3 h-3" />
+                            <FileDown className="w-3.5 h-3.5" />
                             <span>导出报告</span>
                           </button>
                         )}
                       </div>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {msg.model_used || "Handler"}
+                        {msg.elapsed_ms ? ` · ${formatDurationMs(msg.elapsed_ms)}` : ""}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1649,61 +1688,72 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           )}
         </div>
 
-        {/* Inline PreToolUse Permission Request Cards */}
-        {pendingPermissions.length > 0 && (
-          <div className="px-6 pt-2 bg-[var(--bg-canvas)]">
-            <div className="max-w-3xl mx-auto space-y-2">
-              {pendingPermissions.map((perm) => (
-                <div
-                  key={perm.request_id}
-                  className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex flex-col gap-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
-                      <ShieldAlert className="w-4 h-4" />
-                      <span>PreToolUse 权限审批 · {perm.tool_name}</span>
-                    </span>
-                    <span className="text-[11px] text-[var(--text-secondary)]">{perm.reason}</span>
-                  </div>
-                  <pre className="p-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] whitespace-pre-wrap break-all">
-                    {perm.preview}
-                  </pre>
-                  <div className="flex flex-wrap justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handlePermissionDecision(perm.request_id, "deny")}
-                      className="px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:bg-rose-500/25"
-                    >
-                      拒绝
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlePermissionDecision(perm.request_id, "allow_once")}
-                      className="px-3 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                    >
-                      允许一次
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlePermissionDecision(perm.request_id, "allow_session")}
-                      className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 font-medium"
-                    >
-                      本会话允许
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* v0.9.0 Restrained Scoped Approval Modal for PreToolUse permissions */}
+        {pendingPermissions.length > 0 && (() => {
+          const activePerm = pendingPermissions[0];
+          const wsSlug = workspacePath.replace(/\\/g, "/").replace(/\/+$/, "").split("/").pop() || "workspace";
+          const lowerTool = activePerm.tool_name.toLowerCase();
+          const actionKind =
+            lowerTool.includes("delete") || lowerTool.includes("rm")
+              ? "destructive"
+              : lowerTool.includes("http") || lowerTool.includes("curl") || lowerTool.includes("web")
+                ? "network_egress"
+                : lowerTool.includes("write") || lowerTool.includes("edit")
+                  ? "write"
+                  : lowerTool.includes("read") || lowerTool.includes("list")
+                    ? "read"
+                    : "exec_local";
+          return (
+            <ScopedApprovalModal
+              approval={{
+                approval_id: activePerm.request_id,
+                kind: actionKind === "write" ? "file_change" : "command_execution",
+                tool_call_id: activePerm.request_id,
+                tool_name: activePerm.tool_name,
+                action: actionKind,
+                resource: activePerm.preview || activePerm.reason,
+                args_digest: activePerm.request_id,
+                workspace_id: wsSlug,
+                topic_id: runId ?? null,
+                agent_id: "handler-main",
+                policy_revision: 1,
+                isolation_level: selectedHostEnv.includes("docker") ? "container_managed" : "unisolated",
+                non_escalatable: /redline|oob|destructive|外联/i.test(activePerm.reason || ""),
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              }}
+              onDecide={(decision) => {
+                const mapped: PermissionDecisionKind =
+                  decision === "allow_in_scope" ? "allow_session" : decision;
+                void handlePermissionDecision(activePerm.request_id, mapped);
+              }}
+            />
+          );
+        })()}
 
-        {/* Anchored Bottom Composer (Seamless feather gradient, ZERO harsh border-t line) */}
+        {/* Anchored Bottom Composer (Quiet long-conversation hint matching frame_012.png) */}
         <div
           className={`${
-            activeEditorFile ? "px-3.5 pb-3" : "px-6 pb-4"
-          } pt-3 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent`}
+            activeEditorFile ? "px-3.5 pb-3" : "px-7 pb-4"
+          } pt-2 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent`}
         >
-          <div className="max-w-3xl mx-auto">{composerElement}</div>
+          <div className="max-w-[740px] mx-auto space-y-2">
+            {contextUsage && contextUsage.usage_ratio >= 0.65 && (
+              <div className="flex items-center justify-between gap-3 px-1 text-[12px] text-[var(--text-muted)]">
+                <span>
+                  当前会话较长（{Math.round(contextUsage.used_tokens / 1000)}K tokens），后续步骤将重读上下文。
+                </span>
+                <button
+                  type="button"
+                  disabled={compactingContext}
+                  onClick={() => void onCompactContext()}
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-4 shrink-0 disabled:opacity-50 transition"
+                >
+                  {compactingContext ? "压缩中..." : "压缩上下文"}
+                </button>
+              </div>
+            )}
+            {composerElement}
+          </div>
         </div>
       </div>
       {bottomTerminalElement}

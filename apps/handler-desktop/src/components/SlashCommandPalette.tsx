@@ -114,7 +114,7 @@ export const CORE_SLASH_COMMANDS: SlashPaletteItem[] = [
 
 const MODE_LABELS: Record<ProjectMode, string> = {
   src: "SRC 模式",
-  pentest: "渗透模式",
+  pentest: "评估模式",
   ctf: "CTF 模式",
   audit: "审计模式",
 };
@@ -335,81 +335,113 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
           e.preventDefault();
           onSelect(item);
         }}
-        className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center gap-2.5 transition-colors duration-100 ${
+        className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center gap-2.5 transition-colors duration-75 ${
           isActive
-            ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-            : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/60 hover:text-[var(--text-primary)]"
+            ? "bg-[#3b82f6] text-white"
+            : "text-[var(--text-primary)]/90 hover:bg-white/[0.06]"
         }`}
       >
         <span
-          className={`w-6 h-6 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
-            isActive
-              ? "bg-[var(--bg-canvas)] border-[var(--border-strong)] text-[var(--text-primary)]"
-              : "bg-[var(--bg-canvas)]/70 border-[var(--border-subtle)] text-[var(--text-secondary)]"
+          className={`w-4 h-4 flex items-center justify-center shrink-0 ${
+            isActive ? "text-white" : "text-[var(--text-muted)]"
           }`}
         >
           {renderPaletteIcon(item.iconKey)}
         </span>
 
-        <span className="min-w-0 flex-1 flex items-center justify-between gap-3">
-          <span className="flex items-center gap-1.5 shrink-0">
-            <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
-              {item.command}
+        <span className="min-w-0 flex-1 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 truncate">
+            <span className={`font-mono text-[12.5px] truncate ${isActive ? "text-white font-medium" : "text-[var(--text-primary)]"}`}>
+              {item.command.replace(/^\//, "")}
             </span>
             {item.argHint && (
-              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              <span className={`font-mono text-[11px] ${isActive ? "text-white/80" : "text-[var(--text-muted)]"}`}>
                 {item.argHint}
               </span>
             )}
             {item.id === "small-model" && (
-              <span className="px-1.5 py-0.2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[9.5px] text-[var(--text-muted)]">
-                当前: {promptProfile === "guided" ? "引导" : "精简"}
+              <span className={`px-1.5 py-0.2 rounded text-[9.5px] ${isActive ? "bg-white/20 text-white" : "bg-white/[0.06] text-[var(--text-muted)]"}`}>
+                {promptProfile === "guided" ? "引导" : "精简"}
               </span>
             )}
-          </span>
-          <span className="text-[11px] text-[var(--text-muted)] truncate min-w-0 text-right">
-            {item.description}
           </span>
         </span>
       </button>
     );
   };
 
+  const allFlat = [...coreItems, ...skillItems];
+  const activeItem = allFlat[Math.min(Math.max(activeIndex, 0), allFlat.length - 1)] ?? null;
+
   return (
     <div
       role="listbox"
       aria-label="斜杠命令面板"
-      className="mb-2 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden z-40 animate-popover-in"
+      className="mb-2 flex items-end gap-2 z-40 animate-popover-in"
     >
-      <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-2">
-        {coreItems.length > 0 && (
-          <div className="space-y-0.5">
-            <div className="px-2.5 pt-1 pb-0.5 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)] tracking-wide">
-              <span>核心指令</span>
-              <span className="font-mono text-[9.5px]">↑↓ 选择 · Enter / Tab 确认</span>
+      {/* Left floating list matching reference video frame_010 (#262624 card, #3b82f6 active row) */}
+      <div className="w-full sm:w-[276px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+        <div className="max-h-[310px] overflow-y-auto p-1.5 space-y-1.5">
+          {coreItems.length > 0 && (
+            <div className="space-y-0.5">
+              <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>核心指令</span>
+                <span className="font-mono text-[9.5px]">/ Type to filter</span>
+              </div>
+              {coreItems.map((item, i) => renderRow(item, i))}
             </div>
-            {coreItems.map((item, i) => renderRow(item, i))}
-          </div>
-        )}
+          )}
 
-        {skillItems.length > 0 && (
-          <div className="space-y-0.5">
-            {coreItems.length > 0 && (
-              <div className="mx-2 border-t border-[var(--border-subtle)]" />
-            )}
-            <div className="px-2.5 pt-1 pb-0.5 flex items-center justify-between text-[10px] font-medium text-[var(--text-muted)] tracking-wide">
-              <span>技能包</span>
-              {projectMode && (
-                <span className="px-1.5 py-0.2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[9.5px] font-mono">
-                  {MODE_LABELS[projectMode]}
-                  {query.trim() ? " · 模糊检索" : " · 按模式筛选"}
-                </span>
+          {skillItems.length > 0 && (
+            <div className="space-y-0.5">
+              {coreItems.length > 0 && (
+                <div className="mx-1.5 border-t border-[var(--border-subtle)]" />
               )}
+              <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>技能包 ({skillItems.length})</span>
+                {projectMode && (
+                  <span className="text-[9.5px] font-mono text-[var(--text-muted)]">
+                    {MODE_LABELS[projectMode]}
+                    {query.trim() ? " · 过滤" : ""}
+                  </span>
+                )}
+              </div>
+              {skillItems.map((item, i) => renderRow(item, coreItems.length + i))}
             </div>
-            {skillItems.map((item, i) => renderRow(item, coreItems.length + i))}
-          </div>
-        )}
+          )}
+        </div>
       </div>
+
+      {/* Right detached floating detail tooltip card (1:1 reference video frame_010) */}
+      {activeItem && (
+        <div className="hidden sm:flex flex-col justify-between w-[276px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-3.5 text-xs">
+          <div className="space-y-2">
+            <div className="font-mono text-[12px] font-medium text-[var(--text-primary)] truncate">
+              {activeItem.command}
+              {activeItem.argHint ? ` ${activeItem.argHint}` : ""}
+            </div>
+            <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              {activeItem.description}
+            </p>
+            {activeItem.keywords.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {activeItem.keywords.slice(0, 5).map((kw) => (
+                  <span
+                    key={kw}
+                    className="px-1.5 py-0.5 rounded bg-white/[0.05] font-mono text-[10px] text-[var(--text-muted)]"
+                  >
+                    {kw}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="pt-2.5 mt-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
+            <span>↑↓ 浏览 · Enter 精确插入</span>
+            <span>URL / 路径不触发</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -54,18 +54,28 @@ export const SubagentsDockedPanel: React.FC<SubagentsDockedPanelProps> = ({
   const [detailMode, setDetailMode] = useState(false);
   const [loadingParts, setLoadingParts] = useState(false);
 
-  const { activeList, finishedList } = useMemo(() => {
+  const { activeList, waitingApprovalList, finishedList } = useMemo(() => {
     const active: SubagentSummaryDto[] = [];
+    const waitingApproval: SubagentSummaryDto[] = [];
     const finished: SubagentSummaryDto[] = [];
     for (const s of subagents) {
       const st = (s.status || "").toLowerCase();
-      if (st === "running" || st === "queued" || st === "active") {
+      if (st === "waiting_approval" || st === "awaiting_approval") {
+        waitingApproval.push(s);
+      } else if (
+        st === "running" ||
+        st === "queued" ||
+        st === "active" ||
+        st === "async_started" ||
+        st === "started"
+      ) {
+        // UI-3 & T104: `async_started` MUST stay visibly running until terminal status!
         active.push(s);
       } else {
         finished.push(s);
       }
     }
-    return { activeList: active, finishedList: finished };
+    return { activeList: active, waitingApprovalList: waitingApproval, finishedList: finished };
   }, [subagents]);
 
   const handleOpenDetail = async (item: SubagentSummaryDto) => {
@@ -127,9 +137,41 @@ export const SubagentsDockedPanel: React.FC<SubagentsDockedPanelProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-5 text-xs">
+        {waitingApprovalList.length > 0 && (
+          <section className="space-y-2">
+            <div className="text-[11px] font-medium text-amber-300 flex items-center gap-1.5">
+              <span>等待审批</span>
+              <span>·</span>
+              <span className="font-mono">{waitingApprovalList.length}</span>
+            </div>
+            <div className="space-y-1">
+              {waitingApprovalList.map((s) => (
+                <button
+                  key={s.dispatch_id}
+                  type="button"
+                  onClick={() => void handleOpenDetail(s)}
+                  className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 transition text-left"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-amber-200 truncate">
+                      {buildDisplayTitle(s)}
+                    </div>
+                    <div className="text-[10px] text-amber-300/80 font-mono truncate">
+                      {s.worker_kind} · 待审批桥确认
+                    </div>
+                  </div>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-200 font-mono shrink-0">
+                    待审批
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         <section className="space-y-2">
           <div className="text-[11px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-            <span>活跃</span>
+            <span>运行中</span>
             <span>·</span>
             <span className="font-mono">{activeList.length}</span>
           </div>
@@ -235,18 +277,28 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
   const [loadingParts, setLoadingParts] = useState(false);
   const [wide, setWide] = useState(false);
 
-  const { activeList, finishedList } = useMemo(() => {
+  const { activeList, waitingApprovalList, finishedList } = useMemo(() => {
     const active: SubagentSummaryDto[] = [];
+    const waitingApproval: SubagentSummaryDto[] = [];
     const finished: SubagentSummaryDto[] = [];
     for (const s of subagents) {
       const st = (s.status || "").toLowerCase();
-      if (st === "running" || st === "queued" || st === "active") {
+      if (st === "waiting_approval" || st === "awaiting_approval") {
+        waitingApproval.push(s);
+      } else if (
+        st === "running" ||
+        st === "queued" ||
+        st === "active" ||
+        st === "async_started" ||
+        st === "started"
+      ) {
+        // UI-3 & T104: `async_started` MUST stay visibly running until terminal status!
         active.push(s);
       } else {
         finished.push(s);
       }
     }
-    return { activeList: active, finishedList: finished };
+    return { activeList: active, waitingApprovalList: waitingApproval, finishedList: finished };
   }, [subagents]);
 
   const handleOpenDetail = async (item: SubagentSummaryDto) => {
@@ -279,7 +331,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/45"
+          className="fixed top-9 inset-x-0 bottom-0 z-50 flex justify-end bg-black/45"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               setDetailMode(false);
@@ -363,10 +415,42 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
               />
             ) : (
               <div className="flex-1 overflow-y-auto px-4 py-4 space-y-6 text-xs">
-                {/* 活跃 · N */}
+                {waitingApprovalList.length > 0 && (
+                  <section className="space-y-2">
+                    <div className="text-[11.5px] font-medium text-amber-300 flex items-center gap-1.5">
+                      <span>等待审批</span>
+                      <span>·</span>
+                      <span className="font-mono">{waitingApprovalList.length}</span>
+                    </div>
+                    <div className="space-y-1">
+                      {waitingApprovalList.map((s) => (
+                        <button
+                          key={s.dispatch_id}
+                          type="button"
+                          onClick={() => void handleOpenDetail(s)}
+                          className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/15 transition text-left"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-medium text-amber-200 truncate">
+                              {buildDisplayTitle(s)}
+                            </div>
+                            <div className="text-[10px] text-amber-300/80 font-mono truncate">
+                              {s.worker_kind} · 待审批桥确认
+                            </div>
+                          </div>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-200 font-mono shrink-0">
+                            待审批
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* 运行中 · N */}
                 <section className="space-y-2.5">
                   <div className="text-[11.5px] font-medium text-[var(--text-muted)] flex items-center gap-1.5">
-                    <span>活跃</span>
+                    <span>运行中</span>
                     <span>·</span>
                     <span className="font-mono">{activeList.length}</span>
                   </div>

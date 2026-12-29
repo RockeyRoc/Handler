@@ -303,21 +303,6 @@ pub fn build_core_tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "code_mode",
-                "description": "L1 Programmatic Code Mode: run a Python script in the warm worker with preloaded `h` SDK (`h.http`, `h.re`, `h.mcp.<server>.<tool>()`, `h.submit_flag()`, `h.blackboard`) to execute >2 probes concurrently and filter noise locally.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "code": { "type": "string", "description": "Python script using preloaded `h` SDK" },
-                        "timeout_secs": { "type": "integer", "default": 30 }
-                    },
-                    "required": ["code"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "record_finding",
                 "description": "Persist a verified security finding or milestone into the shared SQLite GraphStore (synced live with Handler Desktop).",
                 "parameters": {
@@ -351,7 +336,7 @@ fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> String
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
-            "You are Handler v0.8.0, an autonomous offensive security & engineering agent. \
+            "You are Handler v0.9.0, an autonomous offensive security & engineering agent. \
              Be concise, evidence-driven, and verify claims against real tool outputs and disk artifacts. \
              Never fabricate findings, flags, or tool outputs (Zero-Schrödinger Verification)."
                 .to_string()

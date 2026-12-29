@@ -502,7 +502,7 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
                       value={newProjMode}
                       onChange={(v) => setNewProjMode(v as ProjectMode)}
                       options={[
-                        { value: "pentest", label: "渗透" },
+                        { value: "pentest", label: "评估" },
                         { value: "src", label: "SRC" },
                         { value: "ctf", label: "CTF" },
                         { value: "audit", label: "代码审计" },

@@ -818,15 +818,15 @@ impl DesktopState {
             strict_gate: dto.strict_gate,
         };
         let engine = Arc::clone(&self.shared_memory);
+        let embed_text = format!("{}\n{}", req.title, req.body);
         let rec = engine.write(req)?;
-        let title_copy = rec.title.clone();
         let slug_copy = rec.slug.clone();
         let cfg = engine.load_embedding_config();
         if cfg.enabled && !cfg.base_url.trim().is_empty() && !cfg.model.trim().is_empty() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     let _ = engine
-                        .maybe_compute_and_store_embedding(&slug_copy, &title_copy)
+                        .maybe_compute_and_store_embedding(&slug_copy, &embed_text)
                         .await;
                 });
             }
@@ -853,7 +853,28 @@ impl DesktopState {
         cfg: handler_brain::EmbeddingConfig,
     ) -> anyhow::Result<handler_brain::EmbeddingConfig> {
         self.shared_memory.save_embedding_config(&cfg)?;
+        if cfg.enabled && !cfg.base_url.trim().is_empty() && !cfg.model.trim().is_empty() {
+            let engine = Arc::clone(&self.shared_memory);
+            let cfg_clone = cfg.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = engine.test_and_sync_embeddings(Some(&cfg_clone)).await;
+                });
+            }
+        }
         Ok(cfg)
+    }
+
+    pub async fn memory_test_and_sync_embeddings(
+        &self,
+        override_cfg: Option<handler_brain::EmbeddingConfig>,
+    ) -> handler_brain::EmbeddingSyncReport {
+        if let Some(ref cfg) = override_cfg {
+            let _ = self.shared_memory.save_embedding_config(cfg);
+        }
+        self.shared_memory
+            .test_and_sync_embeddings(override_cfg.as_ref())
+            .await
     }
 
     pub fn read_project_instructions(
@@ -1771,7 +1792,7 @@ impl DesktopState {
         if settings.default_timeout_secs > 0 {
             next_cfg.runtime.default_timeout_secs = settings.default_timeout_secs;
         }
-        settings.max_concurrency = settings.max_concurrency.clamp(1, 16);
+        settings.max_concurrency = settings.max_concurrency.clamp(1, 100);
         next_cfg.runtime.max_concurrency = settings.max_concurrency;
         if settings.gateway_port > 0 {
             let host = next_cfg

@@ -65,8 +65,35 @@ pub fn map_to_semantic_category(raw_cat: &str, slug: &str) -> String {
         return low;
     }
     let sl = slug.to_ascii_lowercase();
-    if sl.contains("ctf") || sl.contains("writeup") || sl.contains("docker") {
+    if sl == "writeup-human-craft" || sl == "finding-evidence" {
+        return "meta-orchestration".to_string();
+    }
+    if sl.contains("ctf") || sl.contains("docker") {
         return "ctf".to_string();
+    }
+    if sl == "ghidra" || sl == "patch-diff" || sl == "rea" || sl.starts_with("edr-") || sl.starts_with("binary-") {
+        return "binary-re".to_string();
+    }
+    if sl == "scopesentry" || sl == "bbot-recon" || sl == "nuclei-scan" || sl.starts_with("src-") {
+        return "src-bounty".to_string();
+    }
+    if sl == "codeaudit" || sl == "electron-fuses" || sl == "greybox-source" || sl == "gsc-sast" || sl == "third-party-code-review" {
+        return "code-audit".to_string();
+    }
+    if sl == "ai-app-security" {
+        return "ai-security".to_string();
+    }
+    if sl == "cloud-k8s-audit" {
+        return "cloud-native".to_string();
+    }
+    if sl == "ad-network-audit" {
+        return "internal-ad".to_string();
+    }
+    if sl == "android-device" || sl == "android-surface" {
+        return "mobile-iot".to_string();
+    }
+    if sl == "api-recon" || sl == "api-security" || sl == "homoglyph" || sl == "playwright-cli" {
+        return "web-api".to_string();
     }
     match low.as_str() {
         "01-web" | "03-api" | "web" | "api" | "sqli" | "xss" | "ssrf" | "ssti" => {
@@ -499,7 +526,7 @@ impl DesktopState {
                     .meta
                     .version
                     .clone()
-                    .unwrap_or_else(|| "0.8.0".to_string()),
+                    .unwrap_or_else(|| "0.9.0".to_string()),
                 os_support,
                 requires_bins,
                 missing_bins,
@@ -549,7 +576,7 @@ impl DesktopState {
                 author: "Handler Official".to_string(),
                 author_avatar: None,
                 license: "Apache-2.0".to_string(),
-                version: "0.8.0".to_string(),
+                version: "0.9.0".to_string(),
                 os_support: vec!["windows".to_string(), "wsl".to_string(), "linux".to_string()],
                 requires_bins: rr.requires_bins.clone(),
                 missing_bins,
@@ -1602,7 +1629,7 @@ impl DesktopState {
         let ver_str = ver.unwrap_or_else(|| "ready".to_string());
         if prefer_host_shell {
             return format!(
-                "- Docker Engine: 待命 (v{ver_str}) — 当前任务请**优先使用已选执行主机（WSL/SSH/Local）的 `run_shell`、`code_mode` (`h.py`) 与专业安全 MCP**；严禁对 Web/SRC 外网探测或常规命令调用 `container_run`（仅在需要离线沙盒槽位 `java8`/`sage`/`pwn` 时才通过 `mcp_call_server(\"docker\", ...)` 按需调用）。"
+                "- Docker Engine: 待命 (v{ver_str}) — 常规命令请**优先使用已选执行主机（WSL Kali bash / SSH / Local）的 `run_shell` 与专业安全 MCP**；如需特定工具槽位（`java8`/`sage`/`pwn`/`forensics`）可通过 `docker` MCP (`mcp_call_server(\"docker\", ...)`) 按需调用。"
             );
         }
         let slot_names: Vec<String> = overview
@@ -1636,7 +1663,7 @@ impl DesktopState {
                 .join("; ")
         };
         format!(
-            "- Docker Engine: 在线 (v{ver_str})\n- CTF_WORK_ROOT: `{}` (当前会话: `{}` — 仅在需要隔离环境/特定语言槽位如 `java8`/`sage`/`pwn`/`forensics` 时调用 `container_run`；常规主机命令请优先使用当前选定主机的 `run_shell` / `code_mode`)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 默认 `--network none`、自动复用温热会话容器。",
+            "- Docker Engine: 在线 (v{ver_str})\n- CTF_WORK_ROOT: `{}` (当前会话: `{}` — 常规命令直接使用 WSL Kali bash (`run_shell`)；需要特定语言/glibc 槽位如 `java8`/`sage`/`pwn`/`forensics` 时直接调用 `container_run` 或 `docker` MCP)\n- 可用工具槽位: {}\n- 活跃会话容器: {}\n- 容器安全约束: 默认 `--network none`、自动复用温热会话容器。",
             work_root.display(),
             workspace_slug,
             slot_names.join(", "),

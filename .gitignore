@@ -12,6 +12,7 @@ hosts.json
 artifacts/
 dist-bundle/
 skills/cyberstrike/
+crates/handler-bench/kb/
 **/__pycache__/
 *.pyc
 *.log

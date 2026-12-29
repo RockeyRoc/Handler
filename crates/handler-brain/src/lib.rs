@@ -2,6 +2,7 @@ pub mod distiller;
 pub mod error;
 pub mod evolution;
 pub mod kb_evolution;
+pub mod migration;
 pub mod model;
 pub mod prompt_assembler;
 pub mod schema;
@@ -24,6 +25,13 @@ pub use kb_evolution::{
     KbEvolutionOp, KbEvolutionWriter, KbSampleKind, KbSanitizer, SanitizationReport,
     StageKbProposalRequest,
 };
+pub use migration::{
+    execute_memory_migration, load_authoritative_store, plan_memory_migration_dry_run,
+    rollback_memory_migration, AuthoritativeLogicalMemoryStore, AuthoritativeMemoryRecord,
+    DualReadMemoryAdapter, MemoryInventoryEntry, MemoryMigrationPlan, MemoryMigrationReceipt,
+    MemorySourceKind, MemorySourceSpec, MigrationItemMapping, MigrationItemStatus,
+    MigrationJournal,
+};
 pub use model::{
     ConfirmedCausalChain, DistillSummary, ExperienceCard, ExportedSkillResult, RecalledExperience,
     SkillExportOptions,
@@ -41,7 +49,7 @@ pub use shared_memory::{
     generate_memory_description, has_forbidden_memory_title_noise,
     is_user_interrupted_empty_boilerplate, should_skip_empty_session_report,
     truncate_single_line_description, validate_three_section_memory_body, EmbeddingConfig,
-    MemoryCleanReport, MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SessionReportInput,
+    EmbeddingSyncReport, MemoryCleanReport, MemoryKind, MemoryReadStatus, MemoryScope, MemoryVerdict, SessionReportInput,
     SharedMemoryEngine, SharedMemoryRecord, SharedMemorySearchHit, SharedMemoryUpdateRequest,
     SharedMemoryWriteRequest, MEMORY_DESCRIPTION_MAX_CHARS,
 };

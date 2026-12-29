@@ -122,6 +122,42 @@ impl HostPtyManager {
         FO: Fn(HostPtyOutputEvent) + Send + Sync + 'static,
         FE: Fn(HostPtyExitEvent) + Send + Sync + 'static,
     {
+        self.open_scoped_or_attach_with_gateway(
+            session_key,
+            host_id,
+            cwd,
+            docker_args,
+            cols,
+            rows,
+            handler_home,
+            secrets,
+            wsl_distro,
+            "127.0.0.1:6520",
+            on_output,
+            on_exit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_scoped_or_attach_with_gateway<FO, FE>(
+        &self,
+        session_key: &str,
+        host_id: &str,
+        cwd: Option<&Path>,
+        docker_args: Option<Vec<String>>,
+        cols: u16,
+        rows: u16,
+        handler_home: &Path,
+        secrets: &dyn SecretStore,
+        wsl_distro: &str,
+        gateway_listen: &str,
+        on_output: FO,
+        on_exit: FE,
+    ) -> anyhow::Result<HostPtyOpenResultDto>
+    where
+        FO: Fn(HostPtyOutputEvent) + Send + Sync + 'static,
+        FE: Fn(HostPtyExitEvent) + Send + Sync + 'static,
+    {
         let clean_cols = cols.max(40);
         let clean_rows = rows.max(12);
 
@@ -159,7 +195,7 @@ impl HostPtyManager {
             let (lbl, c) = build_docker_pty_command(&dargs);
             (lbl, c, None)
         } else {
-            build_pty_command(host_id, cwd, handler_home, secrets, wsl_distro)?
+            build_pty_command(host_id, cwd, handler_home, secrets, wsl_distro, gateway_listen)?
         };
 
         let pty_system = native_pty_system();
@@ -389,6 +425,7 @@ fn build_pty_command(
     handler_home: &Path,
     secrets: &dyn SecretStore,
     wsl_distro: &str,
+    gateway_listen: &str,
 ) -> anyhow::Result<(String, CommandBuilder, Option<EphemeralAskpass>)> {
     let disk = load_hosts_disk_state(handler_home);
     let valid_cwd = cwd.filter(|p| p.is_dir());
@@ -456,14 +493,162 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
     crate::state::arsenal::resolve_cli_binary_path(program)
 }
 
-    // Direct external CLI PTY launcher (`cli:<binary>[@<bound_host>]`) with env_isolated
+    // Direct external CLI PTY launcher (`cli:<binary>[@<bound_host>]`) with Muteki-style isolated runtime
     if let Some(cli_spec_raw) = host_id.strip_prefix("cli:") {
         let (cli_bin_raw, bound_host_opt) = match cli_spec_raw.split_once('@') {
             Some((b, h)) => (b.trim(), Some(h.trim())),
             None => (cli_spec_raw.trim(), None),
         };
         let program = if cli_bin_raw.is_empty() { "codex" } else { cli_bin_raw };
+        let prog_low = program.to_ascii_lowercase();
+        let gw_addr = if gateway_listen.trim().is_empty() {
+            "127.0.0.1:6520"
+        } else {
+            gateway_listen.trim()
+        };
+        let gw_root = format!("http://{gw_addr}");
+        let gw_v1 = format!("{gw_root}/v1");
         let force_wsl = bound_host_opt.is_some_and(|h| h == "wsl_kali" || h.starts_with("wsl:"));
+
+        // Materialize isolated per-CLI config directory under `<handler_home>/tmp/cli_<prog>`
+        let cli_rt_dir = handler_home.join("tmp").join(format!(
+            "cli_{}",
+            prog_low
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect::<String>()
+        ));
+        let _ = std::fs::create_dir_all(&cli_rt_dir);
+
+        // Per-CLI interactive args + isolated gateway config injection (fixes codex / opencode / cyberstrike / openclaw)
+        let mut cli_extra_args: Vec<String> = Vec::new();
+        let mut cli_extra_env: Vec<(String, String)> = Vec::new();
+
+        match prog_low.as_str() {
+            "codex" | "codex_cli" => {
+                let codex_cfg = format!(
+                    "model_provider = \"handler\"\nmodel = \"active\"\n\n[model_providers.handler]\nname = \"Handler Unified Gateway\"\nbase_url = \"{gw_v1}\"\nenv_key = \"OPENAI_API_KEY\"\nwire_api = \"responses\"\n"
+                );
+                let _ = std::fs::write(cli_rt_dir.join("config.toml"), codex_cfg);
+                // Rely on isolated CODEX_HOME/config.toml to avoid Windows PowerShell 5.1 inner-quote stripping on -c flags.
+                cli_extra_env.push(("CODEX_HOME".to_string(), cli_rt_dir.to_string_lossy().to_string()));
+            }
+            "opencode" => {
+                let inline_cfg = serde_json::json!({
+                    "provider": {
+                        "handler": {
+                            "npm": "@ai-sdk/openai-compatible",
+                            "name": "Handler Unified Gateway",
+                            "options": {
+                                "baseURL": gw_v1,
+                                "apiKey": "handler-local-gateway"
+                            },
+                            "models": {
+                                "active": {
+                                    "name": "Handler Active Model",
+                                    "tool_call": true,
+                                    "reasoning": true,
+                                    "limit": { "context": 128000, "output": 16384 }
+                                }
+                            }
+                        }
+                    },
+                    "model": "handler/active",
+                    "small_model": "handler/active",
+                    "lsp": false
+                })
+                .to_string();
+                let cfg_path = cli_rt_dir.join("opencode.json");
+                let _ = std::fs::write(&cfg_path, &inline_cfg);
+                cli_extra_env.push(("OPENCODE_CONFIG".to_string(), cfg_path.to_string_lossy().to_string()));
+                cli_extra_env.push(("OPENCODE_CONFIG_CONTENT".to_string(), inline_cfg));
+            }
+            "cyberstrike" | "cyberstrike_cli" | "cyberstrike-cli" => {
+                let inline_cfg = serde_json::json!({
+                    "provider": {
+                        "handler": {
+                            "npm": "@ai-sdk/openai-compatible",
+                            "name": "Handler Unified Gateway",
+                            "options": {
+                                "baseURL": gw_v1,
+                                "apiKey": "handler-local-gateway"
+                            },
+                            "models": {
+                                "active": {
+                                    "name": "Handler Active Model",
+                                    "tool_call": true,
+                                    "reasoning": true,
+                                    "limit": { "context": 128000, "output": 16384 }
+                                }
+                            }
+                        }
+                    },
+                    "model": "handler/active",
+                    "small_model": "handler/active",
+                    "lsp": false
+                })
+                .to_string();
+                cli_extra_env.push(("CYBERSTRIKE_CONFIG_CONTENT".to_string(), inline_cfg));
+                cli_extra_env.push(("CYBERSTRIKE_ALLOW_MULTI".to_string(), "1".to_string()));
+                cli_extra_env.push(("CYBERSTRIKE_SKIP_STRATA".to_string(), "1".to_string()));
+            }
+            "openclaw" => {
+                let user_openclaw_cfg = std::env::var("USERPROFILE")
+                    .or_else(|_| std::env::var("HOME"))
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".openclaw").join("openclaw.json"));
+                if !user_openclaw_cfg.as_ref().is_some_and(|p| p.is_file()) {
+                    let oc_cfg = serde_json::json!({
+                        "models": {
+                            "providers": {
+                                "handler": {
+                                    "baseUrl": gw_v1,
+                                    "apiKey": "handler-local-gateway",
+                                    "api": "openai-completions",
+                                    "models": [{ "id": "active", "name": "Handler Active Model" }]
+                                }
+                            }
+                        },
+                        "agents": {
+                            "defaults": {
+                                "model": { "primary": "handler/active" }
+                            }
+                        }
+                    })
+                    .to_string();
+                    let cfg_path = cli_rt_dir.join("openclaw.json");
+                    let _ = std::fs::write(&cfg_path, &oc_cfg);
+                    cli_extra_env.push(("OPENCLAW_CONFIG_PATH".to_string(), cfg_path.to_string_lossy().to_string()));
+                }
+                cli_extra_env.push(("OPENCLAW_GATEWAY_URL".to_string(), gw_v1.clone()));
+                // OpenClaw bare invocation prints help and exits; `tui` opens the interactive terminal session.
+                cli_extra_args.push("tui".to_string());
+            }
+            _ => {}
+        }
+
+        let ps_args_str = cli_extra_args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let cmd_args_str = cli_extra_args
+            .iter()
+            .map(|a| {
+                if a.contains(' ') || a.contains('"') {
+                    format!("\"{}\"", a.replace('"', "\\\""))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sh_args_str = cli_extra_args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+
         let mut cmd = if cfg!(windows) {
             let win_bin_opt = if force_wsl {
                 None
@@ -477,9 +662,6 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let is_unc_cwd = valid_cwd.is_some_and(|d| parse_wsl_unc_path(d).is_some());
-                // Fallback when a CLI only provides `.cmd`/`.bat` (no sibling `.ps1`) on a WSL UNC workspace:
-                // start cmd.exe from a local dir and `pushd` the UNC path so CMD maps a temp drive cleanly
-                // without printing "UNC paths are not supported. Defaulting to Windows directory."
                 if (ext == "cmd" || ext == "bat") && is_unc_cwd {
                     let cmd_bin = resolve_cmd_binary()
                         .unwrap_or_else(|| PathBuf::from("cmd.exe"));
@@ -492,26 +674,40 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                     }
                     let unc_dir = valid_cwd.unwrap().to_string_lossy();
                     let bin_str = win_bin.to_string_lossy();
+                    let tail = if cmd_args_str.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {cmd_args_str}")
+                    };
                     c.args([
                         "/D",
                         "/Q",
                         "/K",
-                        &format!("chcp 65001 >nul && pushd \"{unc_dir}\" && call \"{bin_str}\""),
+                        &format!("chcp 65001 >nul && pushd \"{unc_dir}\" && call \"{bin_str}\"{tail}"),
                     ]);
                     c
                 } else {
-                    // Launch via PowerShell (-ExecutionPolicy Bypass) for `.exe`, `.ps1`, and `.mjs`/`.js`
-                    // so npm `.ps1` shims (OpenCode, CyberStrike, etc.) execute natively with zero CMD.EXE UNC errors.
                     let ps_bin = resolve_powershell_binary()
                         .unwrap_or_else(|| PathBuf::from("powershell.exe"));
                     let mut c = CommandBuilder::new(ps_bin);
                     let escaped_bin = win_bin.to_string_lossy().replace('\'', "''");
-                    let invoke_expr = if ext == "mjs" || ext == "js" || ext == "cjs" {
-                        format!("& 'node' '{escaped_bin}'")
+                    let tail = if ps_args_str.is_empty() {
+                        String::new()
                     } else {
-                        format!("& '{escaped_bin}'")
+                        format!(" {ps_args_str}")
+                    };
+                    let invoke_expr = if ext == "mjs" || ext == "js" || ext == "cjs" {
+                        let node_bin = resolve_windows_cli_program("node")
+                            .map(|p| p.to_string_lossy().replace('\'', "''"))
+                            .unwrap_or_else(|| "node".to_string());
+                        format!("& '{node_bin}' '{escaped_bin}'{tail}")
+                    } else {
+                        format!("& '{escaped_bin}'{tail}")
                     };
                     let utf8_init = "[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false)";
+                    let diag_tail = format!(
+                        "; if ($LASTEXITCODE -ne 0) {{ Write-Host \"`n[Handler CLI] {program} exited with code $LASTEXITCODE (bin: {escaped_bin}, gw: {gw_v1})\" -ForegroundColor Yellow }}"
+                    );
                     if let Some(dir) = valid_cwd {
                         if is_unc_cwd {
                             let escaped_dir = dir.to_string_lossy().replace('\'', "''");
@@ -521,7 +717,7 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                                 "-ExecutionPolicy",
                                 "Bypass",
                                 "-Command",
-                                &format!("{utf8_init}; Set-Location -LiteralPath '{escaped_dir}'; {invoke_expr}"),
+                                &format!("{utf8_init}; Set-Location -LiteralPath '{escaped_dir}'; {invoke_expr}{diag_tail}"),
                             ]);
                         } else {
                             c.args([
@@ -530,7 +726,7 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                                 "-ExecutionPolicy",
                                 "Bypass",
                                 "-Command",
-                                &format!("{utf8_init}; {invoke_expr}"),
+                                &format!("{utf8_init}; {invoke_expr}{diag_tail}"),
                             ]);
                             c.cwd(dir);
                         }
@@ -541,13 +737,12 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                             "-ExecutionPolicy",
                             "Bypass",
                             "-Command",
-                            &format!("{utf8_init}; {invoke_expr}"),
+                            &format!("{utf8_init}; {invoke_expr}{diag_tail}"),
                         ]);
                     }
                     c
                 }
             } else {
-                // Binary lives in WSL (or explicitly bound to WSL) -> launch inside WSL directly!
                 let target_distro = bound_host_opt
                     .and_then(|h| h.strip_prefix("wsl:"))
                     .filter(|d| !d.is_empty())
@@ -568,33 +763,44 @@ fn resolve_windows_cli_program(program: &str) -> Option<PathBuf> {
                 if let Some(posix_dir) = valid_cwd.and_then(to_wsl_posix_path) {
                     c.args(["--cd", &posix_dir]);
                 }
+                let exec_tail = if sh_args_str.is_empty() {
+                    format!("'{program}'")
+                } else {
+                    format!("'{program}' {sh_args_str}")
+                };
                 c.args([
                     "--",
                     "bash",
                     "-lic",
-                    &format!("if command -v '{program}' >/dev/null 2>&1; then exec '{program}'; else echo '[Handler] 未在 Windows 或 WSL({target_distro}) 中找到 {program}，请确认已安装或调整绑定主机。'; exec bash -i; fi"),
+                    &format!("if command -v '{program}' >/dev/null 2>&1; then {exec_tail}; status=$?; echo \"[Handler CLI] {program} exited ($status)\"; exec bash -i; else echo '[Handler] 未在 Windows 或 WSL({target_distro}) 中找到 {program}，请确认已安装或调整绑定主机。'; exec bash -i; fi"),
                 ]);
                 c.env(
                     "WSLENV",
-                    "OPENAI_BASE_URL/u:OPENAI_API_KEY/u:ANTHROPIC_BASE_URL/u:ANTHROPIC_API_KEY/u:HANDLER_GATEWAY_URL/u:HANDLER_MCP_ENDPOINT/u:HANDLER_ARMORY_PROJECTION/u",
+                    "OPENAI_BASE_URL/u:OPENAI_API_KEY/u:ANTHROPIC_BASE_URL/u:ANTHROPIC_API_KEY/u:OPENCODE_CONFIG_CONTENT/u:CYBERSTRIKE_CONFIG_CONTENT/u:CYBERSTRIKE_ALLOW_MULTI/u:CYBERSTRIKE_SKIP_STRATA/u:OPENCLAW_GATEWAY_URL/u:HANDLER_GATEWAY_URL/u:HANDLER_MCP_ENDPOINT/u:HANDLER_ARMORY_PROJECTION/u",
                 );
                 c
             }
         } else {
             let mut c = CommandBuilder::new(program);
+            if !cli_extra_args.is_empty() {
+                c.args(&cli_extra_args);
+            }
             if let Some(dir) = valid_cwd {
                 c.cwd(dir);
             }
             c
         };
-        cmd.env("OPENAI_BASE_URL", "http://127.0.0.1:6520/v1");
+        cmd.env("OPENAI_BASE_URL", &gw_v1);
         cmd.env("OPENAI_API_KEY", "handler-local-gateway");
-        cmd.env("ANTHROPIC_BASE_URL", "http://127.0.0.1:6520");
+        cmd.env("ANTHROPIC_BASE_URL", &gw_root);
         cmd.env("ANTHROPIC_API_KEY", "handler-local-gateway");
-        cmd.env("HANDLER_GATEWAY_URL", "http://127.0.0.1:6520");
+        cmd.env("HANDLER_GATEWAY_URL", &gw_root);
         cmd.env("HANDLER_MCP_ENDPOINT", "http://127.0.0.1:6522/mcp");
         cmd.env("HANDLER_ARMORY_PROJECTION", "1");
         cmd.env("HANDLER_AUTH_STATUS", "网关代理就绪");
+        for (k, v) in cli_extra_env {
+            cmd.env(k, v);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         return Ok((format!("CLI · {program}"), cmd, None));

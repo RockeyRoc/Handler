@@ -13,7 +13,7 @@ use crate::models::{
     BackfillFindingInput, BackfillOutcome, KbEntry, KbEntryDraft, KbEntryType, KbListFilter,
     KbPreflightBundle, KbStats, KbTier,
 };
-use crate::seed::{load_artex_taxonomy_dir, tokenize_bilingual_fts};
+use crate::seed::{load_artex_taxonomy_dir, load_builtin_markdown_dir, tokenize_bilingual_fts};
 
 const KB_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS kb_v2_external_sources (
@@ -95,6 +95,42 @@ impl KnowledgeBaseStore {
             count += 1;
         }
         Ok(count)
+    }
+
+    pub fn seed_from_builtin_markdown(&self, kb_root: &Path) -> Result<usize> {
+        let drafts = load_builtin_markdown_dir(kb_root);
+        let mut count = 0usize;
+        for draft in drafts {
+            self.upsert_builtin_entry(draft)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Removes legacy `artex-*` codes once migrated to clean `kb-*` codes.
+    pub fn purge_legacy_prefixed_codes(&self) -> Result<usize> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT code FROM kb_v2_entries WHERE source_id = 'builtin' AND code LIKE 'artex-%'")?;
+        let codes: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for code in &codes {
+            self.conn.execute("DELETE FROM kb_v2_fts WHERE code = ?1", params![code])?;
+            self.conn.execute("DELETE FROM kb_v2_entries WHERE code = ?1", params![code])?;
+        }
+        Ok(codes.len())
+    }
+
+    pub fn has_builtin_markdown_entries(&self) -> bool {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM kb_v2_entries WHERE source_id = 'builtin' AND code LIKE 'builtin-%'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0
     }
 
     pub fn stats(&self) -> Result<KbStats> {
@@ -591,14 +627,16 @@ impl KnowledgeBaseStore {
         if !root.exists() {
             return Ok(report);
         }
-        let mut existing: HashMap<String, String> = HashMap::new();
+        let mut existing: HashMap<String, (String, String)> = HashMap::new();
         {
             let mut stmt = self
                 .conn
-                .prepare("SELECT code, content_sha256 FROM kb_v2_entries WHERE source_id = ?1")?;
-            let rows = stmt.query_map(params![source_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                .prepare("SELECT code, content_sha256, asset_target FROM kb_v2_entries WHERE source_id = ?1")?;
+            let rows = stmt.query_map(params![source_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?;
             for row in rows.flatten() {
-                existing.insert(row.0, row.1);
+                existing.insert(row.0, (row.1, row.2));
             }
         }
         let mut files = Vec::new();
@@ -622,9 +660,17 @@ impl KnowledgeBaseStore {
                 });
             let summary: String = raw.lines().take(3).collect::<Vec<_>>().join(" ").chars().take(180).collect();
             let sha = sha256_hex(format!("{title}\n{summary}\n{raw}").as_bytes());
-            if existing.get(&code).map(String::as_str) == Some(sha.as_str()) {
-                report.skipped_unchanged += 1;
-                continue;
+            if let Some((old_sha, old_rel)) = existing.get(&code) {
+                if old_sha == &sha {
+                    if old_rel.is_empty() {
+                        let _ = self.conn.execute(
+                            "UPDATE kb_v2_entries SET asset_target = ?1 WHERE code = ?2",
+                            params![rel, code],
+                        );
+                    }
+                    report.skipped_unchanged += 1;
+                    continue;
+                }
             }
             self.upsert_entry_for_source(
                 KbEntryDraft {
@@ -641,7 +687,7 @@ impl KnowledgeBaseStore {
                     verified: false,
                     verified_note: String::new(),
                     engagement: String::new(),
-                    asset_target: String::new(),
+                    asset_target: rel,
                 },
                 &src.id,
                 &src.name,

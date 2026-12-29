@@ -45,7 +45,7 @@ export const SKILL_CATEGORIES: SemanticCategoryMeta[] = [
   },
   {
     id: "internal-ad",
-    label: "内网与域渗透",
+    label: "内网与域安全",
     group: "domain",
     icon: <Network className="w-4 h-4 shrink-0" />,
   },

@@ -1,18 +1,18 @@
 <div align="center">
   <img src="apps/handler-desktop/src/assets/handler-logo.png" alt="Handler Logo" width="84" />
-  <h1>Handler v0.8.0</h1>
+  <h1>Handler v0.9.0</h1>
   <p>
     <strong>Autonomous Offensive Security Orchestration Engine · Unified Codex-Paradigm Runtime (CLI × Desktop × Docker) · Security Second Brain</strong><br/>
     <strong>高性能轻量化自主攻防编排引擎 · Codex 范式统一单核运行时（CLI × 桌面端 × Docker 100% 能力等价与联动） · 安全第二大脑</strong>
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache-2.0" /></a>
-    <img src="https://img.shields.io/badge/Rust-16%20Crates-orange.svg" alt="Rust Workspace" />
+    <img src="https://img.shields.io/badge/Rust-21%20Crates-orange.svg" alt="Rust Workspace" />
     <img src="https://img.shields.io/badge/Desktop-Tauri%20v2%20%2B%20React%2019-38bdf8.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Docker-handler--docker%201.5GB-0ea5e9.svg" alt="handler-docker" />
     <img src="https://img.shields.io/badge/Gateway-127.0.0.1%3A6520-10b981.svg" alt="Gateway 6520" />
     <img src="https://img.shields.io/badge/Egress%20Proxy-127.0.0.1%3A6521-06b6d4.svg" alt="Egress Proxy 6521" />
-    <a href="docs/RELEASE_v0.8.0.md"><img src="https://img.shields.io/badge/Release-v0.8.0%20T69--T92-22c55e.svg" alt="Release v0.8.0" /></a>
+    <a href="docs/RELEASE_v0.9.0.md"><img src="https://img.shields.io/badge/Release-v0.9.0%20T93--T120-22c55e.svg" alt="Release v0.9.0" /></a>
   </p>
 </div>
 
@@ -24,7 +24,14 @@
 
 **Handler** 面向合法授权的渗透测试、CTF 竞赛、个人靶场与合规 SRC 研究，以 **「零薛定谔证据主义」**（进攻与裁决分离 + 三门控差分验证 + 证据 SHA-256 绑定）与 **版本化科研图谱（`handler.db`）** 为核心，解决传统 Agent 幻觉误报、越权放行、长程上下文漂移与多工具/多智能体割裂问题。
 
-### v0.8.0 Key Highlights | 最新核心升级
+### v0.9.0 Key Highlights | 最新核心升级
+
+* **Codex-Aligned Single-Core Protocol & Exclusive Write Leases (`handler-protocol`, `handler-server`, `T103`, `T113`)**: Unifies Thread/Turn/Item/Approval/AsyncTask/Evidence schemas across Desktop, CLI, and Docker with canonical `thread/compact/start`, persisted `expected_turn_id` turn steering, and exclusive thread write leases preventing dual-track concurrent commits.
+* **Scoped Permissions, Full-Lifecycle Hooks & Hard TopicJail (`handler-policy`, `handler-tools`, `handler-exec`, `T97–T100`, `T107`, `T112`, `T115`, `T117`)**: Explicit `privilege_rank()` ceiling checks, immutable safety redlines, 15-event typed + external JSON stdin/stdout Hook runtime with post-rewrite revalidation, per-resource async RwLock tool scheduling, honest platform isolation readiness (`Unisolated` surfaced truthfully when OS namespaces are unavailable), and controlled retry strictly on structured `SandboxDenied`.
+* **Domain-Scoped Memory, Compaction Circuit Breaker & 6-Point Crash Reconciliation (`handler-memory`, `handler-brain/migration.rs`, `T96`, `T101–T102`, `T111`, `T114`, `T116`)**: Budgeted `MEMORY.md` + on-demand `topics/*.md` with `indexNotUpdated` rebuild, two-phase external-lock consolidation leases, `blobs/<sha256>` large-output externalization, 3-failure compaction circuit breaker, tracked file Rewind boundaries, and non-destructive memory migration with rollback.
+* **L1/L2/L3 Async Orchestration, Exact Skill Trigger, FlagSourceGuard Causal Chain & Claude×Codex UI (`handler-swarm/v090_collab.rs`, `skills.rs`, `ctf_ledger.rs`, `ctf_intake.rs`, `doctor.rs`, `T93–T95`, `T104–T110`, `T118–T120`, `UI-1–UI-6`)**: Exact `/slug` skill activation blocking URLs/paths, full Shell AST + exit-code + JEV FlagSourceGuard, SHA-256 attachment dedup + ADS/symlink rejection, dry-run `handler doctor --normalize-project`, fencing `TaskClaim` & bounded Mailbox, plus restrained progressive timeline, two-column `/` skill preview, `Ctrl+K` category pills, and honest approval/status presentation.
+
+### v0.8.0 Key Highlights | 上一版本核心升级
 
 * **ARTEX-Grade Pentest / SRC Mode (`PentestWorkbenchView.tsx`, `PureSituationGraph.tsx`, `pentest_store.rs`, `scope_parser.rs`, `T88–T90`)**: Removes the global top-bar situation graph button; SRC/pentest projects default to the Dashboard and expose the `测试项目` 5-view suite (`控制台` / `任务` / `发现` / `资产` + `新增企业` auto-claiming domain/IP/CIDR/ICP with keywords strictly as agent hints / borderless full-canvas `态势图` with top-left floating legend) while preserving CTF mode intact.
 * **Three-Tier FTS5/BM25 Tactical Knowledge Base & 23 Ported ARTEX Skills (`handler-kb`, `TacticalKbView.tsx`, `skills/artex/*`, `kb/artex-taxonomy/*`, `T71–T74`)**: Pure-Rust SQLite FTS5 + BM25 bilingual search across `弹药` / `打法` / `负面情报` tiers, full CRUD, external KB add/remove/toggle/SHA-256 incremental sync, Agent 3-hook flywheel (preflight budget `3/2/2`, `kb_get` reuse tracking, Confirmed/reproduced auto-backfill preserving `hit_count`), plus 23 ported ARTEX skill directories and ATT&CK/CWE/WSTG taxonomy packs.

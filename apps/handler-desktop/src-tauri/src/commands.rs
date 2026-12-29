@@ -1596,6 +1596,31 @@ pub async fn reject_skill_opt(
 }
 
 #[tauri::command]
+pub async fn skillopt_distill_from_run(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: Option<String>,
+    skill_name: Option<String>,
+    category: Option<String>,
+    focus_hint: Option<String>,
+) -> Result<SkillOptProposal, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<SkillOptProposal, String> {
+        state
+            .distill_conversation_to_skill(
+                Path::new(&workspace_path),
+                run_id.as_deref(),
+                skill_name.as_deref(),
+                category.as_deref(),
+                focus_hint.as_deref(),
+            )
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
 pub async fn search_online_skills(
     state: State<'_, DesktopState>,
     query: String,
@@ -2340,6 +2365,14 @@ pub async fn memory_update_embedding_config(
 }
 
 #[tauri::command]
+pub async fn memory_test_and_sync_embeddings(
+    state: State<'_, DesktopState>,
+    config: Option<handler_brain::EmbeddingConfig>,
+) -> Result<handler_brain::EmbeddingSyncReport, String> {
+    Ok(state.inner().memory_test_and_sync_embeddings(config).await)
+}
+
+#[tauri::command]
 pub async fn read_project_instructions(
     state: State<'_, DesktopState>,
     workspace_path: String,
@@ -2527,6 +2560,11 @@ pub async fn open_scoped_pty_session(
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.shell.wsl_distro.clone()
     };
+    let gw_listen = state
+        .gateway_listen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let cwd_pb = cwd
         .as_deref()
         .map(str::trim)
@@ -2536,7 +2574,7 @@ pub async fn open_scoped_pty_session(
     let app_exit = app;
     state
         .host_pty
-        .open_scoped_or_attach(
+        .open_scoped_or_attach_with_gateway(
             &session_key,
             &host_id,
             cwd_pb.as_deref(),
@@ -2546,6 +2584,7 @@ pub async fn open_scoped_pty_session(
             &state.handler_home(),
             state.gateway.secrets.as_ref(),
             &wsl_distro,
+            &gw_listen,
             move |ev| {
                 let _ = app_out.emit("handler://host-pty-output", ev);
             },

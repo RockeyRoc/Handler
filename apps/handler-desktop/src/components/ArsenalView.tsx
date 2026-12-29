@@ -39,6 +39,7 @@ import {
   refreshSecurityTools,
   rejectSkillOpt,
   searchOnlineSkills,
+  skilloptDistillFromRun,
   skillsTriggerOpt,
   subscribeSkillImportProgress,
   updateSkillLibraryConfig,
@@ -75,6 +76,7 @@ import { DockerWorkbenchView } from "./DockerWorkbenchView";
 import { McpBusPanel } from "./McpBusPanel";
 import { ToolsStorePanel } from "./ToolsStorePanel";
 import { SkillsCenterPanel } from "../features/skills/SkillsCenterPanel";
+import { SKILL_CATEGORIES } from "../features/skills/constants";
 
 interface ArsenalViewProps {
   workspacePath: string;
@@ -177,6 +179,10 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   const [reviewingProposal, setReviewingProposal] =
     useState<SkillOptProposal | null>(null);
   const [rejectReason, setRejectReason] = useState("");
+  const [distillSkillName, setDistillSkillName] = useState("");
+  const [distillSkillCategory, setDistillSkillCategory] = useState("meta-orchestration");
+  const [distillFocusHint, setDistillFocusHint] = useState("");
+  const [distillingFromRun, setDistillingFromRun] = useState(false);
 
   // ---- Security Tools State ----
   const [toolsList, setToolsList] = useState<SecurityToolStatus[]>(securityTools);
@@ -629,20 +635,20 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
   );
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-6">
-      <div className="max-w-6xl mx-auto space-y-5">
-        {/* Clean Header + Top Segmented Capsule Bar (Images 2 & 3) */}
-        <div className="space-y-2">
+    <div className="w-full h-full overflow-y-auto px-7 py-6 bg-[var(--bg-canvas)]">
+      <div className="max-w-5xl mx-auto space-y-6">
+        {/* Reference Editorial Header + Clean Segmented Tabs (frame_016.png) */}
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h1 className="text-xl font-semibold text-[var(--text-primary)] tracking-tight">
-                武器库
+              <h1 className="font-editorial-serif text-[28px] font-normal text-[var(--text-primary)] tracking-[-0.015em] leading-tight">
+                武器库与插件
               </h1>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
                 {tab === "skill"
                   ? `已去重精编 ${skills.length || totalSkillsCount} 项安全技能，支持 14 语义领域导航、7 环节正交筛选与内置文件树详情。`
                   : tab === "tools"
-                    ? "预装与实时探测的渗透工具与执行脚本，点开即可带入研究任务。"
+                    ? "预装与实时探测的安全工具与执行脚本，点开即可带入研究任务。"
                     : tab === "docker"
                       ? "安全断网沙箱与多工具链容器工作台（pwn/forensics/iot/sage/java/deno），支持流式 .tar.zst 离线导入与容器内交互 PTY。"
                       : tab === "agent"
@@ -652,15 +658,15 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
             </div>
           </div>
 
-          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+          <div className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]">
             {tabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium transition ${
                   tab === t.id
-                    ? "bg-[var(--bg-popover)] text-[var(--text-primary)] shadow-sm border border-[var(--border-strong)]"
+                    ? "bg-[var(--bg-pill-active)] text-[var(--text-primary)] shadow-sm"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -1478,20 +1484,92 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
 
       {/* SkillOpt Proposals Drawer Modal */}
       {showOptModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-5 space-y-3 text-xs">
+        <div className="fixed top-9 inset-x-0 bottom-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-400" />
                 <span className="text-sm font-semibold text-[var(--text-primary)]">
-                  SkillOpt 静默蒸馏待审提案 ({stagedProposals.length})
+                  SkillOpt 静默蒸馏 &amp; 对话提炼新技能 ({stagedProposals.length})
                 </span>
               </div>
               <button type="button" onClick={() => setShowOptModal(false)}>
                 <X className="w-4 h-4 text-[var(--text-muted)]" />
               </button>
             </div>
-            <div className="flex justify-end">
+
+            {/* Conversation-to-Skill Distillation Card */}
+            <div className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
+              <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>把当前 / 最近对话过程的关键步骤做成新 Skill</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  value={distillSkillName}
+                  onChange={(e) => setDistillSkillName(e.target.value)}
+                  placeholder="新技能 slug（留空自动按对话标题生成）"
+                  className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-xs outline-none"
+                />
+                <CapsuleSelect
+                  size="sm"
+                  value={distillSkillCategory}
+                  onChange={setDistillSkillCategory}
+                  options={SKILL_CATEGORIES.map((c) => ({ value: c.id, label: c.label }))}
+                  className="w-full"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={distillFocusHint}
+                  onChange={(e) => setDistillFocusHint(e.target.value)}
+                  placeholder="可选重点说明（例如：保留差分校验步骤与产物清单）"
+                  className="flex-1 px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={distillingFromRun || !workspacePath}
+                  onClick={async () => {
+                    if (!workspacePath) {
+                      onStatusToast("请先打开一个项目工作区再提炼对话技能");
+                      return;
+                    }
+                    setDistillingFromRun(true);
+                    try {
+                      const prop = await skilloptDistillFromRun({
+                        workspacePath,
+                        runId: selectedRunId,
+                        skillName: distillSkillName.trim() || null,
+                        category: distillSkillCategory,
+                        focusHint: distillFocusHint.trim() || null,
+                      });
+                      const updated = await listSkillOptProposals("all", 50);
+                      setOptProposals(updated);
+                      setDistillSkillName("");
+                      setDistillFocusHint("");
+                      setShowOptModal(false);
+                      setReviewingProposal(prop);
+                      onStatusToast(`已从对话提炼新技能草案 /${prop.skill_name}，请审阅后写入`);
+                    } catch (e) {
+                      onStatusToast(`提炼对话技能失败: ${String(e)}`);
+                    } finally {
+                      setDistillingFromRun(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-emerald-500 text-black font-semibold hover:bg-emerald-400 disabled:opacity-40 shrink-0"
+                >
+                  {distillingFromRun ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>从对话提炼 Skill</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-[var(--text-muted)]">待审提案队列</span>
               <button
                 type="button"
                 onClick={() =>
@@ -1502,10 +1580,10 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
                 }
                 className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300"
               >
-                <Sparkles className="w-3 h-3" /> 从最近任务轨迹生成 Staged Diff
+                <Sparkles className="w-3 h-3" /> 优化已有技能 (Staged Diff)
               </button>
             </div>
-            <div className="space-y-2 max-h-72 overflow-y-auto">
+            <div className="space-y-2 max-h-64 overflow-y-auto">
               {optProposals.length === 0 ? (
                 <div className="py-8 text-center text-[var(--text-muted)]">
                   暂无待审进化提案
@@ -1607,7 +1685,7 @@ export const ArsenalView: React.FC<ArsenalViewProps> = ({
           >
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-[var(--text-primary)]">
-                添加自定义渗透工具
+                添加自定义安全工具
               </span>
               <button type="button" onClick={() => setShowAddToolModal(false)}>
                 <X className="w-4 h-4 text-[var(--text-muted)]" />

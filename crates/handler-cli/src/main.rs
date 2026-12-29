@@ -1,4 +1,4 @@
-//! Handler v0.8.0 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
+//! Handler v0.9.0 Unified CLI (Codex Paradigm — 8 High-Cohesion Commands).
 //!
 //! 1. `handler` (no args)        -> Full-screen interactive `ratatui` TUI
 //! 2. `handler exec <prompt>`    -> Non-interactive headless execution on `HandlerRuntime`
@@ -36,7 +36,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[command(
     name = "handler",
     version,
-    about = "Handler v0.8.0 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
+    about = "Handler v0.9.0 — Autonomous Offensive Security Engine (Unified CLI × Desktop × Docker)"
 )]
 struct Cli {
     /// Path to `handler.toml` (auto-discovers Desktop's config if omitted)

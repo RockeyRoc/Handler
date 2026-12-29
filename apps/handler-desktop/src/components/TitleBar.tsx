@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Minus,
+  Search,
   Square,
   Users,
   X,
@@ -29,6 +32,13 @@ interface TitleBarProps {
   runningRunIds?: Set<string>;
   currentSubagentCount?: number;
   currentBackgroundTaskCount?: number;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
+  onOpenGlobalSearch?: () => void;
   onSelectTab: (tab: OpenTabItem) => void;
   onCloseTab: (tabId: string) => void;
   rightDrawerOpen: boolean;
@@ -52,6 +62,13 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   activeTabId,
   currentSubagentCount,
   currentBackgroundTaskCount,
+  sidebarCollapsed = false,
+  onToggleSidebar,
+  canGoBack = false,
+  canGoForward = false,
+  onGoBack,
+  onGoForward,
+  onOpenGlobalSearch,
   rightDrawerOpen,
   onToggleRightDrawer,
   bottomTerminalOpen,
@@ -73,8 +90,9 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   const [subagentCount, setSubagentCount] = useState(0);
   const overviewWrapRef = useRef<HTMLDivElement>(null);
 
-  const activeRunId =
-    openTabs.find((t) => t.id === activeTabId)?.runId ?? activeTabId ?? null;
+  const activeTabObj =
+    openTabs.find((t) => t.id === activeTabId) ?? null;
+  const activeRunId = activeTabObj?.runId ?? activeTabId ?? null;
 
   const refreshOverviewCounts = () => {
     if (!activeRunId) {
@@ -120,18 +138,89 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
         if (el?.closest(".app-no-drag, button, a, input, select, textarea")) return;
         void handleMaximize();
       }}
-      className="app-drag-region h-9 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-rail)]"
+      className="app-drag-region relative z-[100] h-10 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-canvas)] border-b border-transparent"
     >
-      {/* Left: Brand only — task tabs live in the Center Column header (ClawsGO layout) */}
+      {/* Left: Quiet Reference-Video Navigation Cluster ([SidebarToggle] [<] [>]) + Breadcrumb */}
       <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] shrink-0 pr-2">
-          <HandlerLogo size={18} />
-          <span className="tracking-tight text-[var(--text-primary)] font-semibold">
+        <div
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="app-no-drag flex items-center gap-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => onToggleSidebar?.()}
+            className={`p-1.5 rounded-lg transition ${
+              sidebarCollapsed
+                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            }`}
+            title={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          >
+            <svg
+              viewBox="0 0 18 18"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="w-4 h-4"
+            >
+              <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
+              <line x1="6.6" y1="2.4" x2="6.6" y2="15.6" />
+              {sidebarCollapsed ? (
+                <polyline points="10,7.2 11.8,9 10,10.8" />
+              ) : (
+                <polyline points="11.6,7.2 9.8,9 11.6,10.8" />
+              )}
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={() => onGoBack?.()}
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-30 disabled:pointer-events-none transition"
+            title="后退"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={() => onGoForward?.()}
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] disabled:opacity-30 disabled:pointer-events-none transition"
+            title="前进"
+          >
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenGlobalSearch?.()}
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+            title="全局搜索 (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] min-w-0 pl-1.5">
+          <HandlerLogo size={16} />
+          <span className="tracking-tight text-[var(--text-primary)] font-medium shrink-0">
             Handler
           </span>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-card)] text-[var(--text-secondary)]">
-            v0.8.0
+          <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+            v0.9.0
           </span>
+          {activeTabObj && (
+            <>
+              <span className="text-[var(--text-muted)]/60 shrink-0">/</span>
+              <span className="truncate text-[var(--text-secondary)] max-w-[360px]">
+                {activeTabObj.label}
+              </span>
+            </>
+          )}
         </div>
       </div>
 

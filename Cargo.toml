@@ -2,6 +2,11 @@
 resolver = "2"
 members = [
     "crates/handler-core",
+    "crates/handler-policy",
+    "crates/handler-tools",
+    "crates/handler-exec",
+    "crates/handler-protocol",
+    "crates/handler-memory",
     "crates/handler-kb",
     "crates/handler-store",
     "crates/handler-llm",
@@ -21,7 +26,7 @@ members = [
 exclude = ["apps/handler-desktop/src-tauri"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "Apache-2.0"
 

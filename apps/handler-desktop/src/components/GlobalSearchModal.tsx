@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BookOpen, CornerDownLeft, Folder, GitBranch, Play, Search, X } from "lucide-react";
+import { BookOpen, CornerDownLeft, Folder, GitBranch, Play, X } from "lucide-react";
 import type {
   GraphNode,
   RunRecord,
@@ -33,6 +33,16 @@ interface SearchHit {
   onActivate: () => void;
 }
 
+type SearchCategoryFilter = "all" | "run" | "node" | "workspace" | "skill";
+
+const SEARCH_CATEGORY_TABS: Array<{ id: SearchCategoryFilter; label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "run", label: "会话" },
+  { id: "node", label: "产物" },
+  { id: "workspace", label: "项目" },
+  { id: "skill", label: "技能" },
+];
+
 export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   open,
   onClose,
@@ -48,12 +58,14 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   onInsertSkill,
 }) => {
   const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<SearchCategoryFilter>("all");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setActiveIndex(0);
+      setCategory("all");
       window.setTimeout(() => inputRef.current?.focus(), 0);
     }
   }, [open]);
@@ -155,15 +167,21 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         },
       }));
 
+    const visWs = category === "all" || category === "workspace" ? wsList : [];
+    const visRuns = category === "all" || category === "run" ? rList : [];
+    const visNodes = category === "all" || category === "node" ? nList : [];
+    const visSkills = category === "all" || category === "skill" ? sList : [];
+
     return {
-      wsHits: wsList,
-      runHits: rList,
-      nodeHits: nList,
-      skillHits: sList,
-      flatHits: [...wsList, ...rList, ...nList, ...sList],
+      wsHits: visWs,
+      runHits: visRuns,
+      nodeHits: visNodes,
+      skillHits: visSkills,
+      flatHits: [...visWs, ...visRuns, ...visNodes, ...visSkills],
     };
   }, [
     query,
+    category,
     workspaces,
     runs,
     standaloneRuns,
@@ -179,7 +197,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query]);
+  }, [query, category]);
 
   useEffect(() => {
     if (!open) return;
@@ -187,6 +205,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+      } else if (e.key === "ArrowRight" && !query.trim()) {
+        e.preventDefault();
+        setCategory((prev) => {
+          const i = SEARCH_CATEGORY_TABS.findIndex((t) => t.id === prev);
+          return SEARCH_CATEGORY_TABS[(i + 1) % SEARCH_CATEGORY_TABS.length].id;
+        });
+      } else if (e.key === "ArrowLeft" && !query.trim()) {
+        e.preventDefault();
+        setCategory((prev) => {
+          const i = SEARCH_CATEGORY_TABS.findIndex((t) => t.id === prev);
+          return SEARCH_CATEGORY_TABS[(i - 1 + SEARCH_CATEGORY_TABS.length) % SEARCH_CATEGORY_TABS.length].id;
+        });
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         setActiveIndex((prev) => (flatHits.length === 0 ? 0 : (prev + 1) % flatHits.length));
@@ -205,7 +235,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, flatHits, activeIndex, onClose]);
+  }, [open, flatHits, activeIndex, onClose, query]);
 
   if (!open) return null;
 
@@ -263,28 +293,27 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
   const modal = (
     <div
-      className="fixed inset-0 z-[110] bg-black/65 backdrop-blur-sm flex items-start justify-center pt-20 px-4"
+      className="fixed inset-0 z-[110] bg-black/55 backdrop-blur-[2px] flex items-start justify-center pt-[16vh] px-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+        className="w-full max-w-[600px] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5">
-          <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+        <div className="px-4 pt-3.5 pb-2 flex items-center gap-2.5">
           <input
             ref={inputRef}
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索项目、历史任务、图谱节点、/Skill...（↑↓ 选择，Enter 打开，Esc 关闭）"
-            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+            placeholder="搜索项目、会话、产物、技能..."
+            className="flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery("")}
-              className="px-2 py-0.5 rounded-full text-[10px] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              className="px-2 py-0.5 rounded-md text-[11px] bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               清空
             </button>
@@ -292,48 +321,91 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-muted)]"
+            className="p-1 rounded-lg hover:bg-white/[0.07] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="max-h-[420px] overflow-y-auto p-3 space-y-3 text-xs">
+        {/* UI-6 / Reference Video frame_002 Category Filter Pills */}
+        <div className="px-4 pb-3 border-b border-[var(--border-subtle)] flex items-center gap-1.5 overflow-x-auto">
+          {SEARCH_CATEGORY_TABS.map((tab) => {
+            const active = category === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCategory(tab.id)}
+                className={`px-2.5 py-1 rounded-lg text-[12px] transition-colors shrink-0 ${
+                  active
+                    ? "bg-[var(--bg-pill-active)] text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="min-h-[210px] max-h-[380px] overflow-y-auto p-3 space-y-3 text-xs">
           {flatHits.length === 0 ? (
-            <div className="py-10 text-center space-y-1.5">
-              <div className="text-[13px] font-medium text-[var(--text-secondary)]">
-                未找到与「{query}」匹配的项目、任务、节点或 Skill
+            <div className="py-12 text-center space-y-3">
+              <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                {query
+                  ? `未找到与「${query}」匹配的内容`
+                  : `当前分类暂无结果`}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                支持按中文项目名、任务目标、图谱节点标题或 /skill 关键词模糊检索
-              </div>
+              {category !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => setCategory("all")}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--bg-pill-active)] hover:bg-white/[0.14] text-[12px] font-medium text-[var(--text-primary)] transition-colors"
+                >
+                  搜索全部
+                </button>
+              )}
             </div>
           ) : (
             <>
               {renderGroup("项目工作区", wsHits, () => (
-                <Folder className="w-3.5 h-3.5 text-amber-400" />
+                <Folder className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
               ))}
               {renderGroup("任务历史", runHits, () => (
-                <Play className="w-3.5 h-3.5 text-emerald-400" />
+                <Play className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
               ))}
-              {renderGroup("图谱节点", nodeHits, () => (
-                <GitBranch className="w-3.5 h-3.5 text-sky-400" />
+              {renderGroup("图谱产物", nodeHits, () => (
+                <GitBranch className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
               ))}
               {renderGroup("Skill 技能包", skillHits, () => (
-                <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
+                <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
               ))}
             </>
           )}
         </div>
 
-        <div className="px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
-          <span>共 {flatHits.length} 条结果</span>
-          <span className="inline-flex items-center gap-2 font-mono">
-            <span>↑↓ 导航</span>
-            <span className="inline-flex items-center gap-0.5">
-              <CornerDownLeft className="w-3 h-3" /> 确认
+        {/* Exact reference video frame_002 keycap footer */}
+        <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-black/15 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-3.5">
+            <span className="inline-flex items-center gap-1.5">
+              <span>关闭</span>
+              <kbd className="kbd-cap">Esc</kbd>
             </span>
-            <span>Esc 关闭</span>
+            <span className="inline-flex items-center gap-1">
+              <span>切类型</span>
+              <kbd className="kbd-cap">←</kbd>
+              <kbd className="kbd-cap">→</kbd>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span>筛选</span>
+              <kbd className="kbd-cap">/</kbd>
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1.5">
+            <span>打开</span>
+            <kbd className="kbd-cap">
+              <CornerDownLeft className="w-2.5 h-2.5" />
+            </kbd>
           </span>
         </div>
       </div>

@@ -8,7 +8,9 @@ import {
   Laptop,
   Loader2,
   Plus,
+  Send,
   Server,
+  Square,
   Terminal,
   X,
 } from "lucide-react";
@@ -17,6 +19,7 @@ import {
   closeHostPtySession,
   clusterFreezeWorker,
   clusterPtyTakeoverSet,
+  writeHostPty,
 } from "../api/bridge";
 import type {
   ExternalAgentStatusDto,
@@ -123,13 +126,26 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
   const [draggingHeight, setDraggingHeight] = useState(false);
   const [takeoverBySession, setTakeoverBySession] = useState<Record<string, boolean>>({});
   const [frozenBySession, setFrozenBySession] = useState<Record<string, boolean>>({});
+  const [steerInput, setSteerInput] = useState("");
   const profileAnchorRef = useRef<HTMLButtonElement>(null);
   const installEndRef = useRef<HTMLDivElement>(null);
 
   const enabledExternalClis = useMemo(
-    () => externalAgents.filter((a) => a.installed && (a.enabled || a.gateway_bound)),
+    () => externalAgents.filter((a) => a.installed || a.gateway_bound),
     [externalAgents],
   );
+
+  const sendSteerToActiveCli = async () => {
+    if (!activeSession || activeSession.kind !== "pty" || !steerInput.trim()) return;
+    const text = steerInput.trim();
+    setSteerInput("");
+    try {
+      await writeHostPty(activeSession.id, `${text}\r`);
+      onStatusToast(`已向 ${activeSession.label} 注入控制指令`);
+    } catch (e) {
+      onStatusToast(`注入指令失败: ${String(e)}`);
+    }
+  };
 
   const wslHosts = useMemo(
     () => hosts.filter((h) => h.kind === "wsl_kali" && h.id !== "host_local"),
@@ -305,7 +321,7 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
     }
     return lines.length > 0
       ? lines.slice(-1500)
-      : ["$ 暂无 Agent 输出流，执行渗透任务后将在此实时流式展示..."];
+      : ["$ 暂无 Agent 输出流，执行安全评估任务后将在此实时流式展示..."];
   }, [terminalOutput, taskStreamEvents, graph]);
 
   const activeSession =
@@ -403,10 +419,22 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
               })}
             </div>
 
-            {/* Right Controls: Swarm PTY Takeover/Freeze + `+` (default host, max 8) + `v` (PortalPopover profile picker) + expand + close */}
+            {/* Right Controls: Muteki-style PTY Interrupt/Takeover/Freeze + `+` (default host, max 8) + `v` (PortalPopover profile picker) + expand + close */}
             <div className="flex items-center gap-1 shrink-0">
               {activeTab === "terminal" && activeSession?.hostId.startsWith("cli:") && (
                 <div className="flex items-center gap-1 mr-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void writeHostPty(activeSession.id, "\x03").catch(() => {});
+                      onStatusToast(`已向 ${activeSession.label} 发送中断信号 (Ctrl+C)`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border bg-rose-500/15 border-rose-500/35 text-rose-200 hover:bg-rose-500/25 transition"
+                    title="向当前外部 Agent 发送 SIGINT / Ctrl+C 中断"
+                  >
+                    <Square className="w-2.5 h-2.5" />
+                    <span>中断</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -738,6 +766,33 @@ export const BottomTerminalPanel: React.FC<BottomTerminalPanelProps> = React.mem
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Muteki-style Live Operator Steer Bar for active External CLI PTY */}
+          {activeTab === "terminal" && activeSession?.hostId.startsWith("cli:") && (
+            <div className="px-2.5 pb-1.5 flex items-center gap-1.5 shrink-0">
+              <input
+                value={steerInput}
+                onChange={(e) => setSteerInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && steerInput.trim()) {
+                    e.preventDefault();
+                    void sendSteerToActiveCli();
+                  }
+                }}
+                placeholder={`向 ${activeSession.label} 实时下发转向指令或人工干预（回车发送）...`}
+                className="flex-1 px-3 py-1 rounded-full bg-white/[0.05] border border-white/[0.1] focus:border-sky-400/50 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none"
+              />
+              <button
+                type="button"
+                disabled={!steerInput.trim()}
+                onClick={() => void sendSteerToActiveCli()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[10.5px] text-sky-200 disabled:opacity-35 transition shrink-0"
+              >
+                <Send className="w-3 h-3" />
+                <span>发送</span>
+              </button>
             </div>
           )}
 

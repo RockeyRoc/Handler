@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
+  Archive,
   ArrowLeft,
   BookOpen,
   Bot,
@@ -10,13 +11,10 @@ import {
   Folder,
   FolderPlus,
   Globe,
-  LayoutDashboard,
   ListChecks,
   Lock,
   MoreHorizontal,
   Network,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Pin,
   PinOff,
@@ -53,7 +51,7 @@ interface SidebarProps {
   width?: number;
   isResizing?: boolean;
   sidebarRef?: React.RefObject<HTMLElement | null>;
-  onToggleCollapse: () => void;
+  onToggleCollapse?: () => void;
   spaceMode: SpaceMode;
   onSwitchSpaceMode: (mode: SpaceMode) => void;
   onOpenTeamModal: () => void;
@@ -70,7 +68,7 @@ interface SidebarProps {
   onExitHostsMode?: () => void;
   hostPoolSidebarNode?: React.ReactNode;
   onNewStandaloneTask: () => void;
-  onOpenGlobalSearch: () => void;
+  onOpenGlobalSearch?: () => void;
   workspaces: WorkspaceSummaryDto[];
   selectedWorkspace: string;
   drilledProjectPath: string | null;
@@ -94,6 +92,8 @@ interface SidebarProps {
   ) => void;
   onRenameRun: (runId: string, title: string) => Promise<void>;
   onTogglePinRun: (runId: string, pinned: boolean) => Promise<void>;
+  archivedRunIds?: Set<string>;
+  onToggleArchiveRun?: (runId: string, archived: boolean) => Promise<void> | void;
   onDeleteRun: (runId: string) => Promise<void>;
   onRenameStandaloneRun?: (
     workspacePath: string,
@@ -119,7 +119,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   width = 260,
   isResizing = false,
   sidebarRef,
-  onToggleCollapse,
   spaceMode,
   onSwitchSpaceMode,
   onOpenTeamModal,
@@ -131,7 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   teamStatus,
   surface,
   onSelectSurface,
-  pentestSubView = "dashboard",
+  pentestSubView = "home",
   onSelectPentestSubView,
   onExitHostsMode,
   hostPoolSidebarNode,
@@ -156,6 +155,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onSelectStandaloneRun,
   onRenameRun,
   onTogglePinRun,
+  archivedRunIds,
+  onToggleArchiveRun,
   onDeleteRun,
   onRenameStandaloneRun,
   onTogglePinStandaloneRun,
@@ -167,6 +168,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [standaloneOpen, setStandaloneOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(true);
+  const [pentestMenuOpen, setPentestMenuOpen] = useState(true);
+  const [showAllProjectRuns, setShowAllProjectRuns] = useState(false);
+  const [showAllStandaloneRuns, setShowAllStandaloneRuns] = useState(false);
+  const MAX_VISIBLE_TASKS = 6;
   const projectWorkspaces = workspaces.filter((w) => !w.is_standalone);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const spaceMenuRef = useRef<HTMLDivElement>(null);
@@ -216,7 +221,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         isResizing ? "will-change-[width] transition-none" : "transition-[width] duration-200 ease-out"
       }`}
     >
-      {/* Collapsed Icon Rail Layer (smoothly crossfades in/out without unmounting sidebar) */}
+      {/* Collapsed Icon Rail Layer (Sidebar toggle & Search now live in top TitleBar per Image 11) */}
       <div
         aria-hidden={!collapsed}
         className={`absolute inset-y-0 left-0 w-[56px] flex flex-col items-center py-3 gap-2 transition-opacity duration-200 ${
@@ -225,15 +230,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             : "opacity-0 pointer-events-none"
         }`}
       >
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
-          title="展开侧边栏"
-        >
-          <PanelLeftOpen className="w-4 h-4" />
-        </button>
-
         <button
           type="button"
           onClick={onNewStandaloneTask}
@@ -293,15 +289,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           title="知识库 KB"
         >
           <BookOpen className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenGlobalSearch}
-          className="p-2 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
-          title="全局搜索 (Ctrl+K)"
-        >
-          <Search className="w-4 h-4" />
         </button>
 
         <div className="mt-auto flex flex-col items-center gap-2">
@@ -376,15 +363,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </span>
           </span>
           <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          className="p-1.5 rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition shrink-0"
-          title="收起侧边栏"
-        >
-          <PanelLeftClose className="w-4 h-4" />
         </button>
 
         {/* Floating Team / Personal Popover via document.body Portal */}
@@ -518,101 +496,80 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         </PortalPopover>
       </div>
 
-      {/* Primary Nav Actions (+ 新任务 / 主机 / 武器库 / 知识库 / 搜索 — theme-adaptive borderless ClawsGO style) */}
+      {/* Primary Nav Actions (+ 新任务 / 搜索 / 主机 / 智能体 / 武器库 / 知识库 — 1:1 quiet reference video style) */}
       <div className="space-y-0.5">
         <button
           type="button"
           onClick={onNewStandaloneTask}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150"
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[13px] font-normal text-[var(--text-primary)] transition-colors duration-150"
         >
-          <Plus className="w-4 h-4 text-emerald-500" />
+          <Plus className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
           <span>新任务</span>
         </button>
+
+        {onOpenGlobalSearch && (
+          <button
+            type="button"
+            onClick={onOpenGlobalSearch}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] font-normal text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition-colors duration-150"
+          >
+            <span className="flex items-center gap-2.5">
+              <Search className="w-3.5 h-3.5 stroke-[1.75]" />
+              <span>搜索</span>
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => onSelectSurface("hosts")}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
             surface === "hosts"
               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
-          <span className="flex items-center gap-2.5">
-            <Server className="w-3.5 h-3.5" />
-            <span>主机</span>
-          </span>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            WSL / SSH
-          </span>
+          <Server className="w-3.5 h-3.5 stroke-[1.75]" />
+          <span>主机</span>
         </button>
 
         <button
           type="button"
           onClick={() => onSelectSurface("agents")}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
             surface === "agents"
               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
-          <span className="flex items-center gap-2.5">
-            <Bot className="w-3.5 h-3.5" />
-            <span>智能体</span>
-          </span>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            内置 / 自定义
-          </span>
+          <Bot className="w-3.5 h-3.5 stroke-[1.75]" />
+          <span>智能体</span>
         </button>
 
         <button
           type="button"
           onClick={() => onSelectSurface("arsenal")}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
             surface === "arsenal"
               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
-          <span className="flex items-center gap-2.5">
-            <Wrench className="w-3.5 h-3.5" />
-            <span>武器库</span>
-          </span>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            Skills / MCP
-          </span>
+          <Wrench className="w-3.5 h-3.5 stroke-[1.75]" />
+          <span>武器库</span>
         </button>
 
         <button
           type="button"
           onClick={() => onSelectSurface("kb")}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
             surface === "kb"
               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
           }`}
         >
-          <span className="flex items-center gap-2.5">
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>知识库</span>
-          </span>
-          <span className="text-[10px] font-mono text-[var(--text-muted)]">
-            14 方向 / FTS5
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenGlobalSearch}
-          className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition-colors duration-150"
-        >
-          <span className="flex items-center gap-2.5">
-            <Search className="w-3.5 h-3.5" />
-            <span>搜索</span>
-          </span>
-          <kbd className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-muted)]">
-            Ctrl+K
-          </kbd>
+          <BookOpen className="w-3.5 h-3.5 stroke-[1.75]" />
+          <span>知识库</span>
         </button>
       </div>
 
@@ -758,6 +715,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             : null;
           if (drilledWs) {
             const label = drilledWs.display_name || drilledWs.slug;
+            const isCtfProject = drilledWs.project_mode === "ctf";
+            const isTestProject =
+              drilledWs.project_mode === "src" ||
+              drilledWs.project_mode === "pentest" ||
+              isCtfProject;
+            const archivedCount = runs.filter((r) => archivedRunIds?.has(r.id)).length;
+            const activeProjectRuns = isTestProject
+              ? runs.filter((r) => !archivedRunIds?.has(r.id))
+              : runs;
+            const workbenchNavItems = isCtfProject
+              ? [
+                  ["tasks", "任务", ListChecks],
+                  ["findings", "发现", ShieldAlert],
+                  ["graph", "看板", Network],
+                ]
+              : [
+                  ["tasks", "任务", ListChecks],
+                  ["findings", "发现", ShieldAlert],
+                  ["assets", "资产", Globe],
+                  ["graph", "态势图", Network],
+                ];
             return (
               <div className="space-y-3">
                 {/* Back to root Projects + Standalone Tasks */}
@@ -771,19 +749,20 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </button>
 
                 {/* Active Project Card:
-                    - Only opens Project Settings when ALREADY on Project Home (surface === "project").
-                    - Otherwise navigates cleanly back to Project Home! */}
+                    - Opens Project Settings when ALREADY on Project Home (surface === "project" && pentestSubView === "home").
+                    - Otherwise navigates cleanly back to Project Home (with Image 1 Console)! */}
                 <button
                   type="button"
                   onClick={() => {
-                    if (surface === "project") {
+                    if (surface === "project" && pentestSubView === "home") {
                       onOpenProjectSettings(drilledWs.path);
                     } else {
+                      onSelectPentestSubView?.("home");
                       onSelectWorkspaceProject(drilledWs.path);
                     }
                   }}
                   title={
-                    surface === "project"
+                    surface === "project" && pentestSubView === "home"
                       ? "点击打开项目设置"
                       : "点击返回项目首页"
                   }
@@ -796,52 +775,59 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         {label}
                       </span>
                     </span>
-                    {surface === "project" && (
+                    {surface === "project" && pentestSubView === "home" && (
                       <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 transition" />
                     )}
                   </div>
                   <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5">
-                    <span>{runs.length} 个任务</span>
+                    <span>
+                      {activeProjectRuns.length} 个任务
+                      {archivedCount > 0 ? ` · ${archivedCount} 已归档` : ""}
+                    </span>
                     <span className="font-mono truncate max-w-[100px]">
                       {drilledWs.default_host || "local"}
                     </span>
                   </div>
                 </button>
 
-                {/* M7: ARTEX Pentest / SRC `测试项目` 5-View Navigation Group above 项目任务 */}
-                {(drilledWs.project_mode === "src" || drilledWs.project_mode === "pentest") && (
-                  <div className="space-y-0.5 pb-1 border-b border-[var(--border-subtle)]">
-                    <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
-                      测试项目
-                    </div>
-                    {[
-                      ["dashboard", "控制台", LayoutDashboard],
-                      ["tasks", "任务", ListChecks],
-                      ["findings", "发现", ShieldAlert],
-                      ["assets", "资产", Globe],
-                      ["graph", "态势图", Network],
-                    ].map(([viewKey, labelText, IconComp]) => {
-                      const Icon = IconComp as React.FC<{ className?: string }>;
-                      const active = surface === "project" && pentestSubView === viewKey;
-                      return (
-                        <button
-                          key={String(viewKey)}
-                          type="button"
-                          onClick={() => {
-                            onSelectPentestSubView?.(viewKey as PentestSubView);
-                            onSelectSurface("project");
-                          }}
-                          className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
-                            active
-                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5 shrink-0" />
-                          <span>{String(labelText)}</span>
-                        </button>
-                      );
-                    })}
+                {/* Collapsible Workbench Group (SRC/Pentest: 任务/发现/资产/态势图; CTF: 任务/发现/看板) */}
+                {isTestProject && (
+                  <div className="space-y-0.5 pb-1.5 border-b border-[var(--border-subtle)]">
+                    <button
+                      type="button"
+                      onClick={() => setPentestMenuOpen((v) => !v)}
+                      className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    >
+                      {pentestMenuOpen ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                      <span>{isCtfProject ? "竞赛项目" : "测试项目"}</span>
+                    </button>
+                    {pentestMenuOpen &&
+                      workbenchNavItems.map(([viewKey, labelText, IconComp]) => {
+                        const Icon = IconComp as React.FC<{ className?: string }>;
+                        const active = surface === "project" && pentestSubView === viewKey;
+                        return (
+                          <button
+                            key={String(viewKey)}
+                            type="button"
+                            onClick={() => {
+                              onSelectPentestSubView?.(viewKey as PentestSubView);
+                              onSelectSurface("project");
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
+                              active
+                                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span>{String(labelText)}</span>
+                          </button>
+                        );
+                      })}
                   </div>
                 )}
 
@@ -872,12 +858,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
                   {tasksOpen && (
                     <div className="space-y-0.5 mt-0.5">
-                      {runs.length === 0 ? (
+                      {activeProjectRuns.length === 0 ? (
                         <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
-                          当前项目暂无任务
+                          {archivedCount > 0
+                            ? `全部 ${archivedCount} 个任务已归档`
+                            : "当前项目暂无任务"}
                         </div>
                       ) : (
-                        runs.map((run) => {
+                        <>
+                        {(showAllProjectRuns
+                          ? activeProjectRuns
+                          : activeProjectRuns.slice(0, MAX_VISIBLE_TASKS)
+                        ).map((run) => {
                           const active = run.id === selectedRunId && surface === "task";
                           const isLive =
                             Boolean(runningRunIds?.has(run.id)) ||
@@ -979,7 +971,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               </button>
                             </div>
                           );
-                        })
+                        })}
+                        {activeProjectRuns.length > MAX_VISIBLE_TASKS && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllProjectRuns((v) => !v)}
+                            className="w-full mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                          >
+                            {showAllProjectRuns
+                              ? "收起任务列表"
+                              : `再显示 ${activeProjectRuns.length - MAX_VISIBLE_TASKS} 项`}
+                          </button>
+                        )}
+                        </>
                       )}
                     </div>
                   )}
@@ -1140,7 +1144,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         暂无独立任务
                       </div>
                     ) : (
-                      standaloneRuns.map((item) => {
+                      <>
+                      {(showAllStandaloneRuns
+                        ? standaloneRuns
+                        : standaloneRuns.slice(0, MAX_VISIBLE_TASKS)
+                      ).map((item) => {
                         const sRun = item.run;
                         const active =
                           sRun.id === selectedRunId && surface === "task";
@@ -1218,7 +1226,19 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             </button>
                           </div>
                         );
-                      })
+                      })}
+                      {standaloneRuns.length > MAX_VISIBLE_TASKS && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllStandaloneRuns((v) => !v)}
+                          className="w-full mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                        >
+                          {showAllStandaloneRuns
+                            ? "收起独立任务"
+                            : `再显示 ${standaloneRuns.length - MAX_VISIBLE_TASKS} 项`}
+                        </button>
+                      )}
+                      </>
                     )}
                   </div>
                 )}
@@ -1428,6 +1448,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                   <span>重命名</span>
                 </button>
+                {!menuRun.isStandalone && onToggleArchiveRun && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rid = menuRun.run.id;
+                      const isArch = Boolean(archivedRunIds?.has(rid));
+                      setMenuRun(null);
+                      void onToggleArchiveRun(rid, !isArch);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+                  >
+                    <Archive className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{archivedRunIds?.has(menuRun.run.id) ? "取消归档" : "归档"}</span>
+                  </button>
+                )}
                 <div className="my-1 border-t border-[var(--border-subtle)]" />
                 <button
                   type="button"

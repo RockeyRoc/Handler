@@ -423,12 +423,12 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       await onProjectUpdated?.();
       const isCtf = projectModeDraft === "ctf" || workspace.project_mode === "ctf";
       if (res.already_v068) {
-        onStatusToast(isCtf ? "当前项目已是 v0.8.0 CTF 赛题目录结构" : "当前项目已是 v0.8.0 精简目录结构");
+        onStatusToast(isCtf ? "当前项目已是 v0.9.0 CTF 赛题目录结构" : "当前项目已是 v0.9.0 精简目录结构");
       } else {
         onStatusToast(
           isCtf
-            ? `已归整为 v0.8.0 CTF 赛题目录（处理 ${res.moved_entries.length} 项目录/元数据）`
-            : `已归整为 v0.8.0 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
+            ? `已归整为 v0.9.0 CTF 赛题目录（处理 ${res.moved_entries.length} 项目录/元数据）`
+            : `已归整为 v0.9.0 精简目录（收口 ${res.moved_entries.length} 项内部元数据至 .handler/）`,
         );
       }
     } catch (e) {
@@ -698,7 +698,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     onChange={(v) => setProjectModeDraft(v as ProjectMode)}
                     options={[
                       { value: "src", label: "SRC 漏洞挖掘 (src) — 强 scope 护栏 + 资产母图" },
-                      { value: "pentest", label: "常规渗透 (pentest) — 全均衡渗透策略" },
+                      { value: "pentest", label: "安全评估 (pentest) — 全均衡安全测试策略" },
                       { value: "ctf", label: "CTF 竞赛 (ctf) — 快速取证与高并发" },
                       { value: "audit", label: "代码审计 (audit) — 本地静态审计优先" },
                     ]}
@@ -793,8 +793,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                         {layoutStatus?.is_legacy
                           ? "旧版/待归整目录"
                           : projectModeDraft === "ctf"
-                            ? "v0.8.0 CTF 赛题目录"
-                            : "v0.8.0 精简目录"}
+                            ? "v0.9.0 CTF 赛题目录"
+                            : "v0.9.0 精简目录"}
                       </span>
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
@@ -824,8 +824,8 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       {migratingLayout
                         ? "归整中..."
                         : projectModeDraft === "ctf"
-                          ? "归整为 v0.8.0 CTF 目录"
-                          : "归整为 v0.8.0 精简目录"}
+                          ? "归整为 v0.9.0 CTF 目录"
+                          : "归整为 v0.9.0 精简目录"}
                     </span>
                   </button>
                 </div>

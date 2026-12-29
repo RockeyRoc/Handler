@@ -121,7 +121,7 @@ pub struct ConcurrencyScaleEvent {
     pub spawning: usize,
 }
 
-/// Live worker concurrency hot-scaler supporting `0` (paused) or `1..=50`.
+/// Live worker concurrency hot-scaler supporting `0` (paused) or `1..=100`.
 #[derive(Debug)]
 pub struct ConcurrencyController {
     worker_count: AtomicUsize,
@@ -130,7 +130,7 @@ pub struct ConcurrencyController {
 impl ConcurrencyController {
     pub fn new(initial: usize) -> Self {
         Self {
-            worker_count: AtomicUsize::new(initial.min(50)),
+            worker_count: AtomicUsize::new(initial.min(100)),
         }
     }
 
@@ -139,8 +139,8 @@ impl ConcurrencyController {
     }
 
     pub fn set_worker_count(&self, next: usize) -> Result<ConcurrencyScaleEvent, String> {
-        if next > 50 {
-            return Err(format!("worker_count {next} exceeds max 50"));
+        if next > 100 {
+            return Err(format!("worker_count {next} exceeds max 100"));
         }
         let previous = self.worker_count.swap(next, Ordering::SeqCst);
         Ok(ConcurrencyScaleEvent {
