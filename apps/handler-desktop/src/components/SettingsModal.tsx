@@ -136,7 +136,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: "developer_about",
     group: "开发者与关于",
     label: "关于",
-    keywords: "about developer dump prompts 版本 0.9.14 更新 日志",
+    keywords: "about developer dump prompts 版本 0.9.15 更新 日志",
     icon: <Info className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "about",
   },

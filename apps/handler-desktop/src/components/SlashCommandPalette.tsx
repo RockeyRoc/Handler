@@ -497,11 +497,11 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
     <div
       role="listbox"
       aria-label="斜杠命令面板"
-      className="mb-2 flex items-end gap-2 z-40 animate-popover-in"
+      className="pointer-events-none absolute bottom-full left-0 right-0 mb-2 flex items-end gap-2 z-50 animate-popover-in"
     >
       {/* Left floating list matching Claude Code slash selector */}
-      <div className="w-full sm:w-[292px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
-        <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-1.5">
+      <div className="pointer-events-auto w-full sm:w-[292px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+        <div className="max-h-[252px] overflow-y-auto p-1.5 space-y-1.5">
           {coreItems.length > 0 && (
             <div className="space-y-0.5">
               <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
@@ -549,7 +549,7 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
 
       {/* Right detached floating detail tooltip card (1:1 reference video frame_010) */}
       {activeItem && (
-        <div className="hidden sm:flex flex-col justify-between w-[276px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-3.5 text-xs">
+        <div className="pointer-events-auto hidden sm:flex flex-col justify-between w-[276px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-3.5 text-xs">
           <div className="space-y-2">
             <div className="font-mono text-[12px] font-medium text-[var(--text-primary)] truncate">
               {activeItem.command}

@@ -52,15 +52,16 @@ pub(crate) use crate::agent_llm::{
 };
 pub(crate) use crate::agent_tools::{
     auto_phase_narration, build_agent_system_prompt, build_compact_skill_catalog_summary,
-    build_pending_step_item, build_runtime_tools_schema, build_runtime_tools_schema_for_session,
-    build_truthful_context_usage, build_vision_image_parts, classify_policy_action,
-    compact_live_messages_in_place, compose_deterministic_wrapup, dispatch_subagent_delegation_tool,
-    estimate_messages_tokens, execute_agent_tool, extract_asset_candidates_from_text,
-    extract_xml_tool_calls, format_step_title, inject_runtime_feature_hints, is_image_attachment,
+    build_pending_step_item, build_policy_input, build_runtime_tools_schema,
+    build_runtime_tools_schema_for_session, build_truthful_context_usage, build_vision_image_parts,
+    classify_policy_action, compact_live_messages_in_place, compact_runtime_tools_schema,
+    compose_deterministic_wrapup, denied_step_item, denoise_tool_output,
+    dispatch_subagent_delegation_tool, estimate_messages_tokens, execute_agent_tool, extract_asset_candidates_from_text, extract_xml_tool_calls,
+    format_step_title, inject_runtime_feature_hints, is_image_attachment,
     is_known_ctf_environment_host, is_path_inside_workspace, is_transient_llm_error,
-    load_workspace_scope_guard, normalize_tool_call_name, openai_tools_schema,
-    persist_conversation_memory_and_assets, record_desktop_usage_to_ledger,
-    record_tool_execution_telemetry, shell_step_kind,
+    load_workspace_scope_guard, microcompact_tool_messages, normalize_tool_call_name,
+    openai_tools_schema, partition_tool_call_batches, persist_conversation_memory_and_assets,
+    record_desktop_usage_to_ledger, record_tool_execution_telemetry, shell_step_kind,
     sync_hints_to_asset_graph, truncate_preview, upsert_asset_with_hierarchy_and_anchor,
     EfficiencyGuardState,
 };
@@ -126,10 +127,7 @@ where
     let mut compactor = ContextCompactor::new(CompactionBudgetConfig::legacy_baseline_preset());
     let mut ext_catalog = ExtensionCatalog::new(state.collect_skill_dirs());
     let blob_externalizer = BlobExternalizer::new(&ws.task_work_dir(run_id)).ok();
-    let http_client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-        .unwrap_or_default();
+    let http_client = state.shared_http.clone();
 
     let attached_xml = handler_core::format_attached_files_xml(&req.attachments);
     let effective_user_turn = if attached_xml.is_empty() {
@@ -225,6 +223,7 @@ where
             base.extend(swarm_extra_tools_for_state(state));
             base.extend(async_lane_extra_tools_for_state(state, exec_mode));
         }
+        compact_runtime_tools_schema(&mut base, ws.config().project_mode);
         base
     };
 
@@ -422,7 +421,11 @@ where
             }
         }
 
-        // Check context budget & compact with 3-strike circuit breaker
+        // Tier-1 Claude Microcompact (0ms, zero LLM calls): prune stale bulky tool results
+        let (mc_cnt, _) = microcompact_tool_messages(&mut messages, 4, 1200);
+        live_folded_count += mc_cnt;
+
+        // Tier-2 Check context budget & compact with 3-strike circuit breaker
         let est_tokens = estimate_messages_tokens(&messages);
         if est_tokens as f64 >= (ctx_budget as f64) * 0.85 && !compactor.breaker.is_tripped() {
             let before = est_tokens;
@@ -546,87 +549,102 @@ where
             group_items.clone(),
         ));
 
-        for (idx, call) in turn_out.tool_calls.iter().enumerate() {
+        // Claude `partitionToolCalls` + Codex parallel read-only batch execution (up to 10x wall-clock speedup)
+        let batches = partition_tool_call_batches(&turn_out.tool_calls);
+        let mut results_by_idx: Vec<Option<(String, String, StepStreamItem)>> =
+            vec![None; turn_out.tool_calls.len()];
+
+        for (is_concurrent_batch, indices) in batches {
             if cancel.is_cancelled() {
                 break;
             }
-            let norm_name = normalize_tool_call_name(&call.name);
-            let args: Value =
-                serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
-
-            // PolicyEngine fail-closed admission check (M1)
-            let pol_in = PolicyEvaluationInput {
-                thread_id: run_id.to_string(),
-                turn_id: format!("iter_{iter}"),
-                tool_call_id: call.id.clone(),
-                tool_name: norm_name.clone(),
-                action: classify_policy_action(&norm_name),
-                canonical_resource: args
-                    .get("path")
-                    .or_else(|| args.get("command"))
-                    .or_else(|| args.get("slug"))
-                    .or_else(|| args.get("url"))
-                    .or_else(|| args.get("query"))
-                    .or_else(|| args.get("server"))
-                    .or_else(|| args.get("tool_name"))
-                    .or_else(|| args.get("name"))
-                    .or_else(|| args.get("task_id"))
-                    .or_else(|| args.get("dispatch_id"))
-                    .or_else(|| args.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| (!req.target.trim().is_empty()).then_some(req.target.as_str()))
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("tool:{norm_name}@{}", ws.config().project_slug)),
-                argv: args
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(|c| c.split_whitespace().map(ToString::to_string).collect())
-                    .unwrap_or_default(),
-                args: args.clone(),
-                network_destination: args
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                snapshot: PermissionSnapshot {
-                    policy_revision: policy_engine.current_revision(),
-                    mode: PermissionMode::ScopedAuto,
-                    ceiling: PermissionCeiling::ScopedNetworkExec,
-                    workspace_id: ws.config().project_slug.clone(),
-                    topic_id: Some(run_id.to_string()),
-                    agent_id: "root".to_string(),
-                    approval_channel: ApprovalChannelState::InteractiveAvailable,
-                },
-            };
-            let decision = policy_engine.evaluate(pol_in, cancel).await;
-            let (raw_out, step_item) = if decision.kind == PolicyDecisionKind::Deny {
-                let err_msg = format!("POLICY_DENIED ({norm_name}): {}", decision.reason);
-                let denied_item = StepStreamItem {
-                    id: call.id.clone(),
-                    kind: norm_name.clone(),
-                    title: format_step_title(&norm_name, &args),
-                    detail: err_msg.clone(),
-                    status: Some("denied".to_string()),
-                    output_preview: Some(err_msg.clone()),
-                    exit_code: Some(126),
-                    verdict_status: None,
-                    evidence_path: None,
-                    elapsed_ms: Some(0),
-                };
-                (err_msg, denied_item)
-            } else if let Some((summary, item, sub_steps)) = dispatch_subagent_delegation_tool(
-                state, ws, store, run_id, &cfg, &target, &host_env, &core_state, &norm_name,
-                call, &args, trimmed_prompt, exec_mode == ExecutionMode::Swarm, cancel,
-                task_started, on_swarm_event, on_stream_event,
-            )
-            .await
-            {
-                collected_steps.extend(sub_steps);
-                (summary, item)
+            if is_concurrent_batch && indices.len() > 1 {
+                let mut join_set = tokio::task::JoinSet::new();
+                for idx in indices {
+                    let call = turn_out.tool_calls[idx].clone();
+                    let norm_name = normalize_tool_call_name(&call.name);
+                    let args: Value =
+                        serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+                    let pol_in = build_policy_input(run_id, iter, &call.id, &norm_name, &args, &req.target, ws, &policy_engine);
+                    let decision = policy_engine.evaluate(pol_in, cancel).await;
+                    let st_c = state.clone();
+                    let ws_c = ws.clone();
+                    let cfg_c = cfg.clone();
+                    let host_c = host_env.clone();
+                    let rid_c = run_id.to_string();
+                    let lm_c = lane_manager.clone();
+                    join_set.spawn(async move {
+                        let (raw_out, step_item) = if decision.kind == PolicyDecisionKind::Deny {
+                            let err_msg = format!("POLICY_DENIED ({norm_name}): {}", decision.reason);
+                            (err_msg.clone(), denied_step_item(&call.id, &norm_name, &args, &err_msg))
+                        } else if norm_name == "list_agents" {
+                            let snap = lm_c.list_agents_primitive();
+                            let pretty = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| snap.to_string());
+                            let item = StepStreamItem {
+                                id: call.id.clone(),
+                                kind: "subagent:list".to_string(),
+                                title: "查询子智能体列表".to_string(),
+                                detail: "parallel 0ms".to_string(),
+                                status: Some("done".to_string()),
+                                output_preview: Some(truncate_preview(&pretty, 1400)),
+                                exit_code: Some(0),
+                                verdict_status: None,
+                                evidence_path: None,
+                                elapsed_ms: Some(0),
+                            };
+                            (pretty, item)
+                        } else {
+                            let mut noop = |_: SwarmEvent| {};
+                            execute_agent_tool(&st_c, &ws_c, &rid_c, &cfg_c, &host_c, &call, &mut noop).await
+                        };
+                        record_tool_execution_telemetry(&ws_c, &rid_c, &host_c, &norm_name, &args, &step_item, &raw_out);
+                        (idx, norm_name, raw_out, step_item)
+                    });
+                }
+                while let Some(res) = join_set.join_next().await {
+                    if let Ok((idx, norm_name, raw_out, step_item)) = res {
+                        results_by_idx[idx] = Some((norm_name, raw_out, step_item));
+                    }
+                }
             } else {
-                execute_agent_tool(state, ws, run_id, &cfg, &host_env, call, on_swarm_event).await
+                for idx in indices {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let call = &turn_out.tool_calls[idx];
+                    let norm_name = normalize_tool_call_name(&call.name);
+                    let args: Value =
+                        serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+                    let pol_in = build_policy_input(run_id, iter, &call.id, &norm_name, &args, &req.target, ws, &policy_engine);
+                    let decision = policy_engine.evaluate(pol_in, cancel).await;
+                    let (raw_out, step_item) = if decision.kind == PolicyDecisionKind::Deny {
+                        let err_msg = format!("POLICY_DENIED ({norm_name}): {}", decision.reason);
+                        (err_msg.clone(), denied_step_item(&call.id, &norm_name, &args, &err_msg))
+                    } else if let Some((summary, item, sub_steps)) = dispatch_subagent_delegation_tool(
+                        state, ws, store, run_id, &cfg, &target, &host_env, &mut core_state,
+                        &milestone_id, &mut touched_assets, &lane_manager, &norm_name, call, &args,
+                        trimmed_prompt, exec_mode == ExecutionMode::Swarm, cancel, task_started,
+                        on_swarm_event, on_stream_event,
+                    )
+                    .await
+                    {
+                        collected_steps.extend(sub_steps);
+                        (summary, item)
+                    } else {
+                        execute_agent_tool(state, ws, run_id, &cfg, &host_env, call, on_swarm_event).await
+                    };
+                    record_tool_execution_telemetry(ws, run_id, &host_env, &norm_name, &args, &step_item, &raw_out);
+                    results_by_idx[idx] = Some((norm_name, raw_out, step_item));
+                }
+            }
+        }
+
+        for (idx, slot) in results_by_idx.into_iter().enumerate() {
+            let Some((norm_name, raw_out_orig, step_item)) = slot else {
+                continue;
             };
-            record_tool_execution_telemetry(ws, run_id, &host_env, &norm_name, &args, &step_item, &raw_out);
+            let call = &turn_out.tool_calls[idx];
+            let raw_out = denoise_tool_output(&raw_out_orig);
 
             // Externalize oversized tool outputs (>20KB) atomically to `blobs/<sha256>`
             let bounded_out = if raw_out.len() >= 20_000 {
@@ -648,7 +666,6 @@ where
                 raw_out
             };
 
-            // Sync into ProtocolSessionStore
             let _ = protocol_store.append_item(
                 run_id,
                 "active",
@@ -668,12 +685,6 @@ where
                 group_items[idx] = step_item.clone();
             }
             collected_steps.push(step_item);
-            on_stream_event(TaskStreamEvent::step_group_updated(
-                run_id,
-                group_id.clone(),
-                group_label.clone(),
-                group_items.clone(),
-            ));
 
             let mut tool_msg_body = bounded_out;
             if let Some(hint) = inject_runtime_feature_hints(&norm_name, &tool_msg_body) {
@@ -686,6 +697,12 @@ where
                 "content": tool_msg_body,
             }));
         }
+        on_stream_event(TaskStreamEvent::step_group_updated(
+            run_id,
+            group_id.clone(),
+            group_label.clone(),
+            group_items.clone(),
+        ));
 
         timeline_entries.push(json!({
             "kind": "step_group",
@@ -698,6 +715,14 @@ where
         let latest_mcps = state.list_mounted_session_mcps(run_id);
         if latest_mcps.len() != mounted_mcps.len() && exec_mode != ExecutionMode::Fast {
             tools_schema = build_runtime_tools_schema_for_session(state, &latest_mcps);
+            if exec_mode == ExecutionMode::MasterWorker {
+                tools_schema.extend(master_worker_extra_tools_for_state(state));
+                tools_schema.extend(async_lane_extra_tools_for_state(state, exec_mode));
+            } else if exec_mode == ExecutionMode::Swarm {
+                tools_schema.extend(swarm_extra_tools_for_state(state));
+                tools_schema.extend(async_lane_extra_tools_for_state(state, exec_mode));
+            }
+            compact_runtime_tools_schema(&mut tools_schema, ws.config().project_mode);
         }
 
         if iter + 1 == max_iters && final_answer.is_empty() {

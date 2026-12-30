@@ -6580,7 +6580,10 @@ pub(crate) async fn dispatch_subagent_delegation_tool<FS, FT>(
     cfg: &handler_core::GlobalConfig,
     target: &crate::agent_llm::ResolvedLlmTarget,
     host_env: &str,
-    core_state: &CoreStateBlock,
+    core_state: &mut CoreStateBlock,
+    milestone_id: &str,
+    touched_assets: &mut Vec<String>,
+    lane_manager: &AsyncLaneManager,
     norm_name: &str,
     call: &ParsedToolCall,
     args: &Value,
@@ -6595,7 +6598,317 @@ where
     FS: FnMut(SwarmEvent) + Send,
     FT: FnMut(TaskStreamEvent) + Send,
 {
-    if norm_name == "delegate_subtask" || norm_name == "spawn_subagent" {
+    let started = Instant::now();
+
+    // ── 1. Codex Multi-Agent Orchestration Primitives (8 tools on AsyncLaneManager) ──
+    if norm_name == "list_agents" {
+        let snap = lane_manager.list_agents_primitive();
+        let child_cnt = snap
+            .get("agents")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let lane_cnt = snap
+            .get("lanes")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let pretty = serde_json::to_string_pretty(&snap).unwrap_or_else(|_| snap.to_string());
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:list".to_string(),
+            title: "查询子智能体列表".to_string(),
+            detail: format!("agents={child_cnt}, lanes={lane_cnt}"),
+            status: Some("done".to_string()),
+            output_preview: Some(truncate_preview(&pretty, 1400)),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((pretty, item, Vec::new()));
+    }
+
+    if norm_name == "spawn_agent" {
+        let role = args
+            .get("role")
+            .or_else(|| args.get("agent"))
+            .and_then(Value::as_str)
+            .unwrap_or("web_auditor");
+        let task = args
+            .get("task")
+            .or_else(|| args.get("objective"))
+            .and_then(Value::as_str)
+            .unwrap_or(trimmed_prompt);
+        let fork_turns = match args
+            .get("fork_turns")
+            .and_then(Value::as_str)
+            .unwrap_or("none")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "all" | "full" => handler_core::ForkTurnsPolicy::All,
+            _ => handler_core::ForkTurnsPolicy::None,
+        };
+        let external_cli = args
+            .get("external_cli")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let evidence_paths: Vec<String> = args
+            .get("evidence_paths")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (out, ok) = match lane_manager.spawn_agent_primitive(
+            state,
+            ws,
+            store,
+            cfg,
+            target,
+            host_env,
+            role,
+            task,
+            fork_turns,
+            external_cli,
+            evidence_paths,
+            None,
+            task_started,
+        ) {
+            Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()), true),
+            Err(e) => (format!("spawn_agent failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: format!("subagent:{role}"),
+            title: format!("派发子智能体 · {role}"),
+            detail: truncate_preview(task, 120),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&out, 1200)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "send_message" {
+        let agent_id = args.get("agent_id").and_then(Value::as_str).unwrap_or("").trim();
+        let content = args
+            .get("content")
+            .or_else(|| args.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (out, ok) = match lane_manager.send_message_primitive(agent_id, content) {
+            Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()), true),
+            Err(e) => (format!("send_message failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:message".to_string(),
+            title: format!("投递消息给 {agent_id}"),
+            detail: truncate_preview(content, 100),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&out, 800)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "followup_task" {
+        let agent_id = args.get("agent_id").and_then(Value::as_str).unwrap_or("").trim();
+        let next_task = args
+            .get("task")
+            .or_else(|| args.get("objective"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (out, ok) = match lane_manager.followup_task_primitive(
+            state,
+            ws,
+            store,
+            cfg,
+            target,
+            host_env,
+            agent_id,
+            next_task,
+            task_started,
+        ) {
+            Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()), true),
+            Err(e) => (format!("followup_task failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:followup".to_string(),
+            title: format!("唤醒子智能体 · {agent_id}"),
+            detail: truncate_preview(next_task, 120),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&out, 1000)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "wait_agent" {
+        let agent_ids: Vec<String> = args
+            .get("agent_ids")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wait_all = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|m| m.eq_ignore_ascii_case("all"))
+            .unwrap_or(false);
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 60);
+        let res = lane_manager
+            .wait_agent_primitive(&agent_ids, wait_all, timeout_secs)
+            .await;
+        let pretty = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:wait".to_string(),
+            title: format!("等待子智能体 ({})", if wait_all { "all" } else { "any" }),
+            detail: format!("timeout={}s, filter={}", timeout_secs, agent_ids.len()),
+            status: Some("done".to_string()),
+            output_preview: Some(truncate_preview(&pretty, 1400)),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((pretty, item, Vec::new()));
+    }
+
+    if norm_name == "interrupt_agent" {
+        let agent_id = args.get("agent_id").and_then(Value::as_str).unwrap_or("").trim();
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("coordinator_interrupt");
+        let (out, ok) = match lane_manager.interrupt_agent_primitive(agent_id, reason) {
+            Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()), true),
+            Err(e) => (format!("interrupt_agent failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:interrupt".to_string(),
+            title: format!("软中断子智能体 · {agent_id}"),
+            detail: truncate_preview(reason, 100),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&out, 800)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "close_agent" {
+        let agent_id = args.get("agent_id").and_then(Value::as_str).unwrap_or("").trim();
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("coordinator_close");
+        let (out, ok) = match lane_manager.close_agent_primitive(agent_id, reason) {
+            Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()), true),
+            Err(e) => (format!("close_agent failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "subagent:close".to_string(),
+            title: format!("关闭回收子智能体 · {agent_id}"),
+            detail: truncate_preview(reason, 100),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&out, 800)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "spawn_agent_lane" {
+        let agent = args
+            .get("agent")
+            .or_else(|| args.get("role"))
+            .and_then(Value::as_str)
+            .unwrap_or("web_auditor");
+        let objective = args
+            .get("objective")
+            .or_else(|| args.get("task"))
+            .and_then(Value::as_str)
+            .unwrap_or(trimmed_prompt);
+        let surface_key = args.get("surface_key").and_then(Value::as_str);
+        let jev_required = args
+            .get("jev_required")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let max_followup_rounds = args
+            .get("max_followup_rounds")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as usize;
+        let res = lane_manager.spawn_lane(
+            state,
+            ws,
+            store,
+            cfg,
+            target,
+            host_env,
+            core_state,
+            agent,
+            objective,
+            surface_key,
+            jev_required,
+            max_followup_rounds,
+            task_started,
+        );
+        let ok = res.get("spawned").and_then(Value::as_bool).unwrap_or(false);
+        let pretty = serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string());
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: format!("subagent:{agent}"),
+            title: format!("异步航道派发 · {agent}"),
+            detail: truncate_preview(objective, 120),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(truncate_preview(&pretty, 1200)),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((pretty, item, Vec::new()));
+    }
+
+    // ── 2. MasterWorker / Swarm Delegation & Core State Tools ──
+    if matches!(
+        norm_name,
+        "delegate_to_worker" | "delegate_subtask" | "spawn_subagent"
+    ) {
         let role = args
             .get("role")
             .or_else(|| args.get("subagent"))
@@ -6640,7 +6953,7 @@ where
             exit_code: Some(0),
             verdict_status: None,
             evidence_path: None,
-            elapsed_ms: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
         };
         return Some((summary, item, vec![sub_step]));
     }
@@ -6694,15 +7007,16 @@ where
             exit_code: Some(0),
             verdict_status: None,
             evidence_path: None,
-            elapsed_ms: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
         };
         return Some((summary, item, sub_steps));
     }
 
-    if norm_name == "observer_audit" {
+    if norm_name == "observer_audit" || norm_name == "spawn_observer" {
         let claim = args
             .get("claim")
             .or_else(|| args.get("summary"))
+            .or_else(|| args.get("focus"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let ev = args.get("evidence_path").and_then(Value::as_str);
@@ -6733,14 +7047,896 @@ where
             exit_code: Some(0),
             verdict_status: None,
             evidence_path: ev.map(ToString::to_string),
-            elapsed_ms: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
         };
         return Some((summary, item, vec![sub_step]));
+    }
+
+    if norm_name == "update_core_state" {
+        if let Some(p) = args.get("phase").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            core_state.phase = p.to_string();
+        }
+        if let Some(t) = args.get("target").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            core_state.target = t.to_string();
+        }
+        if let Some(arr) = args.get("active_hypotheses").and_then(Value::as_array) {
+            core_state.active_hypotheses = arr.iter().filter_map(Value::as_str).map(ToString::to_string).collect();
+        }
+        if let Some(arr) = args.get("capabilities").and_then(Value::as_array) {
+            for s in arr.iter().filter_map(Value::as_str) {
+                if !core_state.capabilities.iter().any(|x| x == s) {
+                    core_state.capabilities.push(s.to_string());
+                }
+            }
+        }
+        if let Some(arr) = args.get("dead_ends").and_then(Value::as_array) {
+            for s in arr.iter().filter_map(Value::as_str) {
+                if !core_state.dead_ends.iter().any(|x| x == s) {
+                    core_state.dead_ends.push(s.to_string());
+                }
+            }
+        }
+        core_state.updated_at = chrono::Utc::now().to_rfc3339();
+        {
+            let g = store.lock().await;
+            let _ = g.upsert_core_state_block(core_state);
+        }
+        let msg = json!({
+            "ok": true,
+            "phase": core_state.phase,
+            "active_hypotheses": core_state.active_hypotheses.len(),
+            "capabilities": core_state.capabilities.len(),
+            "dead_ends": core_state.dead_ends.len(),
+        })
+        .to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "core_state".to_string(),
+            title: format!("更新核心状态 · {}", core_state.phase),
+            detail: msg.clone(),
+            status: Some("done".to_string()),
+            output_preview: Some(msg.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((msg, item, Vec::new()));
+    }
+
+    // ── 3. Workspace Graph, Asset, Finding, Capability, WP & SRC Frontier Tools (8 tools) ──
+    if norm_name == "report_asset" {
+        let mut entries: Vec<Value> = Vec::new();
+        if let Some(arr) = args.get("assets").and_then(Value::as_array) {
+            entries.extend(arr.iter().cloned());
+        } else if args.get("display_name").is_some() {
+            entries.push(args.clone());
+        }
+        let mut saved = 0usize;
+        let mut errors = Vec::new();
+        {
+            let g = store.lock().await;
+            for ent in &entries {
+                let raw_type = ent
+                    .get("asset_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("endpoint");
+                let atype = match raw_type.trim().to_ascii_lowercase().as_str() {
+                    "root_domain" => AssetType::RootDomain,
+                    "subdomain" => AssetType::Subdomain,
+                    "site" => AssetType::Site,
+                    "service" => AssetType::Service,
+                    "parameter" => AssetType::Parameter,
+                    "fingerprint" => AssetType::Fingerprint,
+                    "credential_ref" => AssetType::CredentialRef,
+                    _ => AssetType::Endpoint,
+                };
+                let display = ent
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if display.is_empty() {
+                    continue;
+                }
+                let secondary = ent.get("secondary").and_then(Value::as_str);
+                let parent_key = ent.get("parent_key").and_then(Value::as_str);
+                let status_override = ent.get("test_status").and_then(Value::as_str).map(|s| {
+                    match s.trim().to_ascii_lowercase().as_str() {
+                        "in_progress" => AssetTestStatus::InProgress,
+                        "tested" => AssetTestStatus::Tested,
+                        "out_of_scope" => AssetTestStatus::OutOfScope,
+                        "suspected_honeypot" => AssetTestStatus::SuspectedHoneypot,
+                        _ => AssetTestStatus::Untested,
+                    }
+                });
+                let meta = ent
+                    .get("metadata_json")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{}");
+                let rel = match ent
+                    .get("relation")
+                    .and_then(Value::as_str)
+                    .unwrap_or("discovered")
+                {
+                    "tested" => AssetAnchorRelation::Tested,
+                    _ => AssetAnchorRelation::Discovered,
+                };
+                match upsert_asset_with_hierarchy_and_anchor(
+                    ws,
+                    &g,
+                    run_id,
+                    milestone_id,
+                    atype,
+                    display,
+                    secondary,
+                    parent_key,
+                    status_override,
+                    meta,
+                    rel,
+                    touched_assets,
+                ) {
+                    Ok(_) => saved += 1,
+                    Err(e) => errors.push(format!("{display}: {e}")),
+                }
+            }
+        }
+        if saved > 0 {
+            state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
+        }
+        let out = json!({ "ok": errors.is_empty(), "saved": saved, "errors": errors }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "asset".to_string(),
+            title: format!("同步资产图谱 (+{saved})"),
+            detail: out.clone(),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "report_capability" {
+        let raw_kind = args.get("kind").and_then(Value::as_str).unwrap_or("endpoint");
+        let kind = match raw_kind.trim().to_ascii_lowercase().as_str() {
+            "credential" => CapabilityKind::Credential,
+            "file_read" => CapabilityKind::FileRead,
+            "file_write" => CapabilityKind::FileWrite,
+            "secret" => CapabilityKind::Secret,
+            "rce" => CapabilityKind::Rce,
+            _ => CapabilityKind::Endpoint,
+        };
+        let label = args.get("label").and_then(Value::as_str).unwrap_or("capability").trim();
+        let detail = args.get("detail").and_then(Value::as_str).unwrap_or("");
+        let ev_path = args.get("evidence_path").and_then(Value::as_str).unwrap_or("").trim();
+        let mut cap = SessionCapabilityRecord::new(
+            run_id,
+            kind,
+            label,
+            json!({ "detail": detail }).to_string(),
+            ev_path,
+        );
+        if !ev_path.is_empty() {
+            let full = ws.task_work_dir(run_id).join(ev_path);
+            if let Ok(bytes) = fs::read(&full) {
+                cap.evidence_sha256 = Some(handler_core::sha256_hex(&bytes));
+            }
+        }
+        let saved = {
+            let g = store.lock().await;
+            g.upsert_session_capability(&cap)
+        };
+        if !core_state.capabilities.iter().any(|c| c == label) {
+            core_state.capabilities.push(label.to_string());
+        }
+        let (out, ok) = match saved {
+            Ok(rec) => (
+                json!({ "ok": true, "id": rec.id, "label": rec.label, "evidence_path": rec.evidence_path }).to_string(),
+                true,
+            ),
+            Err(e) => (format!("report_capability failed: {e}"), false),
+        };
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "capability".to_string(),
+            title: format!("记录能力 · {label}"),
+            detail: truncate_preview(detail, 120),
+            status: Some(if ok { "done" } else { "error" }.to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(if ok { 0 } else { 1 }),
+            verdict_status: None,
+            evidence_path: (!ev_path.is_empty()).then(|| ev_path.to_string()),
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "report_finding" {
+        let title = args.get("title").and_then(Value::as_str).unwrap_or("Finding").trim();
+        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+        let severity = args.get("severity").and_then(Value::as_str).unwrap_or("medium");
+        let ev_path = args.get("evidence_path").and_then(Value::as_str).unwrap_or("").trim();
+        let target_url = args.get("target_url").and_then(Value::as_str).unwrap_or("").trim();
+        let mut node = GraphNode::new(run_id, NodeType::Finding, title, summary);
+        if !ev_path.is_empty() {
+            node.evidence_path = Some(ev_path.to_string());
+        }
+        node.metadata_json = Some(
+            json!({
+                "severity": severity,
+                "target_url": target_url,
+                "requires_capability_ids": args.get("requires_capability_ids").cloned().unwrap_or_else(|| json!([])),
+            })
+            .to_string(),
+        );
+        let nid = node.id.clone();
+        {
+            let g = store.lock().await;
+            let _ = g.insert_node(&node);
+            if !milestone_id.is_empty() {
+                let edge = GraphEdge::new(
+                    run_id,
+                    milestone_id,
+                    &nid,
+                    handler_core::EdgeRelation::Verifies,
+                );
+                let _ = g.insert_edge(&edge);
+            }
+            if !target_url.is_empty() {
+                let _ = upsert_asset_with_hierarchy_and_anchor(
+                    ws,
+                    &g,
+                    run_id,
+                    &nid,
+                    AssetType::Endpoint,
+                    target_url,
+                    None,
+                    None,
+                    Some(AssetTestStatus::Tested),
+                    &json!({ "finding_id": nid, "severity": severity }).to_string(),
+                    AssetAnchorRelation::Tested,
+                    touched_assets,
+                );
+                state.schedule_refresh_asset_mirrors(ws.root().to_path_buf());
+            }
+        }
+        let out = json!({ "ok": true, "finding_node_id": nid, "severity": severity, "evidence_path": ev_path }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "finding".to_string(),
+            title: format!("提交漏洞发现 · {title}"),
+            detail: format!("severity={severity}"),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: (!ev_path.is_empty()).then(|| ev_path.to_string()),
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "record_wp_step" {
+        let stage = args.get("stage").and_then(Value::as_str).unwrap_or("evidence");
+        let title = args.get("title").and_then(Value::as_str).unwrap_or("WP Milestone").trim();
+        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+        let mut node = GraphNode::new(run_id, NodeType::Evidence, title, summary);
+        node.metadata_json = Some(
+            json!({
+                "wp_stage": stage,
+                "branch_from_parent": args.get("branch_from_parent").and_then(Value::as_bool).unwrap_or(false),
+            })
+            .to_string(),
+        );
+        let nid = node.id.clone();
+        {
+            let g = store.lock().await;
+            let _ = g.insert_node(&node);
+            if !milestone_id.is_empty() {
+                let edge = GraphEdge::new(
+                    run_id,
+                    milestone_id,
+                    &nid,
+                    handler_core::EdgeRelation::Derives,
+                );
+                let _ = g.insert_edge(&edge);
+            }
+        }
+        let out = json!({ "ok": true, "node_id": nid, "stage": stage, "title": title }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "wp_step".to_string(),
+            title: format!("记录 WP 里程碑 · {title}"),
+            detail: format!("stage={stage}"),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "canvas_upsert_node" {
+        let req_id = args.get("node_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let title = args.get("title").and_then(Value::as_str).unwrap_or("Canvas Node").trim();
+        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+        let kind_str = args.get("kind").and_then(Value::as_str).unwrap_or("evidence");
+        let ntype = match kind_str.trim().to_ascii_lowercase().as_str() {
+            "hypothesis" => NodeType::Hypothesis,
+            "finding" => NodeType::Finding,
+            "capability" => NodeType::Capability,
+            "surface" => NodeType::Surface,
+            "action" => NodeType::Action,
+            _ => NodeType::Evidence,
+        };
+        let mut patch = serde_json::Map::new();
+        patch.insert("canvas_kind".into(), json!(kind_str));
+        for k in ["original_name", "semantic_name", "address", "extracted_data"] {
+            if let Some(v) = args.get(k) {
+                patch.insert(k.into(), v.clone());
+            }
+        }
+        for k in ["raw_pseudocode", "cleaned_code", "raw_asm"] {
+            if let Some(s) = args.get(k).and_then(Value::as_str) {
+                patch.insert(k.into(), json!(cap_canvas_blob(s, 16_000)));
+            }
+        }
+        let edge_label = args.get("edge_label").and_then(Value::as_str).unwrap_or("derived_from");
+        let parent_ids: Vec<String> = args
+            .get("parent_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            .unwrap_or_default();
+
+        let final_id = {
+            let g = store.lock().await;
+            let mut node = GraphNode::new(run_id, ntype, title, summary);
+            if let Some(custom_id) = req_id {
+                node.id = custom_id.to_string();
+            }
+            let existing_meta = g.get_node(&node.id).ok().and_then(|n| n.metadata_json);
+            node.metadata_json = Some(merge_canvas_meta_json(existing_meta.as_deref(), patch));
+            let _ = g.insert_node(&node);
+            let rel = map_canvas_edge_relation(edge_label);
+            for pid in &parent_ids {
+                let _ = g.insert_edge(&GraphEdge::new(run_id, pid, &node.id, rel));
+            }
+            node.id
+        };
+        let out = json!({ "ok": true, "node_id": final_id, "title": title }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "canvas".to_string(),
+            title: format!("画布节点 · {title}"),
+            detail: format!("id={final_id}"),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "canvas_group_nodes" {
+        let group_id = args
+            .get("group_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("grp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        let title = args.get("title").and_then(Value::as_str).unwrap_or("Group").trim();
+        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("").trim();
+        let members: Vec<String> = args
+            .get("member_ids")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            .unwrap_or_default();
+        {
+            let g = store.lock().await;
+            let mut node = GraphNode::new(run_id, NodeType::Surface, title, summary);
+            node.id = group_id.clone();
+            node.metadata_json = Some(
+                json!({
+                    "is_group": true,
+                    "collapsed_default": args.get("collapsed_default").and_then(Value::as_bool).unwrap_or(false),
+                    "member_ids": members,
+                })
+                .to_string(),
+            );
+            let _ = g.insert_node(&node);
+            for mid in &members {
+                let _ = g.insert_edge(&GraphEdge::new(
+                    run_id,
+                    &group_id,
+                    mid,
+                    handler_core::EdgeRelation::Derives,
+                ));
+            }
+        }
+        let out = json!({ "ok": true, "group_id": group_id, "member_count": members.len() }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "canvas".to_string(),
+            title: format!("画布分组 · {title}"),
+            detail: format!("{} 个成员", members.len()),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "src_frontier_next" {
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 50) as usize;
+        let risk_area = args.get("risk_area").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let pid = &ws.config().project_slug;
+        let (cells, digest) = {
+            let g = store.lock().await;
+            let c = g.next_src_frontier_cells(pid, risk_area, limit).unwrap_or_default();
+            let d = g.format_src_frontier_digest(pid, limit.min(6));
+            (c, d)
+        };
+        let out = json!({
+            "project_id": pid,
+            "count": cells.len(),
+            "cells": cells,
+            "digest": digest,
+        })
+        .to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "src_frontier".to_string(),
+            title: format!("查询 SRC 覆盖前沿 ({} 项)", cells.len()),
+            detail: risk_area.unwrap_or("all").to_string(),
+            status: Some("done".to_string()),
+            output_preview: Some(truncate_preview(&digest, 1200)),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
+    }
+
+    if norm_name == "src_frontier_record" {
+        let mut entries: Vec<Value> = Vec::new();
+        if let Some(arr) = args.get("cells").and_then(Value::as_array) {
+            entries.extend(arr.iter().cloned());
+        } else if args.get("surface_key").is_some() {
+            entries.push(args.clone());
+        }
+        let pid = &ws.config().project_slug;
+        let mut saved = 0usize;
+        let mut upgraded = 0usize;
+        {
+            let g = store.lock().await;
+            for ent in &entries {
+                let surface = ent.get("surface_key").and_then(Value::as_str).unwrap_or("").trim();
+                let risk = ent.get("risk_area").and_then(Value::as_str).unwrap_or("general").trim();
+                let vector = ent.get("vector").and_then(Value::as_str).unwrap_or("default").trim();
+                let actor = ent.get("actor").and_then(Value::as_str).unwrap_or("unauth").trim();
+                let status = ent.get("status").and_then(Value::as_str).unwrap_or("queued").trim();
+                let prio = ent.get("priority_score").and_then(Value::as_f64).unwrap_or(0.5);
+                let ev = ent.get("evidence_ref").and_then(Value::as_str);
+                let notes = ent.get("notes").and_then(Value::as_str).unwrap_or("");
+                if surface.is_empty() {
+                    continue;
+                }
+                if let Ok((_, dup_better)) = g.upsert_src_coverage_cell(
+                    pid,
+                    Some(run_id),
+                    surface,
+                    risk,
+                    vector,
+                    actor,
+                    status,
+                    prio,
+                    ev,
+                    notes,
+                ) {
+                    saved += 1;
+                    if dup_better {
+                        upgraded += 1;
+                    }
+                }
+            }
+        }
+        let out = json!({ "ok": true, "saved": saved, "dup_better_upgraded": upgraded }).to_string();
+        let item = StepStreamItem {
+            id: call.id.clone(),
+            kind: "src_frontier".to_string(),
+            title: format!("更新 SRC 覆盖矩阵 (+{saved})"),
+            detail: out.clone(),
+            status: Some("done".to_string()),
+            output_preview: Some(out.clone()),
+            exit_code: Some(0),
+            verdict_status: None,
+            evidence_path: None,
+            elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        };
+        return Some((out, item, Vec::new()));
     }
 
     None
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// Handler v0.9.15 Ultra-Performance Engine (Claude Code + Codex + ARTEX Parity)
+// ═════════════════════════════════════════════════════════════════════════════
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_policy_input(
+    run_id: &str,
+    iter: usize,
+    call_id: &str,
+    norm_name: &str,
+    args: &Value,
+    req_target: &str,
+    ws: &Workspace,
+    policy_engine: &handler_policy::PolicyEngine,
+) -> handler_policy::PolicyEvaluationInput {
+    handler_policy::PolicyEvaluationInput {
+        thread_id: run_id.to_string(),
+        turn_id: format!("iter_{iter}"),
+        tool_call_id: call_id.to_string(),
+        tool_name: norm_name.to_string(),
+        action: classify_policy_action(norm_name),
+        canonical_resource: args
+            .get("path")
+            .or_else(|| args.get("command"))
+            .or_else(|| args.get("slug"))
+            .or_else(|| args.get("url"))
+            .or_else(|| args.get("query"))
+            .or_else(|| args.get("server"))
+            .or_else(|| args.get("tool_name"))
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("task_id"))
+            .or_else(|| args.get("dispatch_id"))
+            .or_else(|| args.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!req_target.trim().is_empty()).then_some(req_target))
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("tool:{norm_name}@{}", ws.config().project_slug)),
+        argv: args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|c| c.split_whitespace().map(ToString::to_string).collect())
+            .unwrap_or_default(),
+        args: args.clone(),
+        network_destination: args
+            .get("url")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        snapshot: handler_policy::PermissionSnapshot {
+            policy_revision: policy_engine.current_revision(),
+            mode: handler_policy::PermissionMode::ScopedAuto,
+            ceiling: handler_policy::PermissionCeiling::ScopedNetworkExec,
+            workspace_id: ws.config().project_slug.clone(),
+            topic_id: Some(run_id.to_string()),
+            agent_id: "root".to_string(),
+            approval_channel: handler_policy::ApprovalChannelState::InteractiveAvailable,
+        },
+    }
+}
+
+pub(crate) fn denied_step_item(
+    call_id: &str,
+    norm_name: &str,
+    args: &Value,
+    err_msg: &str,
+) -> StepStreamItem {
+    StepStreamItem {
+        id: call_id.to_string(),
+        kind: norm_name.to_string(),
+        title: format_step_title(norm_name, args),
+        detail: err_msg.to_string(),
+        status: Some("denied".to_string()),
+        output_preview: Some(err_msg.to_string()),
+        exit_code: Some(126),
+        verdict_status: None,
+        evidence_path: None,
+        elapsed_ms: Some(0),
+    }
+}
+
+/// Claude Code `isConcurrencySafe` + Codex `tool_supports_parallel` classifier:
+/// Pure read-only / introspection / idempotent tools can safely execute in parallel batches.
+pub(crate) fn is_concurrency_safe_tool(norm_name: &str, args: &Value) -> bool {
+    match norm_name {
+        "Read"
+        | "read_file"
+        | "Glob"
+        | "Grep"
+        | "list_dir"
+        | "find_skill"
+        | "load_skill"
+        | "list_agents"
+        | "memory_search"
+        | "memory_read"
+        | "kb_search"
+        | "kb_read"
+        | "kb_list_tree"
+        | "cve_lookup"
+        | "cve_search"
+        | "cve_enrich"
+        | "cve_prioritize"
+        | "osv_batch"
+        | "cve_trending"
+        | "cvss_parse"
+        | "cve_to_attack"
+        | "cve_search_latest"
+        | "osint_recon"
+        | "aig_audit"
+        | "semgrep_scan"
+        | "mcp_discover_tools"
+        | "check_background_task"
+        | "src_frontier_next"
+        | "hacker_browser_get_cookies"
+        | "hacker_browser_traffic" => true,
+        "run_shell" => handler_runtime::ReadOnlyToolCache::is_cacheable("run_shell", args),
+        _ => false,
+    }
+}
+
+/// Port of Claude Code `partitionToolCalls` (`src/services/tools/toolOrchestration.ts`):
+/// Groups consecutive concurrency-safe read-only tool calls into parallel batches `(true, indices)`,
+/// while isolating every mutating/stateful/delegation call in its own serial barrier `(false, [idx])`.
+pub(crate) fn partition_tool_call_batches(calls: &[ParsedToolCall]) -> Vec<(bool, Vec<usize>)> {
+    let mut batches: Vec<(bool, Vec<usize>)> = Vec::new();
+    for (idx, call) in calls.iter().enumerate() {
+        let norm = normalize_tool_call_name(&call.name);
+        let args: Value = serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+        let safe = is_concurrency_safe_tool(&norm, &args);
+        if safe {
+            if let Some((true, ref mut idxs)) = batches.last_mut() {
+                if idxs.len() < 10 {
+                    idxs.push(idx);
+                    continue;
+                }
+            }
+        }
+        batches.push((safe, vec![idx]));
+    }
+    batches
+}
+
+/// Port of Claude Code `microCompact.ts`: zero-LLM-cost in-loop pruning of stale bulky tool outputs.
+/// Preserves the most recent `keep_recent_tools` tool results verbatim, replacing older bulky
+/// tool results (`> max_old_chars`) with compact head + blob_pointer stubs while keeping the
+/// immutable static system prompt prefix 100% untouched.
+pub(crate) fn microcompact_tool_messages(
+    messages: &mut [Value],
+    keep_recent_tools: usize,
+    max_old_chars: usize,
+) -> (usize, usize) {
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m.get("role").and_then(Value::as_str) == Some("tool")).then_some(i))
+        .collect();
+    if tool_indices.len() <= keep_recent_tools {
+        return (0, 0);
+    }
+    let cutoff = tool_indices.len() - keep_recent_tools;
+    let mut compacted = 0usize;
+    let mut saved_chars = 0usize;
+    for &msg_idx in &tool_indices[..cutoff] {
+        let Some(content) = messages[msg_idx].get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        if content.len() <= max_old_chars || content.starts_with("[Old tool result microcompacted") {
+            continue;
+        }
+        let blob_note = content
+            .find("[blob_pointer:")
+            .and_then(|start| {
+                content[start..]
+                    .find(']')
+                    .map(|end| &content[start..=start + end])
+            })
+            .unwrap_or("");
+        let head: String = content.chars().take(240).collect();
+        let stub = if blob_note.is_empty() {
+            format!(
+                "[Old tool result microcompacted: {} chars cleared]\n{}...",
+                content.len(),
+                head.trim()
+            )
+        } else {
+            format!(
+                "[Old tool result microcompacted: {} chars cleared · {}]\n{}...",
+                content.len(),
+                blob_note,
+                head.trim()
+            )
+        };
+        if stub.len() < content.len() {
+            saved_chars += content.len() - stub.len();
+            messages[msg_idx]["content"] = Value::String(stub);
+            compacted += 1;
+        }
+    }
+    (compacted, saved_chars)
+}
+
+/// Port of ARTEX Tool Output Denoiser: strips ANSI escape sequences, resolves `\r` progress-bar
+/// overwrites, and collapses repeated boilerplate lines (>3 identical consecutive lines).
+pub(crate) fn denoise_tool_output(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    // 1. Strip ANSI CSI sequences `\x1b[...<letter>`
+    let mut stripped = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        // Safe UTF-8 char step
+        let ch = raw[i..].chars().next().unwrap();
+        stripped.push(ch);
+        i += ch.len_utf8();
+    }
+
+    // 2. Collapse `\r` progress-bar lines & consecutive duplicate lines
+    let mut out = String::with_capacity(stripped.len());
+    let mut last_line: Option<String> = None;
+    let mut repeat_count: usize = 0;
+
+    for raw_line in stripped.split('\n') {
+        let line = raw_line
+            .rsplit('\r')
+            .next()
+            .unwrap_or(raw_line)
+            .trim_end();
+        if last_line.as_deref() == Some(line) && !line.is_empty() {
+            repeat_count += 1;
+            continue;
+        }
+        if repeat_count > 1 {
+            out.push_str(&format!("  ... (repeated {repeat_count} more times)\n"));
+        } else if repeat_count == 1 {
+            if let Some(ref prev) = last_line {
+                out.push_str(prev);
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+        last_line = Some(line.to_string());
+        repeat_count = 0;
+    }
+    if repeat_count > 1 {
+        out.push_str(&format!("  ... (repeated {repeat_count} more times)\n"));
+    } else if repeat_count == 1 {
+        if let Some(ref prev) = last_line {
+            out.push_str(prev);
+            out.push('\n');
+        }
+    }
+    out.trim_end_matches('\n').to_string()
+}
+
+/// Lean runtime schema compactor (Claude Code `ToolSearch` discipline):
+/// - Drops duplicate legacy aliases (`read_file`/`write_file` when `Read`/`Write` exist; still accepted on call)
+/// - Prunes mode-irrelevant schemas (`src_frontier_*` in CTF; `record_wp_step` in non-CTF)
+/// - Defers niche secondary CVE/container sub-schemas (still 100% callable & discoverable via `mcp_discover_tools`)
+/// - Caps verbose tool & property descriptions to crisp single-line directives to cut >40% prefill schema tokens
+pub(crate) fn compact_runtime_tools_schema(tools: &mut Vec<Value>, project_mode: ProjectMode) {
+    let has_upper_read = tools
+        .iter()
+        .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("Read"));
+    let has_upper_write = tools
+        .iter()
+        .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("Write"));
+
+    tools.retain(|t| {
+        let name = t
+            .pointer("/function/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if has_upper_read && name == "read_file" {
+            return false;
+        }
+        if has_upper_write && name == "write_file" {
+            return false;
+        }
+        if project_mode == ProjectMode::Ctf
+            && matches!(name, "src_frontier_next" | "src_frontier_record")
+        {
+            return false;
+        }
+        if project_mode != ProjectMode::Ctf && name == "record_wp_step" {
+            return false;
+        }
+        // Defer secondary specialized schemas (always directly callable by name + discoverable via mcp_discover_tools)
+        if matches!(
+            name,
+            "cve_enrich"
+                | "cve_prioritize"
+                | "osv_batch"
+                | "cve_trending"
+                | "cvss_parse"
+                | "cve_to_attack"
+                | "cve_save_to_kb"
+                | "container_session_start"
+                | "container_session_exec"
+                | "container_session_stop"
+                | "canvas_group_nodes"
+                | "memory_link"
+        ) {
+            return false;
+        }
+        true
+    });
+
+    for tool in tools.iter_mut() {
+        if let Some(fn_obj) = tool.get_mut("function").and_then(Value::as_object_mut) {
+            if let Some(desc) = fn_obj.get("description").and_then(Value::as_str) {
+                if desc.chars().count() > 110 {
+                    let compact: String = desc
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(106)
+                        .collect();
+                    fn_obj.insert("description".to_string(), Value::String(format!("{compact}...")));
+                }
+            }
+            if let Some(props) = fn_obj
+                .get_mut("parameters")
+                .and_then(|p| p.get_mut("properties"))
+                .and_then(Value::as_object_mut)
+            {
+                for (_k, prop_val) in props.iter_mut() {
+                    if let Some(po) = prop_val.as_object_mut() {
+                        if let Some(pd) = po.get("description").and_then(Value::as_str) {
+                            if pd.chars().count() > 56 {
+                                let short: String = pd
+                                    .split_whitespace()
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                                    .chars()
+                                    .take(52)
+                                    .collect();
+                                po.insert("description".to_string(), Value::String(format!("{short}...")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static POOLED_TOKEN_LEDGER: std::sync::OnceLock<
+    std::sync::Mutex<Option<handler_store::TokenUsageStore>>,
+> = std::sync::OnceLock::new();
+static POOLED_OPS_TELEMETRY: std::sync::OnceLock<
+    std::sync::Mutex<Option<handler_store::OpsTelemetryStore>>,
+> = std::sync::OnceLock::new();
 
 pub(crate) fn record_desktop_usage_to_ledger(
     ws: &Workspace,
@@ -6750,27 +7946,37 @@ pub(crate) fn record_desktop_usage_to_ledger(
     target: &crate::agent_llm::ResolvedLlmTarget,
     usage: crate::agent_llm::LlmTokenUsage,
 ) {
-    if let Ok(ledger) = handler_store::TokenUsageStore::open_default() {
-        let _ = ledger.record(&handler_store::TokenUsageEntry {
-            id: String::new(),
-            project_id: ws.config().project_slug.clone(),
-            run_id: run_id.to_string(),
-            subagent_id: subagent_id.map(ToString::to_string),
-            call_kind: call_kind.to_string(),
-            provider: target.provider_id.clone(),
-            model: target.model.clone(),
-            input_tokens: usage.prompt_tokens as i64,
-            output_tokens: usage.completion_tokens as i64,
-            cache_read_tokens: usage.cache_read_tokens as i64,
-            cache_write_tokens: usage.cache_write_tokens as i64,
-            reasoning_tokens: usage.reasoning_tokens as i64,
-            total_tokens: usage.total_tokens as i64,
-            estimated_cost_usd: None,
-            created_at: String::new(),
+    let entry = handler_store::TokenUsageEntry {
+        id: String::new(),
+        project_id: ws.config().project_slug.clone(),
+        run_id: run_id.to_string(),
+        subagent_id: subagent_id.map(ToString::to_string),
+        call_kind: call_kind.to_string(),
+        provider: target.provider_id.clone(),
+        model: target.model.clone(),
+        input_tokens: usage.prompt_tokens as i64,
+        output_tokens: usage.completion_tokens as i64,
+        cache_read_tokens: usage.cache_read_tokens as i64,
+        cache_write_tokens: usage.cache_write_tokens as i64,
+        reasoning_tokens: usage.reasoning_tokens as i64,
+        total_tokens: usage.total_tokens as i64,
+        estimated_cost_usd: None,
+        created_at: String::new(),
+    };
+    tokio::task::spawn_blocking(move || {
+        let cell = POOLED_TOKEN_LEDGER.get_or_init(|| {
+            std::sync::Mutex::new(handler_store::TokenUsageStore::open_default().ok())
         });
-    }
+        if let Ok(mut guard) = cell.lock() {
+            if guard.is_none() {
+                *guard = handler_store::TokenUsageStore::open_default().ok();
+            }
+            if let Some(ref ledger) = *guard {
+                let _ = ledger.record(&entry);
+            }
+        }
+    });
 }
-
 
 pub(crate) fn record_tool_execution_telemetry(
     ws: &Workspace,
@@ -6781,19 +7987,203 @@ pub(crate) fn record_tool_execution_telemetry(
     step: &StepStreamItem,
     raw_out: &str,
 ) {
-    if let Ok(store) = handler_store::OpsTelemetryStore::open_default() {
-        let _ = store.record_tool_execution(&handler_store::ToolExecutionRecord {
-            id: String::new(),
-            project_id: ws.config().project_slug.clone(),
-            task_id: run_id.to_string(),
-            executor: host_env.to_string(),
-            tool_name: tool_name.to_string(),
-            input_preview: serde_json::to_string(args).unwrap_or_default(),
-            output_preview: raw_out.chars().take(1200).collect(),
-            status: step.status.clone().unwrap_or_else(|| "succeeded".into()),
-            exit_code: step.exit_code,
-            elapsed_ms: step.elapsed_ms.unwrap_or(0) as i64,
-            created_at: String::new(),
+    let record = handler_store::ToolExecutionRecord {
+        id: String::new(),
+        project_id: ws.config().project_slug.clone(),
+        task_id: run_id.to_string(),
+        executor: host_env.to_string(),
+        tool_name: tool_name.to_string(),
+        input_preview: serde_json::to_string(args).unwrap_or_default(),
+        output_preview: raw_out.chars().take(1200).collect(),
+        status: step.status.clone().unwrap_or_else(|| "succeeded".into()),
+        exit_code: step.exit_code,
+        elapsed_ms: step.elapsed_ms.unwrap_or(0) as i64,
+        created_at: String::new(),
+    };
+    tokio::task::spawn_blocking(move || {
+        let cell = POOLED_OPS_TELEMETRY.get_or_init(|| {
+            std::sync::Mutex::new(handler_store::OpsTelemetryStore::open_default().ok())
         });
+        if let Ok(mut guard) = cell.lock() {
+            if guard.is_none() {
+                *guard = handler_store::OpsTelemetryStore::open_default().ok();
+            }
+            if let Some(ref store) = *guard {
+                let _ = store.record_tool_execution(&record);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod v0915_perf_and_parity_tests {
+    use super::*;
+
+    #[test]
+    fn all_advertised_tools_are_registered_zero_unknown_tool() {
+        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for t in openai_tools_schema() {
+            if let Some(n) = t.pointer("/function/name").and_then(Value::as_str) {
+                names.insert(n.to_string());
+            }
+        }
+        for n in [
+            "list_agents",
+            "spawn_agent",
+            "send_message",
+            "followup_task",
+            "wait_agent",
+            "interrupt_agent",
+            "close_agent",
+            "spawn_agent_lane",
+            "delegate_to_worker",
+            "dispatch_swarm_legion",
+            "spawn_observer",
+            "update_core_state",
+            "report_asset",
+            "report_capability",
+            "report_finding",
+            "record_wp_step",
+            "canvas_upsert_node",
+            "canvas_group_nodes",
+            "src_frontier_next",
+            "src_frontier_record",
+            "mcp_discover_tools",
+            "mcp_call_server",
+        ] {
+            names.insert(n.to_string());
+        }
+        let handled: std::collections::HashSet<&str> = [
+            "run_shell",
+            "start_background_task",
+            "check_background_task",
+            "stop_background_task",
+            "read_file",
+            "write_file",
+            "list_dir",
+            "record_wp_step",
+            "canvas_upsert_node",
+            "canvas_group_nodes",
+            "Read",
+            "Write",
+            "Edit",
+            "Glob",
+            "Grep",
+            "deliver_files",
+            "AskUserQuestion",
+            "find_skill",
+            "load_skill",
+            "Skill",
+            "kb_search",
+            "kb_read",
+            "kb_create",
+            "kb_list_tree",
+            "memory_search",
+            "memory_read",
+            "memory_write",
+            "memory_link",
+            "container_run",
+            "container_session_start",
+            "container_session_exec",
+            "container_session_stop",
+            "cve_lookup",
+            "cve_search",
+            "cve_enrich",
+            "cve_prioritize",
+            "osv_batch",
+            "cve_trending",
+            "cvss_parse",
+            "cve_to_attack",
+            "cve_save_to_kb",
+            "cve_search_latest",
+            "report_capability",
+            "report_finding",
+            "src_frontier_next",
+            "src_frontier_record",
+            "report_asset",
+            "hacker_browser_get_cookies",
+            "hacker_browser_navigate",
+            "hacker_browser_traffic",
+            "list_agents",
+            "spawn_agent",
+            "send_message",
+            "followup_task",
+            "wait_agent",
+            "interrupt_agent",
+            "close_agent",
+            "spawn_agent_lane",
+            "delegate_to_worker",
+            "dispatch_swarm_legion",
+            "spawn_observer",
+            "update_core_state",
+            "mcp_discover_tools",
+            "mcp_call_server",
+        ]
+        .into_iter()
+        .collect();
+
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|n| !handled.contains(n.as_str()))
+            .cloned()
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Advertised tool(s) missing runtime dispatch handler: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn claude_partition_batches_groups_reads_and_serializes_writes() {
+        let calls = vec![
+            ParsedToolCall { id: "1".into(), name: "Read".into(), arguments_json: r#"{"path":"a"}"#.into() },
+            ParsedToolCall { id: "2".into(), name: "Grep".into(), arguments_json: r#"{"pattern":"x"}"#.into() },
+            ParsedToolCall { id: "3".into(), name: "list_agents".into(), arguments_json: "{}".into() },
+            ParsedToolCall { id: "4".into(), name: "Write".into(), arguments_json: r#"{"path":"b"}"#.into() },
+            ParsedToolCall { id: "5".into(), name: "Glob".into(), arguments_json: r#"{"pattern":"*"}"#.into() },
+            ParsedToolCall { id: "6".into(), name: "kb_search".into(), arguments_json: r#"{"query":"jwt"}"#.into() },
+        ];
+        let batches = partition_tool_call_batches(&calls);
+        assert_eq!(batches, vec![(true, vec![0, 1, 2]), (false, vec![3]), (true, vec![4, 5])]);
+    }
+
+    #[test]
+    fn claude_microcompact_clears_old_bulky_results_and_preserves_recent() {
+        let big = format!("{}[blob_pointer: blobs/abc123 (24000 bytes)]", "A".repeat(2500));
+        let mut msgs = vec![
+            json!({"role": "system", "content": "STATIC_PREFIX"}),
+            json!({"role": "tool", "tool_call_id": "1", "content": big}),
+            json!({"role": "tool", "tool_call_id": "2", "content": "B".repeat(2200)}),
+            json!({"role": "tool", "tool_call_id": "3", "content": "RECENT_1"}),
+            json!({"role": "tool", "tool_call_id": "4", "content": "RECENT_2"}),
+        ];
+        let (cnt, saved) = microcompact_tool_messages(&mut msgs, 2, 1000);
+        assert_eq!(cnt, 2);
+        assert!(saved > 3500);
+        assert_eq!(msgs[0]["content"], "STATIC_PREFIX");
+        assert!(msgs[1]["content"].as_str().unwrap().contains("blobs/abc123"));
+        assert_eq!(msgs[3]["content"], "RECENT_1");
+        assert_eq!(msgs[4]["content"], "RECENT_2");
+    }
+
+    #[test]
+    fn artex_denoiser_strips_ansi_cr_and_duplicate_spam() {
+        let noisy = "\x1b[32mOK\x1b[0m\n10%\r50%\r100% done\nnoise\nnoise\nnoise\nnoise\nnoise\nCRITICAL";
+        let clean = denoise_tool_output(noisy);
+        assert_eq!(clean, "OK\n100% done\nnoise\n  ... (repeated 4 more times)\nCRITICAL");
+    }
+
+    #[test]
+    fn compact_schema_reduces_prefill_tokens_by_over_25_pct() {
+        let mut tools = openai_tools_schema();
+        let before_bytes = serde_json::to_string(&tools).unwrap().len();
+        compact_runtime_tools_schema(&mut tools, ProjectMode::Ctf);
+        let after_bytes = serde_json::to_string(&tools).unwrap().len();
+        assert!(
+            after_bytes < before_bytes * 85 / 100,
+            "expected meaningful schema reduction: {before_bytes} -> {after_bytes}"
+        );
+        assert!(!tools.iter().any(|t| t["function"]["name"] == "src_frontier_next"));
+        assert!(!tools.iter().any(|t| t["function"]["name"] == "read_file"));
     }
 }

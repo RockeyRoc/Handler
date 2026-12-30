@@ -341,7 +341,6 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       }));
   }, [registeredAgents]);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
-  const [contextHoverOpen, setContextHoverOpen] = useState(false);
   const [jevMenuOpen, setJevMenuOpen] = useState(false);
 
   // Fig 8 (Antigravity): Queued messages panel above Composer (auto-send after completion, or click → to inject immediately)
@@ -1020,11 +1019,33 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         ? "rgba(244,244,245,0.95)"
         : "rgba(212,212,216,0.82)";
 
+  // Fig 4: While typing `/...` keep text crisp white; ONLY once command is completed
+  // (trailing space like `/goal ...` or finalized exact command after palette dismissal) turn `/cmd` Claude blue.
   const slashHighlightParts = useMemo(() => {
-    const m = prompt.match(/^(\s*)(\/)([A-Za-z0-9_:-]+)([\s\S]*)$/);
-    if (!m) return null;
-    return { lead: m[1], slash: m[2], cmd: m[3], rest: m[4] };
-  }, [prompt]);
+    const completedWithSpace = prompt.match(/^(\s*)(\/)([A-Za-z0-9_:-]+)(\s[\s\S]*)$/);
+    if (completedWithSpace) {
+      return {
+        lead: completedWithSpace[1],
+        slash: completedWithSpace[2],
+        cmd: completedWithSpace[3],
+        rest: completedWithSpace[4],
+      };
+    }
+    if (slashDismissed) {
+      const exactKnown = prompt.match(
+        /^(\s*)(\/)(find-skill|context|goal|compact|plan|btw|teamwork|mcp|report)$/i,
+      );
+      if (exactKnown) {
+        return {
+          lead: exactKnown[1],
+          slash: exactKnown[2],
+          cmd: exactKnown[3],
+          rest: "",
+        };
+      }
+    }
+    return null;
+  }, [prompt, slashDismissed]);
 
   const formatTok = (n: number) =>
     n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`;
@@ -2395,21 +2416,14 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             </div>
           </div>
 
-          {/* Right Side: Fig 3 Monochrome Context Progress Ring + Monochrome Permission Mode + Queue/Stop/Send */}
+          {/* Right Side: Unified Single Context Progress Ring Popover + Monochrome Permission Mode + Queue/Stop/Send */}
           <div className="flex items-center gap-2 shrink-0">
             {showContextRing && (
-            <div
-              className="relative"
-              onMouseEnter={() => setContextHoverOpen(true)}
-              onMouseLeave={() => setContextHoverOpen(false)}
-            >
+            <div className="relative">
               <button
                 ref={contextRingRef}
                 type="button"
-                onClick={() => {
-                  setContextHoverOpen(false);
-                  setContextPopoverOpen((v) => !v);
-                }}
+                onClick={() => setContextPopoverOpen((v) => !v)}
                 className={`w-7 h-7 rounded-full flex items-center justify-center transition ${
                   contextPopoverOpen
                     ? "bg-[var(--bg-card)] ring-1 ring-[var(--border-strong)]"
@@ -2440,34 +2454,25 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 </svg>
               </button>
 
-              {/* Fig 3: Hover Tooltip (`背景信息窗口： / X% 已用（剩余 Y%） / 已用 A 标记，共 B`) */}
-              {contextHoverOpen && !contextPopoverOpen && (
-                <div className="pointer-events-none absolute bottom-full right-0 mb-2 z-50 w-max rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl px-3.5 py-2.5 text-center space-y-0.5 animate-popover-in">
-                  <div className="text-[11px] text-[var(--text-muted)]">背景信息窗口：</div>
-                  <div className="text-[12.5px] font-medium text-[var(--text-primary)] whitespace-nowrap">
-                    {contextPercent}% 已用（剩余 {Math.max(0, 100 - contextPercent)}%）
-                  </div>
-                  <div className="text-[11.5px] text-[var(--text-secondary)] font-mono whitespace-nowrap">
-                    已用 {formatTok(effectiveUsedTokens)} 标记，共 {formatTok(effectiveMaxCtx)}
-                  </div>
-                </div>
-              )}
-
+              {/* Single Unified Context Window Popover (eliminates Fig 2 & Fig 3 dual-popup clash) */}
               <PortalPopover
                 open={contextPopoverOpen}
                 anchorRef={contextRingRef}
                 onClose={() => setContextPopoverOpen(false)}
-                placement="top-start"
-                offset={8}
-                className="w-72 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-3 space-y-2.5 text-xs"
+                placement="top-end"
+                offset={10}
+                className="w-72 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-3.5 space-y-2.5 text-xs"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    背景信息窗口 · {contextPercentLabel}
-                  </span>
-                  <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                    {formatTok(effectiveUsedTokens)} / {formatTok(effectiveMaxCtx)}
-                  </span>
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--text-muted)]">背景信息窗口</span>
+                    <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                      {contextPercentLabel} 已用（剩余 {Math.max(0, 100 - contextPercent)}%）
+                    </span>
+                  </div>
+                  <div className="text-[12px] font-mono text-[var(--text-primary)]">
+                    已用 {formatTok(effectiveUsedTokens)} 标记，共 {formatTok(effectiveMaxCtx)}
+                  </div>
                 </div>
                 <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
                   <div
