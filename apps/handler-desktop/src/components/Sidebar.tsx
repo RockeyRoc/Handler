@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Archive,
   ArrowLeft,
   BarChart3,
   BookOpen,
@@ -133,6 +132,11 @@ interface SidebarProps {
     workspacePath: string,
     runId: string,
   ) => Promise<void>;
+  onMoveRunToProject?: (
+    fromWorkspacePath: string,
+    toWorkspacePath: string,
+    runId: string,
+  ) => Promise<void>;
   onReorderRuns: (orderedIds: string[]) => Promise<void>;
   gatewayStatus: GatewayStatusDto;
   runtimeMode: RunMode;
@@ -190,11 +194,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onRenameRun,
   onTogglePinRun,
   archivedRunIds,
-  onToggleArchiveRun,
+  onToggleArchiveRun: _onToggleArchiveRun,
   onDeleteRun,
   onRenameStandaloneRun,
   onTogglePinStandaloneRun,
   onDeleteStandaloneRun,
+  onMoveRunToProject,
   onReorderRuns: _onReorderRuns,
   gatewayStatus,
   runtimeMode,
@@ -390,9 +395,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
   const [menuRun, setMenuRun] = useState<RunActionTarget | null>(null);
   const runMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const [projectSubmenuOpen, setProjectSubmenuOpen] = useState(false);
+  const [projectSubmenuSearch, setProjectSubmenuSearch] = useState("");
+  const projectSubmenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [renamingRun, setRenamingRun] = useState<RunActionTarget | null>(null);
   const [runRenameDraft, setRunRenameDraft] = useState("");
   const [deletingRun, setDeletingRun] = useState<RunActionTarget | null>(null);
+
+  useEffect(() => {
+    if (!menuRun) {
+      setProjectSubmenuOpen(false);
+      setProjectSubmenuSearch("");
+    }
+  }, [menuRun]);
+
+  const filteredMoveProjects = useMemo(() => {
+    const q = projectSubmenuSearch.trim().toLowerCase();
+    if (!q) return projectWorkspaces;
+    return projectWorkspaces.filter((w) =>
+      `${w.display_name || ""} ${w.slug}`.toLowerCase().includes(q),
+    );
+  }, [projectWorkspaces, projectSubmenuSearch]);
 
   const spaceBadge = teamStatus.active
     ? teamStatus.invite_code
@@ -1540,7 +1563,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                               : {
                                                   run: cRun,
                                                   workspacePath: ws.path,
-                                                  isStandalone: ws.path !== selectedWorkspace,
+                                                  isStandalone: false,
                                                 },
                                           );
                                         }}
@@ -1612,11 +1635,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       const isLive =
                         Boolean(runningRunIds?.has(sRun.id)) ||
                         sRun.status === "running";
-                      const statusDot = isLive
-                        ? "bg-amber-400 animate-pulse"
-                        : sRun.status === "completed"
-                          ? "bg-emerald-400"
-                          : "bg-zinc-500";
                       const displayTitle =
                         (sRun.title && sRun.title.trim()) ||
                         sRun.goal ||
@@ -1625,7 +1643,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       return (
                         <div
                           key={sRun.id}
-                          className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 ${
+                          className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[12.5px] transition-colors duration-150 ${
                             active
                               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
                               : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
@@ -1640,11 +1658,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                 displayTitle.slice(0, 18),
                               )
                             }
-                            className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                            className="flex-1 min-w-0 flex items-center gap-1.5 text-left"
                           >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
-                            />
+                            {isLive && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                            )}
                             {sRun.pinned && (
                               <Pin className="w-3 h-3 text-amber-400 shrink-0" />
                             )}
@@ -1653,7 +1671,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                 Array.from(displayTitle).reduce(
                                   (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
                                   0,
-                                ) > 11
+                                ) > 12
                                   ? "fade-text-right"
                                   : ""
                               }`}
@@ -1848,92 +1866,184 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </div>
         )}
 
-        {/* Task Context Menu (Pin, Rename, Delete) */}
+        {/* Task Context Menu — Claude Desktop Figs 3 & 4:
+            - Competition Standalone: 置顶 / 重命名 / 添加进项目 > / 删除
+            - Competition Project Chat: 置顶 / 重命名 / 改变项目 > / 删除
+            - Pentest Chat: 置顶 / 重命名 / 删除 */}
         <PortalPopover
           open={Boolean(menuRun)}
           anchorRef={runMenuAnchorRef}
-          onClose={() => setMenuRun(null)}
+          onClose={() => {
+            setProjectSubmenuOpen(false);
+            setMenuRun(null);
+          }}
           placement="right-start"
           offset={6}
-          className="w-40 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-xs"
+          className="w-48 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-[12.5px]"
         >
           {menuRun && (
             <>
               <button
                 type="button"
-                  onClick={() => {
-                    const target = menuRun;
-                    setMenuRun(null);
-                    if (target.isStandalone && target.workspacePath && onTogglePinStandaloneRun) {
-                      void onTogglePinStandaloneRun(
-                        target.workspacePath,
-                        target.run.id,
-                        !target.run.pinned,
-                      );
-                    } else {
-                      void onTogglePinRun(target.run.id, !target.run.pinned);
-                    }
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
-                >
-                  {menuRun.run.pinned ? (
-                    <>
-                      <PinOff className="w-3.5 h-3.5 text-amber-400" />
-                      <span>取消置顶</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pin className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                      <span>置顶</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRunRenameDraft(
-                      (menuRun.run.title && menuRun.run.title.trim()) ||
-                        menuRun.run.goal ||
-                        menuRun.run.target,
+                onMouseEnter={() => setProjectSubmenuOpen(false)}
+                onClick={() => {
+                  const target = menuRun;
+                  setMenuRun(null);
+                  if (target.isStandalone && target.workspacePath && onTogglePinStandaloneRun) {
+                    void onTogglePinStandaloneRun(
+                      target.workspacePath,
+                      target.run.id,
+                      !target.run.pinned,
                     );
-                    setRenamingRun(menuRun);
-                    setMenuRun(null);
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                  <span>重命名</span>
-                </button>
-                {!menuRun.isStandalone && onToggleArchiveRun && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rid = menuRun.run.id;
-                      const isArch = Boolean(archivedRunIds?.has(rid));
-                      setMenuRun(null);
-                      void onToggleArchiveRun(rid, !isArch);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
-                  >
-                    <Archive className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{archivedRunIds?.has(menuRun.run.id) ? "取消归档" : "归档"}</span>
-                  </button>
+                  } else {
+                    void onTogglePinRun(target.run.id, !target.run.pinned);
+                  }
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl hover:bg-[var(--bg-card)] text-[var(--text-primary)] transition"
+              >
+                {menuRun.run.pinned ? (
+                  <>
+                    <PinOff className="w-3.5 h-3.5 text-amber-400" />
+                    <span>取消置顶</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    <span>置顶</span>
+                  </>
                 )}
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
+              </button>
+
+              <button
+                type="button"
+                onMouseEnter={() => setProjectSubmenuOpen(false)}
+                onClick={() => {
+                  setRunRenameDraft(
+                    (menuRun.run.title && menuRun.run.title.trim()) ||
+                      menuRun.run.goal ||
+                      menuRun.run.target,
+                  );
+                  setRenamingRun(menuRun);
+                  setMenuRun(null);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl hover:bg-[var(--bg-card)] text-[var(--text-primary)] transition"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                <span>重命名</span>
+              </button>
+
+              {topAppMode !== "pentest" && onMoveRunToProject && (
+                <>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    ref={projectSubmenuTriggerRef}
+                    type="button"
+                    onMouseEnter={() => setProjectSubmenuOpen(true)}
+                    onClick={() => setProjectSubmenuOpen((v) => !v)}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl transition ${
+                      projectSubmenuOpen
+                        ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                        : "hover:bg-[var(--bg-card)] text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Box className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <span>{menuRun.isStandalone ? "添加进项目" : "改变项目"}</span>
+                    </span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  </button>
+                </>
+              )}
+
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                type="button"
+                onMouseEnter={() => setProjectSubmenuOpen(false)}
+                onClick={() => {
+                  setDeletingRun(menuRun);
+                  setMenuRun(null);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl hover:bg-rose-500/15 text-rose-400 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除</span>
+              </button>
+            </>
+          )}
+        </PortalPopover>
+
+        {/* Claude Desktop Figs 3 & 4 Nested Project Picker Submenu (`添加进项目` / `改变项目`) */}
+        <PortalPopover
+          open={Boolean(menuRun && projectSubmenuOpen && topAppMode !== "pentest")}
+          anchorRef={projectSubmenuTriggerRef}
+          onClose={() => setProjectSubmenuOpen(false)}
+          placement="right-start"
+          offset={6}
+          className="w-64 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden text-[12.5px]"
+        >
+          {menuRun && (
+            <div>
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)]">
+                <input
+                  value={projectSubmenuSearch}
+                  onChange={(e) => setProjectSubmenuSearch(e.target.value)}
+                  placeholder="搜索或创建项目"
+                  className="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+              </div>
+              <div className="p-1.5 space-y-0.5 max-h-64 overflow-y-auto">
                 <button
                   type="button"
                   onClick={() => {
-                    setDeletingRun(menuRun);
+                    setProjectSubmenuOpen(false);
                     setMenuRun(null);
+                    onOpenCreateProjectModal();
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full hover:bg-rose-500/15 text-rose-400"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-[var(--bg-card)] text-[var(--text-primary)] transition"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>删除</span>
+                  <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>新建项目</span>
                 </button>
-              </>
-            )}
-          </PortalPopover>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                {filteredMoveProjects.length === 0 ? (
+                  <div className="px-2.5 py-2 text-[11.5px] text-[var(--text-muted)]">
+                    未找到匹配项目
+                  </div>
+                ) : (
+                  filteredMoveProjects.map((ws) => {
+                    const currentWsPath = menuRun.workspacePath || selectedWorkspace;
+                    const isCurrent =
+                      !menuRun.isStandalone &&
+                      currentWsPath.toLowerCase() === ws.path.toLowerCase();
+                    return (
+                      <button
+                        key={ws.path}
+                        type="button"
+                        onClick={() => {
+                          const fromPath = menuRun.workspacePath || selectedWorkspace;
+                          const rid = menuRun.run.id;
+                          setProjectSubmenuOpen(false);
+                          setMenuRun(null);
+                          if (!isCurrent && fromPath && onMoveRunToProject) {
+                            void onMoveRunToProject(fromPath, ws.path, rid);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-[var(--bg-card)] text-left text-[var(--text-primary)] transition"
+                      >
+                        <span className="truncate">{ws.display_name || ws.slug}</span>
+                        {isCurrent ? (
+                          <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        ) : (
+                          <Box className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </PortalPopover>
 
           {renamingRun && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">

@@ -43,6 +43,7 @@ import {
   setDefaultJevGuardMode,
   setRunPinned,
   deleteRun,
+  moveRunWorkspace,
   signalFrontendReady,
   stageLocalAttachmentPaths,
   stageWorkspaceFilesFromPaths,
@@ -2273,9 +2274,12 @@ export function App() {
     ],
   );
 
-  const handleLaunch = async (attachments?: import("./types/handler").ChatAttachmentItem[]) => {
+  const handleLaunch = async (
+    attachments?: import("./types/handler").ChatAttachmentItem[],
+    overridePrompt?: string,
+  ) => {
     const hasAttachments = Boolean(attachments && attachments.length > 0);
-    const livePrompt = promptRef.current;
+    const livePrompt = overridePrompt !== undefined ? overridePrompt : promptRef.current;
     if (!bootstrap || (!livePrompt.trim() && !hasAttachments)) return;
     const trimmedPrompt =
       livePrompt.trim() ||
@@ -2969,6 +2973,7 @@ export function App() {
       onExecuteSlashCommand={handleExecuteSlashCommand}
       planFirstActive={planFirstActive}
       onClearPlanFirst={() => setPlanFirstActive(false)}
+      mcpServers={bootstrap.mcp_servers}
       mountedMcpServers={mountedMcpServers}
       securityAlerts={visibleSecurityAlerts}
       onDismissSecurityAlert={(alertId) =>
@@ -2992,36 +2997,46 @@ export function App() {
           setPentestExtraView(null);
           setSelectedEnterpriseLabel(null);
           setDrilledProjectPath(null);
-          const nextModeWorkspaces = bootstrap.workspaces.filter(
-            (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === nextMode,
-          );
           if (nextMode === "pentest") {
-            const firstWs =
-              (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "pentest" ? activeWsObj : null) ||
-              nextModeWorkspaces[0] ||
-              null;
-            if (firstWs) {
-              setSelectedWorkspace(firstWs.path);
-              setPentestAllEnterprises(false);
-              setPentestSubView("home");
-              setSurface("project");
-              void refreshWorkspaceData(firstWs.path, null);
+            // v0.9.13: Switching from any Competition project or standalone chat into Pentest
+            // ALWAYS cleanly resets run/tab selection and opens Pentest -> 全部企业!
+            setSelectedRunId(null);
+            setActiveTabId(null);
+            setGraph(null);
+            setChatMessages([]);
+            setContextUsage(null);
+            setPentestAllEnterprises(true);
+            setPentestSubView("home");
+            setSurface("project");
+            const nextModeWorkspaces = bootstrap.workspaces.filter(
+              (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+            );
+            const firstPentestWs = nextModeWorkspaces[0] || null;
+            if (firstPentestWs) {
+              setSelectedWorkspace(firstPentestWs.path);
+              void refreshWorkspaceData(firstPentestWs.path, null);
             } else {
-              setPentestAllEnterprises(true);
-              setPentestSubView("home");
-              setSurface("project");
+              setSelectedWorkspace("");
             }
           } else {
+            const nextModeWorkspaces = bootstrap.workspaces.filter(
+              (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "contest",
+            );
             const firstContestWs =
               (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "contest" ? activeWsObj : null) ||
               nextModeWorkspaces[0] ||
               null;
-            if (firstContestWs && surface === "project") {
-              setSelectedWorkspace(firstContestWs.path);
-              void refreshWorkspaceData(firstContestWs.path, null);
-            } else if (surface === "project") {
-              setSelectedWorkspace("");
-              setSurface("welcome");
+            if (surface === "project" || surface === "task") {
+              setSelectedRunId(null);
+              setActiveTabId(null);
+              if (firstContestWs) {
+                setSelectedWorkspace(firstContestWs.path);
+                setSurface("project");
+                void refreshWorkspaceData(firstContestWs.path, null);
+              } else {
+                setSelectedWorkspace("");
+                setSurface("welcome");
+              }
             }
           }
         }}
@@ -3605,6 +3620,38 @@ export function App() {
               pushToast(`删除独立任务失败: ${String(err)}`);
             }
           }}
+          onMoveRunToProject={async (fromWsPath, toWsPath, runId) => {
+            if (!fromWsPath || !toWsPath || fromWsPath.toLowerCase() === toWsPath.toLowerCase()) {
+              return;
+            }
+            try {
+              const moved = await moveRunWorkspace(fromWsPath, toWsPath, runId);
+              const dstWs = bootstrap.workspaces.find(
+                (w) => w.path.toLowerCase() === toWsPath.toLowerCase(),
+              );
+              const dstLabel = dstWs?.display_name || dstWs?.slug || "目标项目";
+              await refreshBootstrap();
+              setOpenTabs((prev) =>
+                prev.map((t) =>
+                  t.runId === runId ? { ...t, workspacePath: toWsPath } : t,
+                ),
+              );
+              if (selectedRunId === runId) {
+                setSelectedWorkspace(toWsPath);
+                await refreshWorkspaceData(toWsPath, runId);
+              } else if (
+                selectedWorkspace.toLowerCase() === fromWsPath.toLowerCase() ||
+                selectedWorkspace.toLowerCase() === toWsPath.toLowerCase()
+              ) {
+                await refreshWorkspaceData(selectedWorkspace, selectedRunId);
+              }
+              pushToast(
+                `已将对话「${moved.title || moved.goal || runId.slice(0, 12)}」移入项目「${dstLabel}」`,
+              );
+            } catch (e) {
+              pushToast(`移动对话至项目失败: ${String(e)}`);
+            }
+          }}
           onReorderRuns={async (orderedIds) => {
             if (!selectedWorkspace) return;
             const updated = await reorderRuns(selectedWorkspace, orderedIds);
@@ -4099,6 +4146,16 @@ export function App() {
               operatorName={operatorName}
               onRefreshGraph={refreshActiveGraph}
               onRefreshFiles={handleRefreshWorkspaceFilesStable}
+              onRetryUserMessage={async (content, atts) => {
+                if (running) return;
+                pushToast("正在重做该条指令...");
+                await handleLaunch(atts, content);
+              }}
+              onEditUserMessage={async (content, atts) => {
+                if (running) return;
+                pushToast("已保存更改并重新发送...");
+                await handleLaunch(atts, content);
+              }}
               onOpenFolder={(p) =>
                 void openLocalPath(p).catch((e) =>
                   pushToast(`打开目录失败: ${String(e)}`),

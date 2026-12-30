@@ -278,7 +278,18 @@ async fn t120_full_end_to_end_pipeline_request_to_subtask_policy_exec_jev_memory
         writable_dir: rw_dir.clone(),
         lane_id: Some("1".into()),
     };
-    let argv = vec!["sh".into(), "-c".into(), "echo flag{e2e_verified_token_7788}".into()];
+    #[cfg(windows)]
+    let argv = vec![
+        "cmd".into(),
+        "/C".into(),
+        "echo flag{e2e_verified_token_7788}".into(),
+    ];
+    #[cfg(not(windows))]
+    let argv = vec![
+        "sh".into(),
+        "-c".into(),
+        "echo flag{e2e_verified_token_7788}".into(),
+    ];
     let plan = ExecutionPlan {
         call_id: "call_ok".into(),
         attempt_id: "call_ok:att_1".into(),

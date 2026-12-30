@@ -1070,11 +1070,23 @@ fn normalize_external_cli_alias(raw: &str) -> String {
 /// Scans an objective string for explicit `artifacts/...` or `scratch/...` file paths
 /// and auto-materializes the worker's output if the worker returned findings in stdout
 /// without creating the file on disk (eliminating subsequent Commander `read_file` ERR).
-fn materialize_requested_artifacts(ws: &Workspace, objective: &str, content: &str) -> Vec<String> {
+/// In CTF mode, materializes strictly inside the run's isolated topic directory so
+/// parallel/sequential challenges NEVER leak into the shared project root.
+fn materialize_requested_artifacts(
+    ws: &Workspace,
+    run_id: &str,
+    objective: &str,
+    content: &str,
+) -> Vec<String> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
+    let ctf_topic_root = if ws.is_ctf_project() && !run_id.trim().is_empty() {
+        ws.local_topic(run_id).ok().flatten()
+    } else {
+        None
+    };
     let mut created = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for raw_tok in objective.split(|c: char| {
@@ -1099,7 +1111,25 @@ fn materialize_requested_artifacts(ws: &Workspace, objective: &str, content: &st
         if !seen.insert(tok.to_string()) {
             continue;
         }
-        let full = ws.root().join(tok);
+        let full = if let Some(ref topic_root) = ctf_topic_root {
+            if let Some(rest) = tok.strip_prefix("artifacts/") {
+                topic_root.join("artifacts").join(rest)
+            } else if let Some(rest) = tok.strip_prefix("scratch/") {
+                topic_root.join("memory").join(rest)
+            } else {
+                topic_root.join("work").join(tok)
+            }
+        } else if ws.is_ctf_project() && !run_id.trim().is_empty() {
+            if let Some(rest) = tok.strip_prefix("artifacts/") {
+                ws.run_artifacts_dir(run_id).join(rest)
+            } else if let Some(rest) = tok.strip_prefix("scratch/") {
+                ws.run_scratch_dir(run_id).join(rest)
+            } else {
+                ws.run_dir(run_id).join(tok)
+            }
+        } else {
+            ws.root().join(tok)
+        };
         if !full.exists() {
             if let Some(parent) = full.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -2559,7 +2589,14 @@ where
             output_tail: truncate_preview(&final_summary, 1000),
             created_at_ms: handler_swarm::now_epoch_ms(),
         };
-        let hp = ws.scratch_dir().join(format!("handoff_{worker_id}.md"));
+        let handoff_dir = ws
+            .local_topic(run_id)
+            .ok()
+            .flatten()
+            .map(|t| t.join("memory"))
+            .unwrap_or_else(|| ws.run_scratch_dir(run_id));
+        let _ = fs::create_dir_all(&handoff_dir);
+        let hp = handoff_dir.join(format!("handoff_{worker_id}.md"));
         let _ = handoff.write_to_file(&hp);
     }
 
@@ -3147,7 +3184,8 @@ where
                     let _ = fs::create_dir_all(ws.run_artifacts_dir(run_id));
                     let _ = fs::write(&ev_path, trimmed_out);
                     let ev_str = ev_path.display().to_string();
-                    let materialized = materialize_requested_artifacts(ws, objective, trimmed_out);
+                    let materialized =
+                        materialize_requested_artifacts(ws, run_id, objective, trimmed_out);
 
                     on_swarm_event(SwarmEvent::WorkerOutput {
                         worker_id: cli.id.clone(),
@@ -3583,7 +3621,14 @@ where
                     output_tail: summary.clone(),
                     created_at_ms: handler_swarm::now_epoch_ms(),
                 };
-                let hp = ws_c.scratch_dir().join(format!("watchdog_{worker_id}.md"));
+                let handoff_dir = ws_c
+                    .local_topic(&run_c)
+                    .ok()
+                    .flatten()
+                    .map(|t| t.join("memory"))
+                    .unwrap_or_else(|| ws_c.run_scratch_dir(&run_c));
+                let _ = fs::create_dir_all(&handoff_dir);
+                let hp = handoff_dir.join(format!("watchdog_{worker_id}.md"));
                 let _ = handoff.write_to_file(&hp);
                 let retry_obj = format!("{obj}\n(Watchdog restarted clean worker; previous error: {summary})");
                 let retry = run_scoped_worker_subloop(
@@ -3614,7 +3659,7 @@ where
 
             // Auto-materialize any `artifacts/...` or `scratch/...` path requested in the branch objective
             // so the Commander never hits `read_file` NotFound right after Swarm completion.
-            let _ = materialize_requested_artifacts(&ws_c, &obj, &summary);
+            let _ = materialize_requested_artifacts(&ws_c, &run_c, &obj, &summary);
 
             (
                 idx,

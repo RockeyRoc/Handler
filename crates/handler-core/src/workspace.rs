@@ -56,7 +56,16 @@ pub fn is_ntfs_ads_name(name: &str) -> bool {
         0
     };
     let tail = &trimmed[scan_from..];
-    if let Some(colon_idx) = tail.find(':') {
+    // Handle both literal `:` and WSL DrvFs / Windows mangled `?` or U+F03A before Zone.Identifier
+    let tail_low = tail.to_ascii_lowercase();
+    if tail_low.ends_with("zone.identifier")
+        || tail_low.contains(":zone.identifier")
+        || tail_low.contains("?zone.identifier")
+        || tail_low.contains("\u{f03a}zone.identifier")
+    {
+        return true;
+    }
+    if let Some(colon_idx) = tail.find([':', '\u{f03a}']) {
         let stream = &tail[colon_idx + 1..];
         let low = stream.to_ascii_lowercase();
         if low.contains("zone.identifier")
@@ -71,7 +80,7 @@ pub fn is_ntfs_ads_name(name: &str) -> bool {
     false
 }
 
-/// Strips any trailing Windows NTFS Alternate Data Stream suffix (`:WPSSyncID`, `:Zone.Identifier`, etc.).
+/// Strips any trailing Windows NTFS Alternate Data Stream suffix (`:WPSSyncID`, `:Zone.Identifier`, `?Zone.Identifier`, etc.).
 pub fn strip_ntfs_ads_suffix(name: &str) -> &str {
     let trimmed = name.trim();
     let bytes = trimmed.as_bytes();
@@ -80,8 +89,18 @@ pub fn strip_ntfs_ads_suffix(name: &str) -> &str {
     } else {
         0
     };
-    if let Some(rel_idx) = trimmed[scan_from..].find(':') {
-        let cut = scan_from + rel_idx;
+    let tail = &trimmed[scan_from..];
+    for sep in [':', '\u{f03a}'] {
+        if let Some(rel_idx) = tail.find(sep) {
+            let cut = scan_from + rel_idx;
+            let head = trimmed[..cut].trim();
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    if let Some(q_idx) = tail.to_ascii_lowercase().find("?zone.identifier") {
+        let cut = scan_from + q_idx;
         let head = trimmed[..cut].trim();
         if !head.is_empty() {
             return head;

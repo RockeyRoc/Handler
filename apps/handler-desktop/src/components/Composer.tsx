@@ -71,6 +71,7 @@ import type {
   HostEnvironmentDto,
   InjectedUserMessageDto,
   JevGuardMode,
+  McpServerConfig,
   ProjectMode,
   PromptProfile,
   ProviderSummaryDto,
@@ -142,6 +143,7 @@ interface ComposerProps {
   onExecuteSlashCommand?: (rawCommand: string) => Promise<void> | void;
   planFirstActive?: boolean;
   onClearPlanFirst?: () => void;
+  mcpServers?: McpServerConfig[];
   mountedMcpServers?: string[];
   securityAlerts?: SecurityAlertEvent[];
   onDismissSecurityAlert?: (alertId: string) => void;
@@ -281,6 +283,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   onExecuteSlashCommand,
   planFirstActive = false,
   onClearPlanFirst,
+  mcpServers = [],
   mountedMcpServers = [],
   securityAlerts = [],
   onDismissSecurityAlert,
@@ -426,11 +429,15 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   // Goal autonomous mode is strictly opt-in (via explicit GOAL toggle or `/goal` command).
   const goalAutoActive = Boolean(goalModeEnabled);
 
-  // Unified `/` Slash Command Palette (Core Commands + Mode-filtered Skills).
+  // Unified `/` Slash Command Palette (Core Commands + `/mcp` interactive server picker + All Skills).
   // Strictly aligned with T93/T108/UI-2: URLs and local filesystem paths (`/etc/passwd`, `/foo.py`) never open the palette.
   const slashQuery = useMemo(() => {
     const trimmed = prompt.trimStart();
     if (!trimmed.startsWith("/")) return null;
+    const mcpMatch = trimmed.match(/^\/mcp(?:\s+([A-Za-z0-9_.-]*)|\s+)?$/i);
+    if (mcpMatch) {
+      return trimmed.slice(1);
+    }
     if (/\s/.test(trimmed)) return null;
     const rest = trimmed.slice(1);
     if (/[\\/.:?#]/.test(rest)) return null;
@@ -440,8 +447,14 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
 
   const slashResults = useMemo(() => {
     if (slashQuery === null || slashDismissed) return null;
-    return filterSlashPaletteItems(slashQuery, skills, effectiveProjectMode);
-  }, [slashQuery, slashDismissed, skills, effectiveProjectMode]);
+    return filterSlashPaletteItems(
+      slashQuery,
+      skills,
+      effectiveProjectMode,
+      mcpServers,
+      mountedMcpServers,
+    );
+  }, [slashQuery, slashDismissed, skills, effectiveProjectMode, mcpServers, mountedMcpServers]);
 
   useEffect(() => {
     setSlashActiveIndex(0);
@@ -485,6 +498,21 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       const rest = prompt.trimStart().replace(/^\/\S*\s*/, "");
       const chip = `@[skill:${slug}|${slug}]`;
       onPromptChange(`${chip} ${rest}`);
+      textareaRef.current?.focus();
+      return;
+    }
+
+    if (item.group === "mcp") {
+      onPromptChange("");
+      setSlashDismissed(true);
+      void onExecuteSlashCommand?.(item.command);
+      textareaRef.current?.focus();
+      return;
+    }
+
+    if (item.id === "mcp") {
+      onPromptChange("/mcp ");
+      setSlashDismissed(false);
       textareaRef.current?.focus();
       return;
     }
@@ -949,11 +977,12 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         className="hidden"
       />
 
-      {/* Unified Minimalist-Icon `/` Slash Command Palette */}
+      {/* Unified Minimalist-Icon `/` Slash Command Palette (Core + `/mcp` Picker + All Skills) */}
       {slashResults && slashResults.flat.length > 0 && (
         <SlashCommandPalette
           query={slashQuery ?? ""}
           coreItems={slashResults.core}
+          mcpItems={slashResults.mcp}
           skillItems={slashResults.skills}
           activeIndex={Math.min(slashActiveIndex, slashResults.flat.length - 1)}
           projectMode={effectiveProjectMode}

@@ -263,7 +263,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
               }}
               className={`relative p-1.5 rounded-lg transition ${
                 isOverviewPanelActive
-                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-2 ring-[#2563eb]"
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
               }`}
               title={isOverviewPanelActive ? "收起会话概述" : "打开会话概述（进度 / 子智能体 / 后台任务）"}

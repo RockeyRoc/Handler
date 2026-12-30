@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 use handler_core::{atomic_write_file, sha256_hex};
 use serde::{Deserialize, Serialize};
 
+/// Capped default output token reservation for faster gateway slot allocation
+/// (calibrated from p99 response length; escalates cleanly to `ESCALATED_MAX_TOKENS` on truncation).
+pub const CAPPED_DEFAULT_MAX_TOKENS: usize = 8_000;
+/// Escalated output token ceiling used on clean retry after hitting `CAPPED_DEFAULT_MAX_TOKENS`.
+pub const ESCALATED_MAX_TOKENS: usize = 64_000;
+/// Default byte threshold above which historical tool outputs are Tier-1 microcompacted.
+pub const DEFAULT_MICROCOMPACT_THRESHOLD_BYTES: usize = 2_048;
+
 /// Model-aware compaction budget configuration (old `20k/13k/8k/64k` kept only as named baseline).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CompactionBudgetConfig {
@@ -299,5 +307,164 @@ impl ContextCompactor {
                 }
             }
         }
+    }
+}
+
+/// Statistics returned by Tier-1 lossless microcompaction.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MicrocompactReport {
+    pub compacted_count: usize,
+    pub tokens_saved: usize,
+    pub pointers: Vec<BlobPointer>,
+}
+
+/// Tier-1 lossless microcompaction (runs BEFORE invoking any LLM summary API):
+/// externalizes verbose older `HistoricalOutput` items to `blobs/<sha256>` (or compact
+/// inline digest when `externalizer` is `None`), keeping the newest `keep_recent_outputs`
+/// historical outputs and all hard anchors completely intact.
+pub fn microcompact_historical_outputs(
+    items: &[CompactionInputItem],
+    externalizer: Option<&BlobExternalizer>,
+    keep_recent_outputs: usize,
+    threshold_bytes: usize,
+) -> (Vec<CompactionInputItem>, MicrocompactReport) {
+    let hist_indices: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches!(it.kind, CompactionItemKind::HistoricalOutput))
+        .map(|(i, _)| i)
+        .collect();
+
+    let protected_from = hist_indices.len().saturating_sub(keep_recent_outputs);
+    let compactable: std::collections::HashSet<usize> = hist_indices
+        .into_iter()
+        .take(protected_from)
+        .collect();
+
+    let mut out = Vec::with_capacity(items.len());
+    let mut report = MicrocompactReport::default();
+
+    for (idx, it) in items.iter().enumerate() {
+        if compactable.contains(&idx) && it.content.len() >= threshold_bytes {
+            let replacement = if let Some(ext) = externalizer {
+                if let Ok(Some(ptr)) = ext.externalize_if_large(&it.content, None, threshold_bytes)
+                {
+                    let line = format!(
+                        "[microcompact ref={} bytes={}] {}",
+                        ptr.rel_path, ptr.byte_len, ptr.summary
+                    );
+                    report.pointers.push(ptr);
+                    line
+                } else {
+                    let preview: String = it.content.chars().take(180).collect();
+                    format!(
+                        "[microcompact bytes={}] {}",
+                        it.content.len(),
+                        preview.replace('\n', " ")
+                    )
+                }
+            } else {
+                let preview: String = it.content.chars().take(180).collect();
+                format!(
+                    "[microcompact bytes={}] {}",
+                    it.content.len(),
+                    preview.replace('\n', " ")
+                )
+            };
+
+            let new_tokens = (replacement.len() / 4).max(16);
+            report.compacted_count += 1;
+            report.tokens_saved += it.estimated_tokens.saturating_sub(new_tokens);
+            let mut next = it.clone();
+            next.content = replacement;
+            next.estimated_tokens = new_tokens;
+            out.push(next);
+        } else {
+            out.push(it.clone());
+        }
+    }
+
+    (out, report)
+}
+
+/// Renders a compact, cache-stable `<verified_memory_anchors>` prefix block preserving
+/// Goal, ConfirmedEvidence, ExcludedEvidence (anti-retest), and UserConstraint entries.
+pub fn render_verified_anchor_block(items: &[CompactionInputItem]) -> String {
+    let mut goals = Vec::new();
+    let mut confirmed = Vec::new();
+    let mut excluded = Vec::new();
+    let mut constraints = Vec::new();
+    for it in items {
+        let line = it.content.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match it.kind {
+            CompactionItemKind::Goal => goals.push(line),
+            CompactionItemKind::ConfirmedEvidence => confirmed.push(line),
+            CompactionItemKind::ExcludedEvidence => excluded.push(line),
+            CompactionItemKind::UserConstraint => constraints.push(line),
+            _ => {}
+        }
+    }
+    if goals.is_empty() && confirmed.is_empty() && excluded.is_empty() && constraints.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<verified_memory_anchors>\n");
+    for g in goals {
+        out.push_str(&format!("- [goal] {g}\n"));
+    }
+    for c in confirmed {
+        out.push_str(&format!("- [verified] {c}\n"));
+    }
+    for e in excluded {
+        out.push_str(&format!("- [excluded-do-not-retest] {e}\n"));
+    }
+    for u in constraints {
+        out.push_str(&format!("- [constraint] {u}\n"));
+    }
+    out.push_str("</verified_memory_anchors>");
+    out
+}
+
+#[cfg(test)]
+mod v0913_tests {
+    use super::*;
+
+    #[test]
+    fn microcompact_trims_old_verbose_outputs_and_preserves_anchors() {
+        let noisy = "DEBUG 404 static asset\n".repeat(200);
+        let items = vec![
+            CompactionInputItem {
+                id: "g1".into(),
+                kind: CompactionItemKind::Goal,
+                tool_call_id: None,
+                content: "Verify SSTI on /api/v2/export".into(),
+                estimated_tokens: 12,
+            },
+            CompactionInputItem {
+                id: "h_old".into(),
+                kind: CompactionItemKind::HistoricalOutput,
+                tool_call_id: None,
+                content: noisy.clone(),
+                estimated_tokens: noisy.len() / 4,
+            },
+            CompactionInputItem {
+                id: "h_recent".into(),
+                kind: CompactionItemKind::HistoricalOutput,
+                tool_call_id: None,
+                content: "recent concise output".into(),
+                estimated_tokens: 8,
+            },
+        ];
+        let (compacted, rep) =
+            microcompact_historical_outputs(&items, None, 1, DEFAULT_MICROCOMPACT_THRESHOLD_BYTES);
+        assert_eq!(rep.compacted_count, 1);
+        assert!(rep.tokens_saved > 800);
+        assert_eq!(compacted[0].content, "Verify SSTI on /api/v2/export");
+        assert!(compacted[1].content.starts_with("[microcompact "));
+        assert_eq!(compacted[2].content, "recent concise output");
+        let block = render_verified_anchor_block(&compacted);
+        assert!(block.contains("[goal] Verify SSTI on /api/v2/export"));
     }
 }

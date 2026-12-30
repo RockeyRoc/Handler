@@ -706,7 +706,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             {/* Embedded Composer */}
             {composerElement}
 
-            {/* Fig 10 Claude Desktop Multi-Folder Bar (`添加文件夹 ⌄` right below Project Home Composer) */}
+            {/* Fig 10 Claude Desktop Multi-Folder Bar (`添加文件夹 ⌄` right below Project Home Composer — linked folders kept inside dropdown) */}
             <div className="flex flex-wrap items-center gap-2 -mt-3 px-1">
               <button
                 ref={folderBtnRef}
@@ -720,34 +720,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                 </span>
                 <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
-
-              {linkedFolders.slice(0, 4).map((fp) => {
-                const bname = fp.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || fp;
-                return (
-                  <span
-                    key={fp}
-                    className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] max-w-[200px]"
-                    title={fp}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void openLocalPath(fp).catch(() => {})}
-                      className="inline-flex items-center gap-1 min-w-0 hover:text-[var(--text-primary)] transition"
-                    >
-                      <Folder className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
-                      <span className="truncate">{bname}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemoveLinkedFolder(fp)}
-                      className="text-[var(--text-muted)] hover:text-rose-400 transition shrink-0"
-                      title="取消关联"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                );
-              })}
 
               <PortalPopover
                 open={folderMenuOpen}

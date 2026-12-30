@@ -9,8 +9,10 @@ pub mod rewind;
 pub mod scoped_store;
 
 pub use compaction::{
-    BlobExternalizer, BlobPointer, CompactionBudgetConfig, CompactionCircuitBreaker,
-    CompactionInputItem, CompactionResult, ContextCompactor,
+    microcompact_historical_outputs, render_verified_anchor_block, BlobExternalizer, BlobPointer,
+    CompactionBudgetConfig, CompactionCircuitBreaker, CompactionInputItem, CompactionResult,
+    ContextCompactor, MicrocompactReport, CAPPED_DEFAULT_MAX_TOKENS,
+    DEFAULT_MICROCOMPACT_THRESHOLD_BYTES, ESCALATED_MAX_TOKENS,
 };
 pub use crash_journal::{
     CrashJournal, CrashPhase, CrashRecord, ReconcileAction, ReconcileReport,

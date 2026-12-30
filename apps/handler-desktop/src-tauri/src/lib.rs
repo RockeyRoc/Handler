@@ -457,6 +457,7 @@ pub fn run() {
             commands::rename_run,
             commands::set_run_pinned,
             commands::delete_run,
+            commands::move_run_workspace,
             commands::reorder_runs,
             commands::search_online_skills,
             commands::upload_skill_archive,

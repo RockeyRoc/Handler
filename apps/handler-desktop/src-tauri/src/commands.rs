@@ -286,6 +286,27 @@ pub async fn delete_run(
 }
 
 #[tauri::command]
+pub async fn move_run_workspace(
+    state: State<'_, DesktopState>,
+    from_workspace_path: String,
+    to_workspace_path: String,
+    run_id: String,
+) -> Result<RunRecord, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<RunRecord, String> {
+        state
+            .move_run_workspace(
+                &PathBuf::from(from_workspace_path),
+                &PathBuf::from(to_workspace_path),
+                &run_id,
+            )
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
 pub async fn reorder_runs(
     state: State<'_, DesktopState>,
     workspace_path: String,

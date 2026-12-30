@@ -1254,6 +1254,33 @@ export async function deleteRun(
   return listRuns(workspacePath);
 }
 
+export async function moveRunWorkspace(
+  fromWorkspacePath: string,
+  toWorkspacePath: string,
+  runId: string,
+): Promise<RunRecord> {
+  if (isTauriRuntime()) {
+    return invoke<RunRecord>("move_run_workspace", {
+      fromWorkspacePath,
+      toWorkspacePath,
+      runId,
+    });
+  }
+  const g = demoGraphStore[runId];
+  if (g) {
+    return g.run;
+  }
+  return {
+    id: runId,
+    target: toWorkspacePath,
+    goal: "moved",
+    mode: "offline_solo",
+    model_profile: "default",
+    status: "completed",
+    created_at: new Date().toISOString(),
+  };
+}
+
 export async function reorderRuns(
   workspacePath: string,
   orderedIds: string[],

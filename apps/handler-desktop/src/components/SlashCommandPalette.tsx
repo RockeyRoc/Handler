@@ -11,7 +11,7 @@ import {
   Target,
   Users,
 } from "lucide-react";
-import type { ProjectMode, SkillIndexEntry } from "../types/handler";
+import type { McpServerConfig, ProjectMode, SkillIndexEntry } from "../types/handler";
 
 export type CoreSlashCommandId =
   | "find-skill"
@@ -26,13 +26,15 @@ export type CoreSlashCommandId =
 
 export interface SlashPaletteItem {
   id: string;
-  group: "core" | "skill";
+  group: "core" | "skill" | "mcp";
   command: string;
   argHint?: string;
   description: string;
   needsArg?: boolean;
-  iconKey: CoreSlashCommandId | "skill";
+  iconKey: CoreSlashCommandId | "skill" | "mcp";
   category?: string;
+  mounted?: boolean;
+  transport?: string;
   keywords: string[];
 }
 
@@ -225,12 +227,101 @@ function skillModeBoost(skill: SkillIndexEntry, projectMode?: ProjectMode): numb
   return 0;
 }
 
+const BUILTIN_MCP_FALLBACKS: { name: string; transport: string; desc: string }[] = [
+  { name: "cve", transport: "builtin", desc: "内置 CVE 漏洞情报与最新 PoC 检索 MCP" },
+  { name: "kb", transport: "builtin", desc: "内置离线安全知识库与方法论检索 MCP" },
+  { name: "docker", transport: "builtin", desc: "内置隔离容器沙箱工具链 MCP" },
+  { name: "kali-mcp", transport: "builtin", desc: "内置 Kali Linux 攻防工具桥接 MCP" },
+];
+
 export function filterSlashPaletteItems(
   rawQuery: string,
   skills: SkillIndexEntry[],
   projectMode?: ProjectMode,
-): { core: SlashPaletteItem[]; skills: SlashPaletteItem[]; flat: SlashPaletteItem[] } {
-  const q = rawQuery.trim().replace(/^\/+/, "").toLowerCase();
+  mcpServers: McpServerConfig[] = [],
+  mountedMcpServers: string[] = [],
+): {
+  core: SlashPaletteItem[];
+  mcp: SlashPaletteItem[];
+  skills: SlashPaletteItem[];
+  flat: SlashPaletteItem[];
+} {
+  const cleaned = rawQuery.replace(/^\/+/, "");
+  const trimmed = cleaned.trim().toLowerCase();
+  const isMcpPickerMode =
+    trimmed === "mcp" ||
+    cleaned.toLowerCase().startsWith("mcp ") ||
+    trimmed.startsWith("mcp:");
+  const mcpSubQuery = isMcpPickerMode
+    ? cleaned.replace(/^mcp[\s:]*/i, "").trim().toLowerCase()
+    : trimmed;
+
+  const mountedSet = new Set(mountedMcpServers.map((s) => s.toLowerCase()));
+  const mergedMcps: { name: string; transport: string; desc: string; offlineSafe: boolean }[] = [];
+  const seenMcp = new Set<string>();
+  for (const s of mcpServers) {
+    const key = s.name.trim().toLowerCase();
+    if (!key || seenMcp.has(key)) continue;
+    seenMcp.add(key);
+    mergedMcps.push({
+      name: s.name.trim(),
+      transport: s.transport || "stdio",
+      desc: s.url
+        ? `${s.transport.toUpperCase()} · ${s.url}`
+        : s.command
+          ? `${s.transport.toUpperCase()} · ${s.command}`
+          : `${s.transport.toUpperCase()} MCP 服务`,
+      offlineSafe: Boolean(s.offline_safe),
+    });
+  }
+  for (const b of BUILTIN_MCP_FALLBACKS) {
+    if (!seenMcp.has(b.name.toLowerCase())) {
+      seenMcp.add(b.name.toLowerCase());
+      mergedMcps.push({
+        name: b.name,
+        transport: b.transport,
+        desc: b.desc,
+        offlineSafe: true,
+      });
+    }
+  }
+
+  const mcpCandidates: SlashPaletteItem[] = isMcpPickerMode
+    ? mergedMcps
+        .map((srv) => {
+          const score = mcpSubQuery
+            ? fuzzyScore(mcpSubQuery, [srv.name, srv.transport, srv.desc])
+            : 50 + (mountedSet.has(srv.name.toLowerCase()) ? 20 : 0);
+          return { srv, score };
+        })
+        .filter((x) => !mcpSubQuery || x.score > 0)
+        .sort(
+          (a, b) =>
+            b.score - a.score || a.srv.name.localeCompare(b.srv.name),
+        )
+        .map<SlashPaletteItem>(({ srv }) => ({
+          id: `mcp:${srv.name}`,
+          group: "mcp",
+          command: `/mcp ${srv.name}`,
+          description: srv.desc,
+          needsArg: false,
+          iconKey: "mcp",
+          mounted: mountedSet.has(srv.name.toLowerCase()),
+          transport: srv.transport,
+          keywords: [srv.name, srv.transport, "mcp", srv.offlineSafe ? "offline" : "online"],
+        }))
+    : [];
+
+  if (isMcpPickerMode) {
+    return {
+      core: [],
+      mcp: mcpCandidates,
+      skills: [],
+      flat: mcpCandidates,
+    };
+  }
+
+  const q = trimmed;
 
   const coreScored = CORE_SLASH_COMMANDS.map((cmd, idx) => ({
     cmd,
@@ -276,6 +367,7 @@ export function filterSlashPaletteItems(
 
   return {
     core: coreScored,
+    mcp: [],
     skills: skillCandidates,
     flat: [...coreScored, ...skillCandidates],
   };
@@ -310,6 +402,7 @@ function renderPaletteIcon(iconKey: SlashPaletteItem["iconKey"]): React.ReactNod
 interface SlashCommandPaletteProps {
   query: string;
   coreItems: SlashPaletteItem[];
+  mcpItems?: SlashPaletteItem[];
   skillItems: SlashPaletteItem[];
   activeIndex: number;
   projectMode?: ProjectMode;
@@ -320,6 +413,7 @@ interface SlashCommandPaletteProps {
 export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
   query,
   coreItems,
+  mcpItems = [],
   skillItems,
   activeIndex,
   projectMode,
@@ -332,11 +426,15 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
     activeRef.current?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  const totalCount = coreItems.length + skillItems.length;
+  const totalCount = coreItems.length + mcpItems.length + skillItems.length;
   if (totalCount === 0) return null;
 
   const renderRow = (item: SlashPaletteItem, flatIdx: number) => {
     const isActive = flatIdx === activeIndex;
+    const displayLabel =
+      item.group === "mcp"
+        ? item.command.replace(/^\/mcp\s+/i, "")
+        : item.command.replace(/^\//, "");
     return (
       <button
         key={item.id}
@@ -364,7 +462,7 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
         <span className="min-w-0 flex-1 flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 truncate">
             <span className={`font-mono text-[12.5px] truncate ${isActive ? "text-white font-medium" : "text-[var(--text-primary)]"}`}>
-              {item.command.replace(/^\//, "")}
+              {displayLabel}
             </span>
             {item.argHint && (
               <span className={`font-mono text-[11px] ${isActive ? "text-white/80" : "text-[var(--text-muted)]"}`}>
@@ -372,12 +470,27 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
               </span>
             )}
           </span>
+          {item.group === "mcp" && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-mono shrink-0 ${
+                item.mounted
+                  ? isActive
+                    ? "bg-white/20 text-white"
+                    : "bg-emerald-500/20 text-emerald-300"
+                  : isActive
+                    ? "bg-white/15 text-white/90"
+                    : "bg-white/[0.06] text-[var(--text-muted)]"
+              }`}
+            >
+              {item.mounted ? "已挂载" : item.transport || "mcp"}
+            </span>
+          )}
         </span>
       </button>
     );
   };
 
-  const allFlat = [...coreItems, ...skillItems];
+  const allFlat = [...coreItems, ...mcpItems, ...skillItems];
   const activeItem = allFlat[Math.min(Math.max(activeIndex, 0), allFlat.length - 1)] ?? null;
 
   return (
@@ -386,9 +499,9 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
       aria-label="斜杠命令面板"
       className="mb-2 flex items-end gap-2 z-40 animate-popover-in"
     >
-      {/* Left floating list matching reference video frame_010 (#262624 card, #3b82f6 active row) */}
-      <div className="w-full sm:w-[276px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
-        <div className="max-h-[310px] overflow-y-auto p-1.5 space-y-1.5">
+      {/* Left floating list matching Claude Code slash selector */}
+      <div className="w-full sm:w-[292px] rounded-xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+        <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-1.5">
           {coreItems.length > 0 && (
             <div className="space-y-0.5">
               <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
@@ -399,9 +512,22 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
             </div>
           )}
 
-          {skillItems.length > 0 && (
+          {mcpItems.length > 0 && (
             <div className="space-y-0.5">
               {coreItems.length > 0 && (
+                <div className="mx-1.5 border-t border-[var(--border-subtle)]" />
+              )}
+              <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>MCP 服务 ({mcpItems.length})</span>
+                <span className="font-mono text-[9.5px]">回车按需挂载</span>
+              </div>
+              {mcpItems.map((item, i) => renderRow(item, coreItems.length + i))}
+            </div>
+          )}
+
+          {skillItems.length > 0 && (
+            <div className="space-y-0.5">
+              {(coreItems.length > 0 || mcpItems.length > 0) && (
                 <div className="mx-1.5 border-t border-[var(--border-subtle)]" />
               )}
               <div className="px-2 pt-0.5 pb-0.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
@@ -413,7 +539,9 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
                   </span>
                 )}
               </div>
-              {skillItems.map((item, i) => renderRow(item, coreItems.length + i))}
+              {skillItems.map((item, i) =>
+                renderRow(item, coreItems.length + mcpItems.length + i),
+              )}
             </div>
           )}
         </div>

@@ -495,6 +495,9 @@ impl DesktopState {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("attachment.bin");
+            if handler_core::is_ntfs_ads_name(name) {
+                continue;
+            }
             let item = self.persist_composer_attachment_from_path(workspace_path, name, &src)?;
             out.push(item);
         }

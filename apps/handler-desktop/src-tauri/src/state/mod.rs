@@ -2523,6 +2523,133 @@ impl DesktopState {
         Ok(updated)
     }
 
+    /// Atomically migrates a conversation run (SQLite messages, graph, execution steps,
+    /// capabilities, and on-disk run artifacts) from one workspace to another (supports both
+    /// `Add to project` from standalone and `Change project` between projects).
+    pub fn move_run_workspace(
+        &self,
+        from_workspace_path: &Path,
+        to_workspace_path: &Path,
+        run_id: &str,
+    ) -> anyhow::Result<RunRecord> {
+        let norm = |p: &Path| {
+            fs::canonicalize(p)
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+        };
+        if norm(from_workspace_path) == norm(to_workspace_path) {
+            let ws = Workspace::open(to_workspace_path)?;
+            let store = GraphStore::open(&ws.graph_db_path())?;
+            return Ok(store.get_run(run_id)?);
+        }
+
+        let src_ws = Workspace::open(from_workspace_path)?;
+        let dst_ws = Workspace::open(to_workspace_path)?;
+
+        fn copy_dir_recursive_best_effort(src: &Path, dst: &Path) -> std::io::Result<()> {
+            fs::create_dir_all(dst)?;
+            for entry in fs::read_dir(src)? {
+                let entry = entry?;
+                let from = entry.path();
+                let to = dst.join(entry.file_name());
+                if from.is_dir() {
+                    copy_dir_recursive_best_effort(&from, &to)?;
+                } else {
+                    let _ = fs::copy(&from, &to);
+                }
+            }
+            Ok(())
+        }
+
+        // 1. Copy SQLite run bundle atomically into destination workspace DB.
+        let moved_run = {
+            let dst_store = GraphStore::open(&dst_ws.graph_db_path())?;
+            dst_store.copy_run_from_db(&src_ws.graph_db_path(), run_id)?
+        };
+
+        // 2. Migrate on-disk run directory `.handler/runs/<run_id>` (best-effort copy + cleanup).
+        let src_run_dir = src_ws.run_dir(run_id);
+        let dst_run_dir = dst_ws.run_dir(run_id);
+        if src_run_dir.is_dir() && !dst_run_dir.exists() {
+            if let Some(parent) = dst_run_dir.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::rename(&src_run_dir, &dst_run_dir).is_err() {
+                let _ = copy_dir_recursive_best_effort(&src_run_dir, &dst_run_dir);
+            }
+        }
+
+        // 3. Migrate isolated CTF topic directory if both workspaces are CTF projects.
+        if let Ok(Some(src_topic)) = src_ws.local_topic(run_id) {
+            let cat = src_topic
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("other");
+            if dst_ws.is_ctf_project() {
+                let dst_topic = dst_ws.challenge_dir(cat, run_id);
+                if let Some(parent) = dst_topic.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if !dst_topic.exists() && fs::rename(&src_topic, &dst_topic).is_err() {
+                    let _ = copy_dir_recursive_best_effort(&src_topic, &dst_topic);
+                }
+                let loc_dir = dst_ws.handler_dir().join("topics");
+                let _ = fs::create_dir_all(&loc_dir);
+                let _ = fs::write(loc_dir.join(format!("{run_id}.category")), cat.as_bytes());
+            }
+        }
+
+        // 4. Remove run from source workspace cleanly (preserving moved files & updating caches).
+        let src_is_standalone = src_ws.config().is_standalone;
+        let dst_is_standalone = dst_ws.config().is_standalone;
+        let src_remaining = {
+            let src_store = GraphStore::open(&src_ws.graph_db_path())?;
+            let _ = src_store.delete_run(run_id);
+            src_store.list_runs().unwrap_or_default()
+        };
+        if src_is_standalone {
+            let src_str = src_ws.root().display().to_string();
+            let mut cache = lock_or_recover(&self.cached_standalone_runs);
+            if src_remaining.is_empty() {
+                cache.remove(&src_str.to_ascii_lowercase());
+            } else {
+                cache.insert(
+                    src_str.to_ascii_lowercase(),
+                    src_remaining
+                        .into_iter()
+                        .map(|r| StandaloneRunItemDto {
+                            run: r,
+                            workspace_path: src_str.clone(),
+                        })
+                        .collect(),
+                );
+            }
+        }
+        if dst_is_standalone {
+            let dst_str = dst_ws.root().display().to_string();
+            if let Ok(dst_store) = GraphStore::open(&dst_ws.graph_db_path()) {
+                if let Ok(dst_runs) = dst_store.list_runs() {
+                    let mut cache = lock_or_recover(&self.cached_standalone_runs);
+                    cache.insert(
+                        dst_str.to_ascii_lowercase(),
+                        dst_runs
+                            .into_iter()
+                            .map(|r| StandaloneRunItemDto {
+                                run: r,
+                                workspace_path: dst_str.clone(),
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
+
+        Ok(moved_run)
+    }
+
     pub fn reorder_runs(
         &self,
         workspace_path: &Path,

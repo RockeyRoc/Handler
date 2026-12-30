@@ -112,6 +112,8 @@ pub fn classify_ctf_challenge(
             &[
                 "prompt injection", "jailbreak", "llm", "system prompt", "ai security",
                 "guardrail", "rag", "model weights", "onnx", "safetensors", "gguf", "agent",
+                "modelgate", "ai01", "ai02", "ai03", "ai04", "pytorch", "keras", "pickle",
+                "adversarial", "backdoor",
             ],
         ),
         (
@@ -127,7 +129,7 @@ pub fn classify_ctf_challenge(
             4.0,
             &[
                 "reverse", "rev", "crackme", "keygen", "decompile", "ida", "ghidra", "unpack",
-                "obfuscat", "vm ", "wasm", "apk", "firmware", "逆向", "脱壳",
+                "obfuscat", "vm ", "wasm", "apk", "firmware", "逆向", "脱壳", "keeper",
             ],
         ),
         (
@@ -136,6 +138,8 @@ pub fn classify_ctf_challenge(
             &[
                 "crypto", "rsa", "aes", "ecdsa", "elliptic", "lattice", "lll", "prng", "lcg",
                 "xor", "cipher", "diffie", "elgamal", "modulo", "prime", "密码", "椭圆曲线",
+                "kyber", "ml-kem", "dilithium", "arx", "zuc", "chacha", "salsa", "sm4",
+                "coppersmith", "ecc", "carryover",
             ],
         ),
         (
@@ -144,7 +148,8 @@ pub fn classify_ctf_challenge(
             &[
                 "web", "sqli", "sql injection", "xss", "ssrf", "ssti", "csrf", "php", "flask",
                 "django", "fastapi", "express", "nginx", "jwt", "graphql", "http://", "https://",
-                "cookie", "deserializ", "rce", "upload",
+                "cookie", "deserializ", "rce", "upload", "web_", "-web", "phantomclass",
+                "servlet", "spring", "shiro", "tomcat", "snaplink", "yiyu",
             ],
         ),
         (

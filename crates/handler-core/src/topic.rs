@@ -23,7 +23,7 @@ fn check_id(id: &str) -> io::Result<()> {
 }
 
 fn category(text: &str) -> &'static str {
-    // Only literal category tokens in the first line, not substrings of hostnames.
+    // 1. Literal category tokens in the first line take immediate priority.
     for word in text
         .lines()
         .next()
@@ -38,7 +38,13 @@ fn category(text: &str) -> &'static str {
             return cat;
         }
     }
-    "other"
+    // 2. Fallback to deterministic multi-signal CTF classifier (prevents e.g. kyber-drift / modelgate-ai03 -> other).
+    let res = crate::classify_ctf_challenge(text, "", &[], None);
+    CTF_STANDARD_CATEGORIES
+        .iter()
+        .copied()
+        .find(|&c| c == res.category)
+        .unwrap_or("other")
 }
 
 fn no_link(p: &Path) -> io::Result<()> {
@@ -154,6 +160,19 @@ impl Workspace {
             path.to_owned()
         } else if path.starts_with("challenges") {
             self.root().join(path)
+        } else if root != self.run_dir(id)
+            && matches!(
+                path.components().next(),
+                Some(Component::Normal(s))
+                    if matches!(
+                        s.to_str(),
+                        Some("work" | "artifacts" | "attachments" | "memory" | "writeups")
+                    )
+            )
+        {
+            // Prevent double-nesting such as `challenges/<cat>/<id>/work/work/...`
+            // when a tool passes a topic-relative path already prefixed with `work/`.
+            root.join(path)
         } else {
             base.join(path)
         };
@@ -180,6 +199,9 @@ impl Workspace {
         };
         let dst = below(&dir, Path::new("attachments"))?;
         for item in items {
+            if crate::is_ntfs_ads_name(&item.name) || crate::is_ntfs_ads_name(&item.path) {
+                continue;
+            }
             let source = Path::new(&item.path);
             let relative = source.strip_prefix(self.root()).unwrap_or(source);
             let path = below(self.root(), relative)?;

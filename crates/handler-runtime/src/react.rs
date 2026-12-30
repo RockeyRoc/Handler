@@ -824,9 +824,13 @@ pub async fn run_streaming_react_turn(
 
         let mut results_by_idx: BTreeMap<usize, (String, String, String, bool, u64)> = BTreeMap::new();
 
-        // 1. Run all parallel-safe read-only tool calls concurrently!
+        // 1. Run all parallel-safe read-only tool calls concurrently, deduplicating identical
+        //    in-batch read-only calls (prevents redundant duplicate probes observed in live A/B).
         let mut join_set: JoinSet<(usize, String, String, String, bool, u64)> = JoinSet::new();
         let mut sequential_calls = Vec::new();
+        let mut ro_dedup_owner: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut ro_dedup_mirrors: Vec<(usize, String, String, usize)> = Vec::new();
         for (idx, tc, args, parallel) in parsed_calls {
             let tool_item_id = format!("tool_{}_{}", step_idx, idx);
             runtime.emit(RuntimeEvent::ItemStarted {
@@ -841,6 +845,12 @@ pub async fn run_streaming_react_turn(
                 ),
             });
             if parallel {
+                let dedup_key = format!("{}::{}", tc.name, args);
+                if let Some(&owner_idx) = ro_dedup_owner.get(&dedup_key) {
+                    ro_dedup_mirrors.push((idx, tc.id.clone(), tc.name.clone(), owner_idx));
+                    continue;
+                }
+                ro_dedup_owner.insert(dedup_key, idx);
                 let run_id_c = req.thread_id.clone();
                 let scope_c = target_scope.clone();
                 let tc_id = tc.id.clone();
@@ -876,6 +886,20 @@ pub async fn run_streaming_react_turn(
                     ),
                 });
                 results_by_idx.insert(idx, (tc_id, tc_name, out, cached, ms));
+            }
+        }
+
+        for (dup_idx, tc_id, tc_name, owner_idx) in ro_dedup_mirrors {
+            if let Some((_, _, owner_out, _, _)) = results_by_idx.get(&owner_idx).cloned() {
+                let tool_item_id = format!("tool_{}_{}", step_idx, dup_idx);
+                runtime.emit(RuntimeEvent::ItemCompleted {
+                    thread_id: req.thread_id.clone(),
+                    turn_id: turn_id.to_string(),
+                    item_id: tool_item_id,
+                    status: "completed".to_string(),
+                    summary: format!("{tc_name} (0ms, cache=DEDUP)"),
+                });
+                results_by_idx.insert(dup_idx, (tc_id, tc_name, owner_out, true, 0));
             }
         }
 

@@ -10,6 +10,8 @@ import {
   FileText,
   FolderOpen,
   Loader2,
+  Pencil,
+  RotateCcw,
   X,
 } from "lucide-react";
 import {
@@ -26,6 +28,7 @@ import { ShimmerText } from "./ShimmerText";
 import type { TimelineToolStepV090 } from "../types/protocolV090";
 import type {
   ActivityLogEntry,
+  ChatAttachmentItem,
   ChatMessageRecord,
   DrawerTab,
   EvidencePreviewDto,
@@ -89,6 +92,8 @@ interface TaskWorkbenchViewProps {
   operatorName: string;
   onRefreshGraph: () => Promise<void>;
   onRefreshFiles: () => Promise<void>;
+  onRetryUserMessage?: (content: string, attachments?: ChatAttachmentItem[]) => Promise<void> | void;
+  onEditUserMessage?: (content: string, attachments?: ChatAttachmentItem[]) => Promise<void> | void;
   onOpenFolder?: (path: string) => void;
   onStatusToast: (msg: string) => void;
   overlayBlocked?: boolean;
@@ -354,6 +359,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   operatorName,
   onRefreshGraph,
   onRefreshFiles,
+  onRetryUserMessage,
+  onEditUserMessage,
   onOpenFolder,
   onStatusToast,
   overlayBlocked = false,
@@ -649,6 +656,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   const [openThinkMap, setOpenThinkMap] = useState<Record<string, boolean>>({});
   const [liveThinkingOpen, setLiveThinkingOpen] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [editingUserMsgId, setEditingUserMsgId] = useState<string | null>(null);
+  const [editingUserDraft, setEditingUserDraft] = useState<string>("");
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [previewEvidence, setPreviewEvidence] = useState<{
     path: string;
@@ -1069,10 +1078,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           } py-6 space-y-6 min-w-0`}
         >
           <div className="max-w-[740px] mx-auto space-y-6 min-w-0 max-w-full break-words">
-            {chatMessages.map((msg) => {
+            {chatMessages.map((msg, msgIdx) => {
               if (msg.role === "user") {
                 const isMidRunInjection = msg.model_used === "user_injection";
-                let msgAttachments: { path: string; name: string; file_type?: string; pages?: number | null }[] = [];
+                let msgAttachments: ChatAttachmentItem[] = [];
                 if (msg.attachments_json) {
                   try {
                     const parsed = JSON.parse(msg.attachments_json);
@@ -1083,8 +1092,18 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                 }
                 const imgAttachments = msgAttachments.filter((att) => isImageAttachment(att));
                 const fileAttachments = msgAttachments.filter((att) => !isImageAttachment(att));
+                const isEditingThis = editingUserMsgId === msg.id;
+                const formattedShortTime = (() => {
+                  if (!msg.created_at) return "";
+                  const d = new Date(msg.created_at);
+                  if (Number.isNaN(d.getTime())) return "";
+                  return d.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
+                })();
                 return (
-                  <div key={msg.id} className="ml-auto max-w-[82%] flex flex-col items-end gap-2">
+                  <div
+                    key={msg.id}
+                    className={`group/user ml-auto ${isEditingThis ? "w-full max-w-[92%]" : "max-w-[82%]"} flex flex-col items-end gap-1.5`}
+                  >
                     {/* Image attachment thumbnails displayed ABOVE user bubble (reference Figure 8) */}
                     {imgAttachments.length > 0 && (
                       <div className="flex flex-wrap justify-end gap-2">
@@ -1121,47 +1140,144 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                       </div>
                     )}
 
-                    <div
-                      className={`w-fit max-w-full rounded-[18px] px-4 py-2.5 text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${
-                        isMidRunInjection
-                          ? "bg-sky-500/12 border border-sky-400/25 text-[var(--text-primary)]"
-                          : "bg-[var(--bg-bubble)] text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {isMidRunInjection && (
-                        <div className="text-[10px] font-mono text-sky-300/90 mb-1">
-                          ↳ 任务中实时补充指令
+                    {isEditingThis ? (
+                      <div className="w-full rounded-2xl bg-[var(--bg-card)] border border-[var(--border-strong)] p-3 space-y-2.5 shadow-lg">
+                        <textarea
+                          autoFocus
+                          rows={Math.min(8, Math.max(2, editingUserDraft.split("\n").length))}
+                          value={editingUserDraft}
+                          onChange={(e) => setEditingUserDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setEditingUserMsgId(null);
+                            } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                              e.preventDefault();
+                              const nextText = editingUserDraft.trim();
+                              if (nextText) {
+                                setEditingUserMsgId(null);
+                                void onEditUserMessage?.(nextText, msgAttachments);
+                              }
+                            }
+                          }}
+                          className="w-full resize-y bg-transparent text-[14px] leading-[1.6] text-[var(--text-primary)] outline-none"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingUserMsgId(null)}
+                            className="px-3 py-1 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!editingUserDraft.trim() || running}
+                            onClick={() => {
+                              const nextText = editingUserDraft.trim();
+                              if (!nextText) return;
+                              setEditingUserMsgId(null);
+                              void onEditUserMessage?.(nextText, msgAttachments);
+                            }}
+                            className="px-3.5 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium disabled:opacity-40 transition"
+                          >
+                            保存并重发
+                          </button>
                         </div>
-                      )}
-                      {/* Non-image attachments rendered as crisp blue clickable file links (reference Figure 9) */}
-                      {fileAttachments.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-1.5">
-                          {fileAttachments.map((att) => {
-                            const isMd = att.name.toLowerCase().endsWith(".md");
-                            return (
-                              <button
-                                key={att.path}
-                                type="button"
-                                onClick={() => handleOpenWorkspaceFile(att.path)}
-                                className="inline-flex items-center gap-1 text-[13px] font-medium text-sky-400 hover:text-sky-300 hover:underline bg-transparent border-0 p-0 cursor-pointer transition"
-                                title={`点击查看文件: ${att.path}`}
-                              >
-                                {isMd ? (
-                                  <span className="text-[10px] font-mono font-bold text-sky-400/90">M↓</span>
-                                ) : (
-                                  <FileText className="w-3.5 h-3.5 text-sky-400/90 shrink-0" />
-                                )}
-                                <span>{att.name}</span>
-                                {att.pages ? (
-                                  <span className="text-[10px] text-sky-300/70">({att.pages}p)</span>
-                                ) : null}
-                              </button>
-                            );
-                          })}
+                      </div>
+                    ) : (
+                      <>
+                        <div
+                          className={`w-fit max-w-full rounded-[18px] px-4 py-2.5 text-[14.5px] leading-[1.6] whitespace-pre-wrap break-words ${
+                            isMidRunInjection
+                              ? "bg-sky-500/12 border border-sky-400/25 text-[var(--text-primary)]"
+                              : "bg-[var(--bg-bubble)] text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {isMidRunInjection && (
+                            <div className="text-[10px] font-mono text-sky-300/90 mb-1">
+                              ↳ 任务中实时补充指令
+                            </div>
+                          )}
+                          {/* Non-image attachments rendered as crisp blue clickable file links (reference Figure 9) */}
+                          {fileAttachments.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-1.5">
+                              {fileAttachments.map((att) => {
+                                const isMd = att.name.toLowerCase().endsWith(".md");
+                                return (
+                                  <button
+                                    key={att.path}
+                                    type="button"
+                                    onClick={() => handleOpenWorkspaceFile(att.path)}
+                                    className="inline-flex items-center gap-1 text-[13px] font-medium text-sky-400 hover:text-sky-300 hover:underline bg-transparent border-0 p-0 cursor-pointer transition"
+                                    title={`点击查看文件: ${att.path}`}
+                                  >
+                                    {isMd ? (
+                                      <span className="text-[10px] font-mono font-bold text-sky-400/90">M↓</span>
+                                    ) : (
+                                      <FileText className="w-3.5 h-3.5 text-sky-400/90 shrink-0" />
+                                    )}
+                                    <span>{att.name}</span>
+                                    {att.pages ? (
+                                      <span className="text-[10px] text-sky-300/70">({att.pages}p)</span>
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {msg.content}
                         </div>
-                      )}
-                      {msg.content}
-                    </div>
+
+                        {/* Claude Desktop Fig 9: User message footer action strip ([Date] [↻ 重做] [✎ 更改] [❐ 复制]) */}
+                        <div className="flex items-center gap-1 px-1 text-[11px] text-[var(--text-muted)] opacity-60 group-hover/user:opacity-100 transition-opacity">
+                          {formattedShortTime && (
+                            <span className="mr-1 font-mono text-[10.5px] opacity-80">
+                              {formattedShortTime}
+                            </span>
+                          )}
+                          {onRetryUserMessage && (
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => void onRetryUserMessage(msg.content, msgAttachments)}
+                              className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35 transition"
+                              title="重做（重新发送该指令）"
+                              aria-label="重做"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 stroke-[1.75]" />
+                            </button>
+                          )}
+                          {onEditUserMessage && (
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => {
+                                setEditingUserMsgId(msg.id);
+                                setEditingUserDraft(msg.content);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35 transition"
+                              title="更改（编辑并重发）"
+                              aria-label="更改"
+                            >
+                              <Pencil className="w-3.5 h-3.5 stroke-[1.75]" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyText(msg.id, msg.content)}
+                            className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                            title={copiedId === msg.id ? "已复制" : "复制"}
+                            aria-label="复制"
+                          >
+                            {copiedId === msg.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 stroke-[1.75]" />
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 );
               }
@@ -1231,6 +1347,40 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                           )}
                           <span>{copiedId === msg.id ? "已复制" : "复制"}</span>
                         </button>
+                        {onRetryUserMessage && (() => {
+                          let prevUser: ChatMessageRecord | null = null;
+                          for (let k = msgIdx - 1; k >= 0; k -= 1) {
+                            if (chatMessages[k]?.role === "user") {
+                              prevUser = chatMessages[k];
+                              break;
+                            }
+                          }
+                          if (!prevUser) return null;
+                          const targetUser = prevUser;
+                          return (
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => {
+                                let atts: ChatAttachmentItem[] | undefined;
+                                if (targetUser.attachments_json) {
+                                  try {
+                                    const p = JSON.parse(targetUser.attachments_json);
+                                    if (Array.isArray(p)) atts = p;
+                                  } catch {
+                                    // ignore
+                                  }
+                                }
+                                void onRetryUserMessage(targetUser.content, atts);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35 transition"
+                              title="重做上一条指令"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>重做</span>
+                            </button>
+                          );
+                        })()}
                         {runId && workspacePath && (
                           <button
                             type="button"
