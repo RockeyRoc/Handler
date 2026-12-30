@@ -1028,6 +1028,146 @@ impl V080ControlPlane {
                 let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
                 Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
             }
+            "tools/executions/list" => {
+                let q: handler_store::ToolExecutionQuery =
+                    serde_json::from_value(params.clone()).unwrap_or_default();
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.list_tool_executions(&q))
+                    .map(|(items, total)| {
+                        json!({
+                            "items": items,
+                            "total": total,
+                            "page": q.page.max(1),
+                            "page_size": if q.page_size == 0 { 50 } else { q.page_size.min(200) },
+                        })
+                    })
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "tools/executions/record" => {
+                let rec: Result<handler_store::ToolExecutionRecord, _> =
+                    serde_json::from_value(params.clone());
+                let res = rec
+                    .map_err(|e| format!("invalid tool execution record: {e}"))
+                    .and_then(|r| {
+                        handler_store::OpsTelemetryStore::open_default()
+                            .and_then(|s| s.record_tool_execution(&r))
+                            .map(|id| json!({ "id": id }))
+                            .map_err(|e| e.to_string())
+                    });
+                Some(res)
+            }
+            "tools/executions/stats" => {
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.tool_execution_stats())
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/list" => {
+                let q: handler_store::TrafficQuery =
+                    serde_json::from_value(params.clone()).unwrap_or_default();
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.list_traffic(&q))
+                    .map(|(items, total, hosts)| {
+                        json!({
+                            "items": items,
+                            "total": total,
+                            "hosts": hosts,
+                            "page": q.page.max(1),
+                            "page_size": if q.page_size == 0 { 50 } else { q.page_size.min(200) },
+                            "proxy_endpoint": "http://127.0.0.1:6521",
+                            "recording": true,
+                        })
+                    })
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/record" => {
+                let rec: Result<handler_store::TrafficRecord, _> =
+                    serde_json::from_value(params.clone());
+                let res = rec
+                    .map_err(|e| format!("invalid traffic record: {e}"))
+                    .and_then(|r| {
+                        handler_store::OpsTelemetryStore::open_default()
+                            .and_then(|s| s.record_traffic(&r))
+                            .map(|id| json!({ "id": id }))
+                            .map_err(|e| e.to_string())
+                    });
+                Some(res)
+            }
+            "traffic/delete_host" => {
+                let host = params.get("host").and_then(|v| v.as_str()).unwrap_or("");
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.delete_traffic_host(host))
+                    .map(|deleted| json!({ "deleted": deleted }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/clear" => {
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.clear_traffic())
+                    .map(|deleted| json!({ "deleted": deleted }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/import_har" => {
+                let har = params.get("har_json").and_then(|v| v.as_str()).unwrap_or("{}");
+                let project_id = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.import_har_json(har, project_id))
+                    .map(|imported| json!({ "imported": imported }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/export_har" => {
+                let q: handler_store::TrafficQuery =
+                    serde_json::from_value(params.clone()).unwrap_or_default();
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.export_har_json(&q))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/link_finding" => {
+                let ids: Vec<String> = params
+                    .get("traffic_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+                    .unwrap_or_default();
+                let finding_id = params.get("finding_id").and_then(|v| v.as_str()).unwrap_or("");
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.link_traffic_to_finding(&ids, finding_id))
+                    .map(|linked| json!({ "linked": linked }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/hooks/list" => {
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.list_hooks())
+                    .map(|hooks| json!({ "hooks": hooks }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
+            "traffic/hooks/upsert" => {
+                let rec: Result<handler_store::TrafficHookRecord, _> =
+                    serde_json::from_value(params.clone());
+                let res = rec
+                    .map_err(|e| format!("invalid hook record: {e}"))
+                    .and_then(|r| {
+                        handler_store::OpsTelemetryStore::open_default()
+                            .and_then(|s| s.upsert_hook(&r))
+                            .map(|h| json!({ "hook": h }))
+                            .map_err(|e| e.to_string())
+                    });
+                Some(res)
+            }
+            "traffic/hooks/delete" => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let res = handler_store::OpsTelemetryStore::open_default()
+                    .and_then(|s| s.delete_hook(id))
+                    .map(|deleted| json!({ "deleted": deleted }))
+                    .map_err(|e| e.to_string());
+                Some(res)
+            }
             _ => None,
         }
     }

@@ -50,6 +50,7 @@ import type {
   ProjectMetaDto,
   RunRecord,
   SharedMemoryRecord,
+  TopAppMode,
   WorkspaceFileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
@@ -66,6 +67,7 @@ import { v080Rpc, type ProjectUsageSummaryDto } from "../api/v080Rpc";
 
 interface ProjectOverviewProps {
   workspace: WorkspaceSummaryDto;
+  topAppMode?: TopAppMode;
   showAssetGraph: boolean;
   runs: RunRecord[];
   workspaceFiles: WorkspaceFileDto[];
@@ -163,6 +165,7 @@ function buildFileTree(
 
 export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   workspace,
+  topAppMode = "contest",
   showAssetGraph,
   runs,
   workspaceFiles,
@@ -649,15 +652,46 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
             {/* Embedded Composer */}
             {composerElement}
 
-            {/* Image 1 Console Dashboard placed in the former Tasks section slot */}
-            <ProjectConsoleDashboard
-              projectId={workspace.slug || workspace.path}
-              workspacePath={workspace.path}
-              projectMode={workspace.project_mode}
-              runs={safeRuns}
-              onSelectRun={onSelectRun}
-              onNavigateWorkbench={onNavigateWorkbench}
-            />
+            {/* Pentest mode ONLY: Enterprise console statistics dashboard (removed from CTF / Competition mode) */}
+            {topAppMode === "pentest" && !isCtf ? (
+              <ProjectConsoleDashboard
+                projectId={workspace.slug || workspace.path}
+                workspacePath={workspace.path}
+                projectMode={workspace.project_mode}
+                runs={safeRuns}
+                onSelectRun={onSelectRun}
+                onNavigateWorkbench={onNavigateWorkbench}
+              />
+            ) : (
+              <div className="space-y-2 pt-2">
+                <div className="text-[12px] font-medium text-[var(--text-muted)] px-1">
+                  项目会话 ({safeRuns.length})
+                </div>
+                {safeRuns.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-6 text-center text-[12px] text-[var(--text-muted)]">
+                    在上方输入框发起任务，会话将自动归档到此项目下。
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/40 overflow-hidden">
+                    {safeRuns.slice(0, 12).map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => onSelectRun(r.id)}
+                        className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-card-hover)] transition"
+                      >
+                        <span className="text-[13px] text-[var(--text-primary)] truncate">
+                          {(r.title && r.title.trim()) || r.goal || r.target || r.id.slice(0, 14)}
+                        </span>
+                        <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+                          {r.created_at ? r.created_at.replace("T", " ").slice(0, 16) : r.status}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -213,42 +214,55 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
             </button>
           </div>
 
-          {/* M5 §6.1: Dual-Mode Segmented Pill [🏆 比赛 | 🛡 渗透] */}
+          {/* Dual-Mode Segmented Pill [🏆 比赛 | 🛡 渗透] with smooth spring layoutId animation */}
           <div
             role="tablist"
             aria-label="工作台模式切换"
-            className="inline-flex items-center rounded-lg bg-[var(--bg-card)] p-0.5 border border-[var(--border-subtle)]"
+            className="relative inline-flex items-center rounded-lg bg-[var(--bg-card)] p-0.5 border border-[var(--border-subtle)]"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={topAppMode === "contest"}
-              onClick={() => onChangeTopAppMode("contest")}
-              title="比赛模式（默认：项目树 / 独立会话 / CTF 与科研协同）"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all duration-150 ${
-                topAppMode === "contest"
-                  ? "bg-[var(--bg-pill-active)] text-[var(--text-primary)] shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-              }`}
-            >
-              <Trophy className="w-3.5 h-3.5 stroke-[1.75]" />
-              <span>比赛</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={topAppMode === "pentest"}
-              onClick={() => onChangeTopAppMode("pentest")}
-              title="渗透模式（SRC 资产 / 态势图 / 发现 / 流量与防护审批）"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all duration-150 ${
-                topAppMode === "pentest"
-                  ? "bg-[var(--bg-pill-active)] text-[var(--text-primary)] shadow-sm"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-              }`}
-            >
-              <Shield className="w-3.5 h-3.5 stroke-[1.75]" />
-              <span>渗透</span>
-            </button>
+            {(
+              [
+                {
+                  id: "contest" as const,
+                  label: "比赛",
+                  title: "比赛模式（项目树 / 独立会话 / CTF 与科研协同）",
+                  Icon: Trophy,
+                },
+                {
+                  id: "pentest" as const,
+                  label: "渗透",
+                  title: "渗透模式（企业目标 / 态势图 / 资产 / 发现 / 工具执行 / 流量 / 防护审批）",
+                  Icon: Shield,
+                },
+              ] as const
+            ).map(({ id, label, title, Icon }) => {
+              const active = topAppMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onChangeTopAppMode(id)}
+                  title={title}
+                  className={`relative z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors duration-150 ${
+                    active
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="topAppModeActivePill"
+                      transition={{ type: "spring", stiffness: 520, damping: 36, mass: 0.7 }}
+                      className="absolute inset-0 -z-10 rounded-md bg-[var(--bg-pill-active)] shadow-sm border border-[var(--border-subtle)]"
+                    />
+                  )}
+                  <Icon className="w-3.5 h-3.5 stroke-[1.75]" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

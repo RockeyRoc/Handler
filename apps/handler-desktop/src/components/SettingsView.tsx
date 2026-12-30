@@ -89,6 +89,7 @@ import type {
 interface SettingsViewProps {
   bootstrap: DesktopBootstrapState;
   initialTab?: SettingsTab;
+  embedded?: boolean;
   onRefreshBootstrap: () => Promise<void>;
   onThemeChange: (theme: ThemeMode, density: "comfortable" | "compact") => void;
   onSelectComposerModel?: (label: string, group?: string) => void;
@@ -145,6 +146,7 @@ const PROVIDER_PRESETS = [
 export const SettingsView: React.FC<SettingsViewProps> = ({
   bootstrap,
   initialTab,
+  embedded = false,
   onRefreshBootstrap,
   onThemeChange,
   onSelectComposerModel,
@@ -1113,51 +1115,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   ];
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-6">
-      <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6">
-        {/* Left Navigation (设置 + 集成) */}
-        <div className="md:col-span-3 space-y-1.5">
-          <div className="px-3 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-            设置
-          </div>
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`w-full flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-medium transition ${
-                tab === item.id
-                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/50"
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
+    <div className={embedded ? "space-y-5" : "h-full overflow-y-auto px-6 py-6"}>
+      <div className={embedded ? "space-y-5" : "max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6"}>
+        {/* Left Navigation (设置 + 集成) — hidden when embedded inside unified SettingsModal */}
+        {!embedded && (
+          <div className="md:col-span-3 space-y-1.5">
+            <div className="px-3 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+              设置
+            </div>
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-medium transition ${
+                  tab === item.id
+                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/50"
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
 
-          <div className="px-3 pt-4 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-            集成
+            <div className="px-3 pt-4 pb-1 text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wider">
+              集成
+            </div>
+            {integrationNavItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`w-full flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-medium transition ${
+                  tab === item.id
+                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/50"
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
           </div>
-          {integrationNavItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`w-full flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-medium transition ${
-                tab === item.id
-                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/50"
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </div>
+        )}
 
         {/* Right Detail Panel */}
-        <div className="md:col-span-9 space-y-5">
+        <div className={embedded ? "space-y-5" : "md:col-span-9 space-y-5"}>
           {tab === "general" && (
             <div className="space-y-4">
               <h2 className="text-lg font-semibold text-[var(--text-primary)]">

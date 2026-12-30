@@ -241,8 +241,9 @@ export function filterSlashPaletteItems(
     .sort((a, b) => b.score - a.score || a.idx - b.idx)
     .map((x) => x.cmd);
 
+  // Show ALL configured real skills (no hard .slice(0, 24) truncation and no hiding skills by mode)
+  // Mode-matched skills are boosted to the top while all 100+ skills remain accessible & searchable.
   const skillCandidates = skills
-    .filter((s) => (q ? true : isSkillMatchingProjectMode(s, projectMode)))
     .map((s) => {
       const baseScore = fuzzyScore(q, [
         s.meta.name,
@@ -253,7 +254,7 @@ export function filterSlashPaletteItems(
       ]);
       const modeBoost = isSkillMatchingProjectMode(s, projectMode)
         ? skillModeBoost(s, projectMode)
-        : -20;
+        : 0;
       return {
         skill: s,
         score: q ? baseScore + (modeBoost > 0 ? 5 : 0) : 10 + modeBoost,
@@ -262,7 +263,6 @@ export function filterSlashPaletteItems(
     })
     .filter((x) => x.matched)
     .sort((a, b) => b.score - a.score || a.skill.meta.name.localeCompare(b.skill.meta.name))
-    .slice(0, q ? 40 : 24)
     .map<SlashPaletteItem>((x) => ({
       id: `skill:${x.skill.meta.name}`,
       group: "skill",

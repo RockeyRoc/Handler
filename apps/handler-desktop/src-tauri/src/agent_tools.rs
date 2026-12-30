@@ -6770,3 +6770,30 @@ pub(crate) fn record_desktop_usage_to_ledger(
         });
     }
 }
+
+
+pub(crate) fn record_tool_execution_telemetry(
+    ws: &Workspace,
+    run_id: &str,
+    host_env: &str,
+    tool_name: &str,
+    args: &Value,
+    step: &StepStreamItem,
+    raw_out: &str,
+) {
+    if let Ok(store) = handler_store::OpsTelemetryStore::open_default() {
+        let _ = store.record_tool_execution(&handler_store::ToolExecutionRecord {
+            id: String::new(),
+            project_id: ws.config().project_slug.clone(),
+            task_id: run_id.to_string(),
+            executor: host_env.to_string(),
+            tool_name: tool_name.to_string(),
+            input_preview: serde_json::to_string(args).unwrap_or_default(),
+            output_preview: raw_out.chars().take(1200).collect(),
+            status: step.status.clone().unwrap_or_else(|| "succeeded".into()),
+            exit_code: step.exit_code,
+            elapsed_ms: step.elapsed_ms.unwrap_or(0) as i64,
+            created_at: String::new(),
+        });
+    }
+}

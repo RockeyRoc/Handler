@@ -198,16 +198,24 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
         )}
       </div>
 
-      {/* Level 1: Minimal 1px vertical hairline timeline */}
+      {/* Level 1 & Level 2: Image 3 Claude Desktop Collapsible Container */}
       {expanded && (
-        <div className="ml-1.5 pl-3.5 border-l border-white/[0.08] space-y-1 py-1">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 divide-y divide-[var(--border-subtle)] overflow-hidden">
           {coalesced.map(({ primary: step, repeatCount }) => {
             const key = `${step.tool_call_id}:${step.attempt_id}`;
             const isOpen = !!openStepIds[key];
             const isFailed =
               step.status === "failed" || step.status === "denied" || step.status === "timed_out";
             const isRunning = step.status === "async_started";
-            const isSubagent = (step.tool_name || "").toLowerCase().includes("subagent");
+            const lowerName = (step.tool_name || "").toLowerCase();
+            const isSubagent = lowerName.includes("subagent");
+            const isSkillLoad = lowerName.includes("load_skill") || lowerName.includes("find_skill") || lowerName.startsWith("skill:");
+            const isCommandStep =
+              lowerName === "run_shell" ||
+              lowerName === "code_mode" ||
+              lowerName === "run_python" ||
+              lowerName.startsWith("shell:") ||
+              lowerName === "bash";
             const cleanSummary = stripInternalDebugTags(step.label || step.tool_name);
             const displayLine =
               repeatCount > 1 ? `${cleanSummary}（${repeatCount} 次）` : cleanSummary;
@@ -217,7 +225,7 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
               "";
 
             return (
-              <div key={key} className="space-y-1.5">
+              <div key={key} className="px-3 py-2 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
@@ -228,16 +236,24 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                         void toggleStep(step);
                       }
                     }}
-                    className="group inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-left min-w-0"
+                    className={`group inline-flex items-center gap-2 text-[12.5px] transition-colors text-left min-w-0 ${
+                      isCommandStep && isOpen
+                        ? "px-2.5 py-1 rounded-lg border border-sky-500/60 bg-sky-500/10 text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
                   >
                     {isRunning ? (
-                      <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
-                    ) : step.tool_name === "run_shell" || step.tool_name === "code_mode" ? (
-                      <Terminal className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)] shrink-0" />
+                    ) : isSkillLoad ? (
+                      <span className="text-[11.5px] text-[var(--text-muted)] shrink-0">Loaded skill</span>
+                    ) : isCommandStep ? (
+                      <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     ) : (
-                      <Wrench className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                      <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     )}
-                    <span className="truncate">{displayLine}</span>
+                    <span className={`truncate ${isSkillLoad ? "font-mono text-[var(--text-primary)]" : ""}`}>
+                      {displayLine}
+                    </span>
                     {isFailed && (
                       <span className="text-[11px] text-rose-400/90 shrink-0">· 失败</span>
                     )}
@@ -245,9 +261,9 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                       <span className="text-[11px] text-[var(--text-muted)] shrink-0">· 运行中</span>
                     )}
                     {isOpen ? (
-                      <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                     ) : (
-                      <ChevronRight className="w-3 h-3 text-[var(--text-muted)] opacity-60 group-hover:opacity-100 shrink-0" />
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] opacity-60 group-hover:opacity-100 shrink-0" />
                     )}
                   </button>
                   {typeof step.elapsed_ms === "number" && (
@@ -257,13 +273,13 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                   )}
                 </div>
 
-                {/* Level 2: Figure 7 Dual-Box Request / Response View */}
+                {/* Level 2: Image 3 / Figure 7 Collapsible Request / Response Code Boxes */}
                 {isOpen && (
-                  <div className="rounded-xl border border-white/[0.08] bg-[#21211f] p-2.5 space-y-2">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code-block)] p-2.5 space-y-2">
                     {/* Request Box */}
                     {step.request_preview && (
-                      <div className="rounded-lg border border-white/[0.07] bg-[#191918] overflow-hidden">
-                        <div className="px-2.5 py-1 border-b border-white/[0.06] flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+                        <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                           <span>Request</span>
                           <button
                             type="button"
@@ -287,15 +303,15 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                             )}
                           </button>
                         </div>
-                        <pre className="p-2.5 text-[11.5px] font-mono leading-relaxed text-[#e6c9a8] whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
+                        <pre className="p-3 text-[12px] font-mono leading-relaxed text-[#7ec699] whitespace-pre-wrap break-all max-h-60 overflow-y-auto">
                           {step.request_preview}
                         </pre>
                       </div>
                     )}
 
                     {/* Response Box */}
-                    <div className="rounded-lg border border-white/[0.07] bg-[#191918] overflow-hidden">
-                      <div className="px-2.5 py-1 border-b border-white/[0.06] flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+                      <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                         <span>Response</span>
                         <span className="font-mono">
                           {typeof step.exit_code === "number"
@@ -303,7 +319,7 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                             : step.status}
                         </span>
                       </div>
-                      <pre className="p-2.5 text-[11.5px] font-mono leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+                      <pre className="p-3 text-[11.5px] font-mono leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
                         {step.blob_sha256 && loadingBlobs[step.blob_sha256]
                           ? "正在从 blobs/ 懒加载完整输出..."
                           : fullOutput || "(无输出)"}

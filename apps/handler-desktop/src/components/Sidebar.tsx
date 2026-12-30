@@ -1,4 +1,5 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Archive,
   ArrowLeft,
@@ -15,6 +16,7 @@ import {
   Folder,
   FolderPlus,
   HelpCircle,
+  Layers,
   LayoutGrid,
   Lock,
   MoreHorizontal,
@@ -25,18 +27,21 @@ import {
   PinOff,
   Plus,
   Radio,
+  Search,
   Server,
   Settings,
   Shield,
   SlidersHorizontal,
   SquarePen,
   Target,
+  Terminal,
   Trash2,
   User,
   Users,
   Wifi,
   Wrench,
 } from "lucide-react";
+import { listRuns } from "../api/bridge";
 import type { PentestSubView } from "./pentest/PentestWorkbenchView";
 import type { SettingsModalSectionId } from "./SettingsModal";
 import { PortalPopover } from "./PortalPopover";
@@ -74,8 +79,11 @@ interface SidebarProps {
   topAppMode?: TopAppMode;
   pentestSubView?: PentestSubView;
   onSelectPentestSubView?: (view: PentestSubView) => void;
-  pentestExtraView?: "traffic" | "guard" | null;
-  onSelectPentestExtraView?: (view: "traffic" | "guard" | null) => void;
+  pentestExtraView?: "tools" | "traffic" | "guard" | null;
+  onSelectPentestExtraView?: (view: "tools" | "traffic" | "guard" | null) => void;
+  pentestAllEnterprises?: boolean;
+  onSelectPentestAllEnterprises?: () => void;
+  onManageEnterprises?: () => void;
   onOpenSettingsModal?: (section?: SettingsModalSectionId) => void;
   onToggleEgressLock?: () => void;
   onExitHostsMode?: () => void;
@@ -148,6 +156,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onSelectPentestSubView,
   pentestExtraView = null,
   onSelectPentestExtraView,
+  pentestAllEnterprises = false,
+  onSelectPentestAllEnterprises,
+  onManageEnterprises,
   onOpenSettingsModal,
   onToggleEgressLock,
   onExitHostsMode,
@@ -195,7 +206,43 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLButtonElement>(null);
   const [pentestProjectMenuOpen, setPentestProjectMenuOpen] = useState(false);
+  const [enterpriseQuery, setEnterpriseQuery] = useState("");
   const pentestProjectBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Image 1 (Claude Desktop style): expandable per-project nested session tree
+  const [expandedProjectPaths, setExpandedProjectPaths] = useState<Record<string, boolean>>({});
+  const [projectRunsCache, setProjectRunsCache] = useState<Record<string, RunRecord[]>>({});
+
+  useEffect(() => {
+    if (selectedWorkspace && !projectWorkspaces.every((w) => w.path !== selectedWorkspace)) {
+      setExpandedProjectPaths((prev) =>
+        prev[selectedWorkspace] === undefined ? { ...prev, [selectedWorkspace]: true } : prev,
+      );
+      setProjectRunsCache((prev) => ({ ...prev, [selectedWorkspace]: runs }));
+    }
+  }, [selectedWorkspace, runs]);
+
+  const toggleProjectTreeExpand = (wsPath: string) => {
+    const nextOpen = !expandedProjectPaths[wsPath];
+    setExpandedProjectPaths((prev) => ({ ...prev, [wsPath]: nextOpen }));
+    if (nextOpen && !projectRunsCache[wsPath]) {
+      if (wsPath === selectedWorkspace) {
+        setProjectRunsCache((prev) => ({ ...prev, [wsPath]: runs }));
+      } else {
+        void listRuns(wsPath)
+          .then((list) => setProjectRunsCache((prev) => ({ ...prev, [wsPath]: list })))
+          .catch(() => {});
+      }
+    }
+  };
+
+  const filteredEnterprises = useMemo(() => {
+    const q = enterpriseQuery.trim().toLowerCase();
+    if (!q) return projectWorkspaces;
+    return projectWorkspaces.filter((w) =>
+      `${w.display_name || ""} ${w.slug}`.toLowerCase().includes(q),
+    );
+  }, [projectWorkspaces, enterpriseQuery]);
 
   const [menuWs, setMenuWs] = useState<WorkspaceSummaryDto | null>(null);
   const menuAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -350,22 +397,39 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             : "opacity-100 pointer-events-auto"
         }`}
       >
-      {/* Primary Nav — Competition Mode (default, exact 7 items) OR Pentest Mode (Codex minimal ARTEX) */}
+      {/* Primary Nav — Competition Mode (default, exact 7 items) OR Pentest Mode (ARTEX Figure 10 + Tools + Traffic) */}
+      <AnimatePresence mode="wait" initial={false}>
       {topAppMode === "pentest" ? (
-        <div className="space-y-1">
-          {/* Top Project Switcher Dropdown */}
+        <motion.div
+          key="sidebar-pentest-nav"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-1"
+        >
+          {/* Image 10: ARTEX Enterprise / Target Selector Dropdown (`全部企业 / 显示全部目标`) */}
           <button
             ref={pentestProjectBtnRef}
             type="button"
             onClick={() => setPentestProjectMenuOpen((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12.5px] font-medium text-[var(--text-primary)] transition"
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition"
           >
-            <span className="flex items-center gap-2 min-w-0">
-              <Target className="w-3.5 h-3.5 text-[var(--accent-coral)] shrink-0 stroke-[1.75]" />
-              <span className="truncate">
-                {projectWorkspaces.find((w) => w.path === selectedWorkspace)?.display_name ||
-                  projectWorkspaces[0]?.display_name ||
-                  "选择渗透项目"}
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Layers className="w-4 h-4 text-[var(--text-primary)] shrink-0 stroke-[1.75]" />
+              <span className="min-w-0 flex flex-col leading-tight">
+                <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                  {pentestAllEnterprises
+                    ? "全部企业"
+                    : projectWorkspaces.find((w) => w.path === selectedWorkspace)?.display_name ||
+                      projectWorkspaces[0]?.display_name ||
+                      "全部企业"}
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                  {pentestAllEnterprises || projectWorkspaces.length === 0
+                    ? "显示全部目标"
+                    : "当前评估企业"}
+                </span>
               </span>
             </span>
             <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
@@ -376,39 +440,80 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             anchorRef={pentestProjectBtnRef}
             onClose={() => setPentestProjectMenuOpen(false)}
             placement="bottom-start"
-            offset={4}
-            className="w-60 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+            offset={6}
+            className="w-[244px] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
           >
-            {projectWorkspaces.map((ws) => (
+            <div className="p-2 space-y-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={enterpriseQuery}
+                  onChange={(e) => setEnterpriseQuery(e.target.value)}
+                  placeholder="搜索企业..."
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
+                />
+              </div>
+
+              <div className="max-h-56 overflow-y-auto space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPentestProjectMenuOpen(false);
+                    onSelectPentestAllEnterprises?.();
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[12.5px] text-left transition ${
+                    pentestAllEnterprises
+                      ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Layers className="w-3.5 h-3.5 shrink-0 stroke-[1.75]" />
+                    <span>全部企业</span>
+                  </span>
+                  {pentestAllEnterprises && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+
+                {filteredEnterprises.map((ws) => {
+                  const isSel = !pentestAllEnterprises && ws.path === selectedWorkspace;
+                  return (
+                    <button
+                      key={ws.path}
+                      type="button"
+                      onClick={() => {
+                        setPentestProjectMenuOpen(false);
+                        onSelectWorkspaceProject(ws.path);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12px] text-left transition ${
+                        isSel
+                          ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="truncate">{ws.display_name || ws.slug}</span>
+                      {isSel && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="border-t border-[var(--border-subtle)] p-1.5">
               <button
-                key={ws.path}
                 type="button"
                 onClick={() => {
                   setPentestProjectMenuOpen(false);
-                  onSelectWorkspaceProject(ws.path);
+                  if (onManageEnterprises) {
+                    onManageEnterprises();
+                  } else {
+                    onSelectSurface("projects");
+                  }
                 }}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
-                  ws.path === selectedWorkspace
-                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)]"
-                }`}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
               >
-                <span className="truncate">{ws.display_name || ws.slug}</span>
-                {ws.path === selectedWorkspace && <Check className="w-3.5 h-3.5 shrink-0" />}
+                管理企业
               </button>
-            ))}
-            <div className="my-1 border-t border-[var(--border-subtle)]" />
-            <button
-              type="button"
-              onClick={() => {
-                setPentestProjectMenuOpen(false);
-                onOpenCreateProjectModal();
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>新建渗透项目</span>
-            </button>
+            </div>
           </PortalPopover>
 
           <button
@@ -458,6 +563,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           <button
             type="button"
             onClick={() => {
+              onSelectPentestExtraView?.("tools");
+              onSelectSurface("project");
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+              surface === "project" && pentestExtraView === "tools"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>工具执行</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               onSelectPentestExtraView?.("traffic");
               onSelectSurface("project");
             }}
@@ -468,7 +589,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             }`}
           >
             <Radio className="w-3.5 h-3.5 stroke-[1.75]" />
-            <span>流量与工作区</span>
+            <span>流量</span>
           </button>
 
           <button
@@ -499,10 +620,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </span>
             <ChevronRight className="w-3 h-3 opacity-60" />
           </button>
-        </div>
+        </motion.div>
       ) : (
         /* Competition Mode (Default): Exact 7 items — 新任务 / 项目 / 主机 / 智能体 / 武器库 / 知识库 / 更多(定时任务) */
-        <div className="space-y-0.5">
+        <motion.div
+          key="sidebar-contest-nav"
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          className="space-y-0.5"
+        >
           <button
             type="button"
             onClick={onNewStandaloneTask}
@@ -593,17 +721,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             </span>
             <ChevronRight className="w-3 h-3 opacity-60" />
           </button>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
-      {/* Shared "更多" Popover (Scheduled Jobs / LAN Team / Arsenal-Hosts-Agents-KB shortcuts in Pentest Mode) */}
+      {/* Image 2: Monochrome "更多" Popover (no rainbow icons, overflow-hidden eliminates white edge line) */}
       <PortalPopover
         open={moreMenuOpen}
         anchorRef={moreMenuRef}
         onClose={() => setMoreMenuOpen(false)}
         placement="right-start"
         offset={8}
-        className="w-52 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-[12.5px]"
+        className="w-52 rounded-xl bg-[var(--bg-popover)] border border-[var(--border-subtle)] shadow-2xl p-1.5 space-y-0.5 text-[12.5px] overflow-hidden"
       >
         <button
           type="button"
@@ -613,7 +742,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           }}
           className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
         >
-          <Clock className="w-3.5 h-3.5 text-[var(--accent-coral)]" />
+          <Clock className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
           <span>定时任务 (Scheduled)</span>
         </button>
         <button
@@ -624,7 +753,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           }}
           className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
         >
-          <Users className="w-3.5 h-3.5 text-emerald-400" />
+          <Users className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
           <span>局域网红队房间</span>
         </button>
         {topAppMode === "pentest" && (
@@ -1074,101 +1203,147 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </div>
 
                 {projectsOpen && (
-                  <div className="space-y-0.5 mt-0.5">
+                  <div className="space-y-1 mt-1">
                     {projectWorkspaces.map((ws) => {
                       const active = ws.path === selectedWorkspace;
                       const label = ws.display_name || ws.slug;
+                      const isExpanded = Boolean(expandedProjectPaths[ws.path]);
+                      const childRuns = ws.path === selectedWorkspace ? runs : (projectRunsCache[ws.path] ?? []);
                       const isDropTarget =
                         dragOverWsPath === ws.path && draggedWsPath !== ws.path;
                       return (
-                        <div
-                          key={ws.path}
-                          draggable
-                          onDragStart={(e) => {
-                            setDraggedWsPath(ws.path);
-                            e.dataTransfer.effectAllowed = "move";
-                            e.dataTransfer.setData("text/plain", ws.path);
-                          }}
-                          onDragOver={(e) => {
-                            if (!draggedWsPath || draggedWsPath === ws.path) return;
-                            e.preventDefault();
-                            setDragOverWsPath(ws.path);
-                          }}
-                          onDragLeave={() => {
-                            if (dragOverWsPath === ws.path) setDragOverWsPath(null);
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            const src = draggedWsPath;
-                            setDraggedWsPath(null);
-                            setDragOverWsPath(null);
-                            if (!src || src === ws.path) return;
-                            const list = projectWorkspaces.map((w) => w.path);
-                            const fromIdx = list.indexOf(src);
-                            const toIdx = list.indexOf(ws.path);
-                            if (fromIdx < 0 || toIdx < 0) return;
-                            list.splice(fromIdx, 1);
-                            list.splice(toIdx, 0, src);
-                            void onReorderWorkspaces(list);
-                          }}
-                          onDragEnd={() => {
-                            setDraggedWsPath(null);
-                            setDragOverWsPath(null);
-                          }}
-                          className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
-                            isDropTarget
-                              ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
-                              : ""
-                          } ${
-                            active && surface === "project"
-                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onSelectWorkspaceProject(ws.path)}
-                            className="flex-1 min-w-0 text-left space-y-0.5"
+                        <div key={ws.path} className="space-y-0.5">
+                          {/* Image 1: Rounded project header capsule */}
+                          <div
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggedWsPath(ws.path);
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", ws.path);
+                            }}
+                            onDragOver={(e) => {
+                              if (!draggedWsPath || draggedWsPath === ws.path) return;
+                              e.preventDefault();
+                              setDragOverWsPath(ws.path);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverWsPath === ws.path) setDragOverWsPath(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const src = draggedWsPath;
+                              setDraggedWsPath(null);
+                              setDragOverWsPath(null);
+                              if (!src || src === ws.path) return;
+                              const list = projectWorkspaces.map((w) => w.path);
+                              const fromIdx = list.indexOf(src);
+                              const toIdx = list.indexOf(ws.path);
+                              if (fromIdx < 0 || toIdx < 0) return;
+                              list.splice(fromIdx, 1);
+                              list.splice(toIdx, 0, src);
+                              void onReorderWorkspaces(list);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedWsPath(null);
+                              setDragOverWsPath(null);
+                            }}
+                            className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[13px] transition-colors duration-150 cursor-grab active:cursor-grabbing ${
+                              isDropTarget
+                                ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
+                                : ""
+                            } ${
+                              active || isExpanded
+                                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                            }`}
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Folder className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                toggleProjectTreeExpand(ws.path);
+                                onSelectWorkspaceProject(ws.path);
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                            >
+                              <Box className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] stroke-[1.75]" />
                               <span
-                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden font-medium ${
+                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden font-normal ${
                                   Array.from(label).reduce(
                                     (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
                                     0,
-                                  ) > 11
+                                  ) > 14
                                     ? "fade-text-right"
                                     : ""
                                 }`}
                               >
                                 {label}
                               </span>
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5 pr-1">
-                              <span>{ws.run_count} 个任务</span>
-                              <span className="font-mono truncate max-w-[80px]">
-                                {ws.default_host || "local"}
-                              </span>
-                            </div>
-                          </button>
-
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                menuAnchorRef.current = e.currentTarget;
-                                setMenuWs((prev) =>
-                                  prev?.path === ws.path ? null : ws,
-                                );
-                              }}
-                              title="项目操作"
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
-                            >
-                              <MoreHorizontal className="w-3 h-3" />
                             </button>
+
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  menuAnchorRef.current = e.currentTarget;
+                                  setMenuWs((prev) =>
+                                    prev?.path === ws.path ? null : ws,
+                                  );
+                                }}
+                                title="项目操作"
+                                className="opacity-60 group-hover:opacity-100 p-1 rounded-lg hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
+
+                          {/* Image 1: Subtle 1px left vertical guide + nested child sessions */}
+                          <AnimatePresence initial={false}>
+                            {isExpanded && childRuns.length > 0 && (
+                              <motion.div
+                                initial={{ height: 0, opacity: 0 }}
+                                animate={{ height: "auto", opacity: 1 }}
+                                exit={{ height: 0, opacity: 0 }}
+                                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                                className="overflow-hidden"
+                              >
+                                <div className="ml-4 pl-3 border-l border-[var(--border-subtle)] space-y-0.5 py-1">
+                                  {childRuns.slice(0, 8).map((cRun) => {
+                                    const runActive =
+                                      cRun.id === selectedRunId &&
+                                      ws.path === selectedWorkspace &&
+                                      surface === "task";
+                                    const rTitle =
+                                      (cRun.title && cRun.title.trim()) ||
+                                      cRun.goal ||
+                                      cRun.target ||
+                                      cRun.id.slice(0, 14);
+                                    return (
+                                      <button
+                                        key={cRun.id}
+                                        type="button"
+                                        onClick={() => {
+                                          if (ws.path !== selectedWorkspace && onSelectStandaloneRun) {
+                                            onSelectStandaloneRun(ws.path, cRun.id, rTitle.slice(0, 18));
+                                          } else {
+                                            onSelectRun(cRun.id);
+                                          }
+                                        }}
+                                        className={`w-full px-2 py-1.5 rounded-lg text-left text-[12.5px] truncate transition-colors ${
+                                          runActive
+                                            ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                      >
+                                        {rTitle}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
                         </div>
                       );
                     })}

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import { X } from "lucide-react";
 import {
   answerPermission,
@@ -95,6 +96,7 @@ import { ScheduledJobsView } from "./components/ScheduledJobsView";
 import { SettingsModal, type SettingsModalSectionId } from "./components/SettingsModal";
 import {
   SecurityGuardView,
+  ToolExecutionLogView,
   TrafficAndWorkspaceView,
 } from "./components/pentest/PentestModeViews";
 import { TeamCreateJoinModal } from "./components/TeamCreateJoinModal";
@@ -512,10 +514,60 @@ export function App() {
     savedGlobalSixDim.jev_guard_mode ?? "request_review",
   );
   const [topAppMode, setTopAppMode] = useState<"contest" | "pentest">("contest");
-  const [pentestExtraView, setPentestExtraView] = useState<"traffic" | "guard" | null>(null);
+  const [pentestExtraView, setPentestExtraView] = useState<"tools" | "traffic" | "guard" | null>(null);
+  const [pentestAllEnterprises, setPentestAllEnterprises] = useState<boolean>(true);
+  const [workspaceAppModeMap, setWorkspaceAppModeMap] = useState<Record<string, "contest" | "pentest">>(() => {
+    try {
+      const raw = localStorage.getItem("handler.workspaceAppModeMap.v1");
+      return raw ? (JSON.parse(raw) as Record<string, "contest" | "pentest">) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [standaloneRunModeMap, setStandaloneRunModeMap] = useState<Record<string, "contest" | "pentest">>(() => {
+    try {
+      const raw = localStorage.getItem("handler.standaloneRunModeMap.v1");
+      return raw ? (JSON.parse(raw) as Record<string, "contest" | "pentest">) : {};
+    } catch {
+      return {};
+    }
+  });
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsModalSection, setSettingsModalSection] =
-    useState<SettingsModalSectionId>("general_concurrency");
+    useState<SettingsModalSectionId>("account_team");
+
+  const classifyWorkspaceAppMode = useCallback(
+    (ws: WorkspaceSummaryDto): "contest" | "pentest" => {
+      const explicit = workspaceAppModeMap[ws.path];
+      if (explicit) return explicit;
+      return ws.project_mode === "ctf" ? "contest" : "pentest";
+    },
+    [workspaceAppModeMap],
+  );
+
+  const tagWorkspaceAppMode = useCallback((wsPath: string, mode: "contest" | "pentest") => {
+    setWorkspaceAppModeMap((prev) => {
+      const next = { ...prev, [wsPath]: mode };
+      try {
+        localStorage.setItem("handler.workspaceAppModeMap.v1", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const tagStandaloneRunAppMode = useCallback((runId: string, mode: "contest" | "pentest") => {
+    setStandaloneRunModeMap((prev) => {
+      const next = { ...prev, [runId]: mode };
+      try {
+        localStorage.setItem("handler.standaloneRunModeMap.v1", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
   const [pinnedProjectPaths, setPinnedProjectPaths] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("handler.pinnedProjects.v091");
@@ -2379,6 +2431,9 @@ export function App() {
         mounted_mcp_servers: mountedMcpServers,
         plan_first: usePlanFirst,
       });
+      if (!effectiveWsPath) {
+        tagStandaloneRunAppMode(res.run_id, topAppMode);
+      }
       await refreshBootstrap();
       const resolvedLabel = (res.title || displayLabel).slice(0, 18);
       setOpenTabs((prev) =>
@@ -2930,17 +2985,39 @@ export function App() {
         onChangeTopAppMode={(nextMode) => {
           setTopAppMode(nextMode);
           setPentestExtraView(null);
+          const nextModeWorkspaces = bootstrap.workspaces.filter(
+            (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === nextMode,
+          );
           if (nextMode === "pentest") {
             const firstWs =
-              activeWsObj ||
-              bootstrap.workspaces.find((w) => !w.is_standalone) ||
+              (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "pentest" ? activeWsObj : null) ||
+              nextModeWorkspaces[0] ||
               null;
             if (firstWs) {
               setSelectedWorkspace(firstWs.path);
               setDrilledProjectPath(firstWs.path);
+              setPentestAllEnterprises(false);
               setPentestSubView("home");
               setSurface("project");
               void refreshWorkspaceData(firstWs.path, null);
+            } else {
+              setPentestAllEnterprises(true);
+              setPentestSubView("home");
+              setSurface("project");
+            }
+          } else {
+            const firstContestWs =
+              (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "contest" ? activeWsObj : null) ||
+              nextModeWorkspaces[0] ||
+              null;
+            if (firstContestWs && surface === "project") {
+              setSelectedWorkspace(firstContestWs.path);
+              setDrilledProjectPath(firstContestWs.path);
+              void refreshWorkspaceData(firstContestWs.path, null);
+            } else if (surface === "project") {
+              setSelectedWorkspace("");
+              setDrilledProjectPath(null);
+              setSurface("welcome");
             }
           }
         }}
@@ -3100,8 +3177,19 @@ export function App() {
           onSelectPentestSubView={setPentestSubView}
           pentestExtraView={pentestExtraView}
           onSelectPentestExtraView={setPentestExtraView}
+          pentestAllEnterprises={pentestAllEnterprises}
+          onSelectPentestAllEnterprises={() => {
+            setPentestAllEnterprises(true);
+            setPentestExtraView(null);
+            setPentestSubView("home");
+            setSurface("project");
+          }}
+          onManageEnterprises={() => {
+            setPentestExtraView(null);
+            setSurface("projects");
+          }}
           onOpenSettingsModal={(sec) => {
-            setSettingsModalSection(sec ?? "general_concurrency");
+            setSettingsModalSection(sec ?? "account_team");
             setSettingsModalOpen(true);
           }}
           onToggleEgressLock={() => {
@@ -3163,7 +3251,9 @@ export function App() {
             setActiveTabId(null);
           }}
           onOpenGlobalSearch={() => setSearchOpen(true)}
-          workspaces={bootstrap.workspaces}
+          workspaces={bootstrap.workspaces.filter(
+            (w) => w.is_standalone || classifyWorkspaceAppMode(w) === topAppMode,
+          )}
           selectedWorkspace={selectedWorkspace}
           drilledProjectPath={drilledProjectPath}
           onExitProjectDrilldown={() => {
@@ -3257,7 +3347,10 @@ export function App() {
           }}
           runs={runs}
           archivedRunIds={archivedRunIds}
-          standaloneRuns={bootstrap.standalone_runs ?? []}
+          standaloneRuns={(bootstrap.standalone_runs ?? []).filter((item) => {
+            const assigned = standaloneRunModeMap[item.run.id] ?? "contest";
+            return assigned === topAppMode;
+          })}
           runningRunIds={runningRunIds}
           selectedRunId={selectedRunId}
           onSelectRun={(runId) => {
@@ -3478,9 +3571,13 @@ export function App() {
           </div>
         )}
 
-        {/* Center Column: Seamless Full-Bleed Surface + Bottom Docked Terminal */}
+        {/* Center Column: Seamless Full-Bleed Surface + Smooth Mode Switch Animation */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden border-l border-[var(--border-subtle)]">
-        <main
+        <motion.main
+          key={`main-surface-${topAppMode}`}
+          initial={{ opacity: 0.72, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
           className={`flex-1 w-full min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 bg-[var(--bg-canvas)] ${
             resizingLeft ? "pointer-events-none select-none" : ""
           }`}
@@ -3619,7 +3716,7 @@ export function App() {
           {surface === "projects" && (
             <ProjectsGridView
               workspaces={bootstrap.workspaces
-                .filter((w) => !w.is_standalone)
+                .filter((w) => !w.is_standalone && classifyWorkspaceAppMode(w) === topAppMode)
                 .map((w) => ({
                   ...w,
                   name: w.display_name || w.slug,
@@ -3631,6 +3728,7 @@ export function App() {
               onSelectWorkspace={(ws) => {
                 setSelectedWorkspace(ws.path);
                 setDrilledProjectPath(ws.path);
+                setPentestAllEnterprises(false);
                 setPentestSubView("home");
                 setPentestExtraView(null);
                 setSurface("project");
@@ -3654,15 +3752,22 @@ export function App() {
             />
           )}
 
-          {surface === "project" && activeWsObj && pentestExtraView === "traffic" && (
+          {surface === "project" && pentestExtraView === "tools" && (
+            <ToolExecutionLogView
+              projectId={activeWsObj?.slug || activeWsObj?.path || "*"}
+              allEnterprises={pentestAllEnterprises || !activeWsObj}
+            />
+          )}
+
+          {surface === "project" && pentestExtraView === "traffic" && (
             <TrafficAndWorkspaceView
-              projectId={activeWsObj.slug || activeWsObj.path}
-              workspacePath={activeWsObj.path}
+              projectId={activeWsObj?.slug || activeWsObj?.path || "*"}
+              workspacePath={activeWsObj?.path || ""}
               onStatusToast={pushToast}
             />
           )}
 
-          {surface === "project" && activeWsObj && pentestExtraView === "guard" && (
+          {surface === "project" && pentestExtraView === "guard" && (
             <SecurityGuardView onStatusToast={pushToast} />
           )}
 
@@ -3724,8 +3829,9 @@ export function App() {
                 activeWsObj.project_mode !== "pentest" &&
                 activeWsObj.project_mode !== "ctf")) && (
             <ProjectOverview
-              key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode])}
+              key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode, topAppMode])}
               workspace={activeWsObj}
+              topAppMode={topAppMode}
               showAssetGraph={showAssetGraph}
               runs={runs}
               workspaceFiles={workspaceFiles}
@@ -4048,7 +4154,7 @@ export function App() {
               {toast}
             </div>
           )}
-        </main>
+        </motion.main>
 
         {/* Bottom Docked Terminal on non-task surfaces (AnimatePresence smoothly glides open & close) */}
         {surface !== "task" && !(surface === "hosts" && hostWorkspaceTab === "terminal") && (
@@ -4111,9 +4217,14 @@ export function App() {
         <GlobalSearchModal
           open={searchOpen}
           onClose={() => setSearchOpen(false)}
-          workspaces={bootstrap.workspaces}
+          workspaces={bootstrap.workspaces.filter(
+            (w) => w.is_standalone || classifyWorkspaceAppMode(w) === topAppMode,
+          )}
           runs={runs}
-          standaloneRuns={bootstrap.standalone_runs ?? []}
+          standaloneRuns={(bootstrap.standalone_runs ?? []).filter((item) => {
+            const assigned = standaloneRunModeMap[item.run.id] ?? "contest";
+            return assigned === topAppMode;
+          })}
           selectedWorkspace={selectedWorkspace}
           nodes={showTaskGraph ? graph?.nodes ?? [] : []}
           skills={bootstrap.skills}
@@ -4151,20 +4262,23 @@ export function App() {
           hostEnvironments={bootstrap.host_environments}
           defaultHostId={selectedHostEnv}
           onClose={() => setCreateProjectOpen(false)}
-          onCreate={async ({ displayName, sourceDir, defaultHost, projectMode }) => {
+          onCreate={async ({ displayName, sourceDir, defaultHost }) => {
+            const effectiveMode = topAppMode === "contest" ? "ctf" : "pentest";
             const created = await createWorkspace(displayName, {
               displayName,
               sourceDir,
               defaultHost,
-              projectMode,
+              projectMode: effectiveMode,
             });
+            tagWorkspaceAppMode(created.path, topAppMode);
             await refreshBootstrap();
             setSelectedWorkspace(created.path);
             setDrilledProjectPath(created.path);
+            setPentestAllEnterprises(false);
             setSurface("project");
             void refreshWorkspaceData(created.path, null);
             pushToast(
-              `已创建项目: ${created.display_name || created.slug} (${(created.project_mode || projectMode).toUpperCase()})`,
+              `已创建${topAppMode === "contest" ? "比赛" : "渗透"}项目: ${created.display_name || created.slug}`,
             );
           }}
         />
@@ -4278,6 +4392,7 @@ export function App() {
         open={settingsModalOpen}
         initialSection={settingsModalSection}
         onClose={() => setSettingsModalOpen(false)}
+        userProfile={userProfile}
         onOpenProfileModal={() => setProfileModalOpen(true)}
         onOpenTeamModal={() =>
           bootstrap.team_status.active ? setTeamManageOpen(true) : setTeamCreateJoinOpen(true)
@@ -4310,6 +4425,7 @@ export function App() {
             <SettingsView
               bootstrap={bootstrap}
               initialTab={tab}
+              embedded
               onRefreshBootstrap={refreshBootstrap}
               onThemeChange={applyTheme}
               onSelectComposerModel={(label, group) => {

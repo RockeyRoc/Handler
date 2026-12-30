@@ -1,42 +1,36 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  Archive,
-  Bell,
-  Bot,
-  Coins,
+  BarChart2,
   Cpu,
-  Database,
   Globe,
   Info,
-  Network,
+  KeyRound,
   Palette,
+  RefreshCw,
   Search,
-  ShieldCheck,
   Sliders,
+  Table2,
   User,
+  Users,
   X,
 } from "lucide-react";
 import {
   v080Rpc,
   type ProjectUsageSummaryDto,
+  type ScopeSentryConfigDto,
   type SystemSettingsV091Dto,
   type V080Config,
 } from "../api/v080Rpc";
-import type { SettingsTab } from "../types/handler";
+import type { SettingsTab, UserProfileDto } from "../types/handler";
 
 export type SettingsModalSectionId =
   | "account_team"
   | "token_usage"
-  | "appearance"
   | "general_concurrency"
+  | "appearance"
   | "models_routing"
-  | "jev_judge"
-  | "proxy_network"
-  | "privacy_notify"
-  | "memory_kb"
   | "browser_ext"
-  | "backup_export"
   | "developer_about";
 
 interface SettingsNavItem {
@@ -48,27 +42,78 @@ interface SettingsNavItem {
   legacyTab?: SettingsTab;
 }
 
+/**
+ * Unified Single-Sidebar Settings Navigation (v0.9.11 — zero nested sidebars):
+ * - 账户与团队：账号（图5）、用量（图6）
+ * - 通用与外观：通用（图8）、外观（图7）
+ * - 模型与裁决：模型与网关（图9 + 集中全部 API 配置）
+ * - 集成：浏览器
+ * - 开发者与关于：关于
+ */
 const NAV_ITEMS: SettingsNavItem[] = [
-  { id: "account_team", group: "账户与用量", label: "账户与团队", keywords: "profile avatar 头像 昵称 团队 team", icon: <User className="w-4 h-4 stroke-[1.75]" /> },
-  { id: "token_usage", group: "账户与用量", label: "Token 用量", keywords: "token usage 账本 缓存 cache cost 费用", icon: <Coins className="w-4 h-4 stroke-[1.75]" /> },
-  { id: "appearance", group: "通用与外观", label: "外观与语言", keywords: "theme dark light 主题 暗色 浅色 密度 语言", icon: <Palette className="w-4 h-4 stroke-[1.75]" />, legacyTab: "theme" },
-  { id: "general_concurrency", group: "通用与外观", label: "通用与并发", keywords: "concurrency 并发 100 背压 backpressure shell 定时任务", icon: <Sliders className="w-4 h-4 stroke-[1.75]" />, legacyTab: "general" },
-  { id: "models_routing", group: "模型、裁决与安全", label: "大模型与路由", keywords: "model llm provider api key 路由 legion strata", icon: <Cpu className="w-4 h-4 stroke-[1.75]" />, legacyTab: "models" },
-  { id: "jev_judge", group: "模型、裁决与安全", label: "JEV 裁决链", keywords: "jev judge 裁决 置信度 双签", icon: <ShieldCheck className="w-4 h-4 stroke-[1.75]" />, legacyTab: "models" },
-  { id: "proxy_network", group: "模型、裁决与安全", label: "代理与网络", keywords: "proxy 6521 上游代理 流量 dnslog interactsh 离线断网锁", icon: <Network className="w-4 h-4 stroke-[1.75]" /> },
-  { id: "privacy_notify", group: "模型、裁决与安全", label: "隐私与通知", keywords: "privacy mask 脱敏 webhook 飞书 钉钉 企业微信 推送", icon: <Bell className="w-4 h-4 stroke-[1.75]" /> },
-  { id: "memory_kb", group: "能力、数据与开发者", label: "记忆与知识库", keywords: "memory embedding kb 知识库 索引", icon: <Database className="w-4 h-4 stroke-[1.75]" />, legacyTab: "general" },
-  { id: "browser_ext", group: "能力、数据与开发者", label: "浏览器与扩展", keywords: "browser chromium cdp omegaproxy", icon: <Globe className="w-4 h-4 stroke-[1.75]" />, legacyTab: "browser" },
-  { id: "backup_export", group: "能力、数据与开发者", label: "导入导出与备份", keywords: "backup export import tar.zst 备份 迁移", icon: <Archive className="w-4 h-4 stroke-[1.75]" /> },
-  { id: "developer_about", group: "能力、数据与开发者", label: "开发者与关于", keywords: "dump prompts preflight log about 版本 更新", icon: <Info className="w-4 h-4 stroke-[1.75]" />, legacyTab: "about" },
+  {
+    id: "account_team",
+    group: "账户与团队",
+    label: "账号",
+    keywords: "account profile avatar 账号 头像 昵称 团队 team",
+    icon: <User className="w-4 h-4 stroke-[1.75]" />,
+  },
+  {
+    id: "token_usage",
+    group: "账户与团队",
+    label: "用量",
+    keywords: "usage token 账本 缓存 cache cost 每日 柱状图",
+    icon: <BarChart2 className="w-4 h-4 stroke-[1.75]" />,
+  },
+  {
+    id: "general_concurrency",
+    group: "通用与外观",
+    label: "通用",
+    keywords: "general concurrency 并发 100 超时 工作目录 shell 网关端口",
+    icon: <Sliders className="w-4 h-4 stroke-[1.75]" />,
+    legacyTab: "general",
+  },
+  {
+    id: "appearance",
+    group: "通用与外观",
+    label: "外观",
+    keywords: "appearance theme dark light 主题 深色 浅色 密度",
+    icon: <Palette className="w-4 h-4 stroke-[1.75]" />,
+    legacyTab: "theme",
+  },
+  {
+    id: "models_routing",
+    group: "模型与裁决",
+    label: "模型与网关",
+    keywords: "model llm provider api key 路由 jev 裁决 scopesentry dnslog interactsh webhook",
+    icon: <Cpu className="w-4 h-4 stroke-[1.75]" />,
+    legacyTab: "models",
+  },
+  {
+    id: "browser_ext",
+    group: "集成",
+    label: "浏览器",
+    keywords: "browser chromium cdp proxy 扩展 集成",
+    icon: <Globe className="w-4 h-4 stroke-[1.75]" />,
+    legacyTab: "browser",
+  },
+  {
+    id: "developer_about",
+    group: "开发者与关于",
+    label: "关于",
+    keywords: "about developer dump prompts 版本 0.9.11 更新 日志",
+    icon: <Info className="w-4 h-4 stroke-[1.75]" />,
+    legacyTab: "about",
+  },
 ];
 
 interface SettingsModalProps {
   open: boolean;
   initialSection?: SettingsModalSectionId;
   onClose: () => void;
-  /** Renders the full existing SettingsView scoped to a specific legacy tab (100% feature preservation). */
+  /** Renders the full existing SettingsView in `embedded` mode (no inner sidebar). */
   renderLegacySettingsTab: (tab: SettingsTab) => React.ReactNode;
+  userProfile?: UserProfileDto | null;
   onOpenProfileModal?: () => void;
   onOpenTeamModal?: () => void;
   egressLocked?: boolean;
@@ -78,21 +123,21 @@ interface SettingsModalProps {
 
 function fmtTokens(n: number): string {
   if (!n) return "0";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
 }
 
-/**
- * M5 §6.4: Centered Floating Settings Modal (`w-[min(940px,90vw)] h-[min(740px,86vh)]`).
- * Never interrupts ongoing chats or terminals; 100% preserves existing SettingsView tabs
- * while integrating M8 Token Usage, 1–100 Concurrency, and ARTEX System Settings.
- */
+function fmtInt(n: number): string {
+  return Math.round(n || 0).toLocaleString();
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  initialSection = "general_concurrency",
+  initialSection = "account_team",
   onClose,
   renderLegacySettingsTab,
+  userProfile,
   onOpenProfileModal,
   onOpenTeamModal,
   egressLocked = false,
@@ -101,15 +146,52 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [activeSection, setActiveSection] = useState<SettingsModalSectionId>(initialSection);
   const [search, setSearch] = useState("");
-  const [usageRange, setUsageRange] = useState<"today" | "7d" | "30d" | "all">("all");
+  const [usageRange, setUsageRange] = useState<"today" | "7d" | "30d" | "all">("30d");
+  const [usageViewMode, setUsageViewMode] = useState<"chart" | "table">("chart");
   const [globalUsage, setGlobalUsage] = useState<ProjectUsageSummaryDto | null>(null);
+  const [usageUpdatedAt, setUsageUpdatedAt] = useState<string>("刚刚");
   const [v080Cfg, setV080Cfg] = useState<V080Config | null>(null);
   const [sysCfg, setSysCfg] = useState<SystemSettingsV091Dto | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [scopeSentryCfg, setScopeSentryCfg] = useState<ScopeSentryConfigDto>({
+    mcp_url: "",
+    api_key: "",
+    connected: false,
+    synced_count: 0,
+  });
+  const [savingApi, setSavingApi] = useState(false);
+
+  // Image 5 local profile preferences (synced with localStorage & UserProfileModal)
+  const [callMeName, setCallMeName] = useState<string>(() => {
+    try {
+      return localStorage.getItem("handler.profile.callMe") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [greetByName, setGreetByName] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("handler.profile.greetByName") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [workRole, setWorkRole] = useState<string>(() => {
+    try {
+      return localStorage.getItem("handler.profile.workRole") || "";
+    } catch {
+      return "";
+    }
+  });
 
   useEffect(() => {
     if (open) setActiveSection(initialSection);
   }, [open, initialSection]);
+
+  useEffect(() => {
+    if (userProfile?.nickname && !callMeName) {
+      setCallMeName(userProfile.nickname);
+    }
+  }, [userProfile?.nickname, callMeName]);
 
   useEffect(() => {
     if (!open) return;
@@ -128,16 +210,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void v080Rpc<SystemSettingsV091Dto>("config/system_settings/get")
       .then((res) => setSysCfg(res))
       .catch(() => {});
+    void v080Rpc<ScopeSentryConfigDto>("scopesentry/config/get")
+      .then((res) => setScopeSentryCfg(res))
+      .catch(() => {});
   }, [open]);
 
-  useEffect(() => {
-    if (!open || activeSection !== "token_usage") return;
+  const loadUsage = () => {
     void v080Rpc<ProjectUsageSummaryDto>("usage/project_summary", {
       project_id: "*",
       range: usageRange,
     })
-      .then(setGlobalUsage)
+      .then((res) => {
+        setGlobalUsage(res);
+        setUsageUpdatedAt("不到 1 分钟前");
+      })
       .catch(() => setGlobalUsage(null));
+  };
+
+  useEffect(() => {
+    if (!open || activeSection !== "token_usage") return;
+    loadUsage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeSection, usageRange]);
 
   const filteredItems = useMemo(() => {
@@ -161,41 +254,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return Array.from(map.entries());
   }, [filteredItems]);
 
-  const saveSysCfg = async (patch: Partial<SystemSettingsV091Dto>) => {
-    if (!sysCfg) return;
-    const next = { ...sysCfg, ...patch };
-    setSysCfg(next);
-    setSaving(true);
+  const handleSaveProfilePrefs = (nextName: string, nextGreet: boolean, nextRole: string) => {
+    setCallMeName(nextName);
+    setGreetByName(nextGreet);
+    setWorkRole(nextRole);
     try {
-      await v080Rpc("config/system_settings/set", next as unknown as Record<string, unknown>);
-      onStatusToast?.("系统配置已保存");
-    } finally {
-      setSaving(false);
+      localStorage.setItem("handler.profile.callMe", nextName);
+      localStorage.setItem("handler.profile.greetByName", String(nextGreet));
+      localStorage.setItem("handler.profile.workRole", nextRole);
+    } catch {
+      // ignore storage quota errors
     }
   };
 
-  const saveV080Cfg = async (patch: Partial<V080Config>) => {
-    if (!v080Cfg) return;
-    const next = { ...v080Cfg, ...patch };
-    setV080Cfg(next);
-    setSaving(true);
+  const handleSaveUnifiedApiIntegrations = async () => {
+    setSavingApi(true);
     try {
-      await v080Rpc("config/set", patch as unknown as Record<string, unknown>);
-      if (typeof patch.worker_count === "number") {
-        await v080Rpc("concurrency/set", {
-          worker_count: patch.worker_count,
-          enabled: next.concurrency_limit_enabled ?? false,
-        });
+      if (sysCfg) {
+        await v080Rpc("config/system_settings/set", sysCfg as unknown as Record<string, unknown>);
       }
-      onStatusToast?.("运行时配置已同步");
+      await v080Rpc("scopesentry/config/set", scopeSentryCfg as unknown as Record<string, unknown>);
+      if (v080Cfg) {
+        await v080Rpc("config/set", { config: v080Cfg });
+      }
+      onStatusToast?.("全部 API 与外部服务配置已保存");
+    } catch (e) {
+      onStatusToast?.(`保存失败: ${String(e)}`);
     } finally {
-      setSaving(false);
+      setSavingApi(false);
     }
   };
 
   if (!open) return null;
 
-  const currentItem = NAV_ITEMS.find((i) => i.id === activeSection) ?? NAV_ITEMS[0];
+  const activeNav = NAV_ITEMS.find((i) => i.id === activeSection) ?? NAV_ITEMS[0];
+  const dailyPoints = globalUsage?.daily_series ?? [];
+  const maxDailyTok = Math.max(1, ...dailyPoints.map((d) => d.input_tokens + d.output_tokens));
 
   return createPortal(
     <div
@@ -204,459 +298,513 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Handler 设置"
-        className="w-[min(940px,90vw)] h-[min(740px,86vh)] rounded-2xl bg-[#242422] border border-white/[0.08] shadow-2xl flex overflow-hidden text-[var(--text-primary)] animate-modal-in"
-      >
-        {/* Left Navigation Column (224px) */}
-        <aside className="w-[224px] shrink-0 bg-[#1f1f1d] border-r border-white/[0.07] flex flex-col">
-          <div className="p-3 border-b border-white/[0.07]">
+      <div className="w-[min(980px,92vw)] h-[min(760px,88vh)] rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl overflow-hidden flex flex-col">
+        {/* Top Modal Header (matching Figure 5/6) */}
+        <div className="h-12 px-5 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0 bg-[var(--bg-rail)]/60">
+          <span className="text-[14px] font-medium text-[var(--text-primary)]">设置</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+            title="关闭 (Esc)"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Single-Sidebar Split Body (Zero nested sidebar fragmentation) */}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {/* Left Unified Navigation */}
+          <aside className="w-[216px] shrink-0 bg-[var(--bg-rail)] border-r border-[var(--border-subtle)] flex flex-col p-3 gap-3">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
-                type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索设置..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#282826] border border-white/[0.07] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-white/[0.18]"
+                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)]"
               />
             </div>
-          </div>
 
-          <nav className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
-            {grouped.map(([groupName, items]) => (
-              <div key={groupName} className="space-y-0.5">
-                <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--text-muted)] tracking-wide">
-                  {groupName}
+            <nav className="flex-1 overflow-y-auto space-y-4 pr-0.5">
+              {grouped.map(([group, items], gIdx) => (
+                <div key={group} className="space-y-0.5">
+                  {gIdx > 0 && <div className="mb-2.5 border-t border-[var(--border-subtle)]" />}
+                  <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--text-muted)] tracking-wide">
+                    {group}
+                  </div>
+                  {items.map((item) => {
+                    const active = item.id === activeSection;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveSection(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] text-left transition-colors ${
+                          active
+                            ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                        }`}
+                      >
+                        <span className="text-[var(--text-secondary)] shrink-0">{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                {items.map((item) => {
-                  const active = activeSection === item.id;
-                  return (
+              ))}
+            </nav>
+          </aside>
+
+          {/* Right Content Pane */}
+          <div className="flex-1 min-w-0 overflow-y-auto px-7 py-6">
+            {/* 1. 账号 (Image 5 Claude Desktop Account layout) */}
+            {activeSection === "account_team" && (
+              <div className="max-w-2xl space-y-6">
+                <div>
+                  <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">个人资料</h2>
+                </div>
+
+                <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                  <div className="py-4 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] text-[var(--text-primary)]">个人头像</div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">
+                        点击编辑头像、昵称与本地签名资料
+                      </div>
+                    </div>
                     <button
-                      key={item.id}
                       type="button"
-                      onClick={() => setActiveSection(item.id)}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors ${
-                        active
-                          ? "bg-[#32322e] text-[var(--text-primary)] font-medium"
-                          : "text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]"
+                      onClick={() => onOpenProfileModal?.()}
+                      className="w-10 h-10 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] hover:bg-[var(--bg-card-hover)] flex items-center justify-center text-[var(--text-primary)] text-[13px] font-semibold transition"
+                      title="编辑头像与资料"
+                    >
+                      {(callMeName || userProfile?.nickname || "H").slice(0, 1).toUpperCase()}
+                    </button>
+                  </div>
+
+                  <div className="py-4 flex items-center justify-between gap-4">
+                    <label className="text-[13px] text-[var(--text-primary)]">
+                      希望 Handler 如何称呼你？
+                    </label>
+                    <input
+                      value={callMeName}
+                      onChange={(e) => handleSaveProfilePrefs(e.target.value, greetByName, workRole)}
+                      placeholder="例如 Operator / 安全研究员"
+                      className="w-60 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)]"
+                    />
+                  </div>
+
+                  <div className="py-4 flex items-center justify-between gap-4">
+                    <span className="text-[13px] text-[var(--text-primary)]">
+                      在欢迎页按名称向你问好
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={greetByName}
+                      onClick={() => handleSaveProfilePrefs(callMeName, !greetByName, workRole)}
+                      className={`w-10 h-5 rounded-full transition-colors p-0.5 ${
+                        greetByName ? "bg-[#3b82f6]" : "bg-[var(--bg-card)] border border-[var(--border-strong)]"
                       }`}
                     >
-                      <span className="text-[var(--text-muted)]">{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
+                      <span
+                        className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+                          greetByName ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
                     </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
-        </aside>
-
-        {/* Right Content Pane */}
-        <div className="flex-1 min-w-0 flex flex-col bg-[#242422]">
-          <div className="h-12 shrink-0 px-5 border-b border-white/[0.07] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="text-[14px] font-medium text-[var(--text-primary)]">
-                {currentItem.label}
-              </span>
-              {saving && (
-                <span className="text-[11px] text-[var(--text-muted)]">保存中...</span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.06] transition"
-              title="关闭设置 (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-5">
-            {activeSection === "account_team" && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-[13.5px] font-medium">操作员档案（头像与昵称）</div>
-                    <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                      自定义本地头像、昵称，在个人与局域网红队空间同步显示。
-                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenProfileModal?.()}
-                    className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] text-[12px] font-medium transition"
-                  >
-                    编辑资料
-                  </button>
+
+                  <div className="py-4 flex items-center justify-between gap-4">
+                    <label className="text-[13px] text-[var(--text-primary)]">
+                      你的主要工作方向
+                    </label>
+                    <select
+                      value={workRole}
+                      onChange={(e) => handleSaveProfilePrefs(callMeName, greetByName, e.target.value)}
+                      className="w-56 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)]"
+                    >
+                      <option value="">请选择</option>
+                      <option value="pentest">渗透测试 / SRC 漏洞挖掘</option>
+                      <option value="ctf">CTF 竞赛 / 安全研究</option>
+                      <option value="appsec">白盒代码审计 / AppSec</option>
+                      <option value="redteam">红队演练与攻防编排</option>
+                    </select>
+                  </div>
                 </div>
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-[13.5px] font-medium">局域网红队协同空间</div>
-                    <p className="text-[12px] text-[var(--text-muted)] mt-0.5">
-                      管理 `:6520` 团队协作房间、成员声明锁与事件广播。
-                    </p>
+
+                {/* LAN Red-Team Collaboration Card */}
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <Users className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        局域网红队协同房间
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">
+                        创建或加入局域网团队空间，共享项目资产、漏洞节点与认领锁
+                      </div>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => onOpenTeamModal?.()}
-                    className="px-3.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.13] text-[12px] font-medium transition"
+                    className="px-3.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] shrink-0"
                   >
-                    管理团队房间
+                    管理团队
                   </button>
                 </div>
               </div>
             )}
 
+            {/* 2. 用量 (Image 6 Claude Desktop Daily Token Usage Chart + Breakdown Table) */}
             {activeSection === "token_usage" && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-[12.5px] text-[var(--text-secondary)]">
-                    全项目、全会话与子智能体真实 LLM Token 总账（`token_usage_ledger`）
-                  </div>
-                  <div className="inline-flex rounded-lg bg-[#1f1f1d] p-0.5 border border-white/[0.07]">
-                    {(["today", "7d", "30d", "all"] as const).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        onClick={() => setUsageRange(r)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] transition ${
-                          usageRange === r
-                            ? "bg-[#32322e] text-[var(--text-primary)] font-medium"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                        }`}
+              <div className="max-w-3xl space-y-4">
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        每日 Token 消耗（按任务与模型）
+                      </div>
+                      <div className="mt-1 flex items-baseline gap-2">
+                        <span className="text-[24px] font-semibold font-mono text-[var(--text-primary)] tracking-tight">
+                          {fmtTokens((globalUsage?.input_tokens ?? 0) + (globalUsage?.output_tokens ?? 0))}
+                        </span>
+                        <span className="text-[12.5px] text-[var(--text-muted)]">
+                          input and output tokens
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={usageRange}
+                        onChange={(e) => setUsageRange(e.target.value as "today" | "7d" | "30d" | "all")}
+                        className="px-3 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)]"
                       >
-                        {r === "today" ? "今日" : r === "7d" ? "7天" : r === "30d" ? "30天" : "全部"}
-                      </button>
-                    ))}
+                        <option value="today">今日</option>
+                        <option value="7d">近 7 天</option>
+                        <option value="30d">近 30 天</option>
+                        <option value="all">全部累计</option>
+                      </select>
+
+                      <div className="inline-flex rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setUsageViewMode("chart")}
+                          className={`p-1 rounded-md transition ${
+                            usageViewMode === "chart"
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                          title="柱状图视图"
+                        >
+                          <BarChart2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUsageViewMode("table")}
+                          className={`p-1 rounded-md transition ${
+                            usageViewMode === "table"
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                          title="明细表视图"
+                        >
+                          <Table2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Coral Daily Bar Chart matching Image 6 */}
+                  {usageViewMode === "chart" && (
+                    <div className="pt-2">
+                      {dailyPoints.length === 0 ? (
+                        <div className="h-36 flex items-center justify-center text-[12px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
+                          暂无此时间段内的真实模型调用记录。
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="h-40 flex items-end gap-1.5 px-1 border-b border-[var(--border-subtle)] pb-1">
+                            {dailyPoints.slice(-30).map((pt) => {
+                              const io = pt.input_tokens + pt.output_tokens;
+                              const pct = Math.max(4, Math.round((io / maxDailyTok) * 100));
+                              return (
+                                <div
+                                  key={pt.day}
+                                  className="flex-1 min-w-[6px] h-full flex items-end group relative"
+                                  title={`${pt.day}\nInput: ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
+                                >
+                                  <div
+                                    style={{ height: `${pct}%` }}
+                                    className="w-full rounded-t-sm bg-[#d96b27] group-hover:bg-[#ea7a33] transition-colors"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] px-1">
+                            <span>{dailyPoints[0]?.day}</span>
+                            {dailyPoints.length > 2 && (
+                              <span>{dailyPoints[Math.floor(dailyPoints.length / 2)]?.day}</span>
+                            )}
+                            <span>{dailyPoints[dailyPoints.length - 1]?.day}</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Summary Table matching Image 6 (`Product/Model | Input | Output | Cache read | Cache write | Cache Hit`) */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[12px]">
+                      <thead>
+                        <tr className="text-[11px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
+                          <th className="py-2 text-left font-normal">模型 / 来源</th>
+                          <th className="py-2 text-right font-normal">Input</th>
+                          <th className="py-2 text-right font-normal">Output</th>
+                          <th className="py-2 text-right font-normal">Cache read</th>
+                          <th className="py-2 text-right font-normal">Cache write</th>
+                          <th className="py-2 text-right font-normal">KV 命中</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)] font-mono">
+                        <tr>
+                          <td className="py-2.5 font-sans flex items-center gap-2 text-[var(--text-primary)]">
+                            <span className="w-2.5 h-2.5 rounded-sm bg-[#d96b27] shrink-0" />
+                            <span>Tasks（全部会话汇总）</span>
+                          </td>
+                          <td className="py-2.5 text-right text-[var(--text-primary)]">
+                            {fmtInt(globalUsage?.input_tokens ?? 0)}
+                          </td>
+                          <td className="py-2.5 text-right text-[var(--text-primary)]">
+                            {fmtInt(globalUsage?.output_tokens ?? 0)}
+                          </td>
+                          <td className="py-2.5 text-right text-[var(--text-primary)]">
+                            {fmtInt(globalUsage?.cache_read_tokens ?? 0)}
+                          </td>
+                          <td className="py-2.5 text-right text-[var(--text-secondary)]">
+                            {fmtInt(globalUsage?.cache_write_tokens ?? 0)}
+                          </td>
+                          <td className="py-2.5 text-right text-[var(--text-secondary)]">
+                            {(globalUsage?.cache_hit_pct ?? 0).toFixed(1)}%
+                          </td>
+                        </tr>
+                        {(globalUsage?.by_model ?? []).map((m) => (
+                          <tr key={`${m.provider}/${m.model}`}>
+                            <td className="py-2 text-[var(--text-secondary)] pl-4">
+                              {m.provider}/{m.model}
+                            </td>
+                            <td className="py-2 text-right text-[var(--text-secondary)]">
+                              {fmtInt(m.input_tokens)}
+                            </td>
+                            <td className="py-2 text-right text-[var(--text-secondary)]">
+                              {fmtInt(m.output_tokens)}
+                            </td>
+                            <td className="py-2 text-right text-[var(--text-secondary)]">
+                              {fmtInt(m.cache_read_tokens)}
+                            </td>
+                            <td className="py-2 text-right text-[var(--text-muted)]">0</td>
+                            <td className="py-2 text-right text-[var(--text-muted)]">
+                              {m.calls} 次
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="text-[11.5px] text-[var(--text-muted)] pt-1">
+                    仅统计本机 <code className="font-mono">handler.db</code> 中记录的真实模型用量。
                   </div>
                 </div>
 
-                {!globalUsage || globalUsage.total_tokens === 0 ? (
-                  <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-6 text-center text-[12.5px] text-[var(--text-muted)]">
-                    当前时间范围内暂无记录的 LLM Token 消耗。开始对话或运行任务后将实时入账。
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-3.5">
-                        <div className="text-[11px] text-[var(--text-muted)]">累计总 Token</div>
-                        <div className="text-[20px] font-semibold mt-1">{fmtTokens(globalUsage.total_tokens)}</div>
-                      </div>
-                      <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-3.5">
-                        <div className="text-[11px] text-[var(--text-muted)]">KV-Cache 命中率</div>
-                        <div className="text-[20px] font-semibold text-emerald-400 mt-1">
-                          {globalUsage.cache_hit_pct.toFixed(1)}%
-                        </div>
-                      </div>
-                      <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-3.5">
-                        <div className="text-[11px] text-[var(--text-muted)]">主会话 / 子智能体</div>
-                        <div className="text-[13px] font-medium mt-2">
-                          {fmtTokens(globalUsage.main_tokens)} / {fmtTokens(globalUsage.subagent_tokens)}
-                        </div>
-                      </div>
-                      <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-3.5">
-                        <div className="text-[11px] text-[var(--text-muted)]">调用次数</div>
-                        <div className="text-[20px] font-semibold mt-1">{globalUsage.calls}</div>
-                      </div>
-                    </div>
-
-                    {globalUsage.by_model.length > 0 && (
-                      <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 space-y-2">
-                        <div className="text-[12px] font-medium text-[var(--text-secondary)]">按模型分布</div>
-                        <div className="space-y-1.5">
-                          {globalUsage.by_model.map((m) => (
-                            <div
-                              key={`${m.provider}:${m.model}`}
-                              className="flex items-center justify-between text-[12px] py-1 border-b border-white/[0.05] last:border-0"
-                            >
-                              <span className="font-mono text-[var(--text-primary)]">
-                                {m.provider}/{m.model}
-                              </span>
-                              <span className="text-[var(--text-muted)]">
-                                {fmtTokens(m.total_tokens)} tok · 缓存读 {fmtTokens(m.cache_read_tokens)} · {m.calls} 次
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
+                <button
+                  type="button"
+                  onClick={loadUsage}
+                  className="inline-flex items-center gap-2 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>最近更新：{usageUpdatedAt}</span>
+                </button>
               </div>
             )}
 
+            {/* 3. 通用 (Image 8 — directly rendered via embedded SettingsView, zero nested sidebar) */}
             {activeSection === "general_concurrency" && (
               <div className="space-y-5">
-                {v080Cfg && (
-                  <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-[13px] font-medium flex items-center gap-2">
-                          <Bot className="w-4 h-4 text-[var(--accent-coral)]" />
-                          <span>子智能体并发上限（1–100，默认放开至 100）</span>
-                        </div>
-                        <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5">
-                          控制 MasterWorker 与 Swarm 模式同时执行的子智能体数量，支持运行期热伸缩。
-                        </p>
-                      </div>
-                      <span className="font-mono text-[15px] font-semibold text-[var(--text-primary)]">
-                        {v080Cfg.worker_count}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={1}
-                      max={100}
-                      value={v080Cfg.worker_count}
-                      onChange={(e) =>
-                        void saveV080Cfg({ worker_count: Number(e.target.value) })
-                      }
-                      className="w-full accent-[var(--accent-coral)]"
-                    />
-                    <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
-                      <div>
-                        <div className="text-[12.5px] font-medium">同源 HTTP 429/502/503 柔性背压</div>
-                        <div className="text-[11.5px] text-[var(--text-muted)]">
-                          仅对返回 429/502/503 的单一 HTTP 源退避；本地逆向/多靶标默认不限流。
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={v080Cfg.backpressure_enabled ?? true}
-                        onChange={(e) =>
-                          void saveV080Cfg({ backpressure_enabled: e.target.checked })
-                        }
-                        className="w-4 h-4 accent-[var(--accent-coral)]"
-                      />
-                    </div>
-                  </div>
-                )}
                 {renderLegacySettingsTab("general")}
               </div>
             )}
 
-            {activeSection === "proxy_network" && sysCfg && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-[13px] font-medium">离线单兵断网锁</div>
-                    <div className="text-[11.5px] text-[var(--text-muted)]">
-                      开启后拦截所有非本地回环出站流量，确保纯离线环境作业安全。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleEgressLock?.()}
-                    className={`px-3 py-1 rounded-lg text-[12px] border transition ${
-                      egressLocked
-                        ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                        : "bg-white/[0.06] border-white/[0.1] text-[var(--text-secondary)]"
-                    }`}
-                  >
-                    {egressLocked ? "已锁定" : "未锁定"}
-                  </button>
-                </div>
+            {/* 4. 外观 (Image 7 — directly rendered via embedded SettingsView, zero nested sidebar) */}
+            {activeSection === "appearance" && (
+              <div className="space-y-5">
+                {renderLegacySettingsTab("theme")}
+              </div>
+            )}
 
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 space-y-3">
-                  <div className="text-[13px] font-medium">`:6521` 出站代理与流量留存配置</div>
+            {/* 5. 模型与网关 (Image 9 + ALL API Key / External Service API Configs consolidated here!) */}
+            {activeSection === "models_routing" && (
+              <div className="space-y-6">
+                {renderLegacySettingsTab("models")}
+
+                {/* Unified External Services & Security APIs Vault (ScopeSentry / DNSLog / Interactsh / Upstream Proxy / Webhooks) */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="w-4 h-4 text-[var(--text-secondary)]" />
+                      <div>
+                        <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                          外部集成与安全工具 API 集中配置
+                        </h3>
+                        <p className="text-[11.5px] text-[var(--text-muted)]">
+                          所有第三方接口密钥、资产测绘 API、OOB 探测凭据与推送 Webhook 均统一在此管理
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingApi}
+                      onClick={() => void handleSaveUnifiedApiIntegrations()}
+                      className="px-4 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium disabled:opacity-50"
+                    >
+                      {savingApi ? "保存中..." : "保存全部 API 配置"}
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
                     <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">上游代理地址 (HTTP/SOCKS5)</span>
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">ScopeSentry MCP / API URL</span>
                       <input
-                        value={sysCfg.upstream_proxy}
-                        onChange={(e) => setSysCfg({ ...sysCfg, upstream_proxy: e.target.value })}
-                        placeholder="http://127.0.0.1:8080"
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
+                        value={scopeSentryCfg.mcp_url}
+                        onChange={(e) => setScopeSentryCfg({ ...scopeSentryCfg, mcp_url: e.target.value })}
+                        placeholder="http://198.51.100.10:8082/mcp"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">流量日志留存天数</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={365}
-                        value={sysCfg.traffic_retention_days}
-                        onChange={(e) =>
-                          setSysCfg({ ...sysCfg, traffic_retention_days: Number(e.target.value) || 14 })
-                        }
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1 sm:col-span-2">
-                      <span className="text-[var(--text-muted)]">捕获 MIME 过滤白名单</span>
-                      <input
-                        value={sysCfg.traffic_filter_mime}
-                        onChange={(e) => setSysCfg({ ...sysCfg, traffic_filter_mime: e.target.value })}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 space-y-3">
-                  <div className="text-[13px] font-medium">DNSLog / Interactsh 带外探测</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">DNSLog 域名</span>
-                      <input
-                        value={sysCfg.dnslog_domain}
-                        onChange={(e) => setSysCfg({ ...sysCfg, dnslog_domain: e.target.value })}
-                        placeholder="oob.example.test"
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">Interactsh Server</span>
-                      <input
-                        value={sysCfg.interactsh_server}
-                        onChange={(e) => setSysCfg({ ...sysCfg, interactsh_server: e.target.value })}
-                        placeholder="oast.example.test"
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">Interactsh Token</span>
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">ScopeSentry API Key</span>
                       <input
                         type="password"
-                        value={sysCfg.interactsh_token}
-                        onChange={(e) => setSysCfg({ ...sysCfg, interactsh_token: e.target.value })}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
+                        value={scopeSentryCfg.api_key}
+                        onChange={(e) => setScopeSentryCfg({ ...scopeSentryCfg, api_key: e.target.value })}
+                        placeholder="sk-scopesentry-..."
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void saveSysCfg(sysCfg)}
-                      className="px-4 py-1.5 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium"
-                    >
-                      保存网络配置
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
 
-            {activeSection === "privacy_notify" && sysCfg && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 space-y-3 text-[12px]">
-                  <div className="text-[13px] font-medium">Webhook / 飞书 / 钉钉 / 企业微信漏洞推送</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">通用 Webhook URL</span>
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">上游抓包代理地址</span>
                       <input
-                        value={sysCfg.webhook_url}
-                        onChange={(e) => setSysCfg({ ...sysCfg, webhook_url: e.target.value })}
+                        value={sysCfg?.upstream_proxy ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), upstream_proxy: e.target.value }))
+                        }
+                        placeholder="http://127.0.0.1:8080"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">DNSLog / OOB 域名</span>
+                      <input
+                        value={sysCfg?.dnslog_domain ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), dnslog_domain: e.target.value }))
+                        }
+                        placeholder="oob.example.test"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">Interactsh Server</span>
+                      <input
+                        value={sysCfg?.interactsh_server ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), interactsh_server: e.target.value }))
+                        }
+                        placeholder="oast.example.test"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">Interactsh API Token</span>
+                      <input
+                        type="password"
+                        value={sysCfg?.interactsh_token ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), interactsh_token: e.target.value }))
+                        }
+                        placeholder="token"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">飞书 Webhook URL</span>
+                      <input
+                        value={sysCfg?.feishu_webhook ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), feishu_webhook: e.target.value }))
+                        }
+                        placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11.5px] text-[var(--text-secondary)]">钉钉 / 企业微信 / 通用 Webhook</span>
+                      <input
+                        value={sysCfg?.webhook_url ?? ""}
+                        onChange={(e) =>
+                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), webhook_url: e.target.value }))
+                        }
                         placeholder="https://hooks.example.test/handler"
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">飞书机器人 Webhook</span>
-                      <input
-                        value={sysCfg.feishu_webhook}
-                        onChange={(e) => setSysCfg({ ...sysCfg, feishu_webhook: e.target.value })}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">钉钉机器人 Webhook</span>
-                      <input
-                        value={sysCfg.dingtalk_webhook}
-                        onChange={(e) => setSysCfg({ ...sysCfg, dingtalk_webhook: e.target.value })}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[var(--text-muted)]">企业微信机器人 Webhook</span>
-                      <input
-                        value={sysCfg.wecom_webhook}
-                        onChange={(e) => setSysCfg({ ...sysCfg, wecom_webhook: e.target.value })}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#1f1f1d] border border-white/[0.08] font-mono"
+                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
                   </div>
-                  <div className="flex items-center justify-between pt-2">
-                    <div className="flex items-center gap-4 text-[12px]">
-                      <label className="inline-flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={sysCfg.notify_on_confirmed}
-                          onChange={(e) =>
-                            setSysCfg({ ...sysCfg, notify_on_confirmed: e.target.checked })
-                          }
-                        />
-                        <span>JEV 确认发现时推送</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={sysCfg.notify_on_approval}
-                          onChange={(e) =>
-                            setSysCfg({ ...sysCfg, notify_on_approval: e.target.checked })
-                          }
-                        />
-                        <span>等待高危审批时提醒</span>
-                      </label>
+
+                  {onToggleEgressLock && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between">
+                      <span className="text-[12px] text-[var(--text-secondary)]">
+                        离线断网锁（禁止外部云 API 与在线出网请求）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onToggleEgressLock}
+                        className={`px-3 py-1 rounded-lg text-[11.5px] font-medium border transition ${
+                          egressLocked
+                            ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                            : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {egressLocked ? "已锁定离线" : "允许出网"}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void saveSysCfg(sysCfg)}
-                      className="px-4 py-1.5 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium"
-                    >
-                      保存推送配置
-                    </button>
-                  </div>
+                  )}
                 </div>
               </div>
             )}
 
-            {activeSection === "backup_export" && (
-              <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-5 space-y-3">
-                <div className="text-[13.5px] font-medium">项目 `.tar.zst` 一键备份与配置迁移</div>
-                <p className="text-[12px] text-[var(--text-muted)]">
-                  通过单核 `handler-core::pivot_ledger` 提供的 zstd 完整性打包引擎，支持对工作区、记忆与配置进行 SHA-256 校验归档与跨机恢复。也可在 CLI 执行 `handler project backup` / `handler project restore`。
-                </p>
+            {/* 6. 浏览器 (集成) */}
+            {activeSection === "browser_ext" && (
+              <div className="space-y-5">
+                {renderLegacySettingsTab("browser")}
               </div>
             )}
 
+            {/* 7. 关于 (开发者与关于) */}
             {activeSection === "developer_about" && (
-              <div className="space-y-4">
-                {v080Cfg && (
-                  <div className="rounded-xl border border-white/[0.07] bg-[#282826] p-4 flex items-center justify-between">
-                    <div>
-                      <div className="text-[13px] font-medium">
-                        Prompt 落盘调试（`HANDLER_DUMP_PROMPTS`）
-                      </div>
-                      <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5">
-                        将每次发往模型的 6 层 `system[]` + `messages[]` + `tools[]` 记录到 `~/.handler/dump-prompts/` 供 `/context` 与对照实验分析。
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={v080Cfg.dump_prompts_enabled ?? false}
-                      onChange={(e) =>
-                        void saveV080Cfg({ dump_prompts_enabled: e.target.checked })
-                      }
-                      className="w-4 h-4 accent-[var(--accent-coral)]"
-                    />
-                  </div>
-                )}
+              <div className="space-y-5">
                 {renderLegacySettingsTab("about")}
               </div>
             )}
 
-            {(activeSection === "appearance" ||
-              activeSection === "models_routing" ||
-              activeSection === "jev_judge" ||
-              activeSection === "memory_kb" ||
-              activeSection === "browser_ext") &&
-              currentItem.legacyTab &&
-              renderLegacySettingsTab(currentItem.legacyTab)}
+            {/* Safety fallback */}
+            {!activeNav && null}
           </div>
         </div>
       </div>

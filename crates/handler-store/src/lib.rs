@@ -4,6 +4,7 @@ pub mod error;
 pub mod events;
 pub mod export;
 pub mod orchestration;
+pub mod ops_telemetry;
 pub mod pentest_store;
 pub mod scheduled_jobs;
 pub mod schema;
@@ -20,6 +21,10 @@ pub use error::{StoreError, StoreResult};
 pub use events::GraphEvent;
 pub use export::{export_json, export_mermaid, write_exports};
 pub use orchestration::ResolveGateInput;
+pub use ops_telemetry::{
+    OpsTelemetryStore, ToolExecutionQuery, ToolExecutionRecord, TrafficHookRecord, TrafficQuery,
+    TrafficRecord,
+};
 pub use pentest_store::{
     AssetGraphSnapshot, GraphEdgeItem, PentestAsset, PentestCompany, PentestDashboardSnapshot,
     PentestFinding, PentestStore, PentestTask,

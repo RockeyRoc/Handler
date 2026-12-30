@@ -59,7 +59,8 @@ pub(crate) use crate::agent_tools::{
     extract_xml_tool_calls, format_step_title, inject_runtime_feature_hints, is_image_attachment,
     is_known_ctf_environment_host, is_path_inside_workspace, is_transient_llm_error,
     load_workspace_scope_guard, normalize_tool_call_name, openai_tools_schema,
-    persist_conversation_memory_and_assets, record_desktop_usage_to_ledger, shell_step_kind,
+    persist_conversation_memory_and_assets, record_desktop_usage_to_ledger,
+    record_tool_execution_telemetry, shell_step_kind,
     sync_hints_to_asset_graph, truncate_preview, upsert_asset_with_hierarchy_and_anchor,
     EfficiencyGuardState,
 };
@@ -617,6 +618,7 @@ where
             } else {
                 execute_agent_tool(state, ws, run_id, &cfg, &host_env, call, on_swarm_event).await
             };
+            record_tool_execution_telemetry(ws, run_id, &host_env, &norm_name, &args, &step_item, &raw_out);
 
             // Externalize oversized tool outputs (>20KB) atomically to `blobs/<sha256>`
             let bounded_out = if raw_out.len() >= 20_000 {

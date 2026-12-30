@@ -9,9 +9,7 @@ import {
   FileDown,
   FileText,
   FolderOpen,
-  GitBranch,
   Loader2,
-  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -19,7 +17,6 @@ import {
   exportRunWriteup,
   readAttachmentDataUrl,
   readEvidenceFile,
-  skilloptDistillFromRun,
   subscribePermissionRequested,
 } from "../api/bridge";
 import { useStickToBottomSpring } from "../hooks/useStickToBottomSpring";
@@ -1061,40 +1058,6 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
             </>
           )}
           {openTabs.length === 0 && <div className="flex-1" />}
-
-          {runId && workspacePath && (
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const prop = await skilloptDistillFromRun({
-                    workspacePath,
-                    runId,
-                  });
-                  onStatusToast(
-                    `已将当前对话关键步骤提炼为 SkillOpt 草案 /${prop.skill_name}，请前往武器库 → SkillOpt 审阅保存`,
-                  );
-                } catch (e) {
-                  onStatusToast(`提炼 Skill 失败: ${String(e)}`);
-                }
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-pill-hover)] border border-[var(--border-subtle)] text-[11px] text-amber-300 transition shrink-0"
-              title="将当前对话过程中的关键步骤与已验证检查点提炼为可复用 Skill"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>提炼 Skill</span>
-            </button>
-          )}
-          {showTaskGraph && (
-            <button
-              type="button"
-              onClick={() => onOpenDrawerTab("graph")}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
-            >
-              <GitBranch className="w-3 h-3 text-emerald-500" />
-              <span>动机流程图 ({nodes.length})</span>
-            </button>
-          )}
         </div>
 
         {/* Conversational Thread + Live Streaming */}

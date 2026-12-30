@@ -407,6 +407,59 @@ export interface EgressProxyStatusDto {
   status_code_histogram: Record<string, number>;
 }
 
+export interface ToolExecutionRecordDto {
+  id: string;
+  project_id: string;
+  task_id: string;
+  executor: string;
+  tool_name: string;
+  input_preview: string;
+  output_preview: string;
+  status: string;
+  exit_code?: number | null;
+  elapsed_ms: number;
+  created_at: string;
+}
+
+export interface ToolExecutionStatsDto {
+  total: number;
+  succeeded: number;
+  failed: number;
+  by_tool: Array<{ tool_name: string; count: number; avg_ms: number }>;
+}
+
+export interface TrafficRecordDto {
+  id: string;
+  project_id: string;
+  task_id: string;
+  host: string;
+  method: string;
+  url: string;
+  path: string;
+  status_code: number;
+  content_type: string;
+  response_length: number;
+  traffic_type: string;
+  request_raw: string;
+  response_raw: string;
+  linked_finding_id?: string | null;
+  captured_at: string;
+}
+
+export interface TrafficHookRecordDto {
+  id: string;
+  name: string;
+  enabled: boolean;
+  scope_host: string;
+  path_pattern: string;
+  phase: "request" | "response" | string;
+  action_kind: string;
+  match_expr: string;
+  replace_value: string;
+  created_at: string;
+  updated_at: string;
+}
+
 /** Single-core RPC bridge shared with CLI via Tauri `v080_rpc` or `127.0.0.1:6522/rpc`. */
 export async function v080Rpc<T = unknown>(
   method: string,
