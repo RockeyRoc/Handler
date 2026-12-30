@@ -1,0 +1,15 @@
+[package]
+name = "handler-prompt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified Claude-paradigm 6-layer Prompt Runtime for Handler v0.9.1 (single prompt stack, KV-Cache boundary, <=20KB subagent role prompts, /context & dump-prompts)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

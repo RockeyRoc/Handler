@@ -3,13 +3,231 @@ import { invoke } from "@tauri-apps/api/core";
 export interface V080Config {
   worker_count: number;
   concurrency_limit_enabled?: boolean;
+  backpressure_enabled?: boolean;
   proxy_compat_path: boolean;
   proxy_enabled: boolean;
   turbo_mode: boolean;
   sensitive_redline_enabled: boolean;
-  default_prompt_tier: string;
+  dump_prompts_enabled?: boolean;
   external_kb_paths: string[];
   revision: number;
+}
+
+export interface AgentCatalogItemDto {
+  slug: string;
+  display_name: string;
+  icon_id: string;
+  accent_color: string;
+  summary: string;
+  group: "core_orchestration" | "specialist_preset" | "custom" | string;
+  is_builtin: boolean;
+  is_modified: boolean;
+  bound_model?: string | null;
+  mcp_servers: string[];
+  preloaded_skills: string[];
+  allowed_tools: string[];
+  prompt_bytes: number;
+  current_version: number;
+}
+
+export interface ModelUsageRowDto {
+  provider: string;
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+export interface RunUsageRowDto {
+  run_id: string;
+  project_id: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+  subagent_count: number;
+  last_at: string;
+}
+
+export interface DailyUsagePointDto {
+  day: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+}
+
+export interface ProjectUsageSummaryDto {
+  project_id: string;
+  range: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+  estimated_cost_usd: number;
+  main_tokens: number;
+  subagent_tokens: number;
+  other_tokens: number;
+  by_model: ModelUsageRowDto[];
+  by_run: RunUsageRowDto[];
+  daily_series: DailyUsagePointDto[];
+}
+
+export interface SubagentUsageBreakdownDto {
+  subagent_id: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+}
+
+export interface RunUsageSummaryDto {
+  run_id: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cache_hit_pct: number;
+  estimated_cost_usd: number;
+  main_tokens: number;
+  subagent_tokens: number;
+  subagents: SubagentUsageBreakdownDto[];
+}
+
+export interface SkillCatalogItemDto {
+  slug: string;
+  title: string;
+  summary: string;
+  category: string;
+  source: string;
+  requires_bins: string[];
+  tags: string[];
+  skill_md_path: string;
+  enabled: boolean;
+}
+
+export interface McpCatalogToolItemDto {
+  name: string;
+  qualified_name: string;
+  description: string;
+  input_schema?: Record<string, unknown>;
+}
+
+export interface McpCatalogItemDto {
+  id?: string;
+  name: string;
+  status: "connected" | "disconnected" | "error" | string;
+  connected: boolean;
+  enabled?: boolean;
+  transport?: string;
+  tool_count: number;
+  error?: string | null;
+  tools: McpCatalogToolItemDto[];
+}
+
+export interface ToolCatalogItemDto {
+  name: string;
+  namespace: string;
+  source: string;
+  description: string;
+  read_only: boolean;
+  concurrency_safe: boolean;
+  required_ceiling: string;
+  privilege_rank: number;
+  input_schema?: Record<string, unknown>;
+}
+
+export interface PromptContextSnapshotDto {
+  static_prefix_sha256: string;
+  static_bytes: number;
+  static_estimated_tokens: number;
+  dynamic_bytes: number;
+  dynamic_estimated_tokens: number;
+  total_estimated_tokens: number;
+  cache_break_detected: boolean;
+  cache_break_reason?: string | null;
+  sections: Array<{
+    name: string;
+    cache_policy: string;
+    uncached_reason?: string | null;
+    bytes: number;
+    estimated_tokens: number;
+    before_boundary: boolean;
+  }>;
+}
+
+export interface ScheduledJobDto {
+  id: string;
+  name: string;
+  project_id: string;
+  workspace_path: string;
+  prompt: string;
+  cron_expr: string;
+  interval_secs: number;
+  permission_policy: string;
+  enabled: boolean;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_status: string;
+  last_summary: string;
+  run_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScopeSentryConfigDto {
+  mcp_url: string;
+  api_key: string;
+  connected: boolean;
+  last_sync_at?: string | null;
+  synced_count: number;
+}
+
+export interface ScopeRulesDto {
+  default_redlines: string[];
+  deny_rules: string[];
+  allow_rules: string[];
+}
+
+export interface GuardRuleDto {
+  id: string;
+  name: string;
+  pattern: string;
+  risk: "critical" | "high" | "medium" | "low" | string;
+  action: "deny" | "ask" | "allow" | string;
+  enabled: boolean;
+  builtin?: boolean;
+}
+
+export interface SystemSettingsV091Dto {
+  upstream_proxy: string;
+  traffic_retention_days: number;
+  traffic_filter_mime: string;
+  anti_noise_enabled: boolean;
+  dnslog_domain: string;
+  interactsh_server: string;
+  interactsh_token: string;
+  webhook_url: string;
+  feishu_webhook: string;
+  dingtalk_webhook: string;
+  wecom_webhook: string;
+  notify_on_confirmed: boolean;
+  notify_on_approval: boolean;
+  scheduled_default_policy: string;
 }
 
 export interface PentestTaskCategoryDto {

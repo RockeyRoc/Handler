@@ -19,10 +19,7 @@ use handler_core::{
     FlagSourceGuard, PlatformSubmitResponse, ProjectMode, ScopeGuard, Workspace,
 };
 use handler_mcp::{BuiltinMcpServer, McpHub, McpToolInfo, MemoryMcpServer};
-use handler_runtime::{
-    compose_orthogonal_system_prompt, ensure_editable_profile_files, save_profile_overlay,
-    CveAutoHintHook, LazyMcpBus, PromptProfile,
-};
+use handler_runtime::{mode_base_prompt, CveAutoHintHook, LazyMcpBus};
 use handler_store::GraphStore;
 use handler_swarm::{
     ChallengeParadigm, ContainerHealthAction, ContestScheduler, EntropyCheckAction,
@@ -87,34 +84,21 @@ fn t36_wsl_native_path_anti_double_write_ads_filter_and_runs_reconcile() {
 
 #[test]
 fn t37_orthogonal_4_modes_x_2_editable_profiles() {
-    let tmp = TempDir::new().unwrap();
-    let profiles_dir = tmp.path().join("profiles");
-    ensure_editable_profile_files(&profiles_dir).unwrap();
-
+    // v0.9.1 single-stack prompt architecture: all 4 execution modes resolve directly
+    // from the industrial `handler-prompt` canonical role registry without dual profiles.
     let modes = [
         ExecutionMode::Fast,
         ExecutionMode::Solo,
         ExecutionMode::MasterWorker,
         ExecutionMode::Swarm,
     ];
-    let profiles = [PromptProfile::Minimal, PromptProfile::Guided];
     let mut rendered = Vec::new();
     for mode in modes {
-        for profile in profiles {
-            let p = compose_orthogonal_system_prompt(mode, None, profile, &profiles_dir);
-            assert!(p.contains("## Mode:"));
-            rendered.push(p);
-        }
+        let p = mode_base_prompt(mode);
+        assert!(p.len() >= 6_144, "mode {:?} prompt should be industrial grade (>= 6 KiB)", mode);
+        rendered.push(p);
     }
-    assert_eq!(rendered.len(), 8);
-
-    // Editing overlay takes effect immediately (hot reload)
-    save_profile_overlay(&profiles_dir, PromptProfile::Minimal, "CUSTOM_MINIMAL_MARKER_V071")
-        .unwrap();
-    let updated =
-        compose_orthogonal_system_prompt(ExecutionMode::Solo, None, PromptProfile::Minimal, &profiles_dir);
-    assert!(updated.contains("CUSTOM_MINIMAL_MARKER_V071"));
-    assert!(updated.contains("## Mode: Solo"));
+    assert_eq!(rendered.len(), 4);
 }
 
 #[test]

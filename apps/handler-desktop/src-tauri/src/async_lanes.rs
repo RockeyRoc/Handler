@@ -268,8 +268,8 @@ impl AsyncLaneManager {
         state: Option<&DesktopState>,
         store: Option<Arc<Mutex<GraphStore>>>,
     ) -> Self {
-        let cap = max_concurrency.clamp(2, 16);
-        let (notify_tx, _) = broadcast::channel(64);
+        let cap = max_concurrency.clamp(1, handler_swarm::orchestrator::MAX_SUBAGENT_CONCURRENCY);
+        let (notify_tx, _) = broadcast::channel(256);
         let agent_mode = match exec_mode {
             ExecutionMode::Fast => AgentMode::Quick,
             ExecutionMode::Solo => AgentMode::Solo,
@@ -293,6 +293,7 @@ impl AsyncLaneManager {
                 )),
                 store,
             )
+            .with_max_active_subagents(cap)
         });
         Self {
             run_id: run_id.to_string(),

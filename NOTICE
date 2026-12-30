@@ -17,3 +17,9 @@ Third-Party Dependencies and Acknowledgements:
 - Optional external security tools and MCP ecosystems (Kali Linux, ProjectDiscovery,
   PortSwigger Burp Suite, Caido, Playwright, Semgrep, Trivy, JADX, Yakit, HexStrike, GitHub)
   remain the property of their respective authors and are not bundled into this repository.
+- Architecture and engineering pattern acknowledgements (Apache-2.0):
+  - `openai/codex` (`codex-rs`, Apache-2.0): protocol event envelopes, structured `SandboxDenied`
+    controlled-retry orchestration (`handler-exec`), sandbox boundary discipline, scoped memory
+    distillation (`handler-memory`), and role-based subagent collaboration primitives (`handler-swarm`).
+  - Prompt layering and progressive skill discovery (`handler-prompt`, `find_skill`/`load_skill`)
+    are clean-room authored in this repository under the Apache-2.0 license.

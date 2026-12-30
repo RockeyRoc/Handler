@@ -12,7 +12,7 @@ use crate::assets::resolve_all_assets;
 use anyhow::{anyhow, Context, Result};
 use clap::Args;
 use handler_core::{GlobalConfig, ProjectMode, ProviderConfig, Workspace};
-use handler_runtime::{HandlerRuntime, PromptProfile, RuntimeClientSurface, TurnRequest};
+use handler_runtime::{HandlerRuntime, RuntimeClientSurface, TurnRequest};
 use handler_swarm::{run_triage, CtfChallengeDir};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -235,7 +235,8 @@ pub async fn run_bench_worker(args: BenchWorkerArgs) -> Result<()> {
                 target: Some(target_addr.clone()),
                 execution_mode: None,
                 reasoning_effort: None,
-                prompt_profile: PromptProfile::Minimal,
+                agent_slug: None,
+                subagent_id: None,
                 evidence_path: None,
                 expected_regex: None,
                 model: env_cfg.llm_model.clone(),

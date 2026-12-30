@@ -1,142 +1,54 @@
-//! Orthogonal 4-Mode × 2-Profile Prompt Assembler with Byte-Level Frozen KV-Cache Prefix (v0.8.0).
+//! Single-Stack Claude-Paradigm Prompt Assembler for `handler-runtime` (v0.9.1).
 //!
-//! Computes:
-//! `FrozenPrefix = ModePrompt(Fast | Solo | MasterWorker | Swarm) ⊕ ProfileOverlay(Minimal | Guided) ⊕ FrozenBaseTools`
-//! `FinalContext = FrozenPrefix ⊕ DynamicTailInjection(BlackboardDelta | [AUTO-HINT] | [REVIEWER] | /btw Steering)`
-//!
-//! - Byte-identical `FrozenPrefix` across turns guarantees maximum LLM KV-Cache hits.
-//! - All dynamic increments strictly append at the tail and are compacted to stay `< 16K` tokens.
+//! Replaces the legacy v0.6.8–v0.9.0 dual-profile (`Minimal` / `Guided`) overlays with
+//! the unified 6-layer `handler-prompt` runtime and `SYSTEM_PROMPT_DYNAMIC_BOUNDARY`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use anyhow::Result;
-use handler_core::{handler_home_dir, sha256_hex, ExecutionMode};
+use handler_core::ExecutionMode;
+use handler_prompt::{
+    build_effective_system_prompt, estimate_tokens, subagent_role_prompt, AssembledSystemPrompt,
+    DynamicLayerInput, EffectivePromptRequest, SystemContext, UserContext,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::PromptProfile;
-
-/// Maximum token budget for the compacted State-Delta context window (`v0.8.0`).
+/// Maximum token budget for the compacted State-Delta tail.
 pub const MAX_STATE_DELTA_TOKENS: usize = 15_500;
 
-/// KV-Cache stable prompt assembly separating the byte-frozen prefix from dynamic tail deltas.
+/// KV-Cache stable prompt assembly backed by `handler-prompt`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KvStablePromptAssembly {
-    pub profile: PromptProfile,
     pub mode: ExecutionMode,
     pub frozen_prefix: String,
     pub frozen_prefix_sha256: String,
     pub dynamic_tail: String,
     pub estimated_total_tokens: usize,
+    pub assembled: AssembledSystemPrompt,
 }
 
-pub const DEFAULT_MINIMAL_OVERLAY: &str = include_str!("../../../prompts/profiles/minimal.md");
-pub const DEFAULT_GUIDED_OVERLAY: &str = include_str!("../../../prompts/profiles/guided.md");
-
-/// Returns the user-editable profiles directory (`~/.handler/prompts/profiles/`).
-pub fn user_prompt_profiles_dir() -> PathBuf {
-    handler_home_dir().join("prompts").join("profiles")
-}
-
-/// Returns the editable overlay file path for `profile` under `profiles_dir`.
-pub fn profile_overlay_path(profiles_dir: &Path, profile: PromptProfile) -> PathBuf {
-    let filename = match profile {
-        PromptProfile::Minimal => "minimal.md",
-        PromptProfile::Guided => "guided.md",
-    };
-    profiles_dir.join(filename)
-}
-
-/// Ensures both editable overlay files (`minimal.md`, `guided.md`) exist under `profiles_dir`.
-pub fn ensure_editable_profile_files(profiles_dir: &Path) -> Result<()> {
-    fs::create_dir_all(profiles_dir)?;
-    for (profile, default_body) in [
-        (PromptProfile::Minimal, DEFAULT_MINIMAL_OVERLAY),
-        (PromptProfile::Guided, DEFAULT_GUIDED_OVERLAY),
-    ] {
-        let p = profile_overlay_path(profiles_dir, profile);
-        if !p.is_file() {
-            fs::write(&p, default_body)?;
-        }
-    }
-    Ok(())
-}
-
-/// Loads the editable overlay text for `profile` from `profiles_dir` (falling back to built-in default).
-pub fn load_profile_overlay(profiles_dir: &Path, profile: PromptProfile) -> String {
-    let p = profile_overlay_path(profiles_dir, profile);
-    if let Ok(raw) = fs::read_to_string(&p) {
-        if !raw.trim().is_empty() {
-            return raw;
-        }
-    }
-    match profile {
-        PromptProfile::Minimal => DEFAULT_MINIMAL_OVERLAY.to_string(),
-        PromptProfile::Guided => DEFAULT_GUIDED_OVERLAY.to_string(),
-    }
-}
-
-/// Saves an edited overlay for `profile` into `profiles_dir` for immediate hot-reload on the next turn.
-pub fn save_profile_overlay(
-    profiles_dir: &Path,
-    profile: PromptProfile,
-    content: &str,
-) -> Result<PathBuf> {
-    fs::create_dir_all(profiles_dir)?;
-    let path = profile_overlay_path(profiles_dir, profile);
-    let tmp = profiles_dir.join(format!(".profile.{}.tmp", uuid::Uuid::new_v4().simple()));
-    fs::write(&tmp, content)?;
-    if fs::rename(&tmp, &path).is_err() {
-        fs::copy(&tmp, &path)?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(path)
-}
-
-/// Returns the canonical mode base prompt section for one of the 4 unchanged execution modes.
+/// Returns the canonical role prompt contract for each execution mode.
 pub fn mode_base_prompt(mode: ExecutionMode) -> &'static str {
     match mode {
-        ExecutionMode::Fast => {
-            "## Mode: Fast\nRespond concisely with direct answers or single-step local verification. Do not spawn subagents."
-        }
-        ExecutionMode::Solo => {
-            "## Mode: Solo\nOperate autonomously in a single focused thread until the objective is verified with artifacts or exhausted."
-        }
-        ExecutionMode::MasterWorker => {
-            "## Mode: MasterWorker\nCoordinate scoped parallel workers for independent sub-surfaces, synthesize verified results, and maintain global state."
-        }
-        ExecutionMode::Swarm => {
-            "## Mode: Swarm\nOrchestrate multi-agent DAG lanes across independent targets with strict boundary isolation and verification gates."
-        }
+        ExecutionMode::Fast => subagent_role_prompt("auto").unwrap_or(
+            "## Mode: Fast\nRespond concisely with direct answers or single-step local verification. Do not spawn subagents.",
+        ),
+        ExecutionMode::Solo => subagent_role_prompt("pentest").unwrap_or(
+            "## Mode: Solo\nOperate autonomously in a single focused thread until verified with artifacts or exhausted.",
+        ),
+        ExecutionMode::MasterWorker => subagent_role_prompt("coordinator").unwrap_or(
+            "## Mode: MasterWorker\nCoordinate scoped parallel workers for independent sub-surfaces, synthesize verified results, and maintain global state.",
+        ),
+        ExecutionMode::Swarm => subagent_role_prompt("mainagent").unwrap_or(
+            "## Mode: Swarm\nOrchestrate multi-agent DAG lanes across independent targets with strict boundary isolation and verification gates.",
+        ),
     }
 }
 
-/// Orthogonally composes `ModePrompt(mode) ⊕ ProfileOverlay(profile)` without mutating mode semantics.
-/// Appending the overlay at the end keeps the mode prefix byte-identical for KV-Cache hits.
-pub fn compose_orthogonal_system_prompt(
-    mode: ExecutionMode,
-    mode_prompt_override: Option<&str>,
-    profile: PromptProfile,
-    profiles_dir: &Path,
-) -> String {
-    let base = mode_prompt_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| mode_base_prompt(mode));
-    let overlay = load_profile_overlay(profiles_dir, profile);
-    format!("{base}\n\n{}\n", overlay.trim())
-}
-
-/// Estimates token count conservatively (~3.5 chars per token for mixed Chinese/English technical text).
+/// Estimates token count conservatively using `handler-prompt`.
 pub fn estimate_tokens_conservative(text: &str) -> usize {
-    if text.is_empty() {
-        return 0;
-    }
-    ((text.chars().count() as f64) / 3.2).ceil() as usize
+    estimate_tokens(text)
 }
 
-/// Compacts dynamic State-Delta entries (blackboard updates, enricher hints, reviewer hypotheses,
-/// `/btw` steering directives) to fit strictly within `max_tokens` while keeping newest & highest-priority items.
+/// Compacts dynamic State-Delta entries (blackboard updates, enricher hints, `/btw` steering)
+/// to fit strictly within `max_tokens` while keeping newest & highest-priority items.
 pub fn compact_state_delta_context(deltas: &[String], max_tokens: usize) -> String {
     if deltas.is_empty() || max_tokens == 0 {
         return String::new();
@@ -145,7 +57,6 @@ pub fn compact_state_delta_context(deltas: &[String], max_tokens: usize) -> Stri
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0usize;
 
-    // Walk newest-first so latest verified state & steering directives always survive.
     for raw in deltas.iter().rev() {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -167,34 +78,65 @@ pub fn compact_state_delta_context(deltas: &[String], max_tokens: usize) -> Stri
     kept.join("\n")
 }
 
-/// Assembles a byte-frozen KV-Cache prefix (`ModePrompt ⊕ ProfileOverlay ⊕ FrozenBaseTools`)
-/// paired with a strictly tail-injected `< 16K` State-Delta suffix.
+/// Assembles a byte-frozen KV-Cache prefix separated by `SYSTEM_PROMPT_DYNAMIC_BOUNDARY`
+/// from session-dynamic context and tail deltas.
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_kv_stable_prompt(
     mode: ExecutionMode,
     mode_prompt_override: Option<&str>,
-    profile: PromptProfile,
-    profiles_dir: &Path,
-    frozen_tool_contract: &str,
+    enabled_tools: &[String],
+    dynamic: DynamicLayerInput,
+    user_context: UserContext,
+    system_context: SystemContext,
     dynamic_deltas: &[String],
+    previous_static_sha256: Option<String>,
 ) -> KvStablePromptAssembly {
-    let sys = compose_orthogonal_system_prompt(mode, mode_prompt_override, profile, profiles_dir);
-    let frozen_prefix = if frozen_tool_contract.trim().is_empty() {
-        sys
-    } else {
-        format!("{}\n## Base Tool Contract\n{}\n", sys.trim_end(), frozen_tool_contract.trim())
+    let base = mode_prompt_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| mode_base_prompt(mode).to_string());
+
+    let mut req = EffectivePromptRequest {
+        enabled_tools: enabled_tools.to_vec(),
+        dynamic,
+        user_context,
+        system_context,
+        previous_static_sha256,
+        ..Default::default()
     };
-    let frozen_prefix_sha256 = sha256_hex(frozen_prefix.as_bytes());
-    let prefix_tokens = estimate_tokens_conservative(&frozen_prefix);
+
+    match mode {
+        ExecutionMode::MasterWorker | ExecutionMode::Swarm => {
+            req.coordinator_prompt = Some(base);
+        }
+        ExecutionMode::Fast | ExecutionMode::Solo => {
+            req.agent_definition_prompt = Some(base);
+        }
+    }
+
+    let assembled = build_effective_system_prompt(&req);
+    let prefix_tokens = estimate_tokens_conservative(&assembled.static_prefix);
     let tail_budget = MAX_STATE_DELTA_TOKENS.saturating_sub(prefix_tokens).max(512);
-    let dynamic_tail = compact_state_delta_context(dynamic_deltas, tail_budget);
+    let delta_block = compact_state_delta_context(dynamic_deltas, tail_budget);
+
+    let mut dynamic_tail = assembled.dynamic_tail.clone();
+    if !delta_block.trim().is_empty() {
+        if !dynamic_tail.is_empty() {
+            dynamic_tail.push_str("\n\n");
+        }
+        dynamic_tail.push_str("## Dynamic State-Delta & Steering Tail\n");
+        dynamic_tail.push_str(&delta_block);
+    }
+
     let estimated_total_tokens = prefix_tokens + estimate_tokens_conservative(&dynamic_tail);
 
     KvStablePromptAssembly {
-        profile,
         mode,
-        frozen_prefix,
-        frozen_prefix_sha256,
+        frozen_prefix: assembled.static_prefix.clone(),
+        frozen_prefix_sha256: assembled.static_prefix_sha256.clone(),
         dynamic_tail,
         estimated_total_tokens,
+        assembled,
     }
 }

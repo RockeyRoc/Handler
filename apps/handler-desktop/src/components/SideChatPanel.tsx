@@ -11,7 +11,6 @@ import {
   ChevronRight,
   Compass,
   Copy,
-  Cpu,
   FileText,
   Gauge,
   Layers,
@@ -236,7 +235,7 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
   );
   const [effort, setEffort] = useState<ReasoningEffort>("xhigh");
   const [contextBudget, setContextBudget] = useState<ContextWindowSize>("1M");
-  const [promptProfile, setPromptProfile] = useState<PromptProfile>(defaultPromptProfile);
+  const promptProfile: PromptProfile = defaultPromptProfile;
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [activeCat, setActiveCat] = useState<"mode" | "model" | "effort" | "context" | null>(null);
   const [popoverDir, setPopoverDir] = useState<"up" | "down">("up");
@@ -1026,30 +1025,6 @@ export const SideChatPanel: React.FC<SideChatPanelProps> = ({
                   </AnimatePresence>
                 </div>
               </PortalPopover>
-
-              {/* 3. Prompt Profile Toggle (`精简` / `引导`, 1:1 match to main Composer) */}
-              <button
-                type="button"
-                onClick={() => {
-                  const next: PromptProfile =
-                    promptProfile === "minimal" ? "guided" : "minimal";
-                  setPromptProfile(next);
-                  onStatusToast(
-                    next === "minimal"
-                      ? "侧聊提示词已切换为「精简 (minimal.md)」"
-                      : "侧聊提示词已切换为「引导 (guided.md)」",
-                  );
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border text-[11px] font-medium shrink-0 transition whitespace-nowrap ${
-                  promptProfile === "guided"
-                    ? "bg-amber-500/12 border-amber-500/35 text-amber-300 hover:bg-amber-500/18"
-                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                }`}
-                title="切换侧聊提示词档位（精简 / 引导）"
-              >
-                <Cpu className="w-3 h-3 shrink-0 stroke-[1.75]" />
-                <span>{promptProfile === "minimal" ? "精简" : "引导"}</span>
-              </button>
             </div>
 
             {/* Right: 4. Context Ring Gauge + 5. Circular ↑ Send Button (1:1 match to main Composer) */}

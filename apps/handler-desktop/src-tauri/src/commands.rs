@@ -4558,33 +4558,15 @@ pub async fn get_ctf_board_snapshot(
 }
 
 #[tauri::command]
-pub async fn get_prompt_profile_overlay(profile: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let dir = handler_runtime::user_prompt_profiles_dir();
-        let _ = handler_runtime::ensure_editable_profile_files(&dir);
-        let p = match profile.trim().to_ascii_lowercase().as_str() {
-            "guided" | "small" | "引导" => handler_runtime::PromptProfile::Guided,
-            _ => handler_runtime::PromptProfile::Minimal,
-        };
-        Ok(handler_runtime::load_profile_overlay(&dir, p))
-    })
-    .await
-    .map_err(err_str)?
+pub async fn get_prompt_profile_overlay(_profile: String) -> Result<String, String> {
+    Ok(handler_prompt::subagent_role_prompt("mainagent")
+        .unwrap_or("")
+        .to_string())
 }
 
 #[tauri::command]
-pub async fn save_prompt_profile_overlay(profile: String, content: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let dir = handler_runtime::user_prompt_profiles_dir();
-        let p = match profile.trim().to_ascii_lowercase().as_str() {
-            "guided" | "small" | "引导" => handler_runtime::PromptProfile::Guided,
-            _ => handler_runtime::PromptProfile::Minimal,
-        };
-        let saved = handler_runtime::save_profile_overlay(&dir, p, &content).map_err(err_str)?;
-        Ok(saved.display().to_string())
-    })
-    .await
-    .map_err(err_str)?
+pub async fn save_prompt_profile_overlay(_profile: String, _content: String) -> Result<String, String> {
+    Err("双档提示词已于 v0.9.1 废弃，请在智能体中心编辑单一 Prompt Runtime 角色提示词。".to_string())
 }
 
 // ---- v0.8.0 /btw Companion Side Chat, Cluster Control, Two-Level Browser State & Human Writeup ----

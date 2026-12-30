@@ -3,14 +3,20 @@ name = "handler-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Unified Codex-paradigm single-core agent runtime for Handler v0.9.0 (Desktop, CLI TUI, Exec, Docker 100% parity)"
+description = "Unified Claude/Codex single-core agent runtime for Handler v0.9.1 (Desktop, CLI TUI, Exec, Docker 100% parity)"
 
 [lib]
 name = "handler_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+handler-prompt = { path = "../handler-prompt" }
 handler-core = { path = "../handler-core" }
+handler-protocol = { path = "../handler-protocol" }
+handler-policy = { path = "../handler-policy" }
+handler-tools = { path = "../handler-tools" }
+handler-exec = { path = "../handler-exec" }
+handler-memory = { path = "../handler-memory" }
 handler-store = { path = "../handler-store" }
 handler-llm = { path = "../handler-llm" }
 handler-runner = { path = "../handler-runner" }

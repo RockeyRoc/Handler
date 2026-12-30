@@ -2,7 +2,7 @@
 //!
 //! Aligns CLI UX 1:1 with Handler Desktop:
 //! - Live streaming Thinking / Output feed
-//! - Unified `/` slash command palette (`/goal`, `/compact`, `/small-model`, `/mcp`, `/report`, `/clear`, `/quit`)
+//! - Unified `/` slash command palette (`/find-skill`, `/context`, `/goal`, `/compact`, `/mcp`, `/report`, `/clear`, `/quit`)
 //! - `@` workspace file reference completion
 //! - Interactive Permission Approval Card (`[Y] Approve / [N] Deny`)
 //! - Bottom Status Bar (active model, token usage, context ring %, prompt profile, Lazy MCP status)
@@ -29,7 +29,7 @@ use handler_core::{
 use handler_execd::ExecdRequest;
 use handler_gateway::build_secret_store;
 use handler_runtime::{
-    ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface, RuntimeEvent,
+    ApprovalDecision, HandlerRuntime, RuntimeClientSurface, RuntimeEvent,
     TurnOutcome, TurnRequest,
 };
 use crate::tui_v072::{
@@ -210,8 +210,9 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/init", "Create or inspect workspace `AGENTS.md` instructions"),
     ("/status", "Show session, Desktop link, model, mode, effort, JEV & cache"),
     ("/goal", "Toggle autonomous Goal mode for multi-round convergence"),
+    ("/find-skill", "Search & load real installed Handler skills on demand"),
+    ("/context", "Inspect 6-layer Prompt Runtime sections & KV-Cache stability"),
     ("/compact", "Compact conversation context & keep key evidence anchors"),
-    ("/small-model", "Toggle Guided small-model prompt profile vs Minimal"),
     ("/report", "Export structured security / CTF writeup report"),
     ("/clear", "Clear visible transcript feed"),
     ("/quit", "Exit Handler TUI cleanly"),
@@ -274,7 +275,6 @@ struct TuiState {
     last_hit_map: TuiHitMap,
     spinner_tick: usize,
     dirty: bool,
-    profile: PromptProfile,
     execution_mode: ExecutionMode,
     reasoning_effort: ReasoningEffort,
     jev_online_enabled: bool,
@@ -432,7 +432,6 @@ impl TuiState {
             last_hit_map: TuiHitMap::default(),
             spinner_tick: 0,
             dirty: true,
-            profile: PromptProfile::Minimal,
             execution_mode: ExecutionMode::Solo,
             reasoning_effort: ReasoningEffort::High,
             jev_online_enabled,
@@ -3107,9 +3106,8 @@ impl TuiState {
                         .map(|f| f.fact)
                         .collect(),
                     plan_summary: format!(
-                        "Mode={} Profile={:?}",
-                        self.execution_mode.as_str(),
-                        self.profile
+                        "Mode={} Stack=v0.9.1-SingleCore",
+                        self.execution_mode.as_str()
                     ),
                     artifact_paths: Vec::new(),
                     active_model: Some(self.model_name.clone()),
@@ -3196,7 +3194,8 @@ impl TuiState {
             target: None,
             execution_mode: Some(self.execution_mode),
             reasoning_effort: Some(self.reasoning_effort),
-            prompt_profile: self.profile,
+            agent_slug: None,
+            subagent_id: None,
             evidence_path: None,
             expected_regex: None,
             model: if self.model_name == "auto/default" {
@@ -4082,7 +4081,7 @@ impl TuiState {
                 self.feed.push(FeedEntry {
                     role: "SYSTEM".into(),
                     body: format!(
-                        "Thread:    {}\nWorkspace: {}\nConfig:    {}\nDesktop:   {}\nModel:     {}\nMode:      {}\nEffort:    {}\nProfile:   {:?}\nGoal:      {}\nJEV:       {}\nSkills:    {}\nCache:     hits={} misses={} entries={}",
+                        "Thread:    {}\nWorkspace: {}\nConfig:    {}\nDesktop:   {}\nModel:     {}\nMode:      {}\nEffort:    {}\nPrompt:    single-stack (v0.9.1)\nGoal:      {}\nJEV:       {}\nSkills:    {}\nCache:     hits={} misses={} entries={}",
                         self.thread_id,
                         self.runtime.workspace.root().display(),
                         self.config_path.display(),
@@ -4090,7 +4089,6 @@ impl TuiState {
                         self.model_name,
                         self.execution_mode.as_str(),
                         self.reasoning_effort.as_str(),
-                        self.profile,
                         if self.goal_mode { "ON" } else { "OFF" },
                         if self.jev_online_enabled { "ON" } else { "OFF (HardGate)" },
                         manifest.builtin_skills_available,
@@ -4121,14 +4119,51 @@ impl TuiState {
                     meta_footer: None,
                 });
             }
-            "/small-model" => {
-                self.profile = match self.profile {
-                    PromptProfile::Minimal => PromptProfile::Guided,
-                    PromptProfile::Guided => PromptProfile::Minimal,
+            "/find-skill" => {
+                let q = rest.trim();
+                let hits = self.runtime.skills_catalog(
+                    if q.is_empty() { None } else { Some(q) },
+                    None,
+                    Some(20),
+                );
+                let body = if hits.is_empty() {
+                    format!("No installed skills matched `{q}`.")
+                } else {
+                    let lines: Vec<String> = hits
+                        .iter()
+                        .map(|s| format!("- `/{}` [{}] — {}", s.slug, s.source, s.summary))
+                        .collect();
+                    format!(
+                        "Found {} real skill(s) (use `/<slug>` or `load_skill` on demand):\n{}",
+                        hits.len(),
+                        lines.join("\n")
+                    )
                 };
                 self.feed.push(FeedEntry {
                     role: "SYSTEM".into(),
-                    body: format!("Switched system prompt profile to `{:?}`.", self.profile),
+                    body,
+                    is_thought: false,
+                    meta_footer: None,
+                });
+            }
+            "/context" => {
+                let snap = self.runtime.context_snapshot(&self.thread_id);
+                let mut lines = vec![format!(
+                    "Prompt Runtime Context | static_sha256={} | static={} tok | dynamic={} tok | cache_break={}",
+                    &snap.static_prefix_sha256[..snap.static_prefix_sha256.len().min(12)],
+                    snap.static_estimated_tokens,
+                    snap.dynamic_estimated_tokens,
+                    snap.cache_break_detected
+                )];
+                for sec in &snap.sections {
+                    lines.push(format!(
+                        "- {} [{}] {} B (~{} tok)",
+                        sec.name, sec.cache_policy, sec.bytes, sec.estimated_tokens
+                    ));
+                }
+                self.feed.push(FeedEntry {
+                    role: "SYSTEM".into(),
+                    body: lines.join("\n"),
                     is_thought: false,
                     meta_footer: None,
                 });
@@ -5513,7 +5548,7 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
         thread_id: state.thread_id.clone(),
         host_label: state.active_host_label.clone(),
         mode_label: state.execution_mode.as_str().to_string(),
-        profile_label: format!("{:?}", state.profile),
+        profile_label: "SingleCore".to_string(),
         model_name: state.model_name.clone(),
         tokens_used: state.tokens_used,
         context_pct: state.context_pct(),

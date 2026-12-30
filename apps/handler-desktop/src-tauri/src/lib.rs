@@ -1,5 +1,7 @@
 pub mod agent;
+pub mod agent_llm;
 pub mod agent_modes;
+pub mod agent_tools;
 pub mod agent_wiring;
 pub mod async_lanes;
 pub mod commands;
@@ -50,11 +52,77 @@ fn log_startup_error(msg: &str) {
 
 #[tauri::command]
 async fn v080_rpc(
+    desktop: tauri::State<'_, DesktopState>,
     plane: tauri::State<'_, handler_server::V080ControlPlane>,
     method: String,
     params: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let payload = params.unwrap_or_else(|| serde_json::json!({}));
+    match method.as_str() {
+        "mcp/catalog" => {
+            let bus = desktop.mcp_bus_get_state().map_err(|e| e.to_string())?;
+            let servers: Vec<serde_json::Value> = bus
+                .library
+                .into_iter()
+                .map(|s| {
+                    let connected = s.enabled && !matches!(s.last_probe_status.as_str(), "error" | "host_app_stopped");
+                    let srv_id = s.id.clone();
+                    serde_json::json!({
+                        "name": s.name,
+                        "id": s.id,
+                        "status": if connected { "connected" } else if s.enabled { &s.last_probe_status } else { "disconnected" },
+                        "connected": connected,
+                        "enabled": s.enabled,
+                        "transport": s.transport,
+                        "tool_count": s.last_tool_count,
+                        "error": if connected { serde_json::Value::Null } else { serde_json::Value::String(s.summary_hint.clone()) },
+                        "tools": s.tools.into_iter().map(|t| serde_json::json!({
+                            "name": t,
+                            "qualified_name": format!("{srv_id}:{t}"),
+                            "description": "",
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            return Ok(serde_json::json!({ "total": servers.len(), "servers": servers }));
+        }
+        "tools/catalog" => {
+            let defs = crate::agent::build_runtime_tools_schema(&desktop);
+            let mut tools = Vec::new();
+            for item in defs {
+                if let Some(f) = item.get("function") {
+                    let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let desc = f.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let schema = f.get("parameters").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let read_only = matches!(
+                        name.as_str(),
+                        "Read" | "read_file" | "Glob" | "Grep" | "grep_files" | "list_dir"
+                        | "find_skill" | "load_skill" | "kb_search" | "kb_read"
+                        | "memory_search" | "memory_read" | "mcp_discover_tools"
+                    );
+                    tools.push(serde_json::json!({
+                        "name": name,
+                        "namespace": "builtin",
+                        "source": "handler-desktop",
+                        "description": desc,
+                        "read_only": read_only,
+                        "concurrency_safe": read_only,
+                        "required_ceiling": if read_only { "ReadOnly" } else { "TopicBoundedExec" },
+                        "privilege_rank": if read_only { 10 } else { 30 },
+                        "input_schema": schema,
+                    }));
+                }
+            }
+            return Ok(serde_json::json!({ "total": tools.len(), "tools": tools }));
+        }
+        "context/inspect" => {
+            let assembled = handler_prompt::build_effective_system_prompt(
+                &handler_prompt::EffectivePromptRequest::default(),
+            );
+            return Ok(serde_json::to_value(assembled.audit_snapshot()).unwrap_or(serde_json::Value::Null));
+        }
+        _ => {}
+    }
     match plane.dispatch_v080(&method, &payload).await {
         Some(Ok(v)) => Ok(v),
         Some(Err(e)) => Err(e),
@@ -92,7 +160,11 @@ pub fn run() {
             st.set_app_handle(app.handle().clone());
             st.spawn_embedded_gateway(Some(app.handle().clone()));
             st.spawn_background_warmup(Some(app.handle().clone()));
-            control_api::spawn_control_api(app.handle().clone(), st.inner().clone());
+            control_api::spawn_control_api(
+                app.handle().clone(),
+                st.inner().clone(),
+                app.state::<handler_server::V080ControlPlane>().inner().clone(),
+            );
 
             if let Some(main_win) = app.get_webview_window("main") {
                 let bounds_path = st.handler_home().join("window_bounds.json");
@@ -3641,14 +3713,17 @@ mod tests {
         assert!(!report.fields.vuln_domain.is_empty());
         assert!(ws.root().join(&report.report_path).is_file());
 
-        // 4. Unified Slash Commands + Prompt Profile + Progressive /mcp loading
-        assert_eq!(state.get_prompt_profile(&root, None), "minimal");
-        let toggled = state
-            .execute_slash_command(&root, Some("run_v068_1"), "/small-model", None, None, None, None)
+        // 4. Unified Slash Commands + /find-skill & /context + Progressive /mcp loading
+        let found_skill = state
+            .execute_slash_command(&root, Some("run_v068_1"), "/find-skill sqli", None, None, None, None)
             .await
-            .expect("toggle prompt profile");
-        assert_eq!(toggled.prompt_profile.as_deref(), Some("guided"));
-        assert_eq!(state.get_prompt_profile(&root, Some("run_v068_1")), "guided");
+            .expect("find-skill slash cmd");
+        assert_eq!(found_skill.action_kind, "find_skill");
+        let ctx_cmd = state
+            .execute_slash_command(&root, Some("run_v068_1"), "/context", None, None, None, None)
+            .await
+            .expect("context slash cmd");
+        assert_eq!(ctx_cmd.action_kind, "context");
 
         let goal_cmd = state
             .execute_slash_command(&root, Some("run_v068_1"), "/goal 排查支付接口越权漏洞", None, None, None, None)
@@ -3750,7 +3825,6 @@ mod tests {
             "kali-linux",
             handler_core::ExecutionMode::Solo,
             &core_state,
-            handler_brain::PromptProfile::Minimal,
             false,
             "",
             false,
@@ -3768,7 +3842,6 @@ mod tests {
             "kali-linux",
             handler_core::ExecutionMode::Fast,
             &core_state,
-            handler_brain::PromptProfile::Minimal,
             false,
             "",
             false,
@@ -4015,7 +4088,6 @@ mod tests {
                 "kali-linux",
                 mode,
                 &core_state,
-                handler_brain::PromptProfile::Minimal,
                 false,
                 "",
                 false,

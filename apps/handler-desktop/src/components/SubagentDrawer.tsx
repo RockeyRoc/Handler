@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Bot, Maximize2, PanelRightClose, Plus, RefreshCw, X } from "lucide-react";
 import { getSubagentParts } from "../api/bridge";
 import type { SubagentPartsDto, SubagentSummaryDto } from "../types/handler";
-import { SubagentGlyphIcon } from "./BrandIcons";
+import { AgentRoleLogo } from "./agents/AgentRoleLogo";
 import { SubagentDetailView } from "./SubagentDetailView";
 
 interface SubagentDrawerProps {
@@ -190,7 +190,7 @@ export const SubagentsDockedPanel: React.FC<SubagentsDockedPanelProps> = ({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div className="relative shrink-0">
-                      <SubagentGlyphIcon kind={s.worker_kind || s.worker_id || "specialist"} size={20} />
+                      <AgentRoleLogo slug={s.worker_kind || s.worker_id || "worker"} size="sm" />
                       <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-sky-400 animate-pulse ring-2 ring-[var(--bg-rail)]" />
                     </div>
                     <div className="min-w-0">
@@ -232,9 +232,9 @@ export const SubagentsDockedPanel: React.FC<SubagentsDockedPanelProps> = ({
                   className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.05] transition text-left group"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <SubagentGlyphIcon
-                      kind={s.worker_kind || s.worker_id || "specialist"}
-                      size={20}
+                    <AgentRoleLogo
+                      slug={s.worker_kind || s.worker_id || "worker"}
+                      size="sm"
                     />
                     <div className="min-w-0">
                       <div className="text-[12px] font-medium text-[var(--text-primary)] truncate group-hover:text-white">
@@ -469,7 +469,7 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <div className="relative">
-                              <SubagentGlyphIcon kind={s.worker_kind || s.worker_id || "specialist"} size={22} />
+                              <AgentRoleLogo slug={s.worker_kind || s.worker_id || "worker"} size="md" />
                               <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-sky-400 animate-pulse ring-2 ring-[#19191b]" />
                             </div>
                             <div className="min-w-0">
@@ -512,9 +512,9 @@ export const SubagentDrawer: React.FC<SubagentDrawerProps> = ({
                           className="w-full flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-xl hover:bg-white/[0.05] transition text-left group"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <SubagentGlyphIcon
-                              kind={s.worker_kind || s.worker_id || "specialist"}
-                              size={22}
+                            <AgentRoleLogo
+                              slug={s.worker_kind || s.worker_id || "worker"}
+                              size="md"
                             />
                             <div className="min-w-0">
                               <div className="text-[13px] font-medium text-[var(--text-primary)] truncate group-hover:text-white">

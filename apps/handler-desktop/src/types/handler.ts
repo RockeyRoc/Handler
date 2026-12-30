@@ -1244,14 +1244,18 @@ export interface ChatMessageRecord {
   created_at: string;
 }
 
+export type TopAppMode = "contest" | "pentest";
+
 export type AppSurface =
   | "welcome"
+  | "projects"
   | "project"
   | "task"
   | "hosts"
   | "agents"
   | "kb"
   | "arsenal"
+  | "scheduled"
   | "settings";
 
 export interface KbCategoryStat {

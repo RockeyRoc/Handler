@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+handler-prompt = { path = "../handler-prompt" }
 handler-core = { path = "../handler-core" }
 handler-store = { path = "../handler-store" }
 handler-llm = { path = "../handler-llm" }

@@ -36,6 +36,7 @@ import {
   pickLocalFilesDialog,
   stageWorkspaceFilesFromPaths,
 } from "../api/bridge";
+import { v080Rpc, type RunUsageSummaryDto } from "../api/v080Rpc";
 import {
   extractFilesFromDataTransfer,
   isExternalFileDrag,
@@ -480,7 +481,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [hiddenFetchFiles, setHiddenFetchFiles] = useState<WorkspaceFileDto[] | null>(null);
   const [lazyDirFiles, setLazyDirFiles] = useState<Record<string, WorkspaceFileDto[]>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [runUsageLedger, setRunUsageLedger] = useState<RunUsageSummaryDto | null>(null);
   const drawerUploadRef = useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (!runId) {
+      setRunUsageLedger(null);
+      return;
+    }
+    let cancelled = false;
+    void v080Rpc<RunUsageSummaryDto>("usage/run_summary", { run_id: runId })
+      .then((res) => {
+        if (!cancelled) setRunUsageLedger(res);
+      })
+      .catch(() => {
+        if (!cancelled) setRunUsageLedger(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runId, taskStreamEvents?.length]);
 
   React.useEffect(() => {
     setLazyDirFiles({});
@@ -2034,6 +2054,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       <span>Context</span>
                       <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
                         {contextUsage ? `${usageLabel} (${formatTok(contextUsage.used_tokens)})` : "Ready"}
+                      </span>
+                    </div>
+                    {runUsageLedger && runUsageLedger.total_tokens > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
+                        <span>Tokens</span>
+                        <span
+                          className="font-mono text-[11px] text-[var(--text-secondary)] truncate"
+                          title={`In ${runUsageLedger.input_tokens} · Out ${runUsageLedger.output_tokens} · Cache ${runUsageLedger.cache_read_tokens}`}
+                        >
+                          {formatTok(runUsageLedger.total_tokens)}
+                          {runUsageLedger.cache_read_tokens > 0
+                            ? ` (cache ${formatTok(runUsageLedger.cache_read_tokens)})`
+                            : ""}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2 text-[var(--text-muted)]">
+                      <span>Subagents</span>
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                        {subagents?.length ?? 0} active/recorded
                       </span>
                     </div>
                   </div>

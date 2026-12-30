@@ -2,7 +2,7 @@
 
 [package]
 name = "handler-desktop"
-version = "0.9.0"
+version = "0.9.1"
 description = "Handler"
 edition = "2021"
 license = "Apache-2.0"
@@ -14,7 +14,13 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+handler-prompt = { path = "../../../crates/handler-prompt" }
 handler-core = { path = "../../../crates/handler-core" }
+handler-protocol = { path = "../../../crates/handler-protocol" }
+handler-policy = { path = "../../../crates/handler-policy" }
+handler-tools = { path = "../../../crates/handler-tools" }
+handler-exec = { path = "../../../crates/handler-exec" }
+handler-memory = { path = "../../../crates/handler-memory" }
 handler-store = { path = "../../../crates/handler-store" }
 handler-llm = { path = "../../../crates/handler-llm" }
 handler-runner = { path = "../../../crates/handler-runner" }

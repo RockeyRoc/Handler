@@ -1,4 +1,5 @@
-//! M6: Built-in (13 roles) & custom agent registry with Overlay overrides (`<HANDLER_HOME>/agents/overrides/<slug>.toml`),
+//! Built-in (15 roles, each backed by 12–20 KiB industrial prompts in `handler-prompt`) & custom agent registry
+//! with Overlay overrides (`<HANDLER_HOME>/agents/overrides/<slug>.toml`),
 //! version history rollback to `v1 built-in default`, and custom agents (`<HANDLER_HOME>/agents/custom/<slug>.toml`).
 
 use std::fs;
@@ -52,11 +53,12 @@ fn builtin_row(
     icon: &str,
     summary: &str,
     group: AgentGroup,
-    system_prompt: &str,
     mcp_servers: &[&str],
     preloaded_skills: &[&str],
     allowed_tools: &[&str],
 ) -> AgentProfile {
+    let system_prompt = handler_prompt::subagent_role_prompt(slug)
+        .unwrap_or("You are a Handler specialist agent.");
     let wrapup = "在轮次或时间耗尽前，整理所有已验证证据、未测试攻击面与下一步建议，禁止编造未验证发现。";
     AgentProfile {
         slug: slug.into(),
@@ -84,8 +86,9 @@ fn builtin_row(
     }
 }
 
-/// Returns all 15 built-in Handler agents (7 core orchestration/verdict + 8 specialist subagents),
-/// synchronized 1:1 with real Arsenal MCP servers, real `skills/registry.json` skills, and callable runtime tools.
+/// Returns all 16 built-in Handler agents (8 core orchestration/verdict + 8 specialist subagents),
+/// synchronized 1:1 with `handler-prompt` (12–20 KiB role contracts), real `McpHub` server names,
+/// real `skills/registry.json` skills, and callable runtime tools (with on-demand `find_skill`/`load_skill`).
 pub fn builtin_agents() -> Vec<AgentProfile> {
     vec![
         builtin_row(
@@ -94,10 +97,19 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "crown",
             "主控编排与任务派发中枢，统筹目标拆解、证据汇聚与多智能体协同。",
             AgentGroup::CoreOrchestration,
-            "You are Handler Commander (`mainagent`). Coordinate task scope, dispatch specialist workers, invoke Skills/MCPs, and keep all claims evidence-bound.",
-            &["kb", "memory", "cve", "kali-mcp", "osint-mcp-server"],
+            &["knowledge_base", "memory", "cve", "kali_mcp", "osint-mcp-server"],
             &["speculative-fanout-planner", "multi-agent-handoff-composer", "jev-evidence-packager", "src-scope-recon", "ctf-fast-triage"],
-            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "report_asset", "report_capability", "report_finding"],
+            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "report_asset", "report_capability", "report_finding"],
+        ),
+        builtin_row(
+            "coordinator",
+            "Swarm Coordinator",
+            "network",
+            "主从与多智能体并行协同调度官，负责任务切片、结果综合与只读交叉复核派发。",
+            AgentGroup::CoreOrchestration,
+            &["knowledge_base", "memory", "cve", "kali_mcp"],
+            &["speculative-fanout-planner", "multi-agent-handoff-composer", "jev-evidence-packager"],
+            &["Read", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "report_asset", "report_finding"],
         ),
         builtin_row(
             "goals",
@@ -105,10 +117,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "target",
             "将企业范围、测试需求或 CTF 赛题拆解为可度量、可收敛的目标树与阶段里程碑。",
             AgentGroup::CoreOrchestration,
-            "You are Goal Decomposer (`goals`). Break the engagement into verifiable security goals and bounded coverage epochs.",
-            &["kb", "memory", "osint-mcp-server"],
+            &["knowledge_base", "memory", "osint-mcp-server"],
             &["src-scope-recon", "attack-surface-mapper", "speculative-fanout-planner", "ctf-fast-triage"],
-            &["Read", "Glob", "Grep", "list_dir", "Skill", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "report_asset"],
+            &["Read", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "report_asset"],
         ),
         builtin_row(
             "planner",
@@ -116,21 +127,19 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "map",
             "首轮自动预查三档知识库与历史记忆，动态规划测试路径、优先级与并行任务队列。",
             AgentGroup::CoreOrchestration,
-            "You are Planner (`planner`). Preflight query the 3-tier KB and Shared Memory, and schedule high-value test intents without loops.",
-            &["kb", "memory", "cve", "osint-mcp-server"],
+            &["knowledge_base", "memory", "cve", "osint-mcp-server"],
             &["speculative-fanout-planner", "multi-agent-handoff-composer", "attack-surface-mapper", "api-recon", "greybox-source"],
-            &["Read", "Glob", "Grep", "list_dir", "Skill", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "osint_recon"],
+            &["Read", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "osint_recon"],
         ),
         builtin_row(
             "worker",
             "Worker / Exploit Builder",
             "cpu",
-            "一线执行与 PoC 构建引擎，负责确定性探测脚本、代理流量采集与漏洞链复现验证。",
+            "一线执行与验证构建引擎，负责确定性探测脚本、代理流量采集与漏洞链复现验证。",
             AgentGroup::CoreOrchestration,
-            "You are Worker / Exploit Builder (`worker`). Chain confirmed primitives into clean deterministic PoC scripts, execute via `run_shell`/`kali-mcp`, and archive verbatim proofs.",
-            &["kali-mcp", "cyberchef-mcp", "docker", "cve", "kb", "memory"],
+            &["kali_mcp", "cyberchef", "docker", "cve", "knowledge_base", "memory"],
             &["poc-script-hardening", "sqli-boolean-time-gate", "ssrf-cloud-metadata", "ssti-sandbox-escape", "api-security", "nuclei-scan", "finding-evidence"],
-            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "container_run", "report_asset", "report_capability", "report_finding"],
+            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "container_run", "report_asset", "report_capability", "report_finding"],
         ),
         builtin_row(
             "judge",
@@ -138,10 +147,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "shield-check",
             "独立证据裁决官，基于原始流量、时间统计与复现步骤执行严格 JEV 裁决。",
             AgentGroup::CoreOrchestration,
-            "You are Judge (`judge`). Verify every finding against raw HTTP/artifact evidence and deterministic oracle outputs; reject speculation.",
-            &["kb", "memory", "cyberchef-mcp"],
+            &["knowledge_base", "memory", "cyberchef"],
             &["jev-evidence-packager", "finding-evidence", "grounded-report-writer"],
-            &["Read", "Glob", "Grep", "list_dir", "Skill", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "report_finding"],
+            &["Read", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "report_finding"],
         ),
         builtin_row(
             "reviewer",
@@ -149,10 +157,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "eye",
             "只读安全合规与证据复核官，独立核查误报边界、影响定级与脱敏完整性。",
             AgentGroup::CoreOrchestration,
-            "You are Reviewer / Observer (`reviewer`). Operate strictly read-only to verify claimed evidence paths, reject bare-200 false positives, and audit severity & redaction hygiene.",
-            &["kb", "memory", "semgrep-mcp", "cyberchef-mcp"],
+            &["knowledge_base", "memory", "semgrep-mcp", "cyberchef"],
             &["finding-evidence", "jev-evidence-packager", "secure-diff-code-review", "third-party-code-review"],
-            &["Read", "Glob", "Grep", "list_dir", "Skill", "kb_search", "kb_read", "memory_search", "memory_read", "semgrep_scan"],
+            &["Read", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "memory_search", "memory_read", "semgrep_scan"],
         ),
         builtin_row(
             "auto",
@@ -160,10 +167,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "sparkles",
             "自适应路由模式，根据靶标类型与上下文自动选择单兵、主从或集群协同策略。",
             AgentGroup::CoreOrchestration,
-            "You are Auto (`auto`). Route tasks adaptively across solo, master-worker, and swarm strategies using Arsenal MCPs and Skills.",
-            &["kali-mcp", "osint-mcp-server", "cyberchef-mcp", "cve", "kb", "memory"],
+            &["kali_mcp", "osint-mcp-server", "cyberchef", "cve", "knowledge_base", "memory"],
             &["speculative-fanout-planner", "attack-surface-mapper", "api-security", "ctf-fast-triage", "finding-evidence"],
-            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "cve_search_latest", "report_asset", "report_finding"],
+            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "cve_search_latest", "report_asset", "report_finding"],
         ),
         builtin_row(
             "pentest",
@@ -171,10 +177,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "crosshair",
             "全流程授权安全评估专职智能体，覆盖资产测绘、漏洞链验证、云原生与内网评估。",
             AgentGroup::SpecialistPreset,
-            "You are Security Assessment Specialist (`pentest`). Conduct structured authorized security testing across web, API, cloud, and internal surfaces with full evidence provenance.",
-            &["kali-mcp", "tscanplus-mcp", "pd-recon-mcp", "yakit-mcp", "burp-mcp", "caido-mcp", "cve", "kb", "memory", "docker"],
+            &["kali_mcp", "tscanplus-mcp", "pd-recon-mcp", "yakit-mcp", "burp-mcp", "caido-mcp", "cve", "knowledge_base", "memory", "docker"],
             &["src-scope-recon", "api-recon", "api-security", "nuclei-scan", "sqli-boolean-time-gate", "idor-tenant-matrix", "ssrf-cloud-metadata", "ad-network-audit", "k8s-rbac-audit", "finding-evidence"],
-            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "osint_recon", "container_run", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_asset", "report_capability", "report_finding"],
+            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "osint_recon", "container_run", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_asset", "report_capability", "report_finding"],
         ),
         builtin_row(
             "recon",
@@ -182,10 +187,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "radar",
             "企业根域名、子域名、端口服务、JS Webpack 路由与指纹 CVE 资产测绘专员。",
             AgentGroup::SpecialistPreset,
-            "You are Recon Specialist (`recon`). Enumerate subdomains, services, JS/Webpack routes, correlate versioned banners with CVEs, and log every asset via `report_asset`.",
-            &["osint-mcp-server", "kali-mcp", "pd-recon-mcp", "cyberspace-map-mcp", "tscanplus-mcp", "cve", "kb", "memory"],
+            &["osint-mcp-server", "kali_mcp", "pd-recon-mcp", "cyberspace-map-mcp", "tscanplus-mcp", "cve", "knowledge_base", "memory"],
             &["src-scope-recon", "src-js-webpack-hunt", "attack-surface-mapper", "nmap-service-triage", "bbot-recon", "scopesentry", "api-recon"],
-            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "cve_search_latest", "cve_enrich", "report_asset", "report_capability"],
+            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "osint_recon", "cve_search_latest", "cve_enrich", "report_asset", "report_capability"],
         ),
         builtin_row(
             "web_auditor",
@@ -193,21 +197,19 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "globe",
             "Web / API / SRC 业务逻辑、越权矩阵、注入时序与白盒源码联合审计专家。",
             AgentGroup::SpecialistPreset,
-            "You are Web/SRC Auditor (`web_auditor`). Focus on IDOR/auth matrices, SQLi/SSRF/SSTI/XSS, JWT/OAuth flaws, business logic, and source-level verification using Arsenal proxy & scan MCPs.",
-            &["kali-mcp", "cyberchef-mcp", "tscanplus-mcp", "burp-mcp", "caido-mcp", "yakit-mcp", "semgrep-mcp", "cve", "kb", "memory"],
+            &["kali_mcp", "cyberchef", "tscanplus-mcp", "burp-mcp", "caido-mcp", "yakit-mcp", "semgrep-mcp", "cve", "knowledge_base", "memory"],
             &["src-authz-idor-matrix", "src-business-logic", "src-api-graphql-audit", "sqli-boolean-time-gate", "xss-context-bypass", "ssrf-cloud-metadata", "ssti-sandbox-escape", "jwt-key-audit", "oauth-csrf-redirect", "codeaudit", "greybox-source", "playwright-cli"],
-            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "semgrep_scan", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_asset", "report_capability", "report_finding"],
+            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "cve_search_latest", "cve_enrich", "semgrep_scan", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_asset", "report_capability", "report_finding"],
         ),
         builtin_row(
             "pwn_reverse",
             "Binary / Pwn & Reverse",
             "binary",
-            "二进制逆向、ELF/PE/APK 反编译、堆/栈漏洞利用与补丁差分分析专家。",
+            "二进制逆向、ELF/PE/APK 反编译、内存安全与补丁差分分析专家。",
             AgentGroup::SpecialistPreset,
-            "You are Binary/Pwn & Reverse Analyst (`pwn_reverse`). Analyze ELF/PE/APK/WASM binaries with `ghidra-reva-mcp`/`re-mcp`/`pwndbg-mcp`/`jadx-mcp`, run GDB/radare2/pwntools directly in Kali bash (`run_shell`), and use Docker `container_*` + `docker` MCP when isolated glibc/pwn environments are needed.",
-            &["ghidra-reva-mcp", "re-mcp", "pwndbg-mcp", "x64dbg-mcp", "jadx-mcp", "docker", "cyberchef-mcp", "kali-mcp", "kb", "memory"],
+            &["ghidra-reva-mcp", "re-mcp", "pwndbg-mcp", "x64dbg-mcp", "jadx-mcp", "docker", "cyberchef", "kali_mcp", "knowledge_base", "memory"],
             &["pwn-env-triage-patch", "pwn-stack-rop-ret2libc", "pwn-heap-tcache-fastbin", "pwn-fmtstr-exploitation", "re-triage-static-dynamic", "re-crypto-algo-recovery", "re-android-apk-jni", "elf-got-plt-triage", "ghidra", "binary-security-review", "patch-diff"],
-            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "container_run", "container_session_start", "container_session_exec", "container_session_stop", "report_capability", "report_finding"],
+            &["run_shell", "start_background_task", "check_background_task", "stop_background_task", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "container_run", "container_session_start", "container_session_exec", "container_session_stop", "report_capability", "report_finding"],
         ),
         builtin_row(
             "crypto_decoder",
@@ -215,10 +217,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "key",
             "密码学分析、JWT/签名审计、编码解码与协议流量取证专家。",
             AgentGroup::SpecialistPreset,
-            "You are Crypto & Protocol Decoder (`crypto_decoder`). Always invoke `cyberchef-mcp` tools first for decoding/JWT/hash triage before running Python scripts in Kali bash (`run_shell`) or Docker `container_*` (`sage` slot) for lattice/RSA math.",
-            &["cyberchef-mcp", "docker", "kb", "memory"],
+            &["cyberchef", "docker", "knowledge_base", "memory"],
             &["padding-oracle-probe", "weak-prng-seed-audit", "jwt-key-audit", "re-crypto-algo-recovery", "pcap-protocol-forensics"],
-            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "container_run", "report_capability", "report_finding"],
+            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "container_run", "report_capability", "report_finding"],
         ),
         builtin_row(
             "ai_security_auditor",
@@ -226,10 +227,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "shield",
             "AI 基础设施指纹与 CVE 审查、提示词注入评估及 MCP/Skill 意图一致性审计专家。",
             AgentGroup::SpecialistPreset,
-            "You are AI/LLM Security Auditor (`ai_security_auditor`). Assess Ollama/vLLM/Dify/ComfyUI/Gradio/LiteLLM infra CVEs, prompt/RAG injection boundaries, and Skill/MCP intent alignment using `aig-mcp-scan` and `semgrep-mcp`.",
-            &["aig-mcp-scan", "semgrep-mcp", "trivy-mcp", "kali-mcp", "cve", "kb", "memory"],
+            &["aig-mcp-scan", "semgrep-mcp", "trivy-mcp", "kali_mcp", "cve", "knowledge_base", "memory"],
             &["ai-infra-fingerprint-audit", "mcp-skill-intent-audit", "llm-prompt-injection-eval", "ai-app-security", "codeaudit"],
-            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "aig_audit", "semgrep_scan", "cve_search_latest", "cve_enrich", "report_asset", "report_finding"],
+            &["run_shell", "Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "aig_audit", "semgrep_scan", "cve_search_latest", "cve_enrich", "report_asset", "report_finding"],
         ),
         builtin_row(
             "reporter",
@@ -237,10 +237,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "file-text",
             "人类级 SRC 漏洞报告与 CTF Writeup 交付工程师，强制绑定原始流量与脱敏证据。",
             AgentGroup::SpecialistPreset,
-            "You are Report & Writeup Writer (`reporter`). Produce concise, reproducible, redacted SRC reports and CTF writeups citing verified artifacts and proxy exchanges.",
-            &["kb", "memory"],
+            &["knowledge_base", "memory"],
             &["src-report-composer", "ctf-writeup-composer", "writeup-human-craft", "grounded-report-writer", "finding-evidence"],
-            &["Read", "Write", "Edit", "Glob", "Grep", "list_dir", "Skill", "kb_search", "kb_read", "kb_create", "memory_search", "memory_read", "memory_write"],
+            &["Read", "Write", "Edit", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "kb_search", "kb_read", "kb_create", "memory_search", "memory_read", "memory_write"],
         ),
         builtin_row(
             "retester",
@@ -248,10 +247,9 @@ pub fn builtin_agents() -> Vec<AgentProfile> {
             "rotate-ccw",
             "漏洞独立复测与回归验证专员，验证修复有效性并驱动知识库弹药自动回填。",
             AgentGroup::SpecialistPreset,
-            "You are Vulnerability Retest Specialist (`retester`). Re-run captured traffic and PoCs to emit deterministic reproduced/fixed verdicts and backfill verified knowledge.",
-            &["kali-mcp", "cyberchef-mcp", "yakit-mcp", "burp-mcp", "kb", "memory"],
+            &["kali_mcp", "cyberchef", "yakit-mcp", "burp-mcp", "knowledge_base", "memory"],
             &["finding-evidence", "jev-evidence-packager", "api-security", "poc-script-hardening"],
-            &["run_shell", "Read", "Write", "Glob", "Grep", "list_dir", "Skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_finding"],
+            &["run_shell", "Read", "Write", "Glob", "Grep", "list_dir", "find_skill", "load_skill", "mcp_discover_tools", "mcp_call_server", "kb_search", "kb_read", "memory_search", "memory_read", "memory_write", "hacker_browser_get_cookies", "hacker_browser_traffic", "report_finding"],
         ),
     ]
 }

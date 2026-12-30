@@ -885,29 +885,68 @@ impl DesktopState {
                     writeup: None,
                 })
             }
-            "/small-model" | "/prompt" => {
-                let current = self.get_prompt_profile(workspace_path, run_id);
-                let next = if rest.eq_ignore_ascii_case("guided") {
-                    "guided"
-                } else if rest.eq_ignore_ascii_case("minimal") {
-                    "minimal"
-                } else if current == "guided" {
-                    "minimal"
+            "/find-skill" => {
+                let q = rest.trim().to_ascii_lowercase();
+                let dirs = self.collect_skill_dirs();
+                let mut lines = Vec::new();
+                if let Ok(reg) = handler_core::SkillRegistry::scan_dirs_deduped(&dirs) {
+                    for e in reg.list() {
+                        if q.is_empty()
+                            || e.meta.name.to_ascii_lowercase().contains(&q)
+                            || e.meta.summary.to_ascii_lowercase().contains(&q)
+                        {
+                            lines.push(format!("- `/{}` — {}", e.meta.name, e.meta.summary));
+                        }
+                    }
+                }
+                let msg = if lines.is_empty() {
+                    format!("未找到匹配 `{}` 的已安装技能。", rest.trim())
                 } else {
-                    "guided"
-                };
-                let saved = self.set_prompt_profile(workspace_path, next, run_id)?;
-                let label = if saved == "guided" {
-                    "小模型引导版（Guided）"
-                } else {
-                    "大模型精简版（Minimal Goldilocks）"
+                    format!(
+                        "共匹配到 {} 个真实技能（输入 `/<slug>` 或点击卡片上的「使用」按需挂载）：\n{}",
+                        lines.len(),
+                        lines.into_iter().take(24).collect::<Vec<_>>().join("\n")
+                    )
                 };
                 Ok(SlashCommandResultDto {
                     command: trimmed.to_string(),
-                    action_kind: "small_model".to_string(),
+                    action_kind: "find_skill".to_string(),
                     handled: true,
-                    message: format!("已切换系统提示词档位为：{label}"),
-                    prompt_profile: Some(saved),
+                    message: msg,
+                    prompt_profile: None,
+                    goal_auto_active: None,
+                    synced_goal_text: None,
+                    mounted_mcp_server: None,
+                    mounted_mcp_tools: Vec::new(),
+                    btw_answer: None,
+                    report: None,
+                    writeup: None,
+                })
+            }
+            "/context" => {
+                let assembled = handler_prompt::build_effective_system_prompt(
+                    &handler_prompt::EffectivePromptRequest::default(),
+                );
+                let snap = assembled.audit_snapshot();
+                let mut lines = vec![format!(
+                    "Prompt Runtime (Claude 6-Layer) | static_sha256=`{}` | static={} tok | dynamic={} tok | cache_break={}",
+                    &snap.static_prefix_sha256[..snap.static_prefix_sha256.len().min(12)],
+                    snap.static_estimated_tokens,
+                    snap.dynamic_estimated_tokens,
+                    snap.cache_break_detected
+                )];
+                for s in &snap.sections {
+                    lines.push(format!(
+                        "- `{}` [{}] {} B (~{} tok)",
+                        s.name, s.cache_policy, s.bytes, s.estimated_tokens
+                    ));
+                }
+                Ok(SlashCommandResultDto {
+                    command: trimmed.to_string(),
+                    action_kind: "context".to_string(),
+                    handled: true,
+                    message: lines.join("\n"),
+                    prompt_profile: None,
                     goal_auto_active: None,
                     synced_goal_text: None,
                     mounted_mcp_server: None,

@@ -39,11 +39,11 @@ fn three_layer_prompt_preserves_static_prefix_and_isolates_notifications() {
 
     // Layer 1 MUST remain byte-identical across turns for KV Cache hits
     assert_eq!(p1.static_prefix, p2.static_prefix);
-    assert!(p1.static_prefix.contains("Zero-Hallucination & Confirmed Evidence Iron Law"));
+    assert!(p1.static_prefix.contains("find_skill"));
     assert!(p1.static_prefix.contains(role_body));
-    // Layer 2 preserves AGENTS.md + Digest
-    assert!(p1.dynamic_context.contains("Project Instructions (AGENTS.md)"));
+    // Layer 2 preserves Workspace/User Instructions + Memory Index
     assert!(p1.dynamic_context.contains("Follow scope strictly."));
+    assert!(p1.dynamic_context.contains("Scoped Memory Index"));
     // Layer 3 isolates notifications from user input
     assert!(p1.turn_reminder.contains("[SYSTEM NOTIFICATION - NOT USER INPUT]"));
     assert!(p2.turn_reminder.contains("<decision-gate>"));

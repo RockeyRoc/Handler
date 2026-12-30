@@ -96,6 +96,7 @@
   --bg-canvas: #ffffff;
   --bg-card: #f5f6f8;
   --bg-card-hover: #ebedf2;
+  --bg-card-active: #e2e5ec;
   --bg-popover: #ffffff;
   --bg-composer: #f6f7f9;
   --bg-composer-bar: #eef0f4;
@@ -213,6 +214,7 @@
     --bg-canvas: #ffffff;
     --bg-card: #f5f6f8;
     --bg-card-hover: #ebedf2;
+    --bg-card-active: #e2e5ec;
     --bg-popover: #ffffff;
     --bg-composer: #f6f7f9;
     --bg-composer-bar: #eef0f4;
@@ -281,6 +283,28 @@
   [data-theme="system"] .text-rose-300:not(.keep-dark *),
   [data-theme="system"] .text-rose-200:not(.keep-dark *) {
     color: #be123c;
+  }
+  [data-theme="system"] .text-indigo-300:not(.keep-dark *),
+  [data-theme="system"] .text-indigo-200:not(.keep-dark *) {
+    color: #4338ca;
+  }
+  [data-theme="system"] .text-violet-300:not(.keep-dark *),
+  [data-theme="system"] .text-violet-200:not(.keep-dark *) {
+    color: #6d28d9;
+  }
+  [data-theme="system"] .text-cyan-300:not(.keep-dark *),
+  [data-theme="system"] .text-cyan-200:not(.keep-dark *) {
+    color: #0e7490;
+  }
+  [data-theme="system"] .text-teal-300:not(.keep-dark *) {
+    color: #0f766e;
+  }
+  [data-theme="system"] .text-fuchsia-300:not(.keep-dark *) {
+    color: #a21caf;
+  }
+  [data-theme="system"] .text-zinc-300:not(.keep-dark *),
+  [data-theme="system"] .text-zinc-200:not(.keep-dark *) {
+    color: #334155;
   }
 }
 

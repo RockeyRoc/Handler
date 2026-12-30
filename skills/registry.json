@@ -1,8 +1,42 @@
 {
-  "version": "0.8.0",
+  "version": "0.9.1",
   "license": "Apache-2.0",
-  "count": 103,
+  "count": 104,
   "skills": [
+    {
+      "slug": "find-skill",
+      "name": "技能检索与按需加载",
+      "category": "general-ops",
+      "requires_bins": [],
+      "triggers": [
+        "find-skill",
+        "skill",
+        "catalog",
+        "playbook"
+      ],
+      "description": "使用 find_skill 检索本地技能目录，并通过 load_skill 按需加载完整技能指南（替代自动全量注入）。",
+      "path": "builtin/find-skill/SKILL.md",
+      "license": "Apache-2.0",
+      "stages": [
+        "reconnaissance",
+        "exploitation",
+        "verification",
+        "reporting"
+      ],
+      "os_support": [
+        "windows",
+        "wsl",
+        "linux",
+        "macos"
+      ],
+      "author": "Handler Official",
+      "version": "0.9.1",
+      "examples": [
+        "使用 /find-skill jwt 检索与 JWT 安全审计相关的技能并按需加载",
+        "调用 find_skill(query=\"ssrf\") 后用 load_skill 加载目标技能正文"
+      ],
+      "bundle_tier": "industrial_core_15"
+    },
     {
       "slug": "sqli-boolean-time-gate",
       "name": "SQL 注入三门禁验证",

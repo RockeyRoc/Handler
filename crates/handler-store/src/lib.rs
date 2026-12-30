@@ -5,8 +5,10 @@ pub mod events;
 pub mod export;
 pub mod orchestration;
 pub mod pentest_store;
+pub mod scheduled_jobs;
 pub mod schema;
 pub mod store;
+pub mod usage_store;
 pub mod v064_registry;
 pub mod wsl_hosts;
 
@@ -22,9 +24,14 @@ pub use pentest_store::{
     AssetGraphSnapshot, GraphEdgeItem, PentestAsset, PentestCompany, PentestDashboardSnapshot,
     PentestFinding, PentestStore, PentestTask,
 };
+pub use scheduled_jobs::{CreateScheduledJobInput, ScheduledJob, ScheduledJobsStore};
 pub use store::{
     ArchivedJevVerdictRecord, GraphStore, GraphStorePool, MissingSkillRecord,
     PersistedLaneOutcomeRecord,
+};
+pub use usage_store::{
+    DailyUsagePoint, ModelUsageRow, ProjectUsageSummary, RunUsageRow, RunUsageSummary,
+    SubagentUsageBreakdown, TokenUsageEntry, TokenUsageStore,
 };
 pub use v064_registry::{
     default_builtin_mcp_servers_v2, McpCallLogRecord, McpCallStatsRecord, McpServerV2Record,

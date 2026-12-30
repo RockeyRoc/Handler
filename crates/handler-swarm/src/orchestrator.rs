@@ -14,7 +14,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -453,11 +453,19 @@ pub fn normalize_target_origin(raw: &str) -> String {
     }
 }
 
-/// Per-origin 30s sliding-window target health & backpressure controller (`design-v0-6-6.md` §3.1).
-/// Protects single-node CTF/pentest targets from 502/503/429 overload storms.
-#[derive(Debug, Default)]
+/// Per-origin 30s sliding-window target health & backpressure controller.
+/// Soft-throttles only explicit HTTP 429/502/503 origins; toggleable off in settings and
+/// never rate-limits local/non-HTTP reverse-engineering or multi-target lanes.
+#[derive(Debug)]
 pub struct TargetBackpressureController {
+    enabled: AtomicBool,
     windows: StdMutex<HashMap<String, OriginHealthWindow>>,
+}
+
+impl Default for TargetBackpressureController {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TargetBackpressureController {
@@ -467,8 +475,17 @@ impl TargetBackpressureController {
 
     pub fn new() -> Self {
         Self {
+            enabled: AtomicBool::new(true),
             windows: StdMutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
     }
 
     pub fn record_http_status(&self, target_url_or_origin: &str, status_code: u16) -> TargetHealthState {
@@ -656,15 +673,21 @@ impl TargetBackpressureController {
 
     /// Computes effective concurrent scan subagent limit under current backpressure state.
     pub fn effective_scan_cap(&self, default_cap: usize, target_origin: Option<&str>) -> usize {
-        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        let is_throttled = if let Some(orig) = target_origin.filter(|s| !s.trim().is_empty()) {
-            let norm = normalize_target_origin(orig);
-            g.get(&norm)
-                .is_some_and(|w| matches!(w.state, TargetHealthState::Throttled | TargetHealthState::CircuitOpen))
-        } else {
-            g.values()
-                .any(|w| matches!(w.state, TargetHealthState::Throttled | TargetHealthState::CircuitOpen))
+        if !self.is_enabled() {
+            return default_cap;
+        }
+        let Some(orig) = target_origin.filter(|s| !s.trim().is_empty()) else {
+            // Never throttle local or non-origin lanes when no specific HTTP origin is targeted.
+            return default_cap;
         };
+        let g = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let norm = normalize_target_origin(orig);
+        let is_throttled = g.get(&norm).is_some_and(|w| {
+            matches!(
+                w.state,
+                TargetHealthState::Throttled | TargetHealthState::CircuitOpen
+            )
+        });
         if is_throttled {
             default_cap.min(1)
         } else {
@@ -747,13 +770,15 @@ impl TargetBackpressureController {
     }
 }
 
-/// Default concurrency caps per AgentMode (`design-v0-6-6.md` §3.2):
-/// Solo = 0, MasterWorker = 3, Cluster = 5 (configurable max 8).
+/// Maximum supported concurrent subagents per session in Handler v0.9.1 (`1..=100`).
+pub const MAX_SUBAGENT_CONCURRENCY: usize = 100;
+
+/// Default concurrency caps per AgentMode (v0.9.1 M7: unlocked to 100 by default for
+/// MasterWorker & Cluster/Swarm; Solo/Quick still disallow subagent spawning).
 pub fn default_active_subagent_cap(mode: AgentMode) -> usize {
     match mode {
         AgentMode::Solo | AgentMode::Quick => 0,
-        AgentMode::MasterWorker => 3,
-        AgentMode::Cluster => 5,
+        AgentMode::MasterWorker | AgentMode::Cluster => MAX_SUBAGENT_CONCURRENCY,
     }
 }
 
@@ -829,11 +854,14 @@ impl UnifiedSwarmOrchestrator {
     pub fn with_max_active_subagents(mut self, cap: usize) -> Self {
         let upper = match self.mode {
             AgentMode::Solo | AgentMode::Quick => 0,
-            AgentMode::MasterWorker => 3,
-            AgentMode::Cluster => 8,
+            AgentMode::MasterWorker | AgentMode::Cluster => MAX_SUBAGENT_CONCURRENCY,
         };
         self.max_active_subagents = cap.min(upper);
         self
+    }
+
+    pub fn max_active_subagents(&self) -> usize {
+        self.max_active_subagents
     }
 
     pub fn backpressure(&self) -> Arc<TargetBackpressureController> {

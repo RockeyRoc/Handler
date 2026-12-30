@@ -3398,7 +3398,7 @@ where
     FS: FnMut(SwarmEvent) + Send,
     FT: FnMut(TaskStreamEvent) + Send,
 {
-    const MAX_SWARM_BATCH: usize = 16;
+    const MAX_SWARM_BATCH: usize = 100;
     let max_conc = state
         .general_settings
         .lock()

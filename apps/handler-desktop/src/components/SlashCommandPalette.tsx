@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from "react";
 import {
-  Cpu,
   FileText,
+  Layers,
   ListChecks,
   MessageSquare,
   Minimize2,
   Plug,
+  Search,
   Sparkles,
   Target,
   Users,
@@ -13,9 +14,10 @@ import {
 import type { ProjectMode, SkillIndexEntry } from "../types/handler";
 
 export type CoreSlashCommandId =
+  | "find-skill"
+  | "context"
   | "goal"
   | "compact"
-  | "small-model"
   | "plan"
   | "btw"
   | "teamwork"
@@ -36,6 +38,25 @@ export interface SlashPaletteItem {
 
 export const CORE_SLASH_COMMANDS: SlashPaletteItem[] = [
   {
+    id: "find-skill",
+    group: "core",
+    command: "/find-skill",
+    argHint: "<关键词>",
+    description: "按需检索全部已安装真实技能，在对话流展示发现卡并一键挂载（无自动注入）",
+    needsArg: true,
+    iconKey: "find-skill",
+    keywords: ["find-skill", "skill", "search", "技能", "查找", "发现"],
+  },
+  {
+    id: "context",
+    group: "core",
+    command: "/context",
+    description: "查看 6 层 Claude Prompt Runtime 各段 Token 占用与静态前缀 KV-Cache 稳定性",
+    needsArg: false,
+    iconKey: "context",
+    keywords: ["context", "prompt", "cache", "token", "上下文", "缓存"],
+  },
+  {
     id: "goal",
     group: "core",
     command: "/goal",
@@ -53,15 +74,6 @@ export const CORE_SLASH_COMMANDS: SlashPaletteItem[] = [
     needsArg: false,
     iconKey: "compact",
     keywords: ["compact", "compress", "context", "压缩", "上下文"],
-  },
-  {
-    id: "small-model",
-    group: "core",
-    command: "/small-model",
-    description: "一键在「大模型精简提示词（默认）」与「小模型引导提示词」之间切换",
-    needsArg: false,
-    iconKey: "small-model",
-    keywords: ["small-model", "guided", "minimal", "prompt", "小模型", "引导", "精简"],
   },
   {
     id: "plan",
@@ -250,7 +262,7 @@ export function filterSlashPaletteItems(
     })
     .filter((x) => x.matched)
     .sort((a, b) => b.score - a.score || a.skill.meta.name.localeCompare(b.skill.meta.name))
-    .slice(0, q ? 12 : 8)
+    .slice(0, q ? 40 : 24)
     .map<SlashPaletteItem>((x) => ({
       id: `skill:${x.skill.meta.name}`,
       group: "skill",
@@ -272,12 +284,14 @@ export function filterSlashPaletteItems(
 function renderPaletteIcon(iconKey: SlashPaletteItem["iconKey"]): React.ReactNode {
   const cls = "w-3.5 h-3.5 shrink-0 stroke-[1.75]";
   switch (iconKey) {
+    case "find-skill":
+      return <Search className={cls} />;
+    case "context":
+      return <Layers className={cls} />;
     case "goal":
       return <Target className={cls} />;
     case "compact":
       return <Minimize2 className={cls} />;
-    case "small-model":
-      return <Cpu className={cls} />;
     case "plan":
       return <ListChecks className={cls} />;
     case "btw":
@@ -299,7 +313,6 @@ interface SlashCommandPaletteProps {
   skillItems: SlashPaletteItem[];
   activeIndex: number;
   projectMode?: ProjectMode;
-  promptProfile?: "minimal" | "guided";
   onHoverIndex: (idx: number) => void;
   onSelect: (item: SlashPaletteItem) => void;
 }
@@ -310,7 +323,6 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
   skillItems,
   activeIndex,
   projectMode,
-  promptProfile = "minimal",
   onHoverIndex,
   onSelect,
 }) => {
@@ -357,11 +369,6 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
             {item.argHint && (
               <span className={`font-mono text-[11px] ${isActive ? "text-white/80" : "text-[var(--text-muted)]"}`}>
                 {item.argHint}
-              </span>
-            )}
-            {item.id === "small-model" && (
-              <span className={`px-1.5 py-0.2 rounded text-[9.5px] ${isActive ? "bg-white/20 text-white" : "bg-white/[0.06] text-[var(--text-muted)]"}`}>
-                {promptProfile === "guided" ? "引导" : "精简"}
               </span>
             )}
           </span>

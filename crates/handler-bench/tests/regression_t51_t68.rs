@@ -18,11 +18,11 @@ use handler_gateway::{
     build_isolated_env_map, materialize_armory_projection, resolve_external_cli_auth_badge,
     IsolatedWorkerEnvSpec,
 };
+use handler_prompt::{subagent_role_prompt, DynamicLayerInput, SystemContext, UserContext};
 use handler_runtime::{
     assemble_kv_stable_prompt, estimate_tokens_conservative, CodeModeEngine, HandlerRuntime,
-    McpFaultShield, PromptProfile, ReadOnlyToolCache, SideChatContextSnapshot,
-    SpeculativeScheduler, ZeroTurnEnricherChain, DEFAULT_GUIDED_OVERLAY, DEFAULT_MINIMAL_OVERLAY,
-    EMBEDDED_H_SDK_PY, MAX_STATE_DELTA_TOKENS,
+    McpFaultShield, ReadOnlyToolCache, SideChatContextSnapshot,
+    SpeculativeScheduler, ZeroTurnEnricherChain, EMBEDDED_H_SDK_PY, MAX_STATE_DELTA_TOKENS,
 };
 use handler_server::{AppServer, RpcRequest};
 use handler_swarm::{
@@ -176,19 +176,18 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     assert_eq!(codex_env.get("HANDLER_AUTH_STATUS").unwrap(), "网关代理就绪");
     assert_eq!(resolve_external_cli_auth_badge(true, false), "网关代理就绪");
 
+    let worker_prompt = subagent_role_prompt("worker").expect("worker canonical role prompt");
     let codex_bundle = materialize_armory_projection(
         &tmp.path().join("codex_work"),
         &codex_spec,
-        DEFAULT_MINIMAL_OVERLAY,
-        DEFAULT_GUIDED_OVERLAY,
+        worker_prompt,
+        worker_prompt,
         EMBEDDED_H_SDK_PY,
     )
     .unwrap();
-    assert_eq!(codex_bundle.prompt_profile, "minimal");
     assert!(codex_bundle.instructions_path.ends_with("AGENTS.md"));
     assert!(codex_bundle.h_sdk_path.is_file());
     let agents_md = fs::read_to_string(&codex_bundle.instructions_path).unwrap();
-    assert!(agents_md.contains("Minimal（精简利刃 · v0.9.0）"));
     assert!(agents_md.contains("127.0.0.1:6522/mcp"));
 
     // 2. Claude Code CLI -> projects into `CLAUDE.md`
@@ -203,14 +202,14 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     let claude_bundle = materialize_armory_projection(
         &tmp.path().join("claude_work"),
         &claude_spec,
-        DEFAULT_MINIMAL_OVERLAY,
-        DEFAULT_GUIDED_OVERLAY,
+        worker_prompt,
+        worker_prompt,
         EMBEDDED_H_SDK_PY,
     )
     .unwrap();
     assert!(claude_bundle.instructions_path.ends_with("CLAUDE.md"));
 
-    // 3. Pi (local Ollama) -> defaults to `guided.md`
+    // 3. Pi (local Ollama) -> projects canonical single-stack worker prompt
     let pi_spec = IsolatedWorkerEnvSpec::with_defaults(
         "http://127.0.0.1:6520",
         "tok_pi",
@@ -222,14 +221,13 @@ fn t53_armory_projection_and_dual_prompt_injection() {
     let pi_bundle = materialize_armory_projection(
         &tmp.path().join("pi_work"),
         &pi_spec,
-        DEFAULT_MINIMAL_OVERLAY,
-        DEFAULT_GUIDED_OVERLAY,
+        worker_prompt,
+        worker_prompt,
         EMBEDDED_H_SDK_PY,
     )
     .unwrap();
-    assert_eq!(pi_bundle.prompt_profile, "guided");
     let pi_md = fs::read_to_string(&pi_bundle.instructions_path).unwrap();
-    assert!(pi_md.contains("Guided（强工具引导 · v0.9.0）"));
+    assert!(pi_md.contains("Handler Armory Projection Runtime"));
 }
 
 /// T54: Bottom PTY external CLI launch & Swarm PTY human takeover / return-to-cluster toggle.
@@ -834,45 +832,59 @@ async fn t63_l4_mcp_fault_shield_healing_retry_and_circuit_breaker() {
     assert_eq!(short_circuited.attempts, 0);
 }
 
-/// T64: Dual-profile (`minimal.md` & `guided.md`) KV-Cache byte-identical frozen prefix over 20 turns & `<16K` context.
+/// T64: Single-stack KV-Cache byte-identical frozen prefix over 20 turns & bounded State-Delta tail.
 #[test]
 fn t64_dual_profile_kv_cache_frozen_prefix_and_state_delta_cap() {
-    let tmp = tempdir().unwrap();
-    let profiles_dir = tmp.path().join("profiles");
-    handler_runtime::ensure_editable_profile_files(&profiles_dir).unwrap();
-
-    for profile in [PromptProfile::Minimal, PromptProfile::Guided] {
-        let mut first_hash = String::new();
-        let mut deltas: Vec<String> = Vec::new();
-        for turn in 1..=20 {
-            // Simulate heavy state updates every turn
-            deltas.push(format!(
-                "[TURN-{turn}] Blackboard delta: discovered endpoint /api/v{turn} with payload {}",
-                "A".repeat(4000)
-            ));
-            let assembled = assemble_kv_stable_prompt(
-                ExecutionMode::Swarm,
-                None,
-                profile,
-                &profiles_dir,
-                "core_tools: code_mode, run_shell, read_file, mcp_call",
-                &deltas,
-            );
-            if turn == 1 {
-                first_hash = assembled.frozen_prefix_sha256.clone();
+    let tools = vec![
+        "run_shell".to_string(),
+        "read_file".to_string(),
+        "find_skill".to_string(),
+        "load_skill".to_string(),
+    ];
+    let mut first_hash = String::new();
+    let mut deltas: Vec<String> = Vec::new();
+    for turn in 1..=20 {
+        // Simulate heavy state updates every turn
+        deltas.push(format!(
+            "[TURN-{turn}] Blackboard delta: discovered endpoint /api/v{turn} with payload {}",
+            "A".repeat(4000)
+        ));
+        let assembled = assemble_kv_stable_prompt(
+            ExecutionMode::Swarm,
+            None,
+            &tools,
+            DynamicLayerInput {
+                host_label: "local".into(),
+                work_dir: "/tmp/handler-t64".into(),
+                ..Default::default()
+            },
+            UserContext {
+                current_date: "2026-12-30".into(),
+                ..Default::default()
+            },
+            SystemContext::default(),
+            &deltas,
+            if first_hash.is_empty() {
+                None
             } else {
-                assert_eq!(
-                    assembled.frozen_prefix_sha256, first_hash,
-                    "KV-Cache frozen prefix drifted on turn {turn} for {profile:?}"
-                );
-            }
-            assert!(
-                assembled.estimated_total_tokens <= MAX_STATE_DELTA_TOKENS + 512,
-                "context exceeded <16K cap on turn {turn}: {} tokens",
-                assembled.estimated_total_tokens
+                Some(first_hash.clone())
+            },
+        );
+        if turn == 1 {
+            first_hash = assembled.frozen_prefix_sha256.clone();
+        } else {
+            assert_eq!(
+                assembled.frozen_prefix_sha256, first_hash,
+                "KV-Cache frozen prefix drifted on turn {turn}"
             );
-            assert!(assembled.dynamic_tail.contains(&format!("[TURN-{turn}]")));
+            assert!(!assembled.assembled.cache_break_detected);
         }
+        assert!(
+            assembled.estimated_total_tokens <= MAX_STATE_DELTA_TOKENS + 1024,
+            "context exceeded bounded cap on turn {turn}: {} tokens",
+            assembled.estimated_total_tokens
+        );
+        assert!(assembled.dynamic_tail.contains(&format!("[TURN-{turn}]")));
     }
 }
 
@@ -951,7 +963,7 @@ async fn t66_dual_profile_harness_ab_ablation_benchmark() {
     let warm_script = format!("h.http.batch_get(['http://{addr}/item/1'], max_workers=2); print('warm')");
     let _ = engine.execute(&warm_script, Some(tmp.path()), 15, 1024).await.unwrap();
 
-    for profile in [PromptProfile::Minimal, PromptProfile::Guided] {
+    {
         let full_t0 = Instant::now();
         tokio::time::sleep(std::time::Duration::from_millis(40)).await; // 1 LLM turn
         let script = format!(
@@ -969,7 +981,7 @@ for item in hits:
         let latency_reduction_pct = 100.0 * (1.0 - full_ms / baseline_ms);
         assert!(
             latency_reduction_pct >= 40.0,
-            "Profile {profile:?}: expected >= 40% latency drop, got {latency_reduction_pct:.1}% (baseline={baseline_ms:.1}ms vs full={full_ms:.1}ms)"
+            "Single-stack ablation: expected >= 40% latency drop, got {latency_reduction_pct:.1}% (baseline={baseline_ms:.1}ms vs full={full_ms:.1}ms)"
         );
     }
     engine.shutdown().await;

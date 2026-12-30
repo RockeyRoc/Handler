@@ -11,12 +11,19 @@
 //! - Persists `ChatMessageRecord` + `GraphNode` into the shared SQLite `GraphStore` so CLI and
 //!   Handler Desktop stay 100% live-linked.
 
-use crate::engine::{HandlerRuntime, PromptProfile, RuntimeEvent, TurnOutcome, TurnRequest};
+use crate::engine::{HandlerRuntime, RuntimeEvent, TurnOutcome, TurnRequest};
 use crate::tool_cache::is_pure_readonly_shell_command;
 use anyhow::{anyhow, Result};
-use handler_core::{ChatMessageRecord, ExecutionMode, JevVerdictBinding, ProjectMode, RunStatus};
+use handler_core::{
+    handler_home_dir, ChatMessageRecord, ExecutionMode, JevVerdictBinding, RunStatus,
+};
 use handler_gateway::{build_secret_store, resolve_secret_ref};
 use handler_llm::split_think_and_content;
+use handler_prompt::{
+    maybe_dump_prompt, subagent_role_prompt, AssembledSystemPrompt, DynamicLayerInput,
+    EffectivePromptRequest, SessionPromptCache, SystemContext, UserContext,
+};
+use handler_store::TokenUsageEntry;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -38,6 +45,60 @@ struct StreamedToolCall {
     id: String,
     name: String,
     arguments: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CapturedLlmUsage {
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    reasoning_tokens: i64,
+    total_tokens: i64,
+}
+
+impl CapturedLlmUsage {
+    fn from_value(v: &Value) -> Option<Self> {
+        let input = v
+            .get("prompt_tokens")
+            .or_else(|| v.get("input_tokens"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        let output = v
+            .get("completion_tokens")
+            .or_else(|| v.get("output_tokens"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        let cache_read = v
+            .pointer("/prompt_tokens_details/cached_tokens")
+            .or_else(|| v.get("cache_read_input_tokens"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        let cache_write = v
+            .get("cache_creation_input_tokens")
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        let reasoning = v
+            .pointer("/completion_tokens_details/reasoning_tokens")
+            .or_else(|| v.get("reasoning_tokens"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0);
+        let total = v
+            .get("total_tokens")
+            .and_then(|n| n.as_i64())
+            .unwrap_or(input + output + cache_read + cache_write);
+        if input == 0 && output == 0 && total == 0 && cache_read == 0 {
+            return None;
+        }
+        Some(Self {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: cache_read,
+            cache_write_tokens: cache_write,
+            reasoning_tokens: reasoning,
+            total_tokens: total,
+        })
+    }
 }
 
 /// Resolves the active LLM endpoint using Desktop's exact resolution order:
@@ -288,6 +349,52 @@ pub fn build_core_tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "code_mode",
+                "description": "Execute a bounded Python script using the h.py SDK inside the task work directory for deterministic batching (>3 probes), parsing, or hashing.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "code": { "type": "string", "description": "Python source code to execute" },
+                        "timeout_secs": { "type": "integer", "default": 30 }
+                    },
+                    "required": ["code"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_skill",
+                "description": "On-demand search across the real installed Handler skills catalog. Returns compact slug/title/summary entries without modifying the system prompt.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search keyword or topic" },
+                        "category": { "type": "string", "description": "Optional category filter" },
+                        "limit": { "type": "integer", "default": 12 }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "load_skill",
+                "description": "On-demand load of a specific skill SKILL.md body (or section) returned as a standard tool_result.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "slug": { "type": "string", "description": "Exact skill slug from find_skill" },
+                        "section": { "type": "string", "description": "Optional markdown heading filter" }
+                    },
+                    "required": ["slug"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "verify_evidence",
                 "description": "Run deterministic JEV dual-lock verification (SHA-256 disk binding + L1 Anti-Honeypot + HardGate) on an evidence file.",
                 "parameters": {
@@ -319,85 +426,25 @@ pub fn build_core_tool_definitions() -> Value {
     ])
 }
 
-fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> String {
+fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> AssembledSystemPrompt {
     let mode = req.execution_mode.unwrap_or(ExecutionMode::Solo);
-    let rel_prompt = match (req.prompt_profile, mode) {
-        (PromptProfile::Guided, ExecutionMode::MasterWorker | ExecutionMode::Swarm) => {
-            "guided/master_system.md"
-        }
-        (PromptProfile::Guided, _) => "guided/solo_operator.md",
-        (PromptProfile::Minimal, ExecutionMode::MasterWorker | ExecutionMode::Swarm) => {
-            "master_system.md"
-        }
-        (PromptProfile::Minimal, _) => "solo_operator.md",
-    };
+    let role_prompt = req
+        .agent_slug
+        .as_deref()
+        .and_then(subagent_role_prompt)
+        .unwrap_or_else(|| crate::prompt_assembler::mode_base_prompt(mode));
 
-    let base_prompt = std::fs::read_to_string(runtime.prompts_dir.join(rel_prompt))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            "You are Handler v0.9.0, an autonomous offensive security & engineering agent. \
-             Be concise, evidence-driven, and verify claims against real tool outputs and disk artifacts. \
-             Never fabricate findings, flags, or tool outputs (Zero-Schrödinger Verification)."
-                .to_string()
-        });
+    let enabled_tools: Vec<String> = build_core_tool_definitions()
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.pointer("/function/name").and_then(|s| s.as_str()))
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
 
-    let profiles_dir = runtime.prompts_dir.join("profiles");
-    let mut dynamic_deltas: Vec<String> = Vec::new();
-    for fact in runtime.side_chat.list_blackboard(&req.thread_id) {
-        dynamic_deltas.push(format!("[BLACKBOARD][{}] {}", fact.source, fact.fact));
-    }
-    for steer in runtime.side_chat.drain_steering_directives(&req.thread_id) {
-        dynamic_deltas.push(format!("[STEERING][HIGH-PRIORITY] {}", steer.directive));
-    }
-
-    let kv_assembled = crate::prompt_assembler::assemble_kv_stable_prompt(
-        mode,
-        Some(&base_prompt),
-        req.prompt_profile,
-        &profiles_dir,
-        "",
-        &dynamic_deltas,
-    );
-    let mut sections = vec![kv_assembled.frozen_prefix];
-    if !kv_assembled.dynamic_tail.trim().is_empty() {
-        sections.push(format!(
-            "## Dynamic State-Delta & Steering Tail\n{}",
-            kv_assembled.dynamic_tail
-        ));
-    }
-
-    let project_mode = runtime.workspace.config().project_mode;
-    sections.push(format!(
-        "## Active Runtime Context\n\
-         - Workspace: `{}` (mode: `{}`)\n\
-         - Execution Mode: `{}` | Reasoning Effort: `{}` | Prompt Profile: `{:?}`\n\
-         - Parallelism: Batch independent read-only tool calls (`read_file`, `list_dir`, `grep_files`, `mcp_search_schema`, read-only `run_shell`) in the same turn for concurrent execution.\n\
-         - Lazy MCP: Call `mcp_search_schema` first to discover specialized tools (KB, CVE, CyberChef, Kali, Semgrep, Trivy, JADX, Memory, Docker, OSINT) before calling `mcp_call`.",
-        runtime.workspace.root().display(),
-        project_mode.as_str(),
-        mode.as_str(),
-        req.reasoning_effort.unwrap_or_default().as_str(),
-        req.prompt_profile
-    ));
-
-    if project_mode == ProjectMode::Ctf {
-        sections.push(
-            "## CTF Mode Rules\n\
-             - Prioritize fast 4-stage convergence (Triage -> Strategy -> Exploit -> Verify).\n\
-             - Keep work cleanly under `challenges/`, `attachments/`, `work/`, `writeups/`.\n\
-             - Stop immediately once a real flag is verified on disk via `verify_evidence`."
-                .to_string(),
-        );
-    }
-
-    if let Some(ref target) = req.target {
-        if !target.trim().is_empty() {
-            sections.push(format!("## Active Target\n`{}`", target.trim()));
-        }
-    }
-
-    // Load project AGENTS.md (Codex-compatible hierarchical instructions)
+    let mut agents_md_instructions = Vec::new();
     for cand in [
         runtime.workspace.agents_md_path(),
         runtime.workspace.root().join("AGENTS.md"),
@@ -405,31 +452,112 @@ fn assemble_system_prompt(runtime: &HandlerRuntime, req: &TurnRequest) -> String
         if let Ok(raw) = std::fs::read_to_string(&cand) {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                let capped: String = trimmed.chars().take(4096).collect();
-                sections.push(format!("## Project Instructions (AGENTS.md)\n{capped}"));
+                agents_md_instructions.push(trimmed.chars().take(4096).collect());
                 break;
             }
         }
     }
 
-    // Load scope.md when present (SRC / Audit / Pentest)
+    let policy_redlines = std::fs::read_to_string(runtime.workspace.root().join("policy.json"))
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let memory_index = if runtime.workspace.is_ctf_project() {
+        let topic_mem = runtime.workspace.task_work_dir(&req.thread_id).join("memory").join("MEMORY.md");
+        std::fs::read_to_string(&topic_mem).ok()
+    } else {
+        let proj_mem = runtime.workspace.root().join("memory").join("MEMORY.md");
+        std::fs::read_to_string(&proj_mem).ok()
+    };
+
+    let mut dynamic_deltas: Vec<String> = Vec::new();
+    for fact in runtime.side_chat.list_blackboard(&req.thread_id) {
+        dynamic_deltas.push(format!("[BLACKBOARD][{}] {}", fact.source, fact.fact));
+    }
+    for steer in runtime.side_chat.drain_steering_directives(&req.thread_id) {
+        dynamic_deltas.push(format!("[STEERING][HIGH-PRIORITY] {}", steer.directive));
+    }
+    if let Some(ref target) = req.target {
+        if !target.trim().is_empty() {
+            dynamic_deltas.push(format!("Active Target: `{}`", target.trim()));
+        }
+    }
     let scope_path = runtime.workspace.scope_md_path();
     if let Ok(raw) = std::fs::read_to_string(&scope_path) {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let capped: String = trimmed.chars().take(2048).collect();
-            sections.push(format!("## Target Scope (scope.md)\n{capped}"));
+            dynamic_deltas.push(format!("Target Scope (scope.md):\n{capped}"));
         }
     }
 
-    sections.join("\n\n")
+    let connected_mcps: Vec<String> = runtime
+        .lazy_mcp
+        .statuses()
+        .iter()
+        .filter(|s| s.state == handler_mcp::McpServerState::Active)
+        .map(|s| format!("{} ({} tools)", s.name, s.tool_count))
+        .collect();
+    let mcp_instructions = if connected_mcps.is_empty() && dynamic_deltas.is_empty() {
+        None
+    } else {
+        let mut parts = Vec::new();
+        if !connected_mcps.is_empty() {
+            parts.push(format!(
+                "Connected MCP servers (call `mcp_search_schema` before `mcp_call`): {}",
+                connected_mcps.join(", ")
+            ));
+        }
+        if !dynamic_deltas.is_empty() {
+            parts.push(dynamic_deltas.join("\n"));
+        }
+        Some(parts.join("\n\n"))
+    };
+
+    let mut prompt_req = EffectivePromptRequest {
+        enabled_tools,
+        dynamic: DynamicLayerInput {
+            host_label: "local".to_string(),
+            work_dir: runtime.workspace.root().display().to_string(),
+            isolation_level: format!("{:?}", runtime.platform_isolation.isolation_level),
+            policy_redlines,
+            memory_index,
+            language_preference: None,
+            mcp_instructions,
+            docker_workbench_summary: None,
+        },
+        user_context: UserContext {
+            agents_md_instructions,
+            current_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+        },
+        system_context: SystemContext {
+            git_status_snapshot: None,
+            workspace_mode: Some(runtime.workspace.config().project_mode.as_str().to_string()),
+            src_coverage_frontier: None,
+        },
+        ..Default::default()
+    };
+
+    match mode {
+        ExecutionMode::MasterWorker | ExecutionMode::Swarm => {
+            prompt_req.coordinator_prompt = Some(role_prompt.to_string());
+        }
+        ExecutionMode::Fast | ExecutionMode::Solo => {
+            prompt_req.agent_definition_prompt = Some(role_prompt.to_string());
+        }
+    }
+
+    let mut cache_entry = runtime
+        .prompt_caches
+        .entry(req.thread_id.clone())
+        .or_insert_with(SessionPromptCache::new);
+    cache_entry.assemble_turn(prompt_req)
 }
 
 fn is_tool_call_parallel_safe(name: &str, args: &Value) -> bool {
     match name {
-        "read_file" | "Read" | "list_dir" | "grep_files" | "mcp_search_schema" | "verify_evidence" => {
-            true
-        }
+        "read_file" | "Read" | "list_dir" | "grep_files" | "mcp_search_schema"
+        | "verify_evidence" | "find_skill" | "load_skill" => true,
         "run_shell" => args
             .get("command")
             .and_then(|v| v.as_str())
@@ -531,8 +659,9 @@ pub async fn run_streaming_react_turn(
         );
     };
 
-    // Assemble system prompt + historical conversation messages from shared SQLite
-    let sys_prompt = assemble_system_prompt(runtime, req);
+    // Assemble unified Claude 6-layer system prompt + historical conversation messages
+    let assembled_sys = assemble_system_prompt(runtime, req);
+    let sys_prompt = assembled_sys.render_with_boundary();
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": sys_prompt })];
     if let Ok(store) = runtime.open_store() {
         if let Ok(hist) = store.list_chat_messages(&req.thread_id) {
@@ -554,6 +683,16 @@ pub async fn run_streaming_react_turn(
     }
 
     let tools_schema = build_core_tool_definitions();
+    let _ = maybe_dump_prompt(
+        &handler_home_dir(),
+        false,
+        &req.thread_id,
+        0,
+        &endpoint.model,
+        &assembled_sys,
+        messages.clone(),
+        tools_schema.as_array().cloned().unwrap_or_default(),
+    );
     let max_steps = req.max_steps.unwrap_or_else(|| match req.execution_mode {
         Some(ExecutionMode::Fast) => 4,
         Some(ExecutionMode::MasterWorker | ExecutionMode::Swarm) => 20,
@@ -593,7 +732,7 @@ pub async fn run_streaming_react_turn(
             title: format!("{} (step {})", endpoint.model, step_idx + 1),
         });
 
-        let (step_content, step_thinking, tool_calls) = stream_chat_completion(
+        let (step_content, step_thinking, tool_calls, step_usage) = stream_chat_completion(
             runtime,
             &endpoint,
             &messages,
@@ -604,6 +743,32 @@ pub async fn run_streaming_react_turn(
             &cancel,
         )
         .await?;
+
+        if let Some(usage) = step_usage {
+            let project_id = runtime.workspace.config().project_slug.clone();
+            let call_kind = if req.subagent_id.is_some() {
+                "subagent"
+            } else {
+                "main_turn"
+            };
+            runtime.record_token_usage(TokenUsageEntry {
+                id: String::new(),
+                project_id,
+                run_id: req.thread_id.clone(),
+                subagent_id: req.subagent_id.clone(),
+                call_kind: call_kind.to_string(),
+                provider: endpoint.provider_name.clone(),
+                model: endpoint.model.clone(),
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                cache_write_tokens: usage.cache_write_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
+                total_tokens: usage.total_tokens,
+                estimated_cost_usd: None,
+                created_at: String::new(),
+            });
+        }
 
         if !step_thinking.is_empty() {
             if !all_thinking.is_empty() {
@@ -808,7 +973,7 @@ async fn stream_chat_completion(
     turn_id: &str,
     item_id: &str,
     cancel: &CancellationToken,
-) -> Result<(String, String, Vec<StreamedToolCall>)> {
+) -> Result<(String, String, Vec<StreamedToolCall>, Option<CapturedLlmUsage>)> {
     let url = format!("{}/chat/completions", endpoint.base_url.trim_end_matches('/'));
     let payload = json!({
         "model": endpoint.model,
@@ -816,6 +981,7 @@ async fn stream_chat_completion(
         "tools": tools_schema,
         "tool_choice": "auto",
         "stream": true,
+        "stream_options": { "include_usage": true },
     });
 
     let mut req_builder = runtime
@@ -828,7 +994,7 @@ async fn stream_chat_completion(
     }
 
     let resp = tokio::select! {
-        _ = cancel.cancelled() => return Ok((String::new(), String::new(), Vec::new())),
+        _ = cancel.cancelled() => return Ok((String::new(), String::new(), Vec::new(), None)),
         r = req_builder.send() => r.map_err(|e| anyhow!("LLM request to {url} failed: {e}"))?,
     };
 
@@ -852,6 +1018,7 @@ async fn stream_chat_completion(
     // Non-SSE JSON response fallback
     if content_type.contains("application/json") && !content_type.contains("text/event-stream") {
         let body: Value = resp.json().await?;
+        let captured_usage = body.get("usage").and_then(CapturedLlmUsage::from_value);
         let msg = body
             .pointer("/choices/0/message")
             .cloned()
@@ -898,7 +1065,7 @@ async fn stream_chat_completion(
                 });
             }
         }
-        return Ok((clean, reasoning, calls));
+        return Ok((clean, reasoning, calls, captured_usage));
     }
 
     // Zero-overhead incremental SSE stream reader
@@ -907,10 +1074,11 @@ async fn stream_chat_completion(
     let mut full_content = String::new();
     let mut full_thinking = String::new();
     let mut calls_map: BTreeMap<usize, StreamedToolCall> = BTreeMap::new();
+    let mut captured_usage: Option<CapturedLlmUsage> = None;
 
     loop {
         let chunk_opt = tokio::select! {
-            _ = cancel.cancelled() => return Ok((full_content, full_thinking, Vec::new())),
+            _ = cancel.cancelled() => return Ok((full_content, full_thinking, Vec::new(), captured_usage)),
             c = resp.chunk() => c?,
         };
         let Some(bytes) = chunk_opt else {
@@ -930,6 +1098,9 @@ async fn stream_chat_completion(
             let Ok(ev) = serde_json::from_str::<Value>(data) else {
                 continue;
             };
+            if let Some(u) = ev.get("usage").and_then(CapturedLlmUsage::from_value) {
+                captured_usage = Some(u);
+            }
             let Some(delta) = ev.pointer("/choices/0/delta") else {
                 continue;
             };
@@ -995,7 +1166,7 @@ async fn stream_chat_completion(
         .filter(|tc| !tc.name.is_empty())
         .collect();
 
-    Ok((separated.content, full_thinking, tool_calls))
+    Ok((separated.content, full_thinking, tool_calls, captured_usage))
 }
 
 #[allow(clippy::too_many_arguments)]

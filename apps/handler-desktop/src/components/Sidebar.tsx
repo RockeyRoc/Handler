@@ -2,29 +2,35 @@ import React, { useRef, useState } from "react";
 import {
   Archive,
   ArrowLeft,
+  BarChart3,
   BookOpen,
   Bot,
+  Box,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  Clock,
+  Flag,
   Folder,
   FolderPlus,
-  Globe,
-  ListChecks,
+  HelpCircle,
+  LayoutGrid,
   Lock,
   MoreHorizontal,
   Network,
+  Palette,
   Pencil,
   Pin,
   PinOff,
   Plus,
-  Search,
+  Radio,
   Server,
   Settings,
-  ShieldAlert,
+  Shield,
   SlidersHorizontal,
   SquarePen,
+  Target,
   Trash2,
   User,
   Users,
@@ -32,6 +38,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { PentestSubView } from "./pentest/PentestWorkbenchView";
+import type { SettingsModalSectionId } from "./SettingsModal";
 import { PortalPopover } from "./PortalPopover";
 import type {
   AppSurface,
@@ -42,6 +49,7 @@ import type {
   StandaloneRunItemDto,
   TeamRoomStatus,
   TeamSharedProject,
+  TopAppMode,
   UserProfileDto,
   WorkspaceSummaryDto,
 } from "../types/handler";
@@ -63,8 +71,13 @@ interface SidebarProps {
   teamStatus: TeamRoomStatus;
   surface: AppSurface;
   onSelectSurface: (surface: AppSurface) => void;
+  topAppMode?: TopAppMode;
   pentestSubView?: PentestSubView;
   onSelectPentestSubView?: (view: PentestSubView) => void;
+  pentestExtraView?: "traffic" | "guard" | null;
+  onSelectPentestExtraView?: (view: "traffic" | "guard" | null) => void;
+  onOpenSettingsModal?: (section?: SettingsModalSectionId) => void;
+  onToggleEgressLock?: () => void;
   onExitHostsMode?: () => void;
   hostPoolSidebarNode?: React.ReactNode;
   onNewStandaloneTask: () => void;
@@ -124,18 +137,23 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenTeamModal,
   onOpenTeamCreateJoin,
   onOpenTeamManage,
-  onOpenProfileModal,
+  onOpenProfileModal: _onOpenProfileModal,
   onSelectTeamProject,
   userProfile,
   teamStatus,
   surface,
   onSelectSurface,
+  topAppMode = "contest",
   pentestSubView = "home",
   onSelectPentestSubView,
+  pentestExtraView = null,
+  onSelectPentestExtraView,
+  onOpenSettingsModal,
+  onToggleEgressLock,
   onExitHostsMode,
   hostPoolSidebarNode,
   onNewStandaloneTask,
-  onOpenGlobalSearch,
+  onOpenGlobalSearch: _onOpenGlobalSearch,
   workspaces,
   selectedWorkspace,
   drilledProjectPath,
@@ -168,13 +186,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [standaloneOpen, setStandaloneOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(true);
-  const [pentestMenuOpen, setPentestMenuOpen] = useState(true);
   const [showAllProjectRuns, setShowAllProjectRuns] = useState(false);
   const [showAllStandaloneRuns, setShowAllStandaloneRuns] = useState(false);
-  const MAX_VISIBLE_TASKS = 6;
+  const MAX_VISIBLE_TASKS = 5;
   const projectWorkspaces = workspaces.filter((w) => !w.is_standalone);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const spaceMenuRef = useRef<HTMLDivElement>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLButtonElement>(null);
+  const [pentestProjectMenuOpen, setPentestProjectMenuOpen] = useState(false);
+  const pentestProjectBtnRef = useRef<HTMLButtonElement>(null);
 
   const [menuWs, setMenuWs] = useState<WorkspaceSummaryDto | null>(null);
   const menuAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -329,249 +350,333 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             : "opacity-100 pointer-events-auto"
         }`}
       >
-      {/* Top Space Switcher Header (Screenshot 5 Style) */}
-      <div
-        ref={spaceMenuRef}
-        className="relative flex items-center justify-between gap-1 px-0.5 py-0.5"
+      {/* Primary Nav — Competition Mode (default, exact 7 items) OR Pentest Mode (Codex minimal ARTEX) */}
+      {topAppMode === "pentest" ? (
+        <div className="space-y-1">
+          {/* Top Project Switcher Dropdown */}
+          <button
+            ref={pentestProjectBtnRef}
+            type="button"
+            onClick={() => setPentestProjectMenuOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[12.5px] font-medium text-[var(--text-primary)] transition"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Target className="w-3.5 h-3.5 text-[var(--accent-coral)] shrink-0 stroke-[1.75]" />
+              <span className="truncate">
+                {projectWorkspaces.find((w) => w.path === selectedWorkspace)?.display_name ||
+                  projectWorkspaces[0]?.display_name ||
+                  "选择渗透项目"}
+              </span>
+            </span>
+            <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          </button>
+
+          <PortalPopover
+            open={pentestProjectMenuOpen}
+            anchorRef={pentestProjectBtnRef}
+            onClose={() => setPentestProjectMenuOpen(false)}
+            placement="bottom-start"
+            offset={4}
+            className="w-60 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+          >
+            {projectWorkspaces.map((ws) => (
+              <button
+                key={ws.path}
+                type="button"
+                onClick={() => {
+                  setPentestProjectMenuOpen(false);
+                  onSelectWorkspaceProject(ws.path);
+                }}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] text-left transition ${
+                  ws.path === selectedWorkspace
+                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)]"
+                }`}
+              >
+                <span className="truncate">{ws.display_name || ws.slug}</span>
+                {ws.path === selectedWorkspace && <Check className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+            ))}
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => {
+                setPentestProjectMenuOpen(false);
+                onOpenCreateProjectModal();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>新建渗透项目</span>
+            </button>
+          </PortalPopover>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPentestExtraView?.(null);
+              if (selectedWorkspace) {
+                onQuickNewTaskInProject(selectedWorkspace);
+              } else {
+                onNewStandaloneTask();
+              }
+            }}
+            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[13px] text-[var(--text-primary)] transition"
+          >
+            <SquarePen className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
+            <span>新建测试任务</span>
+          </button>
+
+          {[
+            { id: "home" as const, label: "控制台", Icon: BarChart3 },
+            { id: "graph" as const, label: "态势图", Icon: Network },
+            { id: "assets" as const, label: "资产", Icon: Target },
+            { id: "findings" as const, label: "发现", Icon: Flag },
+          ].map(({ id, label, Icon }) => {
+            const active = surface === "project" && !pentestExtraView && pentestSubView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  onSelectPentestExtraView?.(null);
+                  onSelectPentestSubView?.(id);
+                  onSelectSurface("project");
+                }}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+                  active
+                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPentestExtraView?.("traffic");
+              onSelectSurface("project");
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+              surface === "project" && pentestExtraView === "traffic"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>流量与工作区</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPentestExtraView?.("guard");
+              onSelectSurface("project");
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+              surface === "project" && pentestExtraView === "guard"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>防护与审批</span>
+          </button>
+
+          <button
+            ref={moreMenuRef}
+            type="button"
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition-colors"
+          >
+            <span className="flex items-center gap-2.5">
+              <LayoutGrid className="w-3.5 h-3.5 stroke-[1.75]" />
+              <span>能力与更多</span>
+            </span>
+            <ChevronRight className="w-3 h-3 opacity-60" />
+          </button>
+        </div>
+      ) : (
+        /* Competition Mode (Default): Exact 7 items — 新任务 / 项目 / 主机 / 智能体 / 武器库 / 知识库 / 更多(定时任务) */
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={onNewStandaloneTask}
+            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[13px] font-normal text-[var(--text-primary)] transition-colors duration-150"
+          >
+            <SquarePen className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
+            <span>新任务</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSurface("projects")}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "projects"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Box className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>项目</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSurface("hosts")}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "hosts"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Server className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>主机</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSurface("agents")}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "agents"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>智能体</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSurface("arsenal")}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "arsenal"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>武器库</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSurface("kb")}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "kb"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>知识库</span>
+          </button>
+
+          <button
+            ref={moreMenuRef}
+            type="button"
+            onClick={() => setMoreMenuOpen((v) => !v)}
+            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
+              surface === "scheduled"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <LayoutGrid className="w-3.5 h-3.5 stroke-[1.75]" />
+              <span>更多</span>
+            </span>
+            <ChevronRight className="w-3 h-3 opacity-60" />
+          </button>
+        </div>
+      )}
+
+      {/* Shared "更多" Popover (Scheduled Jobs / LAN Team / Arsenal-Hosts-Agents-KB shortcuts in Pentest Mode) */}
+      <PortalPopover
+        open={moreMenuOpen}
+        anchorRef={moreMenuRef}
+        onClose={() => setMoreMenuOpen(false)}
+        placement="right-start"
+        offset={8}
+        className="w-52 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 text-[12.5px]"
       >
         <button
           type="button"
-          onClick={() => setSpaceMenuOpen((v) => !v)}
-          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-full hover:bg-[var(--bg-card)] transition"
+          onClick={() => {
+            setMoreMenuOpen(false);
+            onSelectSurface("scheduled");
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
         >
-          <span className="flex items-center gap-1.5 min-w-0">
-            <span className="w-6 h-6 rounded-full border border-[var(--border-strong)] overflow-hidden flex items-center justify-center shrink-0 text-[var(--text-primary)]">
-              {spaceMode === "team" ? (
-                <Users className="w-3.5 h-3.5 text-emerald-400" />
-              ) : userProfile?.avatar_data_url ? (
-                <img
-                  src={userProfile.avatar_data_url}
-                  alt={userProfile.nickname}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <User className="w-3.5 h-3.5" />
-              )}
-            </span>
-            <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-              {spaceMode === "team"
-                ? teamStatus.team_name || teamStatus.project_slug || "局域网红队"
-                : userProfile?.nickname || spaceTitle}
-            </span>
-            <span className="px-1.5 py-0.5 rounded-full border border-[var(--border-strong)] text-[10px] font-medium text-[var(--text-secondary)] shrink-0">
-              {spaceMode === "team" ? "Team" : spaceBadge}
-            </span>
-          </span>
-          <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          <Clock className="w-3.5 h-3.5 text-[var(--accent-coral)]" />
+          <span>定时任务 (Scheduled)</span>
         </button>
-
-        {/* Floating Team / Personal Popover via document.body Portal */}
-        <PortalPopover
-          open={spaceMenuOpen}
-          anchorRef={spaceMenuRef}
-          onClose={() => setSpaceMenuOpen(false)}
-          placement="bottom-start"
-          offset={6}
-          className="w-64 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-2 space-y-1"
-        >
-          <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-            团队
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSpaceMenuOpen(false);
-              if (teamStatus.active) {
-                onSwitchSpaceMode("team");
-              } else {
-                (onOpenTeamCreateJoin || onOpenTeamModal)();
-              }
-            }}
-            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
-              spaceMode === "team"
-                ? "bg-[var(--bg-card)]"
-                : "hover:bg-[var(--bg-card)]/70"
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4 text-emerald-400" />
-              </span>
-              <span className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  {teamStatus.team_name || teamStatus.project_slug || "局域网红队"}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate">
-                  {teamStatus.active
-                    ? `${teamStatus.is_host ? "Host" : "Peer"} · ${teamStatus.members.length} 名在线成员`
-                    : "LAN Host-Peer · 点击创建或加入"}
-                </div>
-              </span>
-            </span>
-            {spaceMode === "team" && (
-              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSwitchSpaceMode("personal");
-              setSpaceMenuOpen(false);
-            }}
-            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-full text-left transition ${
-              spaceMode === "personal"
-                ? "bg-[var(--bg-card)]"
-                : "hover:bg-[var(--bg-card)]/70"
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex items-center justify-center shrink-0">
-                {userProfile?.avatar_data_url ? (
-                  <img
-                    src={userProfile.avatar_data_url}
-                    alt={userProfile.nickname}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <User className="w-4 h-4 text-[var(--text-secondary)]" />
-                )}
-              </span>
-              <span className="min-w-0">
-                <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                  个人 · {userProfile?.nickname || "Operator"}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  个人隐私隔离工作区
-                </div>
-              </span>
-            </span>
-            {spaceMode === "personal" && (
-              <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />
-            )}
-          </button>
-
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-
-          <button
-            type="button"
-            onClick={() => {
-              setSpaceMenuOpen(false);
-              onOpenProfileModal?.();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-          >
-            <User className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            <span>个人资料</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSpaceMenuOpen(false);
-              if (teamStatus.active) {
-                (onOpenTeamManage || onOpenTeamModal)();
-              } else {
-                (onOpenTeamCreateJoin || onOpenTeamModal)();
-              }
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-          >
-            <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            <span>管理团队</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setSpaceMenuOpen(false);
-              (onOpenTeamCreateJoin || onOpenTeamModal)();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-full text-xs text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
-          >
-            <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-            <span>新建团队 / 加入团队</span>
-          </button>
-        </PortalPopover>
-      </div>
-
-      {/* Primary Nav Actions (+ 新任务 / 搜索 / 主机 / 智能体 / 武器库 / 知识库 — 1:1 quiet reference video style) */}
-      <div className="space-y-0.5">
         <button
           type="button"
-          onClick={onNewStandaloneTask}
-          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[13px] font-normal text-[var(--text-primary)] transition-colors duration-150"
+          onClick={() => {
+            setMoreMenuOpen(false);
+            onOpenTeamModal();
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
         >
-          <Plus className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
-          <span>新任务</span>
+          <Users className="w-3.5 h-3.5 text-emerald-400" />
+          <span>局域网红队房间</span>
         </button>
-
-        {onOpenGlobalSearch && (
-          <button
-            type="button"
-            onClick={onOpenGlobalSearch}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] font-normal text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition-colors duration-150"
-          >
-            <span className="flex items-center gap-2.5">
-              <Search className="w-3.5 h-3.5 stroke-[1.75]" />
-              <span>搜索</span>
-            </span>
-          </button>
+        {topAppMode === "pentest" && (
+          <>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onSelectSurface("hosts");
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>主机</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onSelectSurface("agents");
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>智能体</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onSelectSurface("arsenal");
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>武器库</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onSelectSurface("kb");
+              }}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>知识库</span>
+            </button>
+          </>
         )}
-
-        <button
-          type="button"
-          onClick={() => onSelectSurface("hosts")}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
-            surface === "hosts"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-        >
-          <Server className="w-3.5 h-3.5 stroke-[1.75]" />
-          <span>主机</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSelectSurface("agents")}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
-            surface === "agents"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-        >
-          <Bot className="w-3.5 h-3.5 stroke-[1.75]" />
-          <span>智能体</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSelectSurface("arsenal")}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
-            surface === "arsenal"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-        >
-          <Wrench className="w-3.5 h-3.5 stroke-[1.75]" />
-          <span>武器库</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSelectSurface("kb")}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] font-normal transition-colors duration-150 ${
-            surface === "kb"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-        >
-          <BookOpen className="w-3.5 h-3.5 stroke-[1.75]" />
-          <span>知识库</span>
-        </button>
-      </div>
+      </PortalPopover>
 
       {/* Projects & Tasks Tree (OR Host Pool Sidebar when in 主机 surface — Figure 11 & 12) */}
       <div className="flex-1 overflow-y-auto space-y-3 pt-1 pr-0.5">
@@ -724,18 +829,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             const activeProjectRuns = isTestProject
               ? runs.filter((r) => !archivedRunIds?.has(r.id))
               : runs;
-            const workbenchNavItems = isCtfProject
-              ? [
-                  ["tasks", "任务", ListChecks],
-                  ["findings", "发现", ShieldAlert],
-                  ["graph", "看板", Network],
-                ]
-              : [
-                  ["tasks", "任务", ListChecks],
-                  ["findings", "发现", ShieldAlert],
-                  ["assets", "资产", Globe],
-                  ["graph", "态势图", Network],
-                ];
             return (
               <div className="space-y-3">
                 {/* Back to root Projects + Standalone Tasks */}
@@ -790,46 +883,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   </div>
                 </button>
 
-                {/* Collapsible Workbench Group (SRC/Pentest: 任务/发现/资产/态势图; CTF: 任务/发现/看板) */}
-                {isTestProject && (
-                  <div className="space-y-0.5 pb-1.5 border-b border-[var(--border-subtle)]">
-                    <button
-                      type="button"
-                      onClick={() => setPentestMenuOpen((v) => !v)}
-                      className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                    >
-                      {pentestMenuOpen ? (
-                        <ChevronDown className="w-3 h-3" />
-                      ) : (
-                        <ChevronRight className="w-3 h-3" />
-                      )}
-                      <span>{isCtfProject ? "竞赛项目" : "测试项目"}</span>
-                    </button>
-                    {pentestMenuOpen &&
-                      workbenchNavItems.map(([viewKey, labelText, IconComp]) => {
-                        const Icon = IconComp as React.FC<{ className?: string }>;
-                        const active = surface === "project" && pentestSubView === viewKey;
-                        return (
-                          <button
-                            key={String(viewKey)}
-                            type="button"
-                            onClick={() => {
-                              onSelectPentestSubView?.(viewKey as PentestSubView);
-                              onSelectSurface("project");
-                            }}
-                            className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs transition-colors ${
-                              active
-                                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <Icon className="w-3.5 h-3.5 shrink-0" />
-                            <span>{String(labelText)}</span>
-                          </button>
-                        );
-                      })}
-                  </div>
-                )}
+                {/* Removed legacy 「竞赛项目」 workbench subgroup per v0.9.1 M5 §6.2; Pentest sub-views live cleanly under TopBar 渗透 mode */}
 
                 {/* Project Tasks Only */}
                 <div>
@@ -1582,41 +1636,151 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           )}
       </div>
 
-      {/* Bottom Fixed Capsule Settings + Air-Gap Indicator */}
-      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+      {/* Bottom Fixed Fused User Capsule + Upward Menu (M5 §6.4 — opens Centered Floating SettingsModal) */}
+      <div
+        ref={spaceMenuRef}
+        className="pt-2 border-t border-[var(--border-subtle)] relative"
+      >
         <button
           type="button"
-          onClick={() => onSelectSurface("settings")}
-          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-colors duration-150 ${
-            surface === "settings"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
+          onClick={() => setSpaceMenuOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl hover:bg-[var(--bg-card)] transition"
         >
-          <span className="flex items-center gap-2.5">
-            <Settings className="w-3.5 h-3.5" />
-            <span>设置与网关</span>
-          </span>
-          <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-canvas)] text-[10px] font-mono text-[var(--text-muted)]">
-            {gatewayStatus.running ? "ON" : "OFF"}
-          </span>
-        </button>
-
-        <div className="flex items-center justify-between px-3 py-1 text-[11px] text-[var(--text-muted)]">
-          <span className="flex items-center gap-1.5">
-            {gatewayStatus.egress_locked ? (
-              <Lock className="w-3 h-3 text-emerald-500" />
-            ) : (
-              <Wifi className="w-3 h-3 text-sky-500" />
-            )}
-            <span>
-              {runtimeMode === "offline_solo" ? "离线单兵断网锁" : "联网研究集群"}
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="relative w-6 h-6 rounded-full border border-[var(--border-strong)] overflow-hidden flex items-center justify-center shrink-0 text-[var(--text-primary)]">
+              {spaceMode === "team" ? (
+                <Users className="w-3.5 h-3.5 text-emerald-400" />
+              ) : userProfile?.avatar_data_url ? (
+                <img
+                  src={userProfile.avatar_data_url}
+                  alt={userProfile.nickname}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <User className="w-3.5 h-3.5" />
+              )}
+              <span
+                className={`absolute bottom-0 right-0 w-1.5 h-1.5 rounded-full ${
+                  gatewayStatus.running ? "bg-emerald-400" : "bg-zinc-500"
+                }`}
+              />
+            </span>
+            <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+              {spaceMode === "team"
+                ? teamStatus.team_name || teamStatus.project_slug || "局域网红队"
+                : userProfile?.nickname || spaceTitle}
+            </span>
+            <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+              {spaceMode === "team" ? "Team" : spaceBadge}
             </span>
           </span>
-          <span className="font-mono text-[10px]">
-            {gatewayStatus.listen.split(":").pop()}
-          </span>
-        </div>
+          <ChevronsUpDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </button>
+
+        <PortalPopover
+          open={spaceMenuOpen}
+          anchorRef={spaceMenuRef}
+          onClose={() => setSpaceMenuOpen(false)}
+          placement="top-start"
+          offset={8}
+          className="w-64 rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-2 space-y-1 text-[12px]"
+        >
+          <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-[var(--border-subtle)] mb-1">
+            <div className="min-w-0">
+              <div className="font-medium text-[var(--text-primary)] truncate">
+                {userProfile?.nickname || "Operator"}
+              </div>
+              <div className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                网关 {gatewayStatus.listen} · {gatewayStatus.running ? "在线" : "离线"}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onSwitchSpaceMode(spaceMode === "personal" ? "team" : "personal");
+                setSpaceMenuOpen(false);
+              }}
+              className="px-2 py-0.5 rounded-md bg-[var(--bg-card)] text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              切{spaceMode === "personal" ? "红队" : "个人"}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              if (onOpenSettingsModal) {
+                onOpenSettingsModal("general_concurrency");
+              } else {
+                onSelectSurface("settings");
+              }
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <span className="flex items-center gap-2">
+              <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+              <span>设置</span>
+            </span>
+            <span className="kbd-cap">Ctrl+,</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onToggleEgressLock?.();
+              setSpaceMenuOpen(false);
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <span className="flex items-center gap-2">
+              {gatewayStatus.egress_locked ? (
+                <Lock className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Wifi className="w-3.5 h-3.5 text-sky-400" />
+              )}
+              <span>离线断网锁</span>
+            </span>
+            <span className="text-[10.5px] text-[var(--text-muted)]">
+              {gatewayStatus.egress_locked ? "已锁" : "关闭"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              if (onOpenSettingsModal) {
+                onOpenSettingsModal("appearance");
+              } else {
+                onSelectSurface("settings");
+              }
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <Palette className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>语言与外观</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpaceMenuOpen(false);
+              if (onOpenSettingsModal) {
+                onOpenSettingsModal("developer_about");
+              } else {
+                onSelectSurface("settings");
+              }
+            }}
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+          >
+            <span className="flex items-center gap-2">
+              <HelpCircle className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+              <span>帮助与诊断</span>
+            </span>
+            <ChevronRight className="w-3 h-3 opacity-60" />
+          </button>
+        </PortalPopover>
       </div>
       </div>
     </aside>

@@ -11,12 +11,15 @@ use handler_core::artex_guard::{evaluate_shell_command, GuardPolicy};
 use handler_core::orca_sync::{AgentPaneState, TerminalStateHub};
 use handler_core::paths::{atomic_write_file, config_path, db_path};
 use handler_core::pivot_ledger::{ConcurrencyController, HostPivotLedger};
+use handler_core::SkillRegistry;
 use handler_gateway::{ReplayPatch, UnifiedEgressProxy};
 use handler_kb::{
     BackfillFindingInput, ExternalKbSourceKind, KbEntryDraft, KbEntryType, KbListFilter, KbTier,
     KnowledgeBaseStore,
 };
-use handler_store::PentestStore;
+use handler_store::{
+    CreateScheduledJobInput, PentestStore, ScheduledJobsStore, TokenUsageEntry, TokenUsageStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -27,6 +30,8 @@ pub struct UnifiedV080Config {
     pub worker_count: usize,
     #[serde(default)]
     pub concurrency_limit_enabled: bool,
+    #[serde(default = "default_true")]
+    pub backpressure_enabled: bool,
     #[serde(default)]
     pub proxy_compat_path: bool,
     #[serde(default = "default_true")]
@@ -35,28 +40,28 @@ pub struct UnifiedV080Config {
     pub turbo_mode: bool,
     #[serde(default = "default_true")]
     pub sensitive_redline_enabled: bool,
-    #[serde(default = "default_prompt_tier")]
-    pub default_prompt_tier: String,
+    #[serde(default)]
+    pub dump_prompts_enabled: bool,
     #[serde(default)]
     pub external_kb_paths: Vec<String>,
     #[serde(default)]
     pub revision: u64,
 }
 
-fn default_worker_count() -> usize { 16 }
+fn default_worker_count() -> usize { 100 }
 fn default_true() -> bool { true }
-fn default_prompt_tier() -> String { "guided".into() }
 
 impl Default for UnifiedV080Config {
     fn default() -> Self {
         Self {
-            worker_count: 16,
+            worker_count: 100,
             concurrency_limit_enabled: false,
+            backpressure_enabled: true,
             proxy_compat_path: false,
             proxy_enabled: true,
             turbo_mode: false,
             sensitive_redline_enabled: true,
-            default_prompt_tier: "guided".into(),
+            dump_prompts_enabled: false,
             external_kb_paths: Vec::new(),
             revision: 1,
         }
@@ -66,8 +71,11 @@ impl Default for UnifiedV080Config {
 #[derive(Clone)]
 pub struct V080ControlPlane {
     pub config_file: PathBuf,
+    pub sqlite_file: PathBuf,
     pub kb: Arc<Mutex<KnowledgeBaseStore>>,
     pub pentest: Arc<Mutex<PentestStore>>,
+    pub usage: Arc<Mutex<TokenUsageStore>>,
+    pub scheduler: Arc<Mutex<ScheduledJobsStore>>,
     pub agents: Arc<AgentRegistryManager>,
     pub proxy: Arc<UnifiedEgressProxy>,
     pub guard_policy: Arc<RwLock<GuardPolicy>>,
@@ -155,6 +163,10 @@ impl V080ControlPlane {
         let pentest = PentestStore::open(&sqlite_file)
             .or_else(|_| PentestStore::open_in_memory())
             .expect("open pentest store");
+        let usage = TokenUsageStore::open(&sqlite_file)
+            .expect("open token usage store");
+        let scheduler = ScheduledJobsStore::open(&sqlite_file)
+            .expect("open scheduled jobs store");
         let agents = match (overrides_dir, custom_dir) {
             (Some(ov), Some(cu)) => AgentRegistryManager::new(ov, cu),
             _ => AgentRegistryManager::default(),
@@ -170,8 +182,11 @@ impl V080ControlPlane {
 
         Self {
             config_file: cfg_file,
+            sqlite_file,
             kb: Arc::new(Mutex::new(kb)),
             pentest: Arc::new(Mutex::new(pentest)),
+            usage: Arc::new(Mutex::new(usage)),
+            scheduler: Arc::new(Mutex::new(scheduler)),
             agents: Arc::new(agents),
             proxy: Arc::new(proxy),
             guard_policy: Arc::new(RwLock::new(policy)),
@@ -236,8 +251,11 @@ impl V080ControlPlane {
                 if let Some(v) = params.get("sensitive_redline_enabled").and_then(|v| v.as_bool()) {
                     cfg.sensitive_redline_enabled = v;
                 }
-                if let Some(v) = params.get("default_prompt_tier").and_then(|v| v.as_str()) {
-                    cfg.default_prompt_tier = v.to_string();
+                if let Some(v) = params.get("backpressure_enabled").and_then(|v| v.as_bool()) {
+                    cfg.backpressure_enabled = v;
+                }
+                if let Some(v) = params.get("dump_prompts_enabled").and_then(|v| v.as_bool()) {
+                    cfg.dump_prompts_enabled = v;
                 }
                 if let Some(arr) = params.get("external_kb_paths").and_then(|v| v.as_array()) {
                     cfg.external_kb_paths = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
@@ -607,6 +625,408 @@ impl V080ControlPlane {
                 }
                 let exit = params.get("exit_code").and_then(|v| v.as_i64()).map(|c| c as i32);
                 Some(Ok(json!(self.terminal_hub.apply_hook_state(pane_id, state, exit))))
+            }
+            // M7: Unified authoritative agent identity catalog
+            "agent/catalog" => {
+                let agents = self.agents.list_all();
+                let palette = |slug: &str| -> &'static str {
+                    match slug {
+                        "mainagent" | "coordinator" => "#d97757",
+                        "goals" | "planner" => "#60a5fa",
+                        "worker" => "#34d399",
+                        "judge" => "#f59e0b",
+                        "reviewer" => "#a78bfa",
+                        "pentest" | "web_auditor" => "#f43f5e",
+                        "recon" => "#38bdf8",
+                        "pwn_reverse" => "#fb923c",
+                        "crypto_decoder" => "#c084fc",
+                        "ai_security_auditor" => "#2dd4bf",
+                        "reporter" => "#94a3b8",
+                        "retester" => "#4ade80",
+                        _ => "#b4b2a9",
+                    }
+                };
+                let items: Vec<Value> = agents
+                    .into_iter()
+                    .map(|a| {
+                        let prompt_bytes = a.system_prompt.len();
+                        json!({
+                            "slug": a.slug,
+                            "display_name": a.name,
+                            "icon_id": a.icon,
+                            "accent_color": palette(&a.slug),
+                            "summary": a.summary,
+                            "group": a.group,
+                            "is_builtin": a.is_builtin,
+                            "is_modified": a.is_modified,
+                            "bound_model": a.model_binding,
+                            "mcp_servers": a.mcp_servers,
+                            "preloaded_skills": a.preloaded_skills,
+                            "allowed_tools": a.allowed_tools,
+                            "prompt_bytes": prompt_bytes,
+                            "current_version": a.current_version,
+                        })
+                    })
+                    .collect();
+                Some(Ok(json!({ "agents": items })))
+            }
+            // M8: Token Usage Ledger RPCs
+            "usage/record" => {
+                let entry: TokenUsageEntry = match serde_json::from_value(params.clone()) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(format!("invalid usage entry: {e}"))),
+                };
+                let store = self.usage.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| s.record(&entry).map_err(|e| e.to_string()).map(|id| json!({ "id": id }))))
+            }
+            "usage/project_summary" => {
+                let pid = params
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("*");
+                let range = params.get("range").and_then(|v| v.as_str());
+                let store = self.usage.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.project_summary(pid, range)
+                        .map_err(|e| e.to_string())
+                        .map(|sum| serde_json::to_value(sum).unwrap_or(Value::Null))
+                }))
+            }
+            "usage/run_summary" => {
+                let rid = params
+                    .get("run_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if rid.is_empty() {
+                    return Some(Err("missing params.run_id".into()));
+                }
+                let store = self.usage.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.run_summary(rid)
+                        .map_err(|e| e.to_string())
+                        .map(|sum| serde_json::to_value(sum).unwrap_or(Value::Null))
+                }))
+            }
+            // M9: Authoritative Skills Catalog (full real installed/builtin skills, zero 6-item cap)
+            "skills/catalog" => {
+                let q = params.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+                let cat_f = params.get("category").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+                let limit = params.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
+                let mut dirs = Vec::new();
+                for cand in [
+                    PathBuf::from("skills"),
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills"),
+                ] {
+                    if cand.is_dir() {
+                        dirs.push(cand);
+                        break;
+                    }
+                }
+                if let Some(home) = self.config_file.parent() {
+                    let inst = home.join("skills").join("installed");
+                    if inst.is_dir() {
+                        dirs.push(inst);
+                    }
+                    let root_s = home.join("skills");
+                    if root_s.is_dir() {
+                        dirs.push(root_s);
+                    }
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                let mut items = Vec::new();
+                if let Ok(reg) = SkillRegistry::scan_dirs_deduped(&dirs) {
+                    for e in reg.list() {
+                        let real = fs::canonicalize(&e.skill_md_path)
+                            .unwrap_or_else(|_| e.skill_md_path.clone());
+                        if !seen.insert(real.clone()) {
+                            continue;
+                        }
+                        let pstr = e.skill_md_path.to_string_lossy().replace('\\', "/");
+                        let source = if pstr.contains("/skills/artex/") {
+                            "ARTEX"
+                        } else if pstr.contains("/skills/installed/") {
+                            "已安装"
+                        } else if pstr.contains("/skills/cyberstrike/") {
+                            "CyberStrike"
+                        } else {
+                            "内置"
+                        };
+                        let cat = if !e.meta.category.trim().is_empty() {
+                            e.meta.category.as_str()
+                        } else if pstr.contains("/pwn-re/") {
+                            "pwn-re"
+                        } else if pstr.contains("/recon/") {
+                            "recon"
+                        } else if pstr.contains("/web/") {
+                            "web"
+                        } else {
+                            "general"
+                        };
+                        if !cat_f.is_empty() && !cat.to_ascii_lowercase().contains(&cat_f) {
+                            continue;
+                        }
+                        if !q.is_empty() {
+                            let hay = format!("{} {} {} {} {}", e.meta.name, e.meta.summary, cat, source, e.meta.triggers.join(" "))
+                                .to_ascii_lowercase();
+                            if !hay.contains(&q) {
+                                continue;
+                            }
+                        }
+                        items.push(json!({
+                            "slug": e.meta.name,
+                            "title": e.meta.name,
+                            "summary": e.meta.summary,
+                            "category": cat,
+                            "source": source,
+                            "requires_bins": e.meta.requires_bins,
+                            "tags": e.meta.triggers,
+                            "skill_md_path": real.to_string_lossy(),
+                            "enabled": true,
+                        }));
+                    }
+                }
+                items.sort_by(|a, b| {
+                    a.get("slug").and_then(|v| v.as_str()).unwrap_or("")
+                        .cmp(b.get("slug").and_then(|v| v.as_str()).unwrap_or(""))
+                });
+                let total = items.len();
+                if let Some(lim) = limit.filter(|n| *n > 0) {
+                    items.truncate(lim);
+                }
+                Some(Ok(json!({ "total": total, "skills": items })))
+            }
+            "skills/load" => {
+                let slug = params.get("slug").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if slug.is_empty() {
+                    return Some(Err("missing params.slug".into()));
+                }
+                let mut dirs = Vec::new();
+                for cand in [
+                    PathBuf::from("skills"),
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills"),
+                ] {
+                    if cand.is_dir() {
+                        dirs.push(cand);
+                        break;
+                    }
+                }
+                if let Some(home) = self.config_file.parent() {
+                    let root_s = home.join("skills");
+                    if root_s.is_dir() {
+                        dirs.push(root_s);
+                    }
+                }
+                match SkillRegistry::scan_dirs_deduped(&dirs)
+                    .ok()
+                    .and_then(|reg| reg.get_index(slug).cloned())
+                {
+                    Some(entry) => match fs::read_to_string(&entry.skill_md_path) {
+                        Ok(body) => Some(Ok(json!({
+                            "slug": entry.meta.name,
+                            "summary": entry.meta.summary,
+                            "path": entry.skill_md_path.to_string_lossy(),
+                            "content": body,
+                        }))),
+                        Err(e) => Some(Err(format!("failed reading skill {slug}: {e}"))),
+                    },
+                    None => Some(Err(format!("skill not found: {slug}"))),
+                }
+            }
+            // M5 §6.5: Scheduled Jobs RPCs
+            "scheduler/list" => {
+                let store = self.scheduler.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.list()
+                        .map_err(|e| e.to_string())
+                        .map(|jobs| json!({ "jobs": jobs }))
+                }))
+            }
+            "scheduler/create" => {
+                let input: CreateScheduledJobInput = match serde_json::from_value(params.clone()) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(format!("invalid scheduled job input: {e}"))),
+                };
+                let store = self.scheduler.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.create(input)
+                        .map_err(|e| e.to_string())
+                        .map(|job| serde_json::to_value(job).unwrap_or(Value::Null))
+                }))
+            }
+            "scheduler/toggle" => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let enabled = params.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let store = self.scheduler.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.set_enabled(id, enabled)
+                        .map_err(|e| e.to_string())
+                        .map(|ok| json!({ "updated": ok, "id": id, "enabled": enabled }))
+                }))
+            }
+            "scheduler/delete" => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let store = self.scheduler.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.delete(id)
+                        .map_err(|e| e.to_string())
+                        .map(|ok| json!({ "deleted": ok, "id": id }))
+                }))
+            }
+            "scheduler/run_now" => {
+                let id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let store = self.scheduler.lock().map_err(|e| e.to_string());
+                Some(store.and_then(|s| {
+                    s.record_execution(id, "queued_restricted", "Manual trigger queued with restricted_ask policy")
+                        .map_err(|e| e.to_string())
+                        .map(|ok| json!({ "triggered": ok, "id": id, "status": "queued_restricted" }))
+                }))
+            }
+            // M5 §6.3: ScopeSentry, Security Guard Rules, Scope Redlines, and Extended System Settings
+            "scopesentry/config/get" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scopesentry.json");
+                let val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({
+                        "mcp_url": "",
+                        "api_key": "",
+                        "connected": false,
+                        "last_sync_at": null,
+                        "synced_count": 0
+                    }));
+                Some(Ok(val))
+            }
+            "scopesentry/config/set" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scopesentry.json");
+                let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
+                Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
+            }
+            "scopesentry/sync" => {
+                let project_id = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scopesentry.json");
+                let cfg: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({}));
+                let url = cfg.get("mcp_url").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if url.is_empty() {
+                    return Some(Ok(json!({
+                        "ok": false,
+                        "project_id": project_id,
+                        "synced_assets": 0,
+                        "message": "请先配置 ScopeSentry MCP URL 与 API Key 后再执行同步。"
+                    })));
+                }
+                let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).build();
+                match client {
+                    Ok(c) => {
+                        let mut rb = c.get(url);
+                        if let Some(key) = cfg.get("api_key").and_then(|v| v.as_str()).filter(|k| !k.trim().is_empty()) {
+                            rb = rb.header("Authorization", format!("Bearer {}", key.trim()));
+                        }
+                        match rb.send().await {
+                            Ok(resp) if resp.status().is_success() => {
+                                Some(Ok(json!({
+                                    "ok": true,
+                                    "project_id": project_id,
+                                    "synced_assets": 0,
+                                    "status_code": resp.status().as_u16(),
+                                    "synced_at": chrono::Utc::now().to_rfc3339(),
+                                    "message": "已连通 ScopeSentry 端点并完成同步检查。"
+                                })))
+                            }
+                            Ok(resp) => Some(Ok(json!({
+                                "ok": false,
+                                "project_id": project_id,
+                                "synced_assets": 0,
+                                "status_code": resp.status().as_u16(),
+                                "message": format!("ScopeSentry 返回 HTTP {}", resp.status())
+                            }))),
+                            Err(e) => Some(Ok(json!({
+                                "ok": false,
+                                "project_id": project_id,
+                                "synced_assets": 0,
+                                "message": format!("无法连接 ScopeSentry: {e}")
+                            }))),
+                        }
+                    }
+                    Err(e) => Some(Err(e.to_string())),
+                }
+            }
+            "scope/rules/list" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scope_rules.json");
+                let val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({
+                        "default_redlines": [".edu.cn", ".gov.cn", ".edu", ".gov"],
+                        "deny_rules": [],
+                        "allow_rules": []
+                    }));
+                Some(Ok(val))
+            }
+            "scope/rules/upsert" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scope_rules.json");
+                let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
+                Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
+            }
+            "guard/rules/list" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("guard_rules.json");
+                let val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({
+                        "rules": [
+                            { "id": "pol_rm_rf", "name": "阻断递归删除根目录/高危破坏命令", "pattern": "rm -rf /", "risk": "critical", "action": "deny", "enabled": true, "builtin": true },
+                            { "id": "pol_gov_edu", "name": "敏感教育与政务红线 (.edu.cn/.gov.cn/.edu/.gov)", "pattern": "*.gov.*|*.edu.*", "risk": "critical", "action": "deny", "enabled": true, "builtin": true },
+                            { "id": "pol_scope_ro", "name": "scope.md 与 policy.json 只读防篡改", "pattern": "scope.md|policy.json", "risk": "high", "action": "deny", "enabled": true, "builtin": true },
+                            { "id": "pol_reverse_shell", "name": "禁止交互式反弹 Shell 与持久化后门", "pattern": "bash -i|nc -e|/dev/tcp", "risk": "high", "action": "ask", "enabled": true, "builtin": true },
+                            { "id": "pol_bulk_dump", "name": "禁止全量脱库导出 (mysqldump/pg_dump)", "pattern": "mysqldump|pg_dump|mongoexport", "risk": "high", "action": "ask", "enabled": true, "builtin": true },
+                            { "id": "pol_dos_flood", "name": "禁止高并发压测与拒绝服务攻击", "pattern": "hping3|wrk -c|ab -n", "risk": "high", "action": "deny", "enabled": true, "builtin": true }
+                        ]
+                    }));
+                Some(Ok(val))
+            }
+            "guard/rules/upsert" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("guard_rules.json");
+                let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
+                Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
+            }
+            "guard/approvals/list" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("approval_audit.json");
+                let val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({ "approvals": [] }));
+                Some(Ok(val))
+            }
+            "config/system_settings/get" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("system_settings_v091.json");
+                let val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({
+                        "upstream_proxy": "",
+                        "traffic_retention_days": 14,
+                        "traffic_filter_mime": "text/html,application/json,application/xml,text/plain",
+                        "anti_noise_enabled": true,
+                        "dnslog_domain": "",
+                        "interactsh_server": "",
+                        "interactsh_token": "",
+                        "webhook_url": "",
+                        "feishu_webhook": "",
+                        "dingtalk_webhook": "",
+                        "wecom_webhook": "",
+                        "notify_on_confirmed": true,
+                        "notify_on_approval": true,
+                        "scheduled_default_policy": "restricted_ask"
+                    }));
+                Some(Ok(val))
+            }
+            "config/system_settings/set" => {
+                let path = self.config_file.parent().unwrap_or(Path::new(".")).join("system_settings_v091.json");
+                let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
+                Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
             }
             _ => None,
         }

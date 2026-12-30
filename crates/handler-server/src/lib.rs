@@ -37,7 +37,7 @@ use handler_protocol::{
     normalize_rpc_method, ProtocolSessionStore, ThreadItemPayload, TurnStatus, PROTOCOL_VERSION,
 };
 use handler_runtime::{
-    ApprovalDecision, HandlerRuntime, PromptProfile, RuntimeClientSurface,
+    ApprovalDecision, HandlerRuntime, RuntimeClientSurface,
     SideChatContextSnapshot, TurnRequest,
 };
 use handler_swarm::{
@@ -395,10 +395,6 @@ impl AppServer {
                 if thread_id.is_empty() {
                     return RpcResponse::err(id, -32602, "missing params.thread_id");
                 }
-                let profile = match req.params.get("prompt_profile").and_then(|v| v.as_str()) {
-                    Some("guided") => PromptProfile::Guided,
-                    _ => PromptProfile::Minimal,
-                };
                 let execution_mode = req
                     .params
                     .get("execution_mode")
@@ -414,7 +410,16 @@ impl AppServer {
                         .map(|s| s.to_string()),
                     execution_mode,
                     reasoning_effort: None,
-                    prompt_profile: profile,
+                    agent_slug: req
+                        .params
+                        .get("agent_slug")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    subagent_id: req
+                        .params
+                        .get("subagent_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
                     evidence_path: req
                         .params
                         .get("evidence_path")
@@ -856,6 +861,26 @@ impl AppServer {
                     "metrics": self.runtime.lazy_mcp.metrics(),
                 }),
             ),
+            "skills/catalog" => {
+                let q = req.params.get("query").and_then(|v| v.as_str());
+                let cat = req.params.get("category").and_then(|v| v.as_str());
+                let lim = req.params.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
+                let items = self.runtime.skills_catalog(q, cat, lim);
+                RpcResponse::ok(id, json!({ "total": items.len(), "skills": items }))
+            }
+            "mcp/catalog" => {
+                let items = self.runtime.mcp_catalog();
+                RpcResponse::ok(id, json!({ "total": items.len(), "servers": items }))
+            }
+            "tools/catalog" => {
+                let items = self.runtime.tools_catalog();
+                RpcResponse::ok(id, json!({ "total": items.len(), "tools": items }))
+            }
+            "context/inspect" => {
+                let tid = req.params.get("thread_id").and_then(|v| v.as_str()).unwrap_or("default");
+                let snap = self.runtime.context_snapshot(tid);
+                RpcResponse::ok(id, serde_json::to_value(snap).unwrap_or(Value::Null))
+            }
             "tools/list" => {
                 let hits = self.runtime.lazy_mcp.search_schema("", 64);
                 RpcResponse::ok(id, json!({ "tools": hits }))

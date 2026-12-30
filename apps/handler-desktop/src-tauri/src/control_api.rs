@@ -21,6 +21,7 @@ use crate::state::{DesktopState, LaunchTaskRequest};
 struct ControlApiState {
     app: AppHandle,
     desktop: DesktopState,
+    v080: handler_server::V080ControlPlane,
 }
 
 #[derive(Debug, Deserialize)]
@@ -470,19 +471,37 @@ async fn handle_cancel_task(
     Json(json!({ "ok": true, "cancelled": cancelled }))
 }
 
-/// Starts a strictly loopback-only (`127.0.0.1:6522`) HTTP Control API for local CLI/benchmark runners
-/// to dispatch tasks directly into the running Handler Desktop app with live UI streaming.
-pub fn spawn_control_api(app: AppHandle, desktop: DesktopState) {
+async fn handle_json_rpc(
+    State(st): State<ControlApiState>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body
+        .get("method")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
+    match st.v080.dispatch_v080(method, &params).await {
+        Some(Ok(result)) => Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Some(Err(msg)) => Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": msg } })),
+        None => Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("method not found: {method}") } })),
+    }
+}
+
+/// Starts a strictly loopback-only (`127.0.0.1:6522`) HTTP Control + JSON-RPC 2.0 API for local CLI/benchmark runners
+/// and unified single-core RPC traffic.
+pub fn spawn_control_api(app: AppHandle, desktop: DesktopState, v080: handler_server::V080ControlPlane) {
     let port: u16 = std::env::var("HANDLER_CONTROL_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(6522);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let api_state = ControlApiState { app, desktop };
+    let api_state = ControlApiState { app, desktop, v080 };
 
     tauri::async_runtime::spawn(async move {
         let router = Router::new()
             .route("/health", get(handle_health))
+            .route("/rpc", post(handle_json_rpc))
             .route("/api/workspaces", get(handle_list_workspaces))
             .route("/api/workspaces/ensure", post(handle_ensure_workspace))
             .route("/api/tasks/launch", post(handle_launch_task))

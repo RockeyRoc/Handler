@@ -17,40 +17,84 @@ use anyhow::{anyhow, Context, Result};
 use dashmap::DashMap;
 use handler_brain::SharedMemoryEngine;
 use handler_core::{
-    scan_and_sanitize_l1, sha256_file_hex, ExecutionMode, GlobalConfig, GraphNode,
-    JevVerdictBinding, NodeType, ProjectMode, ReasoningEffort, RunMode, RunRecord,
+    handler_home_dir, scan_and_sanitize_l1, sha256_file_hex, ExecutionMode, GlobalConfig,
+    GraphNode, JevVerdictBinding, NodeType, ProjectMode, ReasoningEffort, RunMode, RunRecord,
     ScopeDecision, ScopeGuard, SkillRegistry, Verdict, Workspace,
 };
+use handler_exec::{probe_platform_isolation, PlatformReadiness};
 use handler_execd::{ExecdClient, ExecdDaemon, ExecdRequest};
 use handler_judge::{CommandEvidence, HardGateOutcome, HardGateValidator, JudgeRequest};
 use handler_mcp::{
     AigMcpServer, CloudAuditMcpServer, CveCredentialsConfig, CveMcpServer, CyberChefMcpServer,
     DockerEngine, DockerMcpServer, JadxMcpServer, KaliMcpServer, KnowledgeBaseEngine,
-    KnowledgeBaseMcpServer, McpHub, MemoryMcpServer, OsintMcpServer, SemgrepMcpServer,
-    TrivyMcpServer,
+    KnowledgeBaseMcpServer, McpHub, McpServerState, MemoryMcpServer, OsintMcpServer,
+    SemgrepMcpServer, TrivyMcpServer,
 };
-use handler_store::GraphStore;
+use handler_memory::{BlobExternalizer, CompactionBudgetConfig, ContextCompactor};
+use handler_policy::{
+    ApprovalChannelState, HookRegistry, PermissionCeiling, PermissionMode, PermissionSnapshot,
+    PolicyAction, PolicyDecisionKind, PolicyEngine, PolicyEvaluationInput,
+};
+use handler_prompt::{PromptContextSnapshot, SessionPromptCache};
+use handler_protocol::{ProtocolSessionStore, ThreadItemPayload};
+use handler_store::{GraphStore, TokenUsageEntry, TokenUsageStore};
+use handler_tools::ExtensionCatalog;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// System prompt profile supported identically across all surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptProfile {
-    Minimal,
-    Guided,
+/// Authoritative real skill catalog entry (`skills/catalog` RPC & `/find-skill`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillCatalogItem {
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub category: String,
+    pub source: String,
+    pub requires_bins: Vec<String>,
+    pub tags: Vec<String>,
+    pub skill_md_path: String,
+    pub enabled: bool,
 }
 
-impl Default for PromptProfile {
-    fn default() -> Self {
-        Self::Minimal
-    }
+/// Authoritative real MCP tool entry inside `mcp/catalog`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpCatalogToolItem {
+    pub name: String,
+    pub qualified_name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Authoritative real MCP server entry (`mcp/catalog` RPC & `/mcp`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpCatalogItem {
+    pub name: String,
+    pub status: String,
+    pub connected: bool,
+    pub tool_count: usize,
+    pub error: Option<String>,
+    pub tools: Vec<McpCatalogToolItem>,
+}
+
+/// Authoritative real runtime tool entry (`tools/catalog` RPC).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCatalogItem {
+    pub name: String,
+    pub namespace: String,
+    pub source: String,
+    pub description: String,
+    pub read_only: bool,
+    pub concurrency_safe: bool,
+    pub required_ceiling: String,
+    pub privilege_rank: u8,
+    pub input_schema: Value,
 }
 
 /// Client surface consuming `HandlerRuntime`.
@@ -79,7 +123,8 @@ impl RuntimeClientSurface {
 pub struct RuntimeCapabilityManifest {
     pub runtime_version: String,
     pub surface: RuntimeClientSurface,
-    pub prompt_profiles: Vec<String>,
+    pub prompt_runtime: String,
+    pub isolation_level: String,
     pub builtin_skills_available: usize,
     pub builtin_mcp_servers: Vec<String>,
     pub jev_dual_lock_enabled: bool,
@@ -91,6 +136,7 @@ pub struct RuntimeCapabilityManifest {
     pub read_only_cache_enabled: bool,
     pub execd_enabled: bool,
     pub core_primitives_count: usize,
+    pub max_subagent_concurrency: usize,
 }
 
 /// Approval decision for guarded actions.
@@ -117,7 +163,6 @@ pub enum RuntimeEvent {
         thread_id: String,
         turn_id: String,
         prompt: String,
-        profile: PromptProfile,
     },
     #[serde(rename = "item/started")]
     ItemStarted {
@@ -200,7 +245,9 @@ pub struct TurnRequest {
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
-    pub prompt_profile: PromptProfile,
+    pub agent_slug: Option<String>,
+    #[serde(default)]
+    pub subagent_id: Option<String>,
     #[serde(default)]
     pub evidence_path: Option<String>,
     #[serde(default)]
@@ -251,6 +298,13 @@ pub struct HandlerRuntime {
     pub side_chat: Arc<SideChatEngine>,
     pub plan_cache: Arc<AgenticPlanCache>,
     pub asset_tracker: Arc<AssetHitTracker>,
+    pub policy: Arc<PolicyEngine>,
+    pub protocol: Arc<ProtocolSessionStore>,
+    pub extension_catalog: Arc<StdRwLock<ExtensionCatalog>>,
+    pub prompt_caches: Arc<DashMap<String, SessionPromptCache>>,
+    pub compactor: Arc<StdMutex<ContextCompactor>>,
+    pub platform_isolation: PlatformReadiness,
+    pub usage_db_path: PathBuf,
     pub http: reqwest::Client,
     pub skills_dir: PathBuf,
     pub kb_dir: PathBuf,
@@ -373,6 +427,22 @@ impl HandlerRuntime {
         let sdk_dir = runtime_meta_dir.join("sdk");
         let code_mode = Arc::new(CodeModeEngine::new(sdk_dir, "http://127.0.0.1:6522"));
         let speculative = Arc::new(SpeculativeScheduler::new(tool_cache.clone(), http.clone()));
+        let skill_dirs = Self::collect_skill_dirs(&resolved_skills);
+        let mut ext_cat = ExtensionCatalog::new(skill_dirs);
+        for st in lazy_mcp.statuses() {
+            ext_cat.register_mcp_server(
+                &st.name,
+                st.state == McpServerState::Active,
+                PermissionCeiling::ScopedNetworkExec,
+            );
+        }
+        let policy = Arc::new(PolicyEngine::new(HookRegistry::new()));
+        let protocol = Arc::new(ProtocolSessionStore::new());
+        let compactor = Arc::new(StdMutex::new(ContextCompactor::new(
+            CompactionBudgetConfig::legacy_baseline_preset(),
+        )));
+        let platform_isolation = probe_platform_isolation();
+        let usage_db_path = handler_core::paths::db_path();
 
         Ok(Arc::new(Self {
             config,
@@ -386,6 +456,13 @@ impl HandlerRuntime {
             side_chat: Arc::new(SideChatEngine::new()),
             plan_cache: Arc::new(AgenticPlanCache::new()),
             asset_tracker: Arc::new(AssetHitTracker::new()),
+            policy,
+            protocol,
+            extension_catalog: Arc::new(StdRwLock::new(ext_cat)),
+            prompt_caches: Arc::new(DashMap::new()),
+            compactor,
+            platform_isolation,
+            usage_db_path,
             http,
             skills_dir: resolved_skills,
             kb_dir: resolved_kb,
@@ -395,6 +472,23 @@ impl HandlerRuntime {
             pending_approvals: Arc::new(DashMap::new()),
             events_tx,
         }))
+    }
+
+    /// Collects all real skill directories (`skills/`, sub-packs, `~/.handler/skills/installed/`).
+    fn collect_skill_dirs(skills_dir: &Path) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        if skills_dir.is_dir() {
+            dirs.push(skills_dir.to_path_buf());
+        }
+        let user_installed = handler_home_dir().join("skills").join("installed");
+        if user_installed.is_dir() {
+            dirs.push(user_installed);
+        }
+        let user_skills = handler_home_dir().join("skills");
+        if user_skills.is_dir() {
+            dirs.push(user_skills);
+        }
+        dirs
     }
 
     /// Initializes a `HandlerRuntime` with a custom pre-populated `McpHub` (useful for tests/external MCP mounts).
@@ -412,10 +506,20 @@ impl HandlerRuntime {
         let sdk_dir = workspace.root().join(".handler").join("sdk");
         let code_mode = Arc::new(CodeModeEngine::new(sdk_dir, "http://127.0.0.1:6522"));
         let speculative = Arc::new(SpeculativeScheduler::new(tool_cache.clone(), http.clone()));
+        let lazy_mcp = Arc::new(LazyMcpBus::new(hub));
+        let skill_dirs = Self::collect_skill_dirs(&skills_dir);
+        let mut ext_cat = ExtensionCatalog::new(skill_dirs);
+        for st in lazy_mcp.statuses() {
+            ext_cat.register_mcp_server(
+                &st.name,
+                st.state == McpServerState::Active,
+                PermissionCeiling::ScopedNetworkExec,
+            );
+        }
         Arc::new(Self {
             config,
             workspace,
-            lazy_mcp: Arc::new(LazyMcpBus::new(hub)),
+            lazy_mcp,
             tool_cache,
             execd: ExecdDaemon::new(),
             code_mode,
@@ -424,6 +528,15 @@ impl HandlerRuntime {
             side_chat: Arc::new(SideChatEngine::new()),
             plan_cache: Arc::new(AgenticPlanCache::new()),
             asset_tracker: Arc::new(AssetHitTracker::new()),
+            policy: Arc::new(PolicyEngine::new(HookRegistry::new())),
+            protocol: Arc::new(ProtocolSessionStore::new()),
+            extension_catalog: Arc::new(StdRwLock::new(ext_cat)),
+            prompt_caches: Arc::new(DashMap::new()),
+            compactor: Arc::new(StdMutex::new(ContextCompactor::new(
+                CompactionBudgetConfig::legacy_baseline_preset(),
+            ))),
+            platform_isolation: probe_platform_isolation(),
+            usage_db_path: handler_core::paths::db_path(),
             http,
             skills_dir,
             kb_dir,
@@ -464,6 +577,13 @@ impl HandlerRuntime {
             side_chat: self.side_chat.clone(),
             plan_cache: self.plan_cache.clone(),
             asset_tracker: self.asset_tracker.clone(),
+            policy: self.policy.clone(),
+            protocol: self.protocol.clone(),
+            extension_catalog: self.extension_catalog.clone(),
+            prompt_caches: self.prompt_caches.clone(),
+            compactor: self.compactor.clone(),
+            platform_isolation: self.platform_isolation.clone(),
+            usage_db_path: self.usage_db_path.clone(),
             http: self.http.clone(),
             skills_dir: self.skills_dir.clone(),
             kb_dir: self.kb_dir.clone(),
@@ -490,8 +610,9 @@ impl HandlerRuntime {
     /// Returns the deterministic capability manifest for any surface (Desktop/CLI/Exec/Docker).
     pub fn capability_manifest(&self, surface: RuntimeClientSurface) -> RuntimeCapabilityManifest {
         let skills_count = *self.cached_skills_count.get_or_init(|| {
-            if self.skills_dir.exists() {
-                SkillRegistry::scan_dirs_deduped(&[self.skills_dir.clone()])
+            let dirs = Self::collect_skill_dirs(&self.skills_dir);
+            if !dirs.is_empty() {
+                SkillRegistry::scan_dirs_deduped(&dirs)
                     .map(|r| r.len())
                     .unwrap_or(0)
             } else {
@@ -508,7 +629,8 @@ impl HandlerRuntime {
         RuntimeCapabilityManifest {
             runtime_version: env!("CARGO_PKG_VERSION").to_string(),
             surface,
-            prompt_profiles: vec!["minimal".to_string(), "guided".to_string()],
+            prompt_runtime: "claude_6_layer_single_stack".to_string(),
+            isolation_level: format!("{:?}", self.platform_isolation.isolation_level),
             builtin_skills_available: skills_count,
             builtin_mcp_servers: servers,
             jev_dual_lock_enabled: true,
@@ -520,6 +642,203 @@ impl HandlerRuntime {
             read_only_cache_enabled: true,
             execd_enabled: true,
             core_primitives_count: LazyMcpBus::core_first_turn_tools().len(),
+            max_subagent_concurrency: handler_swarm::orchestrator::MAX_SUBAGENT_CONCURRENCY,
+        }
+    }
+
+    /// M9: Authoritative real full skills catalog (`skills/catalog` RPC & `/find-skill`).
+    /// Merges builtin, artex, cyberstrike, pwn-re, recon, web, writeup-human-craft & installed skills,
+    /// deduplicated by realpath with zero artificial `.slice(0, 6)` truncation.
+    pub fn skills_catalog(
+        &self,
+        query: Option<&str>,
+        category: Option<&str>,
+        limit: Option<usize>,
+    ) -> Vec<SkillCatalogItem> {
+        let dirs = Self::collect_skill_dirs(&self.skills_dir);
+        let Ok(reg) = SkillRegistry::scan_dirs_deduped(&dirs) else {
+            return Vec::new();
+        };
+        let q = query.unwrap_or("").trim().to_ascii_lowercase();
+        let cat_filter = category.unwrap_or("").trim().to_ascii_lowercase();
+        let mut seen_real = BTreeSet::new();
+        let mut out = Vec::new();
+
+        for entry in reg.list() {
+            let real = std::fs::canonicalize(&entry.skill_md_path)
+                .unwrap_or_else(|_| entry.skill_md_path.clone());
+            if !seen_real.insert(real.clone()) {
+                continue;
+            }
+            let path_str = entry.skill_md_path.to_string_lossy().replace('\\', "/");
+            let source = if path_str.contains("/skills/artex/") {
+                "ARTEX".to_string()
+            } else if path_str.contains("/skills/builtin/") {
+                "内置".to_string()
+            } else if path_str.contains("/.handler/skills/installed/") {
+                "已安装".to_string()
+            } else if path_str.contains("/skills/cyberstrike/") {
+                "CyberStrike".to_string()
+            } else {
+                "内置".to_string()
+            };
+            let cat = if !entry.meta.category.trim().is_empty() {
+                entry.meta.category.clone()
+            } else if path_str.contains("/pwn-re/") {
+                "pwn-re".to_string()
+            } else if path_str.contains("/recon/") {
+                "recon".to_string()
+            } else if path_str.contains("/web/") {
+                "web".to_string()
+            } else {
+                "general".to_string()
+            };
+
+            if !cat_filter.is_empty() && !cat.to_ascii_lowercase().contains(&cat_filter) {
+                continue;
+            }
+            if !q.is_empty() {
+                let hay = format!(
+                    "{} {} {} {} {}",
+                    entry.meta.name,
+                    entry.meta.summary,
+                    cat,
+                    source,
+                    entry.meta.triggers.join(" ")
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(&q) {
+                    continue;
+                }
+            }
+
+            out.push(SkillCatalogItem {
+                slug: entry.meta.name.clone(),
+                title: entry.meta.name.clone(),
+                summary: entry.meta.summary.clone(),
+                category: cat,
+                source,
+                requires_bins: entry.meta.requires_bins.clone(),
+                tags: entry.meta.triggers.clone(),
+                skill_md_path: real.to_string_lossy().to_string(),
+                enabled: true,
+            });
+        }
+        out.sort_by(|a, b| a.slug.cmp(&b.slug));
+        if let Some(max_n) = limit.filter(|n| *n > 0) {
+            out.truncate(max_n);
+        }
+        out
+    }
+
+    /// M9: Authoritative live MCP servers & tools catalog (`mcp/catalog` RPC & `/mcp`).
+    pub fn mcp_catalog(&self) -> Vec<McpCatalogItem> {
+        let all_tools = self.lazy_mcp.hub().list_tools();
+        let mut out = Vec::new();
+        for st in self.lazy_mcp.statuses() {
+            let tools: Vec<McpCatalogToolItem> = all_tools
+                .iter()
+                .filter(|t| t.server_name == st.name)
+                .map(|t| McpCatalogToolItem {
+                    name: t.tool_name.clone(),
+                    qualified_name: t.qualified_name.clone(),
+                    description: t.description.clone(),
+                    input_schema: t.input_schema.clone(),
+                })
+                .collect();
+            let is_connected = st.state == McpServerState::Active;
+            let status = match st.state {
+                McpServerState::Active => "connected",
+                McpServerState::SkippedOffline => "offline",
+                McpServerState::Unavailable => "error",
+            };
+            out.push(McpCatalogItem {
+                name: st.name.clone(),
+                status: status.to_string(),
+                connected: is_connected,
+                tool_count: tools.len(),
+                error: if is_connected { None } else { Some(st.reason.clone()) },
+                tools,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// M9: Authoritative live runtime tools catalog (`tools/catalog` RPC).
+    pub fn tools_catalog(&self) -> Vec<ToolCatalogItem> {
+        let mut out = Vec::new();
+        let defs = crate::react::build_core_tool_definitions();
+        if let Some(arr) = defs.as_array() {
+            for item in arr {
+                let Some(f) = item.get("function") else { continue };
+                let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let desc = f.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let schema = f.get("parameters").cloned().unwrap_or_else(|| json!({}));
+                let (read_only, conc, ceil) = match name.as_str() {
+                    "read_file" | "list_dir" | "grep_files" | "mcp_search_schema"
+                    | "verify_evidence" | "find_skill" | "load_skill" => {
+                        (true, true, PermissionCeiling::ReadOnly)
+                    }
+                    "write_file" | "edit_file" | "record_finding" => {
+                        (false, false, PermissionCeiling::WorkspaceWrite)
+                    }
+                    "run_shell" | "code_mode" => (false, false, PermissionCeiling::TopicBoundedExec),
+                    _ => (false, false, PermissionCeiling::ScopedNetworkExec),
+                };
+                out.push(ToolCatalogItem {
+                    name,
+                    namespace: "builtin".to_string(),
+                    source: "handler-runtime".to_string(),
+                    description: desc,
+                    read_only,
+                    concurrency_safe: conc,
+                    required_ceiling: format!("{ceil:?}"),
+                    privilege_rank: ceil.privilege_rank(),
+                    input_schema: schema,
+                });
+            }
+        }
+        for t in self.lazy_mcp.hub().list_tools() {
+            out.push(ToolCatalogItem {
+                name: t.qualified_name.clone(),
+                namespace: t.server_name.clone(),
+                source: "mcp".to_string(),
+                description: t.description.clone(),
+                read_only: false,
+                concurrency_safe: false,
+                required_ceiling: format!("{:?}", PermissionCeiling::ScopedNetworkExec),
+                privilege_rank: PermissionCeiling::ScopedNetworkExec.privilege_rank(),
+                input_schema: t.input_schema.clone(),
+            });
+        }
+        out
+    }
+
+    /// Layer 6 `/context`: returns per-section prompt telemetry & cache-break status for `thread_id`.
+    pub fn context_snapshot(&self, thread_id: &str) -> PromptContextSnapshot {
+        if let Some(cache) = self.prompt_caches.get(thread_id) {
+            if let Some(assembled) = cache.last_assembled() {
+                return assembled.audit_snapshot();
+            }
+        }
+        let dummy = handler_prompt::build_effective_system_prompt(
+            &handler_prompt::EffectivePromptRequest::default(),
+        );
+        dummy.audit_snapshot()
+    }
+
+    /// Invalidates cached prompt sections on `/clear` or `/compact`.
+    pub fn invalidate_prompt_cache(&self, thread_id: &str) {
+        if let Some(mut cache) = self.prompt_caches.get_mut(thread_id) {
+            cache.clear();
+        }
+    }
+
+    /// M8: Persists a real LLM usage entry to `token_usage_ledger` in `<HANDLER_HOME>/handler.db`.
+    pub fn record_token_usage(&self, entry: TokenUsageEntry) {
+        if let Ok(store) = TokenUsageStore::open(&self.usage_db_path) {
+            let _ = store.record(&entry);
         }
     }
 
@@ -632,7 +951,10 @@ impl HandlerRuntime {
         guard.check_target(self.workspace.config().project_mode, target)
     }
 
-    /// Runs a tool through the unified pipeline: ReadOnlyToolCache -> LazyMcpBus / ExecdClient / native FS.
+    /// Runs a tool through the unified v0.9.1 pipeline:
+    /// `PolicyEngine` (immutable safety + ceiling + PreToolUse hooks + rewrite revalidation)
+    /// -> `ReadOnlyToolCache` -> `LazyMcpBus` / `ExtensionCatalog` / `ExecdClient` / native FS
+    /// -> `BlobExternalizer` (>20KB) & `ProtocolSessionStore` recording.
     pub async fn execute_tool_unified(
         &self,
         run_id: &str,
@@ -642,6 +964,62 @@ impl HandlerRuntime {
     ) -> Result<(String, bool)> {
         let normalized_tool = normalize_runtime_tool_name(tool_name);
         let tool_name = normalized_tool.as_str();
+
+        // 0. PolicyEngine admission gate (immutable safety, ceiling, PreToolUse hooks, rewrite revalidation)
+        let action = match tool_name {
+            "read_file" | "Read" | "list_dir" | "ListDir" | "grep_files" | "Grep"
+            | "mcp_search_schema" | "verify_evidence" | "find_skill" | "load_skill" => {
+                PolicyAction::Read
+            }
+            "write_file" | "Write" | "edit_file" | "Edit" | "record_finding" => PolicyAction::Write,
+            "run_shell" | "code_mode" | "run_python" => PolicyAction::ExecLocal,
+            _ => PolicyAction::NetworkEgress,
+        };
+        let canonical_resource = args
+            .get("path")
+            .or_else(|| args.get("slug"))
+            .or_else(|| args.get("qualified_name"))
+            .or_else(|| args.get("command"))
+            .or_else(|| args.get("query"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(target_scope)
+            .to_string();
+        let snapshot = PermissionSnapshot {
+            policy_revision: self.policy.current_revision(),
+            mode: PermissionMode::ScopedAuto,
+            ceiling: PermissionCeiling::ScopedNetworkExec,
+            workspace_id: self.workspace.config().project_slug.clone(),
+            topic_id: Some(run_id.to_string()),
+            agent_id: "root".to_string(),
+            approval_channel: ApprovalChannelState::InteractiveAvailable,
+        };
+        let eval_input = PolicyEvaluationInput {
+            thread_id: run_id.to_string(),
+            turn_id: "active".to_string(),
+            tool_call_id: format!("tc_{}", uuid::Uuid::new_v4().simple()),
+            tool_name: tool_name.to_string(),
+            action,
+            canonical_resource,
+            argv: args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(|c| c.split_whitespace().map(ToString::to_string).collect())
+                .unwrap_or_default(),
+            args: args.clone(),
+            network_destination: args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string),
+            snapshot,
+        };
+        let cancel = CancellationToken::new();
+        let decision = self.policy.evaluate(eval_input, &cancel).await;
+        if decision.kind == PolicyDecisionKind::Deny {
+            return Err(anyhow!("policy denied `{tool_name}`: {}", decision.reason));
+        }
+        let args = decision.effective_args;
+
         // 1. Content-addressed idempotent read-only cache check (0ms hit)
         if let Some(hit) = self.tool_cache.get(tool_name, &args, target_scope) {
             return Ok((hit.output, true));
@@ -649,6 +1027,73 @@ impl HandlerRuntime {
 
         // 2. Dispatch
         let output = match tool_name {
+            "find_skill" => {
+                let query = args.get("query").and_then(|v| v.as_str());
+                let category = args.get("category").and_then(|v| v.as_str());
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .or(Some(20));
+                let hits = self.skills_catalog(query, category, limit);
+                let compact: Vec<Value> = hits
+                    .into_iter()
+                    .map(|s| {
+                        json!({
+                            "slug": s.slug,
+                            "title": s.title,
+                            "summary": s.summary,
+                            "category": s.category,
+                            "source": s.source,
+                            "requires_bins": s.requires_bins,
+                        })
+                    })
+                    .collect();
+                serde_json::to_string_pretty(&json!({
+                    "count": compact.len(),
+                    "skills": compact,
+                }))?
+            }
+            "load_skill" => {
+                let slug = args
+                    .get("slug")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow!("missing slug"))?;
+                let section = args.get("section").and_then(|v| v.as_str());
+                let body = {
+                    let mut cat = self
+                        .extension_catalog
+                        .write()
+                        .map_err(|_| anyhow!("extension catalog lock poisoned"))?;
+                    cat.load_skill(
+                        slug,
+                        PermissionCeiling::ScopedNetworkExec,
+                        PermissionCeiling::ReadOnly,
+                    )
+                    .map_err(|e| anyhow!("{e}"))?
+                };
+                if let Some(sec) = section.map(str::trim).filter(|s| !s.is_empty()) {
+                    let needle = sec.to_ascii_lowercase();
+                    let lines: Vec<&str> = body.lines().collect();
+                    if let Some(start) = lines
+                        .iter()
+                        .position(|l| l.starts_with('#') && l.to_ascii_lowercase().contains(&needle))
+                    {
+                        let mut end = lines.len();
+                        for (idx, line) in lines.iter().enumerate().skip(start + 1) {
+                            if line.starts_with("## ") {
+                                end = idx;
+                                break;
+                            }
+                        }
+                        lines[start..end].join("\n")
+                    } else {
+                        body
+                    }
+                } else {
+                    body
+                }
+            }
             "mcp_search_schema" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
@@ -767,10 +1212,15 @@ impl HandlerRuntime {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("missing path"))?;
                 let old_text = args
-                    .get("old_text")
+                    .get("target")
+                    .or_else(|| args.get("old_text"))
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("missing old_text"))?;
-                let new_text = args.get("new_text").and_then(|v| v.as_str()).unwrap_or("");
+                    .ok_or_else(|| anyhow!("missing target / old_text"))?;
+                let new_text = args
+                    .get("replacement")
+                    .or_else(|| args.get("new_text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let full = self.resolve_scoped_path(run_id, rel)?;
                 let existing = std::fs::read_to_string(&full)
                     .with_context(|| format!("edit_file read {}", full.display()))?;
@@ -865,11 +1315,79 @@ impl HandlerRuntime {
             unknown => return Err(anyhow!("unsupported runtime tool: {unknown}")),
         };
 
-        // 3. Memoize pure read-only results
+        // 3. Externalize large outputs (>20KB) to `blobs/<sha256>` atomically before returning
+        let final_output = if output.len() >= 20_000 {
+            let run_dir = self.workspace.task_work_dir(run_id);
+            if let Ok(ext) = BlobExternalizer::new(&run_dir) {
+                if let Ok(Some(ptr)) = ext.externalize_if_large(&output, Some(0), 20_000) {
+                    format!(
+                        "{}\n\n[blob_pointer: {} ({} bytes)]",
+                        output.chars().take(12_000).collect::<String>(),
+                        ptr.rel_path,
+                        ptr.byte_len
+                    )
+                } else {
+                    output
+                }
+            } else {
+                output
+            }
+        } else {
+            output
+        };
+
+        // Record protocol item in ProtocolSessionStore for unified Thread/Turn/Item auditability
+        let call_id = format!("tc_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let raw_hash = handler_core::sha256_hex(final_output.as_bytes());
+        let _ = self.protocol.append_item(
+            run_id,
+            "active",
+            match tool_name {
+                "run_shell" | "code_mode" | "run_python" => ThreadItemPayload::CommandExecution {
+                    tool_call_id: call_id.clone(),
+                    attempt_id: format!("{call_id}:1"),
+                    argv: vec![args
+                        .get("command")
+                        .or_else(|| args.get("code"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(tool_name)
+                        .chars()
+                        .take(240)
+                        .collect()],
+                    exit_code: Some(0),
+                    status: "succeeded".into(),
+                    raw_output_hash: raw_hash,
+                    blob_ref: None,
+                },
+                "write_file" | "Write" | "edit_file" | "Edit" => ThreadItemPayload::FileChange {
+                    tool_call_id: call_id.clone(),
+                    attempt_id: format!("{call_id}:1"),
+                    path: args
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    checkpoint_id: None,
+                },
+                _ => ThreadItemPayload::McpToolCall {
+                    tool_call_id: call_id.clone(),
+                    attempt_id: format!("{call_id}:1"),
+                    server_id: "handler-runtime".into(),
+                    tool_name: tool_name.to_string(),
+                    status: "succeeded".into(),
+                    raw_output_hash: raw_hash,
+                },
+            },
+            "succeeded",
+        );
+
+        // 4. Memoize pure read-only results
         let _ = self
             .tool_cache
-            .put(tool_name, &args, target_scope, output.clone(), Some(0));
-        Ok((output, false))
+            .put(tool_name, &args, target_scope, final_output.clone(), Some(0));
+        Ok((final_output, false))
     }
 
     /// Deterministic JEV dual-lock verification (SHA-256 disk binding + L1 anti-honeypot scan + HardGateValidator).
@@ -966,7 +1484,6 @@ impl HandlerRuntime {
             thread_id: req.thread_id.clone(),
             turn_id: turn_id.clone(),
             prompt: req.prompt.clone(),
-            profile: req.prompt_profile,
         });
 
         let result = crate::react::run_streaming_react_turn(self, &req, &turn_id, cancel).await;

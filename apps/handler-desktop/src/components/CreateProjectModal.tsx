@@ -17,40 +17,6 @@ import {
 import { CapsuleSelect } from "./CapsuleSelect";
 import type { HostDirEntryDto, HostEnvironmentDto, ProjectMode } from "../types/handler";
 
-const PROJECT_MODE_OPTIONS: {
-  value: ProjectMode;
-  label: string;
-  badge: string;
-  hint: string;
-}[] = [
-  {
-    value: "src",
-    label: "SRC 漏洞挖掘",
-    badge: "SRC",
-    hint: "自动初始化 scope.md 授权边界、开启目标范围强护栏与全局资产态势母图，优先调度 src-* 技能",
-  },
-  {
-    value: "pentest",
-    label: "安全评估",
-    badge: "PENTEST",
-    hint: "均衡调度 Web / 内网 / 提权与常见 CVE 技能，启用标准背压与目标段范围提醒",
-  },
-  {
-    value: "ctf",
-    label: "CTF 竞赛",
-    badge: "CTF",
-    hint: "优先 ctf-fast-triage 与 Pwn / Reverse / Crypto / Web 技能，低超时快速取证",
-  },
-  {
-    value: "audit",
-    label: "代码审计",
-    badge: "AUDIT",
-    hint: "默认关闭外连扫描聚焦本地源码/Git 仓库，优先 semgrep_scan 与白盒污点分析",
-  },
-];
-
-const LAST_PROJECT_MODE_KEY = "handler.lastProjectMode";
-
 interface CreateProjectModalProps {
   open: boolean;
   hostEnvironments: HostEnvironmentDto[];
@@ -61,6 +27,7 @@ interface CreateProjectModalProps {
     sourceDir: string | null;
     defaultHost: string;
     projectMode: ProjectMode;
+    initialScope?: string;
   }) => Promise<void>;
 }
 
@@ -85,15 +52,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   onCreate,
 }) => {
   const [name, setName] = useState("");
-  const [projectMode, setProjectMode] = useState<ProjectMode>(() => {
-    try {
-      const saved = localStorage.getItem(LAST_PROJECT_MODE_KEY) as ProjectMode | null;
-      if (saved && ["src", "pentest", "ctf", "audit"].includes(saved)) return saved;
-    } catch {
-      // ignore
-    }
-    return "pentest";
-  });
+  const [initialScope, setInitialScope] = useState("");
   const [sourceDir, setSourceDir] = useState("");
   const [hostId, setHostId] = useState(defaultHostId || "wsl_kali");
   const [submitting, setSubmitting] = useState(false);
@@ -194,18 +153,15 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     setSubmitting(true);
     setBrowseError(null);
     try {
-      try {
-        localStorage.setItem(LAST_PROJECT_MODE_KEY, projectMode);
-      } catch {
-        // ignore
-      }
       await onCreate({
         displayName: trimmed,
         sourceDir: sourceDir.trim() || null,
         defaultHost: hostId,
-        projectMode,
+        projectMode: "pentest",
+        initialScope: initialScope.trim() || undefined,
       });
       setName("");
+      setInitialScope("");
       setSourceDir("");
       setBrowserOpen(false);
       onClose();
@@ -253,34 +209,18 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           />
         </label>
 
-        <div className="space-y-2 text-xs">
+        <label className="block space-y-2 text-xs">
           <span className="text-[var(--text-primary)] font-medium block">
-            项目模式
+            初始说明 / Scope（可选）
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            {PROJECT_MODE_OPTIONS.map((opt) => {
-              const active = projectMode === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setProjectMode(opt.value)}
-                  className={`px-2.5 py-2 rounded-xl border text-center transition flex flex-col items-center gap-0.5 ${
-                    active
-                      ? "bg-[var(--accent-primary)]/15 border-[var(--accent-primary)] text-[var(--text-primary)] font-semibold"
-                      : "bg-[var(--bg-canvas)]/60 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
-                  }`}
-                >
-                  <span className="text-[11px] leading-tight">{opt.label}</span>
-                  <span className="text-[9px] font-mono opacity-65">{opt.badge}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11px] text-[var(--text-muted)] leading-snug">
-            {PROJECT_MODE_OPTIONS.find((o) => o.value === projectMode)?.hint}
-          </p>
-        </div>
+          <textarea
+            rows={2}
+            value={initialScope}
+            onChange={(e) => setInitialScope(e.target.value)}
+            placeholder="例如：授权域名、研究目标或背景说明（创建后可随时在项目设置中编辑）"
+            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] transition resize-none"
+          />
+        </label>
 
         <div className="space-y-2 text-xs">
           <span className="text-[var(--text-primary)] font-medium block">

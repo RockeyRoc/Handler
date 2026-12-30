@@ -1,251 +1,312 @@
 import React, { useMemo, useState } from "react";
 import {
-  Ban,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
-  FileCode2,
+  Copy,
+  FileText,
   Loader2,
-  Minimize2,
+  Sparkles,
   Terminal,
-  XCircle,
+  Wrench,
 } from "lucide-react";
-import type { TimelineToolStepV090, ToolStatusV090 } from "../types/protocolV090";
+import type { TimelineToolStepV090 } from "../types/protocolV090";
+import type { SkillCatalogItemDto } from "../api/v080Rpc";
 import { relativizeWorkspacePath } from "../hooks/useProtocolSwr";
+
+/**
+ * Strips leaked internal backend debug markers (such as `[fork_turns=none | outcome=unknown]`)
+ * before rendering assistant text or tool summaries in the main conversation stream (M6 & M7).
+ */
+export function stripInternalDebugTags(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/\[fork_turns=[^\]]*\]/gi, "")
+    .replace(/\[SkillRouter\s*轻量指针\]/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 interface ProgressiveToolTimelineProps {
   steps: TimelineToolStepV090[];
-  workspaceRoot?: string | null;
-  onLoadBlob?: (sha256: string) => Promise<string>;
+  workspaceRoot?: string;
+  onLoadBlob?: (blobSha256: string) => Promise<string>;
+  onOpenArtifact?: (path: string) => void;
+  onSelectSubagent?: (subagentId: string) => void;
 }
 
-const STATUS_META: Record<
-  ToolStatusV090,
-  { label: string; className: string; icon: React.ReactNode }
-> = {
-  succeeded: {
-    label: "成功",
-    className: "text-emerald-300 bg-emerald-500/10 border-emerald-500/30",
-    icon: <Check className="w-3 h-3" />,
-  },
-  failed: {
-    label: "失败",
-    className: "text-rose-300 bg-rose-500/10 border-rose-500/30",
-    icon: <XCircle className="w-3 h-3" />,
-  },
-  denied: {
-    label: "已拒绝",
-    className: "text-amber-300 bg-amber-500/10 border-amber-500/30",
-    icon: <Ban className="w-3 h-3" />,
-  },
-  timed_out: {
-    label: "超时",
-    className: "text-orange-300 bg-orange-500/10 border-orange-500/30",
-    icon: <Clock className="w-3 h-3" />,
-  },
-  cancelled: {
-    label: "已取消",
-    className: "text-zinc-300 bg-zinc-500/15 border-zinc-500/30",
-    icon: <XCircle className="w-3 h-3" />,
-  },
-  // UI-2 & T104 redline: NEVER render async_started as completed!
-  async_started: {
-    label: "后台运行中",
-    className: "text-sky-300 bg-sky-500/10 border-sky-500/30",
-    icon: <Loader2 className="w-3 h-3 animate-spin" />,
-  },
-};
-
-function summarizeStepGroup(steps: TimelineToolStepV090[]): string {
-  let reads = 0;
-  let cmds = 0;
-  let other = 0;
-  for (const s of steps) {
-    const n = s.tool_name.toLowerCase();
-    if (n.includes("read") || n.includes("grep") || n.includes("glob")) {
-      reads += 1;
-    } else if (n.includes("bash") || n.includes("shell") || n.includes("exec")) {
-      cmds += 1;
-    } else {
-      other += 1;
-    }
-  }
-  const parts: string[] = [];
-  if (reads > 0) parts.push(`读取 ${reads} 个文件`);
-  if (cmds > 0) parts.push(`运行 ${cmds} 条命令`);
-  if (other > 0) parts.push(`执行 ${other} 项操作`);
-  return parts.join(" · ") || `${steps.length} 个步骤`;
+interface CoalescedStep {
+  primary: TimelineToolStepV090;
+  repeatCount: number;
 }
 
 /**
- * Claude-style two-level progressive collapsible tool timeline (`design-v0-9-0.md` §7.3.1 & UI-2).
- * Level 0: Single quiet merged summary line (+ up to 2 artifact pills + `+N`).
- * Level 1: Individual step rows with `attempt_id` & honest 6-state badges.
- * Level 2: Structured Request/Response or lazy-loaded `blobs/<sha256>` raw output.
+ * M6: 3-Layer Progressive Tool Disclosure Timeline (1:1 Reference Video + Figure 7 Dual-Box):
+ * - Level 0: Frameless single-line aggregate summary (`读取 2 个文件，运行 4 条命令 >`) + artifact micro-chips
+ * - Level 1: Minimal `1px` vertical hairline list (coalesces repetitive `check_background_task` polls)
+ * - Level 2: Figure 7 `Request / Response` dual-box command view (`exit=0`, copyable command, scrollable output)
  */
 export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = ({
   steps,
   workspaceRoot,
   onLoadBlob,
+  onOpenArtifact,
+  onSelectSubagent,
 }) => {
-  const [groupOpen, setGroupOpen] = useState(false);
-  const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
-  const [loadedBlobs, setLoadedBlobs] = useState<Record<string, string>>({});
-  const [loadingBlobSha, setLoadingBlobSha] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [openStepIds, setOpenStepIds] = useState<Record<string, boolean>>({});
+  const [blobCache, setBlobCache] = useState<Record<string, string>>({});
+  const [loadingBlobs, setLoadingBlobs] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const artifacts = useMemo(() => {
-    const names = steps
-      .map((s) => s.artifact_name)
-      .filter((n): n is string => Boolean(n && n.trim()));
-    return Array.from(new Set(names));
+  // Coalesce consecutive repetitive `check_background_task` polling into single quiet rows (M6 §7.3)
+  const coalesced = useMemo<CoalescedStep[]>(() => {
+    const out: CoalescedStep[] = [];
+    for (const step of steps) {
+      const lowerName = (step.tool_name || "").toLowerCase();
+      const prev = out[out.length - 1];
+      if (
+        prev &&
+        lowerName.includes("check_background_task") &&
+        (prev.primary.tool_name || "").toLowerCase().includes("check_background_task")
+      ) {
+        prev.repeatCount += 1;
+        prev.primary = step; // keep freshest status/output
+      } else {
+        out.push({ primary: step, repeatCount: 1 });
+      }
+    }
+    return out;
   }, [steps]);
 
-  const hasNonOk = useMemo(
-    () => steps.some((s) => s.status !== "succeeded"),
-    [steps],
-  );
+  const summary = useMemo(() => {
+    let readCount = 0;
+    let editCount = 0;
+    let cmdCount = 0;
+    let skillCount = 0;
+    let subagentCount = 0;
+    let bgPollCount = 0;
+    let runningCount = 0;
+    let failedCount = 0;
+    const artifacts: string[] = [];
+
+    for (const { primary: s, repeatCount } of coalesced) {
+      const n = (s.tool_name || "").toLowerCase();
+      if (n.includes("check_background_task")) {
+        bgPollCount += repeatCount;
+      } else if (n === "read" || n === "read_file" || n === "glob" || n === "grep" || n === "grep_files" || n === "list_dir") {
+        readCount += 1;
+      } else if (n === "write" || n === "write_file" || n === "edit" || n === "edit_file") {
+        editCount += 1;
+      } else if (n.includes("skill")) {
+        skillCount += 1;
+      } else if (n.includes("subagent") || n.includes("delegate") || n.includes("swarm")) {
+        subagentCount += 1;
+      } else {
+        cmdCount += 1;
+      }
+
+      if (s.status === "async_started") runningCount += 1;
+      if (s.status === "failed" || s.status === "denied" || s.status === "timed_out") failedCount += 1;
+      if (s.artifact_name && !artifacts.includes(s.artifact_name)) {
+        artifacts.push(s.artifact_name);
+      }
+    }
+
+    const parts: string[] = [];
+    if (readCount > 0) parts.push(`读取 ${readCount} 个文件`);
+    if (editCount > 0) parts.push(`编辑 ${editCount} 个文件`);
+    if (cmdCount > 0) parts.push(`运行 ${cmdCount} 条命令`);
+    if (skillCount > 0) parts.push(`加载 ${skillCount} 个技能`);
+    if (subagentCount > 0) parts.push(`派发 ${subagentCount} 个子智能体`);
+    if (bgPollCount > 0) parts.push(`轮询后台任务 ${bgPollCount} 次`);
+
+    const label =
+      runningCount > 0
+        ? parts.length > 0
+          ? `正在执行 · ${parts.join("，")}`
+          : "正在运行命令..."
+        : parts.join("，") || `完成 ${steps.length} 项操作`;
+
+    return { label, runningCount, failedCount, artifacts };
+  }, [coalesced, steps.length]);
 
   if (steps.length === 0) return null;
 
   const toggleStep = async (step: TimelineToolStepV090) => {
     const key = `${step.tool_call_id}:${step.attempt_id}`;
-    const nextOpen = !expandedStepIds[key];
-    setExpandedStepIds((prev) => ({ ...prev, [key]: nextOpen }));
-    if (nextOpen && step.blob_sha256 && !loadedBlobs[step.blob_sha256] && onLoadBlob) {
-      setLoadingBlobSha(step.blob_sha256);
+    const next = !openStepIds[key];
+    setOpenStepIds((prev) => ({ ...prev, [key]: next }));
+    if (next && step.blob_sha256 && !blobCache[step.blob_sha256] && onLoadBlob) {
+      setLoadingBlobs((prev) => ({ ...prev, [step.blob_sha256!]: true }));
       try {
-        const raw = await onLoadBlob(step.blob_sha256);
-        setLoadedBlobs((prev) => ({ ...prev, [step.blob_sha256!]: raw }));
-      } catch {
-        setLoadedBlobs((prev) => ({
-          ...prev,
-          [step.blob_sha256!]: "[无法加载外部产物 blobs/<sha256>]",
-        }));
+        const text = await onLoadBlob(step.blob_sha256);
+        setBlobCache((prev) => ({ ...prev, [step.blob_sha256!]: text }));
+      } catch (e) {
+        setBlobCache((prev) => ({ ...prev, [step.blob_sha256!]: `加载失败: ${String(e)}` }));
       } finally {
-        setLoadingBlobSha(null);
+        setLoadingBlobs((prev) => ({ ...prev, [step.blob_sha256!]: false }));
       }
     }
   };
 
   return (
-    <div className="my-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/40 overflow-hidden">
-      <button
-        type="button"
-        onClick={() => setGroupOpen((v) => !v)}
-        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/70 transition-colors"
-      >
-        <span className="inline-flex items-center gap-1.5 min-w-0">
-          {groupOpen ? (
-            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+    <div className="my-1.5 select-text">
+      {/* Level 0: Frameless single-line summary + artifact micro-chips */}
+      <div className="flex items-center justify-between gap-3 py-1">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="group inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-left"
+        >
+          {summary.runningCount > 0 ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)] shrink-0" />
+          ) : null}
+          <span className={summary.runningCount > 0 ? "shimmer-text" : ""}>{summary.label}</span>
+          {summary.runningCount > 0 && (
+            <span className="text-[11px] text-[var(--text-muted)] ml-1">运行中</span>
+          )}
+          {summary.failedCount > 0 && (
+            <span className="text-[11px] text-rose-400/85 ml-1">含失败</span>
+          )}
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]" />
           )}
-          <Terminal className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-          <span className="truncate">{summarizeStepGroup(steps)}</span>
-          {hasNonOk && (
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] border border-amber-500/30 bg-amber-500/10 text-amber-300 shrink-0">
-              含异常/运行中
-            </span>
-          )}
-        </span>
+        </button>
 
-        {artifacts.length > 0 && (
-          <span className="inline-flex items-center gap-1 shrink-0">
-            {artifacts.slice(0, 2).map((a) => (
-              <span
-                key={a}
-                title={a}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-muted)] max-w-[120px] truncate"
-              >
-                <FileCode2 className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">{relativizeWorkspacePath(a, workspaceRoot)}</span>
-              </span>
-            ))}
-            {artifacts.length > 2 && (
-              <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                +{artifacts.length - 2}
-              </span>
-            )}
-          </span>
-        )}
-      </button>
-
-      {groupOpen && (
-        <div className="border-t border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]/60">
-          {steps.map((step) => {
-            const key = `${step.tool_call_id}:${step.attempt_id}`;
-            const isStepOpen = Boolean(expandedStepIds[key]);
-            const st = STATUS_META[step.status];
-            return (
-              <div key={key} className="text-[11.5px]">
+        {summary.artifacts.length > 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {summary.artifacts.slice(0, 2).map((p) => {
+              const short = relativizeWorkspacePath(p, workspaceRoot);
+              const base = short.split(/[\\/]/).pop() || short;
+              return (
                 <button
+                  key={p}
                   type="button"
-                  onClick={() => void toggleStep(step)}
-                  className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-card)]/60 transition-colors"
+                  onClick={() => onOpenArtifact?.(p)}
+                  title={short}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
                 >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    {isStepOpen ? (
-                      <ChevronDown className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
-                    ) : (
-                      <ChevronRight className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
-                    )}
-                    <span
-                      title={step.label}
-                      className="truncate text-[var(--text-primary)] font-mono text-[11px]"
-                    >
-                      {relativizeWorkspacePath(step.label, workspaceRoot)}
-                    </span>
-                    <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
-                      {step.attempt_id}
-                    </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 shrink-0">
-                    {typeof step.elapsed_ms === "number" && (
-                      <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                        {step.elapsed_ms}ms
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] ${st.className}`}
-                    >
-                      {st.icon}
-                      <span>{st.label}</span>
-                    </span>
-                  </span>
+                  <FileText className="w-3 h-3 text-[var(--text-muted)]" />
+                  <span className="max-w-[120px] truncate">{base}</span>
                 </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
-                {isStepOpen && (
-                  <div className="px-4 py-2 bg-[var(--bg-canvas)]/70 space-y-2 border-t border-[var(--border-subtle)]/50">
+      {/* Level 1: Minimal 1px vertical hairline timeline */}
+      {expanded && (
+        <div className="ml-1.5 pl-3.5 border-l border-white/[0.08] space-y-1 py-1">
+          {coalesced.map(({ primary: step, repeatCount }) => {
+            const key = `${step.tool_call_id}:${step.attempt_id}`;
+            const isOpen = !!openStepIds[key];
+            const isFailed =
+              step.status === "failed" || step.status === "denied" || step.status === "timed_out";
+            const isRunning = step.status === "async_started";
+            const isSubagent = (step.tool_name || "").toLowerCase().includes("subagent");
+            const cleanSummary = stripInternalDebugTags(step.label || step.tool_name);
+            const displayLine =
+              repeatCount > 1 ? `${cleanSummary}（${repeatCount} 次）` : cleanSummary;
+            const fullOutput =
+              (step.blob_sha256 && blobCache[step.blob_sha256]) ||
+              step.response_preview ||
+              "";
+
+            return (
+              <div key={key} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSubagent && onSelectSubagent) {
+                        onSelectSubagent(step.tool_call_id);
+                      } else {
+                        void toggleStep(step);
+                      }
+                    }}
+                    className="group inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-left min-w-0"
+                  >
+                    {isRunning ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
+                    ) : step.tool_name === "run_shell" || step.tool_name === "code_mode" ? (
+                      <Terminal className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <Wrench className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <span className="truncate">{displayLine}</span>
+                    {isFailed && (
+                      <span className="text-[11px] text-rose-400/90 shrink-0">· 失败</span>
+                    )}
+                    {isRunning && (
+                      <span className="text-[11px] text-[var(--text-muted)] shrink-0">· 运行中</span>
+                    )}
+                    {isOpen ? (
+                      <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3 text-[var(--text-muted)] opacity-60 group-hover:opacity-100 shrink-0" />
+                    )}
+                  </button>
+                  {typeof step.elapsed_ms === "number" && (
+                    <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                      {step.elapsed_ms}ms
+                    </span>
+                  )}
+                </div>
+
+                {/* Level 2: Figure 7 Dual-Box Request / Response View */}
+                {isOpen && (
+                  <div className="rounded-xl border border-white/[0.08] bg-[#21211f] p-2.5 space-y-2">
+                    {/* Request Box */}
                     {step.request_preview && (
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] mb-0.5">
-                          Request
+                      <div className="rounded-lg border border-white/[0.07] bg-[#191918] overflow-hidden">
+                        <div className="px-2.5 py-1 border-b border-white/[0.06] flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                          <span>Request</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(step.request_preview || "");
+                              setCopiedId(key);
+                              setTimeout(() => setCopiedId(null), 1500);
+                            }}
+                            className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition"
+                          >
+                            {copiedId === key ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span>已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>复制</span>
+                              </>
+                            )}
+                          </button>
                         </div>
-                        <pre className="p-2 rounded-lg bg-black/30 text-[11px] font-mono text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap break-all">
+                        <pre className="p-2.5 text-[11.5px] font-mono leading-relaxed text-[#e6c9a8] whitespace-pre-wrap break-all max-h-40 overflow-y-auto">
                           {step.request_preview}
                         </pre>
                       </div>
                     )}
-                    <div>
-                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--text-muted)] mb-0.5">
-                        <span>
-                          Response{" "}
-                          {typeof step.exit_code === "number" ? `(exit ${step.exit_code})` : ""}
+
+                    {/* Response Box */}
+                    <div className="rounded-lg border border-white/[0.07] bg-[#191918] overflow-hidden">
+                      <div className="px-2.5 py-1 border-b border-white/[0.06] flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                        <span>Response</span>
+                        <span className="font-mono">
+                          {typeof step.exit_code === "number"
+                            ? `exit=${step.exit_code}`
+                            : step.status}
                         </span>
-                        {step.blob_sha256 && (
-                          <span className="font-mono lowercase">
-                            blobs/{step.blob_sha256.slice(0, 12)}…
-                            {step.blob_byte_len ? ` (${step.blob_byte_len}B)` : ""}
-                          </span>
-                        )}
                       </div>
-                      <pre className="p-2 rounded-lg bg-black/30 text-[11px] font-mono text-[var(--text-secondary)] max-h-60 overflow-auto whitespace-pre-wrap break-all">
-                        {step.blob_sha256 && loadingBlobSha === step.blob_sha256
-                          ? "按需加载原始输出中…"
-                          : step.blob_sha256 && loadedBlobs[step.blob_sha256]
-                            ? loadedBlobs[step.blob_sha256]
-                            : step.response_preview || "(无输出)"}
+                      <pre className="p-2.5 text-[11.5px] font-mono leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-60 overflow-y-auto">
+                        {step.blob_sha256 && loadingBlobs[step.blob_sha256]
+                          ? "正在从 blobs/ 懒加载完整输出..."
+                          : fullOutput || "(无输出)"}
                       </pre>
                     </div>
                   </div>
@@ -259,40 +320,74 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
   );
 };
 
-interface CompactionDividerProps {
-  keptAnchors: number;
-  prunedItems: number;
-  summary: string;
-}
-
-export const CompactionDivider: React.FC<CompactionDividerProps> = ({
-  keptAnchors,
-  prunedItems,
-  summary,
-}) => {
-  const [expanded, setExpanded] = useState(false);
+/**
+ * M4: Warm-Charcoal `/find-skill` Discovery Card inside the chat stream.
+ * Lists real installed skills with `/<slug>`, summary, source badge, and one-click `使用`.
+ */
+export const FindSkillDiscoveryCard: React.FC<{
+  query: string;
+  skills: SkillCatalogItemDto[];
+  onUseSkill: (slug: string) => void;
+}> = ({ query, skills, onUseSkill }) => {
   return (
-    <div className="my-3">
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="w-full flex items-center gap-2 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition-colors"
-      >
-        <span className="h-px flex-1 bg-[var(--border-subtle)]" />
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)]/60">
-          <Minimize2 className="w-3 h-3" />
-          <span>Compacted conversation</span>
-          <span className="font-mono text-[10px]">
-            保留 {keptAnchors} 锚点 · 清理 {prunedItems} 项
-          </span>
-        </span>
-        <span className="h-px flex-1 bg-[var(--border-subtle)]" />
-      </button>
-      {expanded && (
-        <div className="mt-1.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)]/50 text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap">
-          {summary}
+    <div className="my-2 rounded-2xl border border-white/[0.08] bg-[#262624] overflow-hidden">
+      <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+          <Sparkles className="w-3.5 h-3.5 text-[var(--accent-coral)]" />
+          <span>Skills 发现{query ? ` · “${query}”` : ""}</span>
+        </div>
+        <span className="text-[11px] text-[var(--text-muted)]">{skills.length} 项匹配</span>
+      </div>
+      {skills.length === 0 ? (
+        <div className="px-4 py-4 text-[12px] text-[var(--text-muted)]">
+          未找到匹配的已安装技能，可前往武器库安装或换个关键词重试。
+        </div>
+      ) : (
+        <div className="divide-y divide-white/[0.05] max-h-72 overflow-y-auto">
+          {skills.map((s) => (
+            <div
+              key={s.slug}
+              className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-white/[0.03] transition"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                    /{s.slug}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-white/[0.06] text-[var(--text-muted)]">
+                    {s.source}
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
+                  {s.summary}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUseSkill(s.slug)}
+                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11.5px] font-medium text-[var(--text-primary)] shrink-0 transition"
+              >
+                使用
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>
   );
 };
+
+export const CompactionDivider: React.FC<{
+  beforeTokens: number;
+  afterTokens: number;
+  preservedCount?: number;
+}> = ({ beforeTokens, afterTokens, preservedCount = 0 }) => (
+  <div className="my-3 flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+    <div className="h-px flex-1 bg-white/[0.07]" />
+    <span>
+      上下文已压缩（{Math.round(beforeTokens / 1000)}k → {Math.round(afterTokens / 1000)}k tokens
+      {preservedCount > 0 ? ` · 保留 ${preservedCount} 项锚点` : ""}）
+    </span>
+    <div className="h-px flex-1 bg-white/[0.07]" />
+  </div>
+);

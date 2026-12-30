@@ -91,7 +91,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
         </motion.div>
 
         <div className="text-center text-[11.5px] text-[var(--text-muted)] opacity-60 pt-4 select-none">
-          Handler v0.9.0 — 自主攻防编排与零幻觉安全工作台
+          Handler v0.9.1 — 自主攻防编排与零幻觉安全工作台
         </div>
       </div>
     );

@@ -14,7 +14,6 @@ import {
   getGraph,
   getHostPoolConfig,
   getProjectMeta,
-  getPromptProfile,
   getRunContextUsage,
   getRunObservability,
   getTeamStatus,
@@ -41,7 +40,6 @@ import {
   reorderWorkspaces,
   saveProjectMeta,
   setDefaultJevGuardMode,
-  setPromptProfile,
   setRunPinned,
   deleteRun,
   signalFrontendReady,
@@ -92,6 +90,13 @@ import {
   type ProjectSettingsTab,
 } from "./components/ProjectSettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { ProjectsGridView } from "./components/ProjectsGridView";
+import { ScheduledJobsView } from "./components/ScheduledJobsView";
+import { SettingsModal, type SettingsModalSectionId } from "./components/SettingsModal";
+import {
+  SecurityGuardView,
+  TrafficAndWorkspaceView,
+} from "./components/pentest/PentestModeViews";
 import { TeamCreateJoinModal } from "./components/TeamCreateJoinModal";
 import { TeamManageModal } from "./components/TeamManageModal";
 import { TeamRoomModal } from "./components/TeamRoomModal";
@@ -151,7 +156,6 @@ import type {
   PermissionDecisionKind,
   PermissionRequestEvent,
   ProjectMetaDto,
-  PromptProfile,
   ReasoningEffort,
   ResearchGraph,
   RunContextUsage,
@@ -507,7 +511,19 @@ export function App() {
   const [jevGuardMode, setJevGuardMode] = useState<JevGuardMode>(
     savedGlobalSixDim.jev_guard_mode ?? "request_review",
   );
-  const [promptProfile, setPromptProfileState] = useState<PromptProfile>("minimal");
+  const [topAppMode, setTopAppMode] = useState<"contest" | "pentest">("contest");
+  const [pentestExtraView, setPentestExtraView] = useState<"traffic" | "guard" | null>(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsModalSection, setSettingsModalSection] =
+    useState<SettingsModalSectionId>("general_concurrency");
+  const [pinnedProjectPaths, setPinnedProjectPaths] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("handler.pinnedProjects.v091");
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [planFirstActive, setPlanFirstActive] = useState(false);
   const [mountedMcpServers, setMountedMcpServers] = useState<string[]>([]);
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertEvent[]>([]);
@@ -1157,17 +1173,7 @@ export function App() {
     ]);
     if (projMeta) {
       projectMetaCacheRef.current.set(wsPath, projMeta);
-      if (projMeta.prompt_profile === "minimal" || projMeta.prompt_profile === "guided") {
-        setPromptProfileState(projMeta.prompt_profile);
-      }
     }
-    void getPromptProfile(wsPath, preferRunId ?? null)
-      .then((prof) => {
-        if (prof === "minimal" || prof === "guided") {
-          setPromptProfileState(prof);
-        }
-      })
-      .catch(() => {});
     if (wsRefreshSeqRef.current !== seq) {
       return;
     }
@@ -1938,21 +1944,6 @@ export function App() {
     }
   }, [selectedWorkspace, selectedRunId, contextBudget, pushToast]);
 
-  const handleTogglePromptProfile = useCallback(async () => {
-    const next: PromptProfile = promptProfile === "minimal" ? "guided" : "minimal";
-    setPromptProfileState(next);
-    try {
-      await setPromptProfile(selectedWorkspace || "", next, selectedRunId);
-    } catch {
-      // keep optimistic UI toggle even before workspace is bound
-    }
-    pushToast(
-      next === "guided"
-        ? "已切换为「引导」提示词档位（适配 14B–32B / Flash 小模型）"
-        : "已切换为「精简」提示词档位（Minimal Goldilocks 默认）",
-    );
-  }, [promptProfile, selectedWorkspace, selectedRunId, pushToast]);
-
   const handleToggleShowHiddenHandlerDir = useCallback(() => {
     setShowHiddenHandlerDir((prev) => {
       const next = !prev;
@@ -2000,11 +1991,37 @@ export function App() {
     [selectedWorkspace, selectedRunId, pushToast],
   );
 
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsModalSection("general_concurrency");
+        setSettingsModalOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, []);
+
+  const handleTogglePinProject = useCallback((wsPath: string) => {
+    setPinnedProjectPaths((prev) => {
+      const next = prev.includes(wsPath)
+        ? prev.filter((p) => p !== wsPath)
+        : [wsPath, ...prev];
+      try {
+        localStorage.setItem("handler.pinnedProjects.v091", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
   const handleExecuteSlashCommand = useCallback(
     async (rawCommand: string) => {
       const trimmed = rawCommand.trim();
       const match = trimmed.match(
-        /^\/(goal|compact|small-model|prompt|plan|btw|teamwork|mcp|report)(?:\s+([\s\S]*))?$/i,
+        /^\/(find-skill|context|goal|compact|plan|btw|teamwork|mcp|report)(?:\s+([\s\S]*))?$/i,
       );
       if (!match) return;
       const cmd = match[1].toLowerCase();
@@ -2015,26 +2032,41 @@ export function App() {
         return;
       }
 
-      if (cmd === "small-model" || cmd === "prompt") {
-        const explicit: PromptProfile | null =
-          arg.toLowerCase() === "guided"
-            ? "guided"
-            : arg.toLowerCase() === "minimal"
-              ? "minimal"
-              : null;
-        const next: PromptProfile =
-          explicit ?? (promptProfile === "minimal" ? "guided" : "minimal");
-        setPromptProfileState(next);
+      if (cmd === "find-skill") {
         try {
-          await setPromptProfile(selectedWorkspace || "", next, selectedRunId);
-        } catch {
-          // ignore if no workspace yet
+          const res = await v080Rpc<{ total: number; skills: Array<{ slug: string; summary: string; source: string }> }>(
+            "skills/catalog",
+            arg ? { query: arg, limit: 20 } : { limit: 20 },
+          );
+          const count = res?.skills?.length ?? 0;
+          if (count === 0) {
+            pushToast(`未找到匹配「${arg}」的真实技能`);
+          } else {
+            const top = res.skills.slice(0, 3).map((s) => `/${s.slug}`).join("、");
+            pushToast(`匹配到 ${res.total ?? count} 个真实技能：${top}…（按 Ctrl+K 查看完整列表）`);
+            setSearchOpen(true);
+          }
+        } catch (err) {
+          pushToast(`检索技能失败: ${String(err)}`);
         }
-        pushToast(
-          next === "guided"
-            ? "已通过 /small-model 切换为「引导」提示词档位"
-            : "已通过 /small-model 切换回「精简」提示词档位",
-        );
+        return;
+      }
+
+      if (cmd === "context") {
+        try {
+          const snap = await v080Rpc<{
+            static_prefix_sha256: string;
+            static_estimated_tokens: number;
+            dynamic_estimated_tokens: number;
+            cache_break_detected: boolean;
+            sections: Array<{ name: string; cache_policy: string; estimated_tokens: number }>;
+          }>("context/inspect", { thread_id: selectedRunId || "default" });
+          pushToast(
+            `Prompt Runtime (6-Layer) | static=${snap.static_estimated_tokens} tok | dynamic=${snap.dynamic_estimated_tokens} tok | sha256=${snap.static_prefix_sha256.slice(0, 10)} | cache_break=${snap.cache_break_detected}`,
+          );
+        } catch (err) {
+          pushToast(`读取 /context 失败: ${String(err)}`);
+        }
         return;
       }
 
@@ -2173,7 +2205,6 @@ export function App() {
     },
     [
       handleCompactContext,
-      promptProfile,
       selectedWorkspace,
       selectedRunId,
       target,
@@ -2345,7 +2376,6 @@ export function App() {
         jev_guard_mode: jevGuardMode,
         attachments: attachments ?? [],
         goal_auto_active: goalAutoActive,
-        prompt_profile: promptProfile,
         mounted_mcp_servers: mountedMcpServers,
         plan_first: usePlanFirst,
       });
@@ -2755,7 +2785,7 @@ export function App() {
   if (!bootstrap) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-[#212121] text-zinc-300 text-xs font-mono">
-        正在初始化 Handler v0.9.0 工作台与 6522 单核引擎 / 6520 路由网关...
+        正在初始化 Handler v0.9.1 工作台与 6522 单核引擎 / 6520 路由网关...
       </div>
     );
   }
@@ -2876,8 +2906,6 @@ export function App() {
       compactingContext={compactingContext}
       onCompactContext={selectedRunId ? handleCompactContext : undefined}
       projectMode={activeWsObj?.project_mode}
-      promptProfile={promptProfile}
-      onTogglePromptProfile={() => void handleTogglePromptProfile()}
       onExecuteSlashCommand={handleExecuteSlashCommand}
       planFirstActive={planFirstActive}
       onClearPlanFirst={() => setPlanFirstActive(false)}
@@ -2898,6 +2926,40 @@ export function App() {
       <TitleBar
         openTabs={openTabs}
         activeTabId={activeTabId}
+        topAppMode={topAppMode}
+        onChangeTopAppMode={(nextMode) => {
+          setTopAppMode(nextMode);
+          setPentestExtraView(null);
+          if (nextMode === "pentest") {
+            const firstWs =
+              activeWsObj ||
+              bootstrap.workspaces.find((w) => !w.is_standalone) ||
+              null;
+            if (firstWs) {
+              setSelectedWorkspace(firstWs.path);
+              setDrilledProjectPath(firstWs.path);
+              setPentestSubView("home");
+              setSurface("project");
+              void refreshWorkspaceData(firstWs.path, null);
+            }
+          }
+        }}
+        sidebarWidth={sidebarWidth}
+        breadcrumbText={
+          surface === "welcome"
+            ? null
+            : surface === "projects"
+              ? "项目"
+              : surface === "scheduled"
+                ? "定时任务"
+                : activeWsObj
+                  ? `${activeWsObj.display_name || activeWsObj.slug}${
+                      selectedRunId && openTabs.find((t) => t.id === activeTabId)?.label
+                        ? ` / ${openTabs.find((t) => t.id === activeTabId)?.label}`
+                        : ""
+                    }`
+                  : null
+        }
         runningRunIds={runningRunIds}
         currentSubagentCount={selectedRunId ? subagents.length : 0}
         currentBackgroundTaskCount={
@@ -3033,8 +3095,31 @@ export function App() {
           teamStatus={bootstrap.team_status}
           surface={surface}
           onSelectSurface={handleSelectSurface}
+          topAppMode={topAppMode}
           pentestSubView={pentestSubView}
           onSelectPentestSubView={setPentestSubView}
+          pentestExtraView={pentestExtraView}
+          onSelectPentestExtraView={setPentestExtraView}
+          onOpenSettingsModal={(sec) => {
+            setSettingsModalSection(sec ?? "general_concurrency");
+            setSettingsModalOpen(true);
+          }}
+          onToggleEgressLock={() => {
+            const nextLocked = !bootstrap.gateway_status.egress_locked;
+            void v080Rpc("config/set", { proxy_enabled: !nextLocked }).catch(() => {});
+            setBootstrap((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    gateway_status: {
+                      ...prev.gateway_status,
+                      egress_locked: nextLocked,
+                    },
+                  }
+                : prev,
+            );
+            pushToast(nextLocked ? "已开启离线单兵断网锁" : "已关闭离线断网锁");
+          }}
           onExitHostsMode={() =>
             setSurface(
               prevSurfaceBeforeHostsRef.current === "hosts"
@@ -3531,9 +3616,61 @@ export function App() {
               <button type="button" onClick={() => void refreshBootstrap()}>刷新</button>
             </div>
           )}
+          {surface === "projects" && (
+            <ProjectsGridView
+              workspaces={bootstrap.workspaces
+                .filter((w) => !w.is_standalone)
+                .map((w) => ({
+                  ...w,
+                  name: w.display_name || w.slug,
+                  project_slug: w.slug,
+                }))}
+              activeWorkspacePath={selectedWorkspace}
+              pinnedPaths={pinnedProjectPaths}
+              onTogglePin={handleTogglePinProject}
+              onSelectWorkspace={(ws) => {
+                setSelectedWorkspace(ws.path);
+                setDrilledProjectPath(ws.path);
+                setPentestSubView("home");
+                setPentestExtraView(null);
+                setSurface("project");
+                void refreshWorkspaceData(ws.path, null);
+              }}
+              onOpenCreateProject={() => setCreateProjectOpen(true)}
+            />
+          )}
+
+          {surface === "scheduled" && (
+            <ScheduledJobsView
+              workspaces={bootstrap.workspaces
+                .filter((w) => !w.is_standalone)
+                .map((w) => ({
+                  ...w,
+                  name: w.display_name || w.slug,
+                  project_slug: w.slug,
+                }))}
+              activeWorkspacePath={selectedWorkspace}
+              onStatusToast={pushToast}
+            />
+          )}
+
+          {surface === "project" && activeWsObj && pentestExtraView === "traffic" && (
+            <TrafficAndWorkspaceView
+              projectId={activeWsObj.slug || activeWsObj.path}
+              workspacePath={activeWsObj.path}
+              onStatusToast={pushToast}
+            />
+          )}
+
+          {surface === "project" && activeWsObj && pentestExtraView === "guard" && (
+            <SecurityGuardView onStatusToast={pushToast} />
+          )}
+
           {surface === "project" &&
+            !pentestExtraView &&
             activeWsObj &&
-            (activeWsObj.project_mode === "src" ||
+            (topAppMode === "pentest" ||
+              activeWsObj.project_mode === "src" ||
               activeWsObj.project_mode === "pentest" ||
               activeWsObj.project_mode === "ctf") &&
             pentestSubView !== "home" && (
@@ -3579,9 +3716,11 @@ export function App() {
               </Suspense>
             )}
           {surface === "project" &&
+            !pentestExtraView &&
             activeWsObj &&
             (pentestSubView === "home" ||
-              (activeWsObj.project_mode !== "src" &&
+              (topAppMode !== "pentest" &&
+                activeWsObj.project_mode !== "src" &&
                 activeWsObj.project_mode !== "pentest" &&
                 activeWsObj.project_mode !== "ctf")) && (
             <ProjectOverview
@@ -3708,7 +3847,6 @@ export function App() {
               providers={bootstrap.providers}
               routingGroups={bootstrap.routing_groups}
               activeModelLabel={selectedModelLabel}
-              activePromptProfile={promptProfile}
               composerElement={composerElement}
               bottomTerminalElement={
                 <BottomTerminalPanel
@@ -4134,6 +4272,56 @@ export function App() {
           onStatusToast={pushToast}
         />
       )}
+
+      {/* Centered Floating Settings Modal (M5 §6.4 — Ctrl+, without leaving active chat/terminal) */}
+      <SettingsModal
+        open={settingsModalOpen}
+        initialSection={settingsModalSection}
+        onClose={() => setSettingsModalOpen(false)}
+        onOpenProfileModal={() => setProfileModalOpen(true)}
+        onOpenTeamModal={() =>
+          bootstrap.team_status.active ? setTeamManageOpen(true) : setTeamCreateJoinOpen(true)
+        }
+        egressLocked={bootstrap.gateway_status.egress_locked}
+        onToggleEgressLock={() => {
+          const nextLocked = !bootstrap.gateway_status.egress_locked;
+          setBootstrap((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  gateway_status: {
+                    ...prev.gateway_status,
+                    egress_locked: nextLocked,
+                  },
+                }
+              : prev,
+          );
+          pushToast(nextLocked ? "已开启离线单兵断网锁" : "已关闭离线断网锁");
+        }}
+        onStatusToast={pushToast}
+        renderLegacySettingsTab={(tab) => (
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                加载设置模块...
+              </div>
+            }
+          >
+            <SettingsView
+              bootstrap={bootstrap}
+              initialTab={tab}
+              onRefreshBootstrap={refreshBootstrap}
+              onThemeChange={applyTheme}
+              onSelectComposerModel={(label, group) => {
+                setSelectedModelLabel(label);
+                if (group) setSelectedGroup(group);
+              }}
+              updateDownloadProgress={updateDownloadProgress}
+              onStatusToast={pushToast}
+            />
+          </Suspense>
+        )}
+      />
 
       {/* Global Situation Map Workbench Modal (accessible from TitleBar on any screen) */}
       {globalAssetGraphOpen && activeWsObj?.path && (

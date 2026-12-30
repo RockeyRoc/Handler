@@ -8,7 +8,7 @@ use crate::assets::{launch_via_desktop, open_unified_runtime};
 use anyhow::Result;
 use clap::Args;
 use handler_core::{ExecutionMode, ProjectMode, ReasoningEffort, Workspace};
-use handler_runtime::{PromptProfile, RuntimeClientSurface, RuntimeEvent, TurnRequest};
+use handler_runtime::{RuntimeClientSurface, RuntimeEvent, TurnRequest};
 use serde_json::json;
 use std::io::Write;
 use std::path::PathBuf;
@@ -38,9 +38,6 @@ pub struct ExecArgs {
     /// Path to `handler.toml` (auto-discovers Desktop's config if omitted)
     #[arg(long, default_value = "handler.toml")]
     pub config: PathBuf,
-    /// Use Guided small-model prompt profile (`/small-model`)
-    #[arg(long, default_value_t = false)]
-    pub small_model: bool,
     /// Codex-style full-auto execution (non-interactive auto-approve inside workspace)
     #[arg(long, default_value_t = false)]
     pub full_auto: bool,
@@ -107,12 +104,6 @@ pub async fn run_exec(args: ExecArgs) -> Result<()> {
         runtime.start_thread(&args.target, &args.prompt)?
     };
 
-    let profile = if args.small_model {
-        PromptProfile::Guided
-    } else {
-        PromptProfile::Minimal
-    };
-
     // Live streaming event consumer for text mode (never spawns in `--json` mode!)
     let stream_task = if args.json {
         None
@@ -161,7 +152,8 @@ pub async fn run_exec(args: ExecArgs) -> Result<()> {
             },
             execution_mode: Some(parse_exec_mode(&args.exec_mode)),
             reasoning_effort: Some(ReasoningEffort::High),
-            prompt_profile: profile,
+            agent_slug: None,
+            subagent_id: None,
             evidence_path: args
                 .evidence
                 .as_ref()

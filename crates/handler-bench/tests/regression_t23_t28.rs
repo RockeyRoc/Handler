@@ -6,10 +6,10 @@ use std::process::Command;
 use base64::engine::general_purpose::STANDARD as B64_STANDARD;
 use base64::Engine;
 use handler_brain::{
-    assemble_three_layer_prompt_with_profile, format_policy_redline_block,
+    assemble_three_layer_prompt, format_policy_redline_block,
     generate_human_readable_memory_title, has_forbidden_memory_title_noise,
     load_role_prompt_template, validate_three_section_memory_body, DynamicPromptContext,
-    MemoryKind, MemoryScope, PromptProfile, PromptRole, SessionReportInput, SharedMemoryEngine,
+    MemoryKind, MemoryScope, PromptRole, SessionReportInput, SharedMemoryEngine,
     SharedMemoryUpdateRequest, TurnReminderContext, MEMORY_DESCRIPTION_MAX_CHARS,
     POLICY_REDLINE_MAX_TOKENS,
 };
@@ -72,39 +72,28 @@ fn t23_first_principles_token_efficiency_and_compactor_benchmark() {
     let root = repo_root();
     let prompts_dir = root.join("prompts");
 
-    // 1. Verify v0.6.8 Minimal Goldilocks prompts cut verbosity by >= 35% vs v0.6.7 HEAD
+    // 1. Verify v0.9.1 single-stack prompt hygiene (legacy prompts/guided & prompts/profiles removed;
+    //    core prompt templates remain lean and canonical)
+    assert!(!prompts_dir.join("guided").exists(), "legacy prompts/guided must be deleted in v0.9.1");
+    assert!(!prompts_dir.join("profiles").exists(), "legacy prompts/profiles must be deleted in v0.9.1");
     let mut v067_prompt_bytes: usize = 0;
-    let mut v068_prompt_bytes: usize = 0;
+    let mut v091_prompt_bytes: usize = 0;
     for (fname, baseline_bytes) in V067_PROMPT_BASELINE_BYTES {
-        let minimal_path = prompts_dir.join(fname);
-        let guided_path = prompts_dir.join("guided").join(fname);
-        assert!(minimal_path.is_file(), "missing minimal prompt {fname}");
-        assert!(guided_path.is_file(), "missing guided prompt guided/{fname}");
-        let minimal_text = fs::read_to_string(&minimal_path).unwrap();
-        let guided_text = fs::read_to_string(&guided_path).unwrap();
+        let tpl_path = prompts_dir.join(fname);
+        assert!(tpl_path.is_file(), "missing prompt {fname}");
+        let tpl_text = fs::read_to_string(&tpl_path).unwrap();
         v067_prompt_bytes += *baseline_bytes;
-        v068_prompt_bytes += minimal_text.len();
-        assert!(
-            minimal_text.len() < guided_text.len(),
-            "Minimal template ({}) must be leaner than Guided ({}) for {fname}",
-            minimal_text.len(),
-            guided_text.len()
-        );
+        v091_prompt_bytes += tpl_text.len();
     }
     let prompt_cut_pct =
-        ((v067_prompt_bytes - v068_prompt_bytes) as f64 / v067_prompt_bytes as f64) * 100.0;
+        ((v067_prompt_bytes - v091_prompt_bytes) as f64 / v067_prompt_bytes as f64) * 100.0;
     assert!(
         prompt_cut_pct >= 35.0,
-        "v0.6.8 Minimal prompts must cut >= 35% bytes vs v0.6.7 ({v067_prompt_bytes} -> {v068_prompt_bytes}, cut {prompt_cut_pct:.1}%)"
+        "Core legacy templates must stay >= 35% leaner vs v0.6.7 ({v067_prompt_bytes} -> {v091_prompt_bytes}, cut {prompt_cut_pct:.1}%)"
     );
 
-    // 2. Verify Layer-1 static prefix byte-stability (KV-Cache friendly) & Minimal < Guided
-    let solo_min =
-        load_role_prompt_template(&prompts_dir, PromptRole::SoloOperator, PromptProfile::Minimal)
-            .unwrap();
-    let solo_guided =
-        load_role_prompt_template(&prompts_dir, PromptRole::SoloOperator, PromptProfile::Guided)
-            .unwrap();
+    // 2. Verify Layer-1 static prefix byte-stability (KV-Cache friendly) under single-stack runtime
+    let solo_tpl = load_role_prompt_template(&prompts_dir, PromptRole::SoloOperator).unwrap();
     let dyn_ctx = DynamicPromptContext {
         host_label: "local".to_string(),
         work_dir: "/tmp/bench".to_string(),
@@ -112,21 +101,18 @@ fn t23_first_principles_token_efficiency_and_compactor_benchmark() {
         project_instructions: "Follow scope.md".to_string(),
         memory_digest: "Prior finding: none".to_string(),
         docker_workbench_summary: String::new(),
+        policy_redlines: None,
     };
-    let assembled_turn1 = assemble_three_layer_prompt_with_profile(
+    let assembled_turn1 = assemble_three_layer_prompt(
         PromptRole::SoloOperator,
-        PromptProfile::Minimal,
-        &solo_min,
+        &solo_tpl,
         &dyn_ctx,
-        None,
         &TurnReminderContext::default(),
     );
-    let assembled_turn2 = assemble_three_layer_prompt_with_profile(
+    let assembled_turn2 = assemble_three_layer_prompt(
         PromptRole::SoloOperator,
-        PromptProfile::Minimal,
-        &solo_min,
+        &solo_tpl,
         &dyn_ctx,
-        None,
         &TurnReminderContext {
             active_skills: vec!["src-scope-recon".to_string()],
             ..Default::default()
@@ -135,19 +121,6 @@ fn t23_first_principles_token_efficiency_and_compactor_benchmark() {
     assert_eq!(
         assembled_turn1.static_prefix, assembled_turn2.static_prefix,
         "Layer-1 static prefix must remain byte-identical across turns for KV-Cache reuse"
-    );
-    let assembled_guided = assemble_three_layer_prompt_with_profile(
-        PromptRole::SoloOperator,
-        PromptProfile::Guided,
-        &solo_guided,
-        &dyn_ctx,
-        None,
-        &TurnReminderContext::default(),
-    );
-    assert!(
-        estimate_tokens(&assembled_turn1.static_prefix)
-            < estimate_tokens(&assembled_guided.static_prefix),
-        "Minimal assembled prefix must use fewer tokens than Guided prefix"
     );
 
     // 3. Benchmark 5 realistic Web/SRC scenarios comparing v0.6.7 vs v0.6.8
@@ -320,7 +293,7 @@ fn t23_first_principles_token_efficiency_and_compactor_benchmark() {
     let completion_gain_pct = ((v068_rate - v067_rate) / v067_rate) * 100.0;
 
     println!(
-        "\n[T23 Benchmark] Prompt bytes: {v067_prompt_bytes} -> {v068_prompt_bytes} (-{prompt_cut_pct:.1}%)"
+        "\n[T23 Benchmark] Prompt bytes: {v067_prompt_bytes} -> {v091_prompt_bytes} (-{prompt_cut_pct:.1}%)"
     );
     println!(
         "[T23 Benchmark] Avg scenario tokens: {avg_v067:.0} -> {avg_v068:.0} (-{token_reduction_pct:.1}%)"
@@ -531,17 +504,7 @@ fn t26_unified_slash_commands_and_target_bar_goal_auto_link() {
     let root = repo_root();
     let prompts_dir = root.join("prompts");
 
-    // 1. `/small-model` prompt profile switching (Minimal <-> Guided)
-    let profile = PromptProfile::default();
-    assert_eq!(profile, PromptProfile::Minimal);
-    assert_eq!(profile.label_zh(), "精简");
-    let toggled = profile.toggle();
-    assert_eq!(toggled, PromptProfile::Guided);
-    assert_eq!(toggled.label_zh(), "引导");
-    assert_eq!(toggled.toggle(), PromptProfile::Minimal);
-    assert_eq!(PromptProfile::parse("small-model"), Some(PromptProfile::Guided));
-    assert_eq!(PromptProfile::parse("minimal"), Some(PromptProfile::Minimal));
-
+    // 1. Single-stack canonical role prompts (v0.9.1 deleted legacy `/small-model` dual-profile)
     for role in [
         PromptRole::Quick,
         PromptRole::SoloOperator,
@@ -550,11 +513,9 @@ fn t26_unified_slash_commands_and_target_bar_goal_auto_link() {
         PromptRole::ClusterOrchestrator,
         PromptRole::Observer,
     ] {
-        let min_tpl = load_role_prompt_template(&prompts_dir, role, PromptProfile::Minimal).unwrap();
-        let gui_tpl = load_role_prompt_template(&prompts_dir, role, PromptProfile::Guided).unwrap();
-        assert!(!min_tpl.trim().is_empty());
-        assert!(!gui_tpl.trim().is_empty());
-        assert!(min_tpl.len() < gui_tpl.len());
+        let tpl = load_role_prompt_template(&prompts_dir, role).unwrap();
+        assert!(!tpl.trim().is_empty());
+        assert!(tpl.len() >= 6_144, "role {:?} prompt must be industrial grade (>= 6 KiB)", role);
     }
 
     // 2. `/compact` lossless context compaction via GraphStore::compact_run_context
@@ -596,12 +557,12 @@ fn t26_unified_slash_commands_and_target_bar_goal_auto_link() {
         "progressive on-demand /mcp mount must cut >50% schema tokens vs exposing all servers upfront"
     );
 
-    // 4. Verify desktop backend & UI wire all 8 unified `/` commands + `/goal` <-> target-bar bidirectional sync
+    // 4. Verify desktop backend & UI wire unified `/` commands (including v0.9.1 `/find-skill` & `/context`, without removed `/small-model`)
     let backend_v068 = fs::read_to_string(
         root.join("apps/handler-desktop/src-tauri/src/state/v068.rs"),
     )
     .expect("desktop backend v068.rs");
-    for cmd in ["/goal", "/compact", "/small-model", "/plan", "/btw", "/teamwork", "/mcp", "/report"] {
+    for cmd in ["/goal", "/compact", "/find-skill", "/context", "/plan", "/btw", "/teamwork", "/mcp", "/report"] {
         assert!(
             backend_v068.contains(cmd),
             "backend slash command handler missing `{cmd}`"
@@ -615,7 +576,7 @@ fn t26_unified_slash_commands_and_target_bar_goal_auto_link() {
         root.join("apps/handler-desktop/src/components/SlashCommandPalette.tsx"),
     )
     .expect("SlashCommandPalette.tsx");
-    for cmd in ["/goal", "/compact", "/small-model", "/plan", "/btw", "/teamwork", "/mcp", "/report"] {
+    for cmd in ["/goal", "/compact", "/find-skill", "/context", "/plan", "/btw", "/teamwork", "/mcp", "/report"] {
         assert!(
             palette_tsx.contains(cmd),
             "SlashCommandPalette.tsx missing `{cmd}`"
@@ -632,8 +593,8 @@ fn t26_unified_slash_commands_and_target_bar_goal_auto_link() {
         "Composer must integrate SlashCommandPalette"
     );
     assert!(
-        composer_tsx.contains("精简") && composer_tsx.contains("引导"),
-        "Composer must render Minimal/Guided prompt profile indicator"
+        !composer_tsx.contains("small-model"),
+        "Composer must not retain removed /small-model dual-profile toggle"
     );
 }
 

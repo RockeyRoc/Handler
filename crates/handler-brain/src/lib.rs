@@ -37,9 +37,8 @@ pub use model::{
     SkillExportOptions,
 };
 pub use prompt_assembler::{
-    assemble_three_layer_prompt, assemble_three_layer_prompt_with_profile,
-    detect_versioned_service_banner, format_policy_redline_block, load_role_prompt_template,
-    AssembledThreeLayerPrompt, DynamicPromptContext, PromptProfile, PromptRole,
+    assemble_three_layer_prompt, detect_versioned_service_banner, format_policy_redline_block,
+    load_role_prompt_template, AssembledThreeLayerPrompt, DynamicPromptContext, PromptRole,
     TurnReminderContext, POLICY_REDLINE_MAX_TOKENS,
 };
 pub use schema::INIT_BRAIN_SQL;

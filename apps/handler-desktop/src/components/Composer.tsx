@@ -9,7 +9,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Cpu,
   FileArchive,
   FileCode2,
   FileImage,
@@ -52,7 +51,6 @@ import {
 } from "../utils/fileUpload";
 import {
   AgentBrandIcon,
-  PRESET_SUBAGENTS,
   ProviderBrandIcon,
   SubagentGlyphIcon,
 } from "./BrandIcons";
@@ -278,8 +276,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   onChangeJevGuardMode,
   onSetDefaultJevGuardMode,
   projectMode,
-  promptProfile = "minimal",
-  onTogglePromptProfile,
+  promptProfile: _promptProfile = "minimal",
+  onTogglePromptProfile: _onTogglePromptProfile,
   onExecuteSlashCommand,
   planFirstActive = false,
   onClearPlanFirst,
@@ -318,23 +316,12 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   }, [configMenuOpen]);
 
   const syncedSubagentItems = useMemo(() => {
-    if (registeredAgents.length === 0) {
-      return PRESET_SUBAGENTS.map((p) => ({
-        id: p.id,
-        label: p.label,
-        description: p.description,
-        icon: undefined as string | undefined,
-        isCustom: false,
-        mcpCount: 0,
-        skillCount: 0,
-      }));
-    }
-    // Expose all Specialist Presets + user Custom Agents from AgentRegistryManager (consistent with 智能体)
+    // M7 Single Source of Truth: strictly from authoritative `agent/list` / `agent/catalog` (no hardcoded PRESET_SUBAGENTS split)
     return registeredAgents
       .filter((a) => a.group === "specialist_preset" || a.group === "custom" || !a.is_builtin)
       .map((a) => ({
         id: a.slug,
-        label: `${a.name} · ${a.slug}`,
+        label: a.name,
         description: a.summary,
         icon: a.icon,
         isCustom: !a.is_builtin,
@@ -968,7 +955,6 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           skillItems={slashResults.skills}
           activeIndex={Math.min(slashActiveIndex, slashResults.flat.length - 1)}
           projectMode={effectiveProjectMode}
-          promptProfile={promptProfile}
           onHoverIndex={setSlashActiveIndex}
           onSelect={(item) => handleSelectSlashItem(item, false)}
         />
@@ -1558,7 +1544,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 e.preventDefault();
                 if (running) {
                   const trimmed = prompt.trim();
-                  if (/^\/(btw|compact|small-model|prompt|mcp|report)\b/i.test(trimmed)) {
+                  if (/^\/(find-skill|context|btw|compact|mcp|report)\b/i.test(trimmed)) {
                     tryHandleDirectSlashSubmission(prompt);
                   } else if (trimmed && onInjectMessage) {
                     setLocalPrompt("");
@@ -1653,29 +1639,6 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                     <span className="text-[var(--text-muted)] shrink-0">·</span>
                     <span className="font-mono shrink-0 whitespace-nowrap">{contextBudget}</span>
                   </>
-                )}
-              </button>
-
-              {/* Prompt Profile Pill (精简 / 引导) synced with /small-model */}
-              <button
-                type="button"
-                onClick={() => onTogglePromptProfile?.()}
-                className={`inline-flex items-center gap-1 ${
-                  isUltraNarrowBar ? "px-2" : "px-2.5"
-                } py-1.5 rounded-full border text-[11px] font-medium shrink-0 transition whitespace-nowrap ${
-                  promptProfile === "guided"
-                    ? "bg-amber-500/12 border-amber-500/35 text-amber-300 hover:bg-amber-500/18"
-                    : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                }`}
-                title={
-                  promptProfile === "guided"
-                    ? "当前提示词档位：引导（小模型结构化步骤引导，点击或输入 /small-model 切回精简）"
-                    : "当前提示词档位：精简（Minimal Goldilocks 默认，点击或输入 /small-model 切小模型引导）"
-                }
-              >
-                <Cpu className="w-3 h-3 shrink-0 stroke-[1.75]" />
-                {!isUltraNarrowBar && (
-                  <span>{promptProfile === "guided" ? "引导" : "精简"}</span>
                 )}
               </button>
 

@@ -11,11 +11,7 @@ import {
   FolderOpen,
   GitBranch,
   Loader2,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
   Sparkles,
-  Terminal,
   X,
 } from "lucide-react";
 import {
@@ -27,10 +23,10 @@ import {
   subscribePermissionRequested,
 } from "../api/bridge";
 import { useStickToBottomSpring } from "../hooks/useStickToBottomSpring";
-import { relativizeWorkspacePath } from "../hooks/useProtocolSwr";
-import { SubagentGlyphIcon } from "./BrandIcons";
+import { ProgressiveToolTimeline, stripInternalDebugTags } from "./ProgressiveToolTimeline";
 import { ScopedApprovalModal } from "./ScopedApprovalModal";
 import { ShimmerText } from "./ShimmerText";
+import type { TimelineToolStepV090 } from "../types/protocolV090";
 import type {
   ActivityLogEntry,
   ChatMessageRecord,
@@ -114,66 +110,6 @@ function isShellStep(kind: string): boolean {
   return kind === "bash" || kind === "shell" || kind.startsWith("shell:");
 }
 
-// New rows use shell:[fallback:]<runner backend>[:<WSL distro>]. Old "bash"
-// rows also covered Windows/SSH commands, so don't infer their environment.
-function shellStepBadge(item: StepStreamItem) {
-  const parts = item.kind.trim().split(":");
-  const fallback = parts[1] === "fallback";
-  const index = fallback ? 2 : 1;
-  const backend = parts[index];
-  let environment: string;
-  switch (backend) {
-    case "wsl_kali":
-    case "wsl_kali_persistent": {
-      const distro = parts.slice(index + 1).join(":").trim();
-      environment = distro ? `WSL · ${distro} · Bash` : "WSL · Bash";
-      break;
-    }
-    case "linux_bash":
-    case "linux_bash_persistent":
-      environment = "Linux · Bash";
-      break;
-    case "ssh_bash":
-      environment = "SSH · Bash";
-      break;
-    case "windows_powershell":
-      environment = "Windows · PowerShell";
-      break;
-    case "windows_cmd":
-      environment = "Windows · CMD";
-      break;
-    case "windows_git_bash":
-      environment = "Windows · Git Bash";
-      break;
-    case "execd_bash":
-      environment = "Execd · Bash";
-      break;
-    case "execd_powershell":
-      environment = "Windows · PowerShell (Execd)";
-      break;
-    case "code_mode_wsl": {
-      const distro = parts[index + 1]?.trim() || "kali-linux";
-      environment = `WSL · ${distro} · Bash`;
-      break;
-    }
-    case "code_mode":
-      environment = "Host · Bash / Python";
-      break;
-    default:
-      if (/L1 Code Mode/i.test(item.title || "")) {
-        environment = "Host · Bash / Python";
-      } else {
-        environment = item.status === "running" ? "执行环境待确认" : "执行环境未知";
-      }
-  }
-  return {
-    label: fallback ? `WSL 不可用，已尝试回退 · ${environment}` : environment,
-    tone: fallback
-      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-      : "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
-  };
-}
-
 function inferStepCategory(item?: StepStreamItem): {
   category: string;
   label: string;
@@ -236,16 +172,6 @@ function parseMessageTimeline(msg: ChatMessageRecord): {
 
   const hasToolSteps = entries.some((e) => e.kind === "step_group");
   return { entries, elapsedMs, hasToolSteps };
-}
-
-function summarizeTimelineCategories(entries: TimelineEntry[]): string {
-  const seen: string[] = [];
-  for (const e of entries) {
-    if (e.kind === "step_group" && !seen.includes(e.label)) {
-      seen.push(e.label);
-    }
-  }
-  return seen.join("、");
 }
 
 function formatDurationMs(ms: number): string {
@@ -724,11 +650,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
   };
 
   const [openThinkMap, setOpenThinkMap] = useState<Record<string, boolean>>({});
-  const [openTimelineMap, setOpenTimelineMap] = useState<Record<string, boolean>>({});
-  const [collapsedGroupMap, setCollapsedGroupMap] = useState<Record<string, boolean>>({});
-  const [expandedStepMap, setExpandedStepMap] = useState<Record<string, boolean>>({});
   const [liveThinkingOpen, setLiveThinkingOpen] = useState(true);
-  const [liveTimelineOpen, setLiveTimelineOpen] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [previewEvidence, setPreviewEvidence] = useState<{
@@ -859,224 +781,6 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     }
   };
 
-  const describeCapabilityBadge = (
-    item: StepStreamItem,
-  ): {
-    label: string;
-    tone: string;
-    subagentKind?: string;
-  } | null => {
-    const k = (item.kind || "").trim();
-    const kl = k.toLowerCase();
-    if (kl.startsWith("mcp:")) {
-      const rawSrv = k.slice(4) || "mcp";
-      const srvLow = rawSrv.toLowerCase();
-      // v0.6.6 §4.1: Normalize kali_mcp / kali-mcp display badge into single `kali-mcp`
-      const srv =
-        srvLow === "kali_mcp" || srvLow === "kali-mcp"
-          ? "kali-mcp"
-          : srvLow === "cyberchef" || srvLow === "cyberchef_mcp"
-            ? "cyberchef-mcp"
-            : srvLow === "memory" || srvLow === "memory_mcp"
-              ? "memory-mcp"
-              : rawSrv;
-      const tone =
-        srvLow.includes("cyberchef")
-          ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-          : srvLow.includes("kali")
-            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-            : srvLow.includes("yakit")
-              ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-              : srvLow.includes("osint") || srvLow.includes("playwright")
-                ? "bg-sky-500/15 text-sky-300 border-sky-500/35"
-                : srvLow.includes("cve") || srvLow.includes("trivy") || srvLow.includes("semgrep")
-                  ? "bg-orange-500/15 text-orange-300 border-orange-500/35"
-                  : srvLow.includes("memory")
-                    ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                    : srvLow.includes("aig") || srvLow.includes("jadx") || srvLow.includes("ida") || srvLow.includes("rea")
-                      ? "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35"
-                      : "bg-violet-500/15 text-violet-300 border-violet-500/35";
-      return { label: `MCP · ${srv}`, tone };
-    }
-    if (kl.startsWith("skill:")) {
-      const rawSkill = k.slice(6);
-      const isAuto = rawSkill.includes("(自动激活)") || rawSkill.startsWith("auto:");
-      const cleanName = rawSkill.replace(/^auto:/, "");
-      return {
-        label: isAuto && !cleanName.includes("自动激活") ? `Skill · ${cleanName} (自动激活)` : `Skill · ${cleanName}`,
-        tone: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/35",
-      };
-    }
-    if (kl.startsWith("docker:")) {
-      return {
-        label: `容器 · ${k.slice(7)}`,
-        tone: "bg-sky-500/15 text-sky-300 border-sky-500/35",
-      };
-    }
-    if (kl.startsWith("subagent:")) {
-      const role = k.slice(9) || "specialist";
-      return {
-        label: `子智能体 · ${role}`,
-        tone: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
-        subagentKind: role,
-      };
-    }
-    if (kl === "subagent" || kl === "swarm_worker" || kl === "swarm") {
-      return {
-        label: "子智能体",
-        tone: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
-        subagentKind: "specialist",
-      };
-    }
-    if (isShellStep(kl)) return shellStepBadge(item);
-    if (kl === "knowledge") {
-      return {
-        label: "知识库",
-        tone: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
-      };
-    }
-    if (kl === "memory") {
-      return {
-        label: "记忆",
-        tone: "bg-teal-500/15 text-teal-300 border-teal-500/30",
-      };
-    }
-    if (kl) {
-      return {
-        label: `工具 · ${k}`,
-        tone: "bg-[var(--bg-pill-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]",
-      };
-    }
-    return null;
-  };
-
-  const collectTurnCapabilities = (entries: TimelineEntry[]) => {
-    const seen = new Map<string, { label: string; tone: string; subagentKind?: string }>();
-    for (const e of entries) {
-      if (e.kind !== "step_group") continue;
-      for (const it of e.items) {
-        const badge = describeCapabilityBadge(it);
-        if (badge && !seen.has(badge.label)) {
-          seen.set(badge.label, badge);
-        }
-      }
-    }
-    return Array.from(seen.values());
-  };
-
-  const renderStepRow = (scopeKey: string, item: StepStreamItem) => {
-    const rowKey = `${scopeKey}:${item.id}`;
-    const isExpanded = Boolean(expandedStepMap[rowKey]);
-    const isRunning = item.status === "running";
-    const isBlocked = item.status === "blocked" || item.verdict_status === "rejected";
-    const isError = item.status === "error" || (item.exit_code !== null && item.exit_code !== undefined && item.exit_code !== 0);
-    const isCommand = isShellStep(item.kind) || item.kind === "guard";
-    const capBadge = describeCapabilityBadge(item);
-
-    return (
-      <div key={item.id} className="space-y-1">
-        <button
-          type="button"
-          onClick={() =>
-            setExpandedStepMap((prev) => ({
-              ...prev,
-              [rowKey]: !prev[rowKey],
-            }))
-          }
-          className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 transition ${
-            isExpanded
-              ? "bg-[var(--bg-card)] border border-sky-400/50"
-              : "hover:bg-[var(--bg-card)]/70 border border-transparent"
-          }`}
-        >
-          <span className="flex items-center gap-2 min-w-0 text-[13px]">
-            {isRunning && (
-              <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
-            )}
-            {capBadge?.subagentKind && (
-              <SubagentGlyphIcon kind={capBadge.subagentKind} size={16} />
-            )}
-            {capBadge && (
-              <span
-                title={capBadge.label}
-                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono shrink-0 truncate max-w-[70%] ${capBadge.tone}`}
-              >
-                {capBadge.label}
-              </span>
-            )}
-            <span
-              className={`truncate ${
-                isRunning
-                  ? "text-[var(--text-primary)]"
-                  : isBlocked || isError
-                    ? "text-rose-300"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {item.title}
-            </span>
-          </span>
-          <span className="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[var(--text-muted)]">
-            {isBlocked || isError ? (
-              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-            ) : item.verdict_status === "confirmed" ? (
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            ) : isCommand ? (
-              <Shield className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            ) : null}
-            {isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            )}
-          </span>
-        </button>
-
-        {isExpanded && (
-          <div className="ml-2.5 px-3 py-2.5 rounded-xl bg-[var(--bg-code-block)] border border-[var(--border-subtle)] space-y-2 text-[11px]">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-[var(--text-muted)]">
-              <span>{item.detail}</span>
-              <span className="flex items-center gap-2">
-                {item.elapsed_ms !== null && item.elapsed_ms !== undefined && (
-                  <span>{formatDurationMs(item.elapsed_ms)}</span>
-                )}
-                {item.exit_code !== null && item.exit_code !== undefined && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded ${
-                      item.exit_code === 0
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-rose-500/15 text-rose-300"
-                    }`}
-                  >
-                    exit={item.exit_code}
-                  </span>
-                )}
-              </span>
-            </div>
-            {item.output_preview && (
-              <pre className="p-2.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-words max-h-48 overflow-y-auto leading-relaxed">
-                {item.output_preview}
-              </pre>
-            )}
-            {item.evidence_path && (
-              <button
-                type="button"
-                onClick={() => void handleOpenEvidence(item.evidence_path!)}
-                className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-400 hover:underline max-w-full truncate"
-                title={item.evidence_path}
-              >
-                <Terminal className="w-3 h-3 shrink-0" />
-                <span className="truncate">
-                  {relativizeWorkspacePath(item.evidence_path, workspacePath)}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
-
   const renderWorkTimeline = (
     scopeKey: string,
     entries: TimelineEntry[],
@@ -1084,158 +788,123 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     isRunning: boolean,
     fallbackThinking?: string | null,
   ) => {
-    const timelineOpen = isRunning
-      ? liveTimelineOpen
-      : openTimelineMap[scopeKey] ?? true;
-    const categorySummary = summarizeTimelineCategories(entries);
-    const mergedThinking =
+    const mergedThinking = stripInternalDebugTags(
       fallbackThinking?.trim() ||
-      entries
-        .filter((e): e is Extract<TimelineEntry, { kind: "thought" }> => e.kind === "thought")
-        .map((e) => e.text)
-        .join("\n\n")
-        .trim();
+        entries
+          .filter((e): e is Extract<TimelineEntry, { kind: "thought" }> => e.kind === "thought")
+          .map((e) => e.text)
+          .join("\n\n")
+          .trim(),
+    );
     const thinkOpen = isRunning
       ? liveThinkingOpen
       : Boolean(openThinkMap[scopeKey]);
 
+    const firstThinkTitle = mergedThinking
+      ? mergedThinking.split(/\r?\n/)[0].replace(/^[#*\-\s]+/, "").trim().slice(0, 72)
+      : "";
+
+    // Flatten step_groups into M6 ProgressiveToolTimeline steps (eliminating stacked noisy cards & SkillRouter pills)
+    const flattenedSteps: TimelineToolStepV090[] = [];
+    const narrations: string[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "narration") {
+        const cleanNar = stripInternalDebugTags(entry.text);
+        if (cleanNar) narrations.push(cleanNar);
+      } else if (entry.kind === "step_group") {
+        if (entry.label.includes("SkillRouter")) continue;
+        for (const item of entry.items) {
+          flattenedSteps.push({
+            tool_call_id: item.id,
+            attempt_id: "1",
+            tool_name: item.kind || "run_shell",
+            read_only: /^(read|glob|grep|list|find_skill|load_skill|kb_|memory_)/i.test(item.kind || ""),
+            label: stripInternalDebugTags(item.title || item.detail || item.kind),
+            status:
+              item.status === "failed" || item.status === "error"
+                ? "failed"
+                : item.status === "denied"
+                  ? "denied"
+                  : item.status === "running"
+                    ? "async_started"
+                    : "succeeded",
+            request_preview: item.detail || item.title || "",
+            response_preview: item.output_preview || "",
+            exit_code: item.exit_code ?? undefined,
+            elapsed_ms: item.elapsed_ms ?? undefined,
+            artifact_name: item.evidence_path ?? undefined,
+          });
+        }
+      }
+    }
+
     return (
-      <div className="space-y-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (isRunning) {
-              setLiveTimelineOpen((v) => !v);
-            } else {
-              setOpenTimelineMap((prev) => ({
-                ...prev,
-                [scopeKey]: !(prev[scopeKey] ?? true),
-              }));
-            }
-          }}
-          className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-        >
-          {isRunning && <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin" />}
-          <span className="font-medium">
-            {isRunning
-              ? `正在执行 (${formatDurationMs(elapsedMs || 200)})`
-              : `已执行 ${formatDurationMs(elapsedMs)}`}
-          </span>
-          {timelineOpen ? (
-            <ChevronDown className="w-3.5 h-3.5" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5" />
-          )}
-        </button>
-
-        {timelineOpen && (
-          <div className="pl-3.5 border-l border-[var(--divider-hairline)] space-y-2.5">
-            {categorySummary && (
-              <div className="text-xs text-[var(--text-muted)]">
-                <span>{categorySummary}</span>
+      <div className="space-y-1.5">
+        {/* Quiet single-line collapsible thinking header (M6 §7.2) */}
+        {mergedThinking && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (isRunning) {
+                  setLiveThinkingOpen((v) => !v);
+                } else {
+                  setOpenThinkMap((prev) => ({
+                    ...prev,
+                    [scopeKey]: !prev[scopeKey],
+                  }));
+                }
+              }}
+              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition max-w-full"
+            >
+              {isRunning ? (
+                <ShimmerText text={firstThinkTitle || "正在思考..."} />
+              ) : (
+                <span className="truncate max-w-[460px]">
+                  {firstThinkTitle || "思考过程"}
+                </span>
+              )}
+              {elapsedMs > 0 && (
+                <span className="font-mono text-[11px] opacity-70 shrink-0">
+                  {formatDurationMs(elapsedMs)}
+                </span>
+              )}
+              {thinkOpen ? (
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 shrink-0" />
+              )}
+            </button>
+            {thinkOpen && (
+              <div className="pl-3.5 border-l border-white/[0.08] text-[12.5px] text-[var(--text-muted)] whitespace-pre-wrap leading-[1.65] max-h-64 overflow-y-auto">
+                {mergedThinking}
               </div>
             )}
-
-            {mergedThinking && (
-              <div className="space-y-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isRunning) {
-                      setLiveThinkingOpen((v) => !v);
-                    } else {
-                      setOpenThinkMap((prev) => ({
-                        ...prev,
-                        [scopeKey]: !prev[scopeKey],
-                      }));
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition"
-                >
-                  {isRunning ? <ShimmerText text="思考过程" /> : <span>思考过程</span>}
-                  {elapsedMs > 0 && (
-                    <span className="font-mono text-[11.5px] opacity-80">
-                      ({formatDurationMs(elapsedMs)})
-                    </span>
-                  )}
-                  {thinkOpen ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                {thinkOpen && (
-                  <div className="pl-4 border-l border-white/[0.12] text-[13px] text-[var(--text-muted)] whitespace-pre-wrap leading-[1.68] max-h-72 overflow-y-auto">
-                    {mergedThinking}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {(() => {
-              const turnCaps = collectTurnCapabilities(entries);
-              if (turnCaps.length === 0) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-1.5 pb-1">
-                  {turnCaps.map((c) => (
-                    <span
-                      key={c.label}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono ${c.tone}`}
-                    >
-                      {c.subagentKind && (
-                        <SubagentGlyphIcon kind={c.subagentKind} size={13} />
-                      )}
-                      <span>{c.label}</span>
-                    </span>
-                  ))}
-                </div>
-              );
-            })()}
-
-            {entries.map((entry, idx) => {
-              if (entry.kind === "thought") {
-                return null;
-              }
-              if (entry.kind === "narration") {
-                return (
-                  <p
-                    key={`nar_${idx}`}
-                    className="text-[13px] text-[var(--text-primary)]/90 leading-relaxed break-words"
-                  >
-                    {renderInlineFormatted(entry.text)}
-                  </p>
-                );
-              }
-              const grpKey = `${scopeKey}:${entry.group_id}`;
-              const grpCollapsed = Boolean(collapsedGroupMap[grpKey]);
-              return (
-                <div key={entry.group_id} className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCollapsedGroupMap((prev) => ({
-                        ...prev,
-                        [grpKey]: !prev[grpKey],
-                      }))
-                    }
-                    className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                  >
-                    <span>{entry.label}</span>
-                    {grpCollapsed ? (
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  {!grpCollapsed && (
-                    <div className="pl-2.5 space-y-1">
-                      {entry.items.map((item) => renderStepRow(scopeKey, item))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
+        )}
+
+        {/* Quiet 1-2 sentence assistant intent narration */}
+        {narrations.map((text, idx) => (
+          <p
+            key={`nar_${idx}`}
+            className="text-[13px] text-[var(--text-primary)]/90 leading-relaxed break-words"
+          >
+            {renderInlineFormatted(text)}
+          </p>
+        ))}
+
+        {/* M6 3-Layer Progressive Tool Timeline (Level 0 summary -> Level 1 hairline -> Level 2 Figure 7 Dual-Box) */}
+        {flattenedSteps.length > 0 && (
+          <ProgressiveToolTimeline
+            steps={flattenedSteps}
+            workspaceRoot={workspacePath}
+            onOpenArtifact={(p) => {
+              void handleOpenEvidence(p);
+            }}
+            onSelectSubagent={() => {
+              onOpenDrawerTab?.("subagents");
+            }}
+          />
         )}
       </div>
     );

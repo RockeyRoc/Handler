@@ -77,7 +77,7 @@ pub struct SwarmSchedulerConfig {
 impl Default for SwarmSchedulerConfig {
     fn default() -> Self {
         Self {
-            max_concurrency: 4,
+            max_concurrency: crate::orchestrator::MAX_SUBAGENT_CONCURRENCY,
             max_inline_bytes: 4096,
             watchdog: WatchdogConfig::default(),
             early_wrap_up_on_confirmed: false,
