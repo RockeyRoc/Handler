@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { v080Rpc, type ScheduledJobDto } from "../api/v080Rpc";
+import { CapsuleSelect } from "./CapsuleSelect";
 import type { WorkspaceSummaryDto } from "../types/handler";
 
 type ScheduledWorkspaceItem = WorkspaceSummaryDto & { name?: string; project_slug?: string };
@@ -145,18 +146,20 @@ export const ScheduledJobsView: React.FC<ScheduledJobsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11.5px] text-[var(--text-muted)] mb-1">关联项目</label>
-                <select
+                <CapsuleSelect
+                  size="sm"
                   value={projectId}
-                  onChange={(e) => setProjectId(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12.5px]"
-                >
-                  {workspaces.map((w) => (
-                    <option key={w.path} value={w.project_slug || w.name}>
-                      {w.name}
-                    </option>
-                  ))}
-                  {workspaces.length === 0 && <option value="default">default</option>}
-                </select>
+                  onChange={setProjectId}
+                  options={
+                    workspaces.length > 0
+                      ? workspaces.map((w) => ({
+                          value: w.project_slug || w.name || w.path || "default",
+                          label: w.name || w.project_slug || w.path || "default",
+                        }))
+                      : [{ value: "default", label: "default" }]
+                  }
+                  className="w-full"
+                />
               </div>
               <div>
                 <label className="block text-[11.5px] text-[var(--text-muted)] mb-1">Cron 表达式</label>

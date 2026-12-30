@@ -22,6 +22,7 @@ import {
   type SystemSettingsV091Dto,
   type V080Config,
 } from "../api/v080Rpc";
+import { CapsuleSelect } from "./CapsuleSelect";
 import type { SettingsTab, UserProfileDto } from "../types/handler";
 
 export type SettingsModalSectionId =
@@ -376,10 +377,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenProfileModal?.()}
-                      className="w-10 h-10 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] hover:bg-[var(--bg-card-hover)] flex items-center justify-center text-[var(--text-primary)] text-[13px] font-semibold transition"
+                      className="w-10 h-10 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] hover:bg-[var(--bg-card-hover)] flex items-center justify-center text-[var(--text-primary)] text-[13px] font-semibold overflow-hidden transition"
                       title="编辑头像与资料"
                     >
-                      {(callMeName || userProfile?.nickname || "H").slice(0, 1).toUpperCase()}
+                      {userProfile?.avatar_data_url ? (
+                        <img
+                          src={userProfile.avatar_data_url}
+                          alt={callMeName || userProfile.nickname || "Avatar"}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        (callMeName || userProfile?.nickname || "H").slice(0, 1).toUpperCase()
+                      )}
                     </button>
                   </div>
 
@@ -420,17 +429,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <label className="text-[13px] text-[var(--text-primary)]">
                       你的主要工作方向
                     </label>
-                    <select
+                    <CapsuleSelect
+                      size="sm"
                       value={workRole}
-                      onChange={(e) => handleSaveProfilePrefs(callMeName, greetByName, e.target.value)}
-                      className="w-56 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)]"
-                    >
-                      <option value="">请选择</option>
-                      <option value="pentest">渗透测试 / SRC 漏洞挖掘</option>
-                      <option value="ctf">CTF 竞赛 / 安全研究</option>
-                      <option value="appsec">白盒代码审计 / AppSec</option>
-                      <option value="redteam">红队演练与攻防编排</option>
-                    </select>
+                      onChange={(v) => handleSaveProfilePrefs(callMeName, greetByName, v)}
+                      options={[
+                        { value: "", label: "请选择" },
+                        { value: "pentest", label: "渗透测试 / SRC 漏洞挖掘" },
+                        { value: "ctf", label: "CTF 竞赛 / 安全研究" },
+                        { value: "appsec", label: "白盒代码审计 / AppSec" },
+                        { value: "redteam", label: "红队演练与攻防编排" },
+                      ]}
+                      className="w-56"
+                    />
                   </div>
                 </div>
 
@@ -478,39 +489,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <select
+                      <CapsuleSelect
+                        size="xs"
                         value={usageRange}
-                        onChange={(e) => setUsageRange(e.target.value as "today" | "7d" | "30d" | "all")}
-                        className="px-3 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)]"
-                      >
-                        <option value="today">今日</option>
-                        <option value="7d">近 7 天</option>
-                        <option value="30d">近 30 天</option>
-                        <option value="all">全部累计</option>
-                      </select>
+                        onChange={(v) => setUsageRange(v as "today" | "7d" | "30d" | "all")}
+                        options={[
+                          { value: "today", label: "今日" },
+                          { value: "7d", label: "近 7 天" },
+                          { value: "30d", label: "近 30 天" },
+                          { value: "all", label: "全部累计" },
+                        ]}
+                        className="min-w-[104px]"
+                      />
 
-                      <div className="inline-flex rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5">
+                      <div className="inline-flex rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-0.5">
                         <button
                           type="button"
                           onClick={() => setUsageViewMode("chart")}
-                          className={`p-1 rounded-md transition ${
+                          className={`p-1 rounded-full transition ${
                             usageViewMode === "chart"
                               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
                               : "text-[var(--text-muted)]"
                           }`}
-                          title="柱状图视图"
+                          title="每日柱状图"
                         >
                           <BarChart2 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setUsageViewMode("table")}
-                          className={`p-1 rounded-md transition ${
+                          className={`p-1 rounded-full transition ${
                             usageViewMode === "table"
                               ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
                               : "text-[var(--text-muted)]"
                           }`}
-                          title="明细表视图"
+                          title="分模型柱状图"
                         >
                           <Table2 className="w-3.5 h-3.5" />
                         </button>
@@ -518,42 +531,108 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Coral Daily Bar Chart matching Image 6 */}
+                  {/* Coral Daily Bar Chart matching Image 6 (always renders bar-chart axes) */}
                   {usageViewMode === "chart" && (
                     <div className="pt-2">
-                      {dailyPoints.length === 0 ? (
-                        <div className="h-36 flex items-center justify-center text-[12px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
-                          暂无此时间段内的真实模型调用记录。
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <div className="h-40 flex items-end gap-1.5 px-1 border-b border-[var(--border-subtle)] pb-1">
-                            {dailyPoints.slice(-30).map((pt) => {
-                              const io = pt.input_tokens + pt.output_tokens;
-                              const pct = Math.max(4, Math.round((io / maxDailyTok) * 100));
-                              return (
-                                <div
-                                  key={pt.day}
-                                  className="flex-1 min-w-[6px] h-full flex items-end group relative"
-                                  title={`${pt.day}\nInput: ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
-                                >
-                                  <div
-                                    style={{ height: `${pct}%` }}
-                                    className="w-full rounded-t-sm bg-[#d96b27] group-hover:bg-[#ea7a33] transition-colors"
-                                  />
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] px-1">
-                            <span>{dailyPoints[0]?.day}</span>
-                            {dailyPoints.length > 2 && (
-                              <span>{dailyPoints[Math.floor(dailyPoints.length / 2)]?.day}</span>
+                      {(() => {
+                        const bars =
+                          dailyPoints.length > 0
+                            ? dailyPoints.slice(-30)
+                            : Array.from({ length: 7 }, (_, i) => {
+                                const d = new Date();
+                                d.setDate(d.getDate() - (6 - i));
+                                const day = d.toISOString().slice(0, 10);
+                                return { day, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+                              });
+                        const hasAny = dailyPoints.length > 0;
+                        return (
+                          <div className="space-y-2 relative">
+                            {!hasAny && (
+                              <div className="pointer-events-none absolute inset-x-0 top-12 text-center text-[12px] text-[var(--text-muted)]">
+                                暂无此时间段内的真实模型调用记录
+                              </div>
                             )}
-                            <span>{dailyPoints[dailyPoints.length - 1]?.day}</span>
+                            <div className="h-40 flex items-end gap-2 px-1 border-b border-[var(--border-subtle)] pb-1">
+                              {bars.map((pt) => {
+                                const io = pt.input_tokens + pt.output_tokens;
+                                const pct = io > 0 ? Math.max(6, Math.round((io / maxDailyTok) * 100)) : 3;
+                                return (
+                                  <div
+                                    key={pt.day}
+                                    className="flex-1 min-w-[8px] h-full flex items-end justify-center group relative"
+                                    title={`${pt.day}\nInput: ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
+                                  >
+                                    <div
+                                      style={{ height: `${pct}%` }}
+                                      className={`w-full max-w-[32px] rounded-t-md transition-colors ${
+                                        io > 0
+                                          ? "bg-[#d96b27] group-hover:bg-[#ea7a33]"
+                                          : "bg-[var(--border-subtle)]"
+                                      }`}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] px-1">
+                              <span>{bars[0]?.day}</span>
+                              {bars.length > 2 && (
+                                <span>{bars[Math.floor(bars.length / 2)]?.day}</span>
+                              )}
+                              <span>{bars[bars.length - 1]?.day}</span>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {/* Per-Model Bar Chart */}
+                  {usageViewMode === "table" && (
+                    <div className="pt-2">
+                      {(() => {
+                        const modelBars = globalUsage?.by_model ?? [];
+                        const maxModelTok = Math.max(
+                          1,
+                          ...modelBars.map((m) => m.input_tokens + m.output_tokens + m.cache_read_tokens),
+                        );
+                        if (modelBars.length === 0) {
+                          return (
+                            <div className="h-36 flex items-center justify-center text-[12px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
+                              暂无分模型用量柱状图数据
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="space-y-2">
+                            <div className="h-40 flex items-end gap-3 px-2 border-b border-[var(--border-subtle)] pb-1">
+                              {modelBars.slice(0, 10).map((m) => {
+                                const tot = m.input_tokens + m.output_tokens + m.cache_read_tokens;
+                                const pct = Math.max(8, Math.round((tot / maxModelTok) * 100));
+                                return (
+                                  <div
+                                    key={`${m.provider}/${m.model}`}
+                                    className="flex-1 min-w-[20px] h-full flex flex-col justify-end items-center group"
+                                    title={`${m.provider}/${m.model}\n合计: ${fmtInt(tot)}\n调用: ${m.calls} 次`}
+                                  >
+                                    <div
+                                      style={{ height: `${pct}%` }}
+                                      className="w-full max-w-[40px] rounded-t-md bg-[#d96b27] group-hover:bg-[#ea7a33] transition-colors"
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <div className="flex items-center gap-3 px-2 text-[10px] font-mono text-[var(--text-muted)]">
+                              {modelBars.slice(0, 10).map((m) => (
+                                <span key={`lbl_${m.provider}/${m.model}`} className="flex-1 text-center truncate">
+                                  {m.model}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 

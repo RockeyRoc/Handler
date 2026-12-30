@@ -90,6 +90,7 @@ interface HackerBrowserPaneProps {
   isResizing?: boolean;
   overlayBlocked?: boolean;
   workspacePath?: string | null;
+  pendingNavigateUrl?: { url: string; nonce: number } | null;
   onOpenBrowserSettings?: () => void;
   onStatusToast: (msg: string) => void;
 }
@@ -196,6 +197,7 @@ export const HackerBrowserPane: React.FC<HackerBrowserPaneProps> = ({
   isResizing = false,
   overlayBlocked = false,
   workspacePath,
+  pendingNavigateUrl = null,
   onOpenBrowserSettings,
   onStatusToast,
 }) => {
@@ -575,6 +577,20 @@ export const HackerBrowserPane: React.FC<HackerBrowserPaneProps> = ({
       void hackerBrowserHide().catch(() => {});
     };
   }, []);
+
+  // Handle external navigation requests (e.g. RightDrawer launcher URL search bar)
+  const lastNavNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!visible || !pendingNavigateUrl?.url || pendingNavigateUrl.nonce === lastNavNonceRef.current) {
+      return;
+    }
+    lastNavNonceRef.current = pendingNavigateUrl.nonce;
+    const timer = window.setTimeout(() => {
+      void navigateCurrentTab(pendingNavigateUrl.url);
+    }, 60);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, pendingNavigateUrl?.url, pendingNavigateUrl?.nonce]);
 
   const navigateCurrentTab = async (rawInput: string) => {
     const trimmed = rawInput.trim();

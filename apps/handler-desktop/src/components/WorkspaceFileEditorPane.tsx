@@ -821,7 +821,7 @@ export const WorkspaceFileEditorPane: React.FC<WorkspaceFileEditorPaneProps> = R
                 </div>
               )}
               <div
-                className="docx-preview-body text-[13px] leading-relaxed text-[var(--text-primary)] space-y-3 [&_h1]:text-xl [&_h1]:font-bold [&_h1]:mb-3 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:mt-4 [&_p]:text-[var(--text-secondary)] [&_strong]:text-[var(--text-primary)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-3 [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:rounded-xl [&_table]:overflow-hidden [&_table]:border [&_table]:border-[var(--border-subtle)] [&_th]:text-left [&_th]:px-3 [&_th]:py-2.5 [&_th]:bg-[var(--bg-canvas)] [&_th]:text-[12px] [&_th]:font-semibold [&_th]:text-[var(--text-primary)] [&_th]:border-b [&_th]:border-[var(--border-subtle)] [&_td]:px-3 [&_td]:py-2.5 [&_td]:text-[12px] [&_td]:text-[var(--text-secondary)] [&_td]:border-b [&_td]:border-[var(--border-subtle)]/70 [&_tr:last-child_td]:border-b-0"
+                className="docx-preview-body text-[13px] leading-relaxed text-[var(--text-primary)] space-y-3 [&_h1]:text-xl [&_h1]:font-bold [&_h1]:mb-3 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:mt-4 [&_p]:text-[var(--text-secondary)] [&_strong]:text-[var(--text-primary)] [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-3 [&_table]:w-full [&_table]:border-collapse [&_table]:my-4 [&_table]:rounded-xl [&_table]:overflow-hidden [&_table]:border [&_table]:border-[var(--border-subtle)] [&_th]:text-left [&_th]:px-3 [&_th]:py-2.5 [&_th]:bg-[var(--bg-canvas)] [&_th]:text-[12px] [&_th]:font-semibold [&_th]:text-[var(--text-primary)] [&_th]:border-b [&_th]:border-[var(--border-subtle)] [&_td]:px-3 [&_td]:py-2.5 [&_td]:text-[12px] [&_td]:text-[var(--text-secondary)] [&_td]:border-b [&_td]:border-[var(--border-subtle)] [&_tr:last-child_td]:border-b-0"
                 dangerouslySetInnerHTML={{
                   __html: docxHtml || "<p>（空 DOCX 文档）</p>",
                 }}
@@ -869,7 +869,7 @@ export const WorkspaceFileEditorPane: React.FC<WorkspaceFileEditorPaneProps> = R
                       </h1>
                     ),
                     h2: ({ children }) => (
-                      <h2 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] pt-3 pb-1 border-b border-[var(--border-subtle)]/70">
+                      <h2 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)] pt-3 pb-1 border-b border-[var(--border-subtle)]">
                         {children}
                       </h2>
                     ),
@@ -916,7 +916,7 @@ export const WorkspaceFileEditorPane: React.FC<WorkspaceFileEditorPaneProps> = R
                       </th>
                     ),
                     td: ({ children }) => (
-                      <td className="px-3.5 py-3 text-[var(--text-secondary)] border-t border-[var(--border-subtle)]/65 align-top leading-relaxed">
+                      <td className="px-3.5 py-3 text-[var(--text-secondary)] border-t border-[var(--border-subtle)] align-top leading-relaxed">
                         {children}
                       </td>
                     ),

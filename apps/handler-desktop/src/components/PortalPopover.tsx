@@ -184,7 +184,7 @@ export const PortalPopover: React.FC<PortalPopoverProps> = ({
         top: coords.top,
         left: coords.left,
         maxHeight: coords.maxHeight,
-        zIndex: 90,
+        zIndex: 320,
         visibility: coords.ready ? "visible" : "hidden",
       }}
       className={`${coords.ready ? "animate-popover-in" : ""} ${className}`}

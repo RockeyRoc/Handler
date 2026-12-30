@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Copy,
   Eye,
@@ -71,6 +72,15 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
     () => sharedProjects.filter((p) => p.hidden),
     [sharedProjects],
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -181,14 +191,16 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-[260] flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
-        className="w-full max-w-3xl h-[600px] max-h-[86vh] rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden flex"
-        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-3xl h-[600px] max-h-[86vh] rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl overflow-hidden flex animate-popover-in"
+        onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Left Navigation (Streamlined LAN Red Team — Zero Cloud Billing Items) */}
         <aside className="w-48 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] p-3 flex flex-col gap-4">
@@ -274,10 +286,10 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
 
         {/* Right Content Pane */}
         <div className="flex-1 flex flex-col min-w-0">
-          {/* Top Bar — cleanly spaced so "+ 邀请成员" NEVER overlaps close "×" */}
-          <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-              <Shield className="w-4 h-4 text-emerald-400" />
+          {/* Top Bar — Claude editorial header */}
+          <div className="h-12 px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/40 flex items-center justify-between gap-4 shrink-0">
+            <div className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+              <Shield className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
               <span>
                 {section === "general"
                   ? "团队 · 通用"
@@ -634,6 +646,7 @@ export const TeamManageModal: React.FC<TeamManageModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

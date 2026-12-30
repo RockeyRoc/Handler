@@ -98,6 +98,7 @@ import {
   SecurityGuardView,
   ToolExecutionLogView,
   TrafficAndWorkspaceView,
+  WorkspaceManagerView,
 } from "./components/pentest/PentestModeViews";
 import { TeamCreateJoinModal } from "./components/TeamCreateJoinModal";
 import { TeamManageModal } from "./components/TeamManageModal";
@@ -514,8 +515,11 @@ export function App() {
     savedGlobalSixDim.jev_guard_mode ?? "request_review",
   );
   const [topAppMode, setTopAppMode] = useState<"contest" | "pentest">("contest");
-  const [pentestExtraView, setPentestExtraView] = useState<"tools" | "traffic" | "guard" | null>(null);
+  const [pentestExtraView, setPentestExtraView] = useState<"workspace" | "tools" | "traffic" | "guard" | null>(null);
   const [pentestAllEnterprises, setPentestAllEnterprises] = useState<boolean>(true);
+  const [selectedEnterpriseLabel, setSelectedEnterpriseLabel] = useState<string | null>(null);
+  const [pentestAssetTab, setPentestAssetTab] = useState<string>("company");
+  const [pentestAssetTabNonce, setPentestAssetTabNonce] = useState<number>(0);
   const [workspaceAppModeMap, setWorkspaceAppModeMap] = useState<Record<string, "contest" | "pentest">>(() => {
     try {
       const raw = localStorage.getItem("handler.workspaceAppModeMap.v1");
@@ -2985,6 +2989,8 @@ export function App() {
         onChangeTopAppMode={(nextMode) => {
           setTopAppMode(nextMode);
           setPentestExtraView(null);
+          setSelectedEnterpriseLabel(null);
+          setDrilledProjectPath(null);
           const nextModeWorkspaces = bootstrap.workspaces.filter(
             (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === nextMode,
           );
@@ -2995,7 +3001,6 @@ export function App() {
               null;
             if (firstWs) {
               setSelectedWorkspace(firstWs.path);
-              setDrilledProjectPath(firstWs.path);
               setPentestAllEnterprises(false);
               setPentestSubView("home");
               setSurface("project");
@@ -3012,11 +3017,9 @@ export function App() {
               null;
             if (firstContestWs && surface === "project") {
               setSelectedWorkspace(firstContestWs.path);
-              setDrilledProjectPath(firstContestWs.path);
               void refreshWorkspaceData(firstContestWs.path, null);
             } else if (surface === "project") {
               setSelectedWorkspace("");
-              setDrilledProjectPath(null);
               setSurface("welcome");
             }
           }
@@ -3066,6 +3069,8 @@ export function App() {
             setSurface("welcome");
           }
         }}
+        showChatPanelControls={surface === "task"}
+        activeDrawerTab={drawerTab}
         rightDrawerOpen={rightDrawerOpen}
         onToggleRightDrawer={() => {
           if (!rightDrawerOpen && surface !== "task") {
@@ -3178,15 +3183,46 @@ export function App() {
           pentestExtraView={pentestExtraView}
           onSelectPentestExtraView={setPentestExtraView}
           pentestAllEnterprises={pentestAllEnterprises}
+          selectedEnterpriseLabel={selectedEnterpriseLabel}
+          onSelectEnterpriseCompany={(cmp) => {
+            setPentestAllEnterprises(false);
+            setSelectedEnterpriseLabel(cmp.name);
+            setPentestExtraView(null);
+            const matchedWs = bootstrap.workspaces.find(
+              (w) => !w.is_standalone && (w.slug === cmp.project_id || w.path === cmp.project_id),
+            );
+            if (matchedWs) {
+              setSelectedWorkspace(matchedWs.path);
+              void refreshWorkspaceData(matchedWs.path, null);
+            }
+            setPentestSubView("home");
+            setSurface("project");
+          }}
           onSelectPentestAllEnterprises={() => {
             setPentestAllEnterprises(true);
+            setSelectedEnterpriseLabel(null);
             setPentestExtraView(null);
             setPentestSubView("home");
             setSurface("project");
           }}
           onManageEnterprises={() => {
+            const fallbackWs =
+              activeWsObj ||
+              bootstrap.workspaces.find(
+                (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+              ) ||
+              bootstrap.workspaces.find((w) => !w.is_standalone) ||
+              bootstrap.workspaces[0] ||
+              null;
+            if (fallbackWs && !selectedWorkspace) {
+              setSelectedWorkspace(fallbackWs.path);
+              void refreshWorkspaceData(fallbackWs.path, null);
+            }
             setPentestExtraView(null);
-            setSurface("projects");
+            setPentestAssetTab("company");
+            setPentestAssetTabNonce((n) => n + 1);
+            setPentestSubView("assets");
+            setSurface("project");
           }}
           onOpenSettingsModal={(sec) => {
             setSettingsModalSection(sec ?? "account_team");
@@ -3260,8 +3296,11 @@ export function App() {
             setDrilledProjectPath(null);
           }}
           onSelectWorkspaceProject={(wsPath) => {
+            setPentestAllEnterprises(false);
+            setSelectedEnterpriseLabel(null);
+            setPentestExtraView(null);
             setSelectedWorkspace(wsPath);
-            setDrilledProjectPath(wsPath);
+            setDrilledProjectPath(null);
             setSelectedRunId(null);
             setGraph(null);
             setChatMessages([]);
@@ -3752,6 +3791,15 @@ export function App() {
             />
           )}
 
+          {surface === "project" && pentestExtraView === "workspace" && (
+            <WorkspaceManagerView
+              workspaces={bootstrap.workspaces}
+              activeWorkspace={activeWsObj ?? null}
+              allEnterprises={pentestAllEnterprises || !activeWsObj}
+              onStatusToast={pushToast}
+            />
+          )}
+
           {surface === "project" && pentestExtraView === "tools" && (
             <ToolExecutionLogView
               projectId={activeWsObj?.slug || activeWsObj?.path || "*"}
@@ -3771,113 +3819,152 @@ export function App() {
             <SecurityGuardView onStatusToast={pushToast} />
           )}
 
-          {surface === "project" &&
-            !pentestExtraView &&
-            activeWsObj &&
-            (topAppMode === "pentest" ||
-              activeWsObj.project_mode === "src" ||
-              activeWsObj.project_mode === "pentest" ||
-              activeWsObj.project_mode === "ctf") &&
-            pentestSubView !== "home" && (
-              <Suspense
-                fallback={
-                  <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">
-                    加载测试项目工作台...
-                  </div>
+          {(() => {
+            const effectiveProjectWs =
+              activeWsObj ||
+              (topAppMode === "pentest"
+                ? bootstrap.workspaces.find(
+                    (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+                  ) ||
+                  bootstrap.workspaces.find((w) => !w.is_standalone) ||
+                  bootstrap.workspaces[0] ||
+                  ({
+                    path: "",
+                    slug: "default",
+                    display_name: selectedEnterpriseLabel || "全部企业",
+                    project_mode: "pentest",
+                    default_host: "local",
+                    is_standalone: false,
+                    runs_count: 0,
+                  } as unknown as typeof bootstrap.workspaces[number])
+                : null);
+            if (surface !== "project" || pentestExtraView || !effectiveProjectWs) {
+              return null;
+            }
+            const showPentestSub =
+              (topAppMode === "pentest" ||
+                effectiveProjectWs.project_mode === "src" ||
+                effectiveProjectWs.project_mode === "pentest" ||
+                effectiveProjectWs.project_mode === "ctf") &&
+              pentestSubView !== "home";
+            if (showPentestSub) {
+              return (
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">
+                      加载测试项目工作台...
+                    </div>
+                  }
+                >
+                  <PentestWorkbenchView
+                    projectId={
+                      pentestAllEnterprises
+                        ? "*"
+                        : effectiveProjectWs.slug || effectiveProjectWs.path || "default"
+                    }
+                    projectName={
+                      pentestAllEnterprises
+                        ? "全部企业"
+                        : selectedEnterpriseLabel ||
+                          effectiveProjectWs.display_name ||
+                          effectiveProjectWs.slug
+                    }
+                    workspace={effectiveProjectWs}
+                    runs={runs}
+                    archivedRunIds={archivedRunIds}
+                    activeView={pentestSubView}
+                    initialAssetTab={pentestAssetTab}
+                    initialAssetTabNonce={pentestAssetTabNonce}
+                    onChangeView={setPentestSubView}
+                    onSelectRun={(runId) => {
+                      const matched = runs.find((r) => r.id === runId);
+                      void openTaskSurface(
+                        selectedWorkspace || effectiveProjectWs.path,
+                        runId,
+                        (matched?.title || matched?.goal || "").slice(0, 18),
+                        matched,
+                      );
+                    }}
+                    onToggleArchiveRun={handleToggleArchiveRun}
+                    onTogglePinRun={async (runId, pinned) => {
+                      const wsP = selectedWorkspace || effectiveProjectWs.path;
+                      if (!wsP) return;
+                      const updated = await setRunPinned(wsP, runId, pinned);
+                      setRuns(updated);
+                    }}
+                    onLaunchWithTarget={(assetTarget) => {
+                      setTarget(assetTarget);
+                      setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
+                      setPentestSubView("home");
+                      setSurface("project");
+                      pushToast(`已将 ${assetTarget} 设为当前靶标`);
+                    }}
+                    onStatusToast={pushToast}
+                  />
+                </Suspense>
+              );
+            }
+            return (
+              <ProjectOverview
+                key={JSON.stringify([effectiveProjectWs.path, effectiveProjectWs.project_mode, topAppMode, pentestAllEnterprises])}
+                workspace={
+                  pentestAllEnterprises && topAppMode === "pentest"
+                    ? { ...effectiveProjectWs, display_name: "全部企业" }
+                    : selectedEnterpriseLabel && topAppMode === "pentest"
+                      ? { ...effectiveProjectWs, display_name: selectedEnterpriseLabel }
+                      : effectiveProjectWs
                 }
-              >
-                <PentestWorkbenchView
-                  projectId={activeWsObj.slug || activeWsObj.path}
-                  projectName={activeWsObj.display_name || activeWsObj.slug}
-                  workspace={activeWsObj}
-                  runs={runs}
-                  archivedRunIds={archivedRunIds}
-                  activeView={pentestSubView}
-                  onChangeView={setPentestSubView}
-                  onSelectRun={(runId) => {
-                    const matched = runs.find((r) => r.id === runId);
-                    void openTaskSurface(
-                      selectedWorkspace,
-                      runId,
-                      (matched?.title || matched?.goal || "").slice(0, 18),
-                      matched,
-                    );
-                  }}
-                  onToggleArchiveRun={handleToggleArchiveRun}
-                  onTogglePinRun={async (runId, pinned) => {
-                    if (!selectedWorkspace) return;
-                    const updated = await setRunPinned(selectedWorkspace, runId, pinned);
-                    setRuns(updated);
-                  }}
-                  onLaunchWithTarget={(assetTarget) => {
-                    setTarget(assetTarget);
-                    setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
-                    setPentestSubView("home");
-                    setSurface("project");
-                    pushToast(`已将 ${assetTarget} 设为当前靶标`);
-                  }}
-                  onStatusToast={pushToast}
-                />
-              </Suspense>
-            )}
-          {surface === "project" &&
-            !pentestExtraView &&
-            activeWsObj &&
-            (pentestSubView === "home" ||
-              (topAppMode !== "pentest" &&
-                activeWsObj.project_mode !== "src" &&
-                activeWsObj.project_mode !== "pentest" &&
-                activeWsObj.project_mode !== "ctf")) && (
-            <ProjectOverview
-              key={JSON.stringify([activeWsObj.path, activeWsObj.project_mode, topAppMode])}
-              workspace={activeWsObj}
-              topAppMode={topAppMode}
-              showAssetGraph={showAssetGraph}
-              runs={runs}
-              workspaceFiles={workspaceFiles}
-              showHiddenFiles={showHiddenHandlerDir}
-              onToggleShowHiddenFiles={handleToggleShowHiddenHandlerDir}
-              checkpoint={checkpoint}
-              skillsCount={bootstrap.total_skills_count}
-              mcpCount={bootstrap.mcp_servers.length}
-              metaRefreshNonce={projectMetaNonce}
-              onSelectRun={(runId) => {
-                void openTaskSurface(
-                  selectedWorkspace,
-                  runId,
-                  runs.find((r) => r.id === runId)?.goal.slice(0, 18),
-                );
-              }}
-              onNavigateWorkbench={(view) => {
-                setPentestSubView(view);
-                setSurface("project");
-              }}
-              onLaunchWithTarget={(assetTarget) => {
-                setTarget(assetTarget);
-                setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
-                pushToast(`已将 ${assetTarget} 设为当前靶标`);
-              }}
-              onOpenProjectGraph={showTaskGraph ? openMotivationGraphInCanvas : undefined}
-              onOpenSituationCanvas={() => {
-                if (showAssetGraph) setAssetGraphPath(activeWsObj.path);
-              }}
-              onOpenProjectSettings={(tab = "basics", memorySlug = null) => {
-                setProjectSettingsTab(tab);
-                setProjectSettingsMemorySlug(memorySlug);
-                setProjectSettingsOpen(true);
-              }}
-              onRefreshWorkspaceFiles={() =>
-                selectedWorkspace
-                  ? listWorkspaceFiles(
-                      selectedWorkspace,
-                      showHiddenHandlerDirRef.current,
-                    ).then(setWorkspaceFiles)
-                  : Promise.resolve()
-              }
-              onStatusToast={pushToast}
-              composerElement={composerElement}
-            />
-          )}
+                topAppMode={topAppMode}
+                showAssetGraph={showAssetGraph}
+                runs={runs}
+                workspaceFiles={workspaceFiles}
+                showHiddenFiles={showHiddenHandlerDir}
+                onToggleShowHiddenFiles={handleToggleShowHiddenHandlerDir}
+                checkpoint={checkpoint}
+                skillsCount={bootstrap.total_skills_count}
+                mcpCount={bootstrap.mcp_servers.length}
+                metaRefreshNonce={projectMetaNonce}
+                onSelectRun={(runId) => {
+                  void openTaskSurface(
+                    selectedWorkspace || effectiveProjectWs.path,
+                    runId,
+                    runs.find((r) => r.id === runId)?.goal.slice(0, 18),
+                  );
+                }}
+                onNavigateWorkbench={(view) => {
+                  setPentestSubView(view);
+                  setSurface("project");
+                }}
+                onLaunchWithTarget={(assetTarget) => {
+                  setTarget(assetTarget);
+                  setPrompt(`针对资产 ${assetTarget} 开展合规安全验证与证据采集`);
+                  pushToast(`已将 ${assetTarget} 设为当前靶标`);
+                }}
+                onOpenProjectGraph={showTaskGraph ? openMotivationGraphInCanvas : undefined}
+                onOpenSituationCanvas={() => {
+                  if (showAssetGraph && effectiveProjectWs.path) {
+                    setAssetGraphPath(effectiveProjectWs.path);
+                  }
+                }}
+                onOpenProjectSettings={(tab = "basics", memorySlug = null) => {
+                  setProjectSettingsTab(tab);
+                  setProjectSettingsMemorySlug(memorySlug);
+                  setProjectSettingsOpen(true);
+                }}
+                onRefreshWorkspaceFiles={() => {
+                  const wsP = selectedWorkspace || effectiveProjectWs.path;
+                  return wsP
+                    ? listWorkspaceFiles(
+                        wsP,
+                        showHiddenHandlerDirRef.current,
+                      ).then(setWorkspaceFiles)
+                    : Promise.resolve();
+                }}
+                onStatusToast={pushToast}
+                composerElement={composerElement}
+              />
+            );
+          })()}
 
           {surface === "task" && (
             <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-[var(--text-muted)]">加载任务工作台...</div>}>

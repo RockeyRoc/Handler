@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Camera, Check, Trash2, User, X } from "lucide-react";
 import { saveUserProfile } from "../api/bridge";
 import type { UserProfileDto } from "../types/handler";
@@ -62,6 +63,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   }, [open, profile.nickname, profile.avatar_data_url]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleSelectAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -93,24 +103,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const initial = (nickname.trim() || "O").slice(0, 1).toUpperCase();
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-[260] flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
-        className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl overflow-hidden animate-popover-in"
+        onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <User className="w-4 h-4 text-sky-400" />
+        <div className="h-12 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+            <User className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
             <span>个人资料</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
           >
             <X className="w-4 h-4" />
           </button>
@@ -183,11 +195,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </div>
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/40 flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-full text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] transition"
+            className="px-4 py-1.5 rounded-full text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-card)] transition"
           >
             取消
           </button>
@@ -202,6 +214,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

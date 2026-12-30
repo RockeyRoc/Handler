@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowRight,
+  ListTodo,
   Minus,
   Search,
   Shield,
@@ -10,7 +11,6 @@ import {
   Trophy,
   X,
 } from "lucide-react";
-import { OverviewPopover } from "./OverviewPopover";
 import {
   listPendingGates,
   listSubagents,
@@ -46,6 +46,8 @@ interface TitleBarProps {
   onOpenGlobalSearch?: () => void;
   onSelectTab: (tab: OpenTabItem) => void;
   onCloseTab: (tabId: string) => void;
+  showChatPanelControls?: boolean;
+  activeDrawerTab?: DrawerTab;
   rightDrawerOpen: boolean;
   onToggleRightDrawer: () => void;
   bottomTerminalOpen: boolean;
@@ -78,23 +80,19 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   onGoBack,
   onGoForward,
   onOpenGlobalSearch,
+  showChatPanelControls = false,
+  activeDrawerTab,
   rightDrawerOpen,
   onToggleRightDrawer,
   bottomTerminalOpen,
   onToggleBottomTerminal,
   hasActiveInstall = false,
   onOpenDrawerTab,
-  onOpenPlugins,
-  onOpenSubagents,
-  onOpenBackgroundTasks,
-  onStatusToast,
   updateDownloadProgress,
 }) => {
   const [isMax, setIsMax] = useState(false);
-  const [overviewOpen, setOverviewOpen] = useState(false);
   const [pendingGates, setPendingGates] = useState<OrchestrationGate[]>([]);
   const [subagentCount, setSubagentCount] = useState(0);
-  const overviewWrapRef = useRef<HTMLDivElement>(null);
 
   const activeTabObj = openTabs.find((t) => t.id === activeTabId) ?? null;
   const activeRunId = activeTabObj?.runId ?? activeTabId ?? null;
@@ -119,16 +117,6 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunId]);
 
-  useEffect(() => {
-    const onDocDown = (e: MouseEvent) => {
-      if (overviewWrapRef.current && !overviewWrapRef.current.contains(e.target as Node)) {
-        setOverviewOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocDown);
-    return () => document.removeEventListener("mousedown", onDocDown);
-  }, []);
-
   const handleMaximize = async () => {
     const next = await windowToggleMaximize();
     setIsMax(next);
@@ -136,6 +124,8 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
 
   const leftClusterWidth = sidebarCollapsed ? undefined : Math.max(210, Math.min(340, sidebarWidth - 12));
   const quietBreadcrumb = breadcrumbText?.trim() || (activeTabObj ? activeTabObj.label : "");
+  const isOverviewPanelActive = showChatPanelControls && rightDrawerOpen && activeDrawerTab === "overview";
+  const isWorkspaceDrawerActive = showChatPanelControls && rightDrawerOpen && activeDrawerTab !== "overview";
 
   return (
     <header
@@ -145,7 +135,7 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
         if (el?.closest(".app-no-drag, button, a, input, select, textarea")) return;
         void handleMaximize();
       }}
-      className="app-drag-region relative z-[100] h-10 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]/50"
+      className="app-drag-region relative z-[100] h-10 shrink-0 flex items-center justify-between px-3 select-none bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]"
     >
       {/* Left: Aligned with Sidebar width — [SidebarToggle] [←] [→] + [🏆 比赛 | 🛡 渗透] */}
       <div className="flex items-center gap-3 min-w-0 flex-1 overflow-hidden">
@@ -288,78 +278,70 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
           </span>
         )}
 
-        <div ref={overviewWrapRef} className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !overviewOpen;
-              setOverviewOpen(next);
-              if (next) refreshOverviewCounts();
-            }}
-            className={`relative p-1.5 rounded-lg transition ${
-              overviewOpen
-                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-            }`}
-            title="运行状态总览（审批门 / 子智能体 / 后台任务）"
-          >
-            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" className="w-4 h-4">
-              <circle cx="9" cy="9" r="6.2" />
-              <circle cx="9" cy="9" r="2" fill="currentColor" />
-            </svg>
-            {(pendingGates.length > 0 || (currentSubagentCount ?? subagentCount) > 0 || hasActiveInstall) && (
-              <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--accent-coral)]" />
-            )}
-          </button>
+        {showChatPanelControls && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (isOverviewPanelActive) {
+                  onToggleRightDrawer();
+                } else {
+                  refreshOverviewCounts();
+                  onOpenDrawerTab?.("overview");
+                }
+              }}
+              className={`relative p-1.5 rounded-lg transition ${
+                isOverviewPanelActive
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-1 ring-[#3b82f6]/75"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              }`}
+              title={isOverviewPanelActive ? "收起会话进度与概览" : "打开会话进度与概览"}
+            >
+              <ListTodo className="w-4 h-4 stroke-[1.6]" />
+              {(pendingGates.length > 0 || (currentSubagentCount ?? subagentCount) > 0 || (currentBackgroundTaskCount ?? 0) > 0 || hasActiveInstall) && (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--accent-coral)]" />
+              )}
+            </button>
 
-          {overviewOpen && (
-            <OverviewPopover
-              open={overviewOpen}
-              onClose={() => setOverviewOpen(false)}
-              pendingGates={pendingGates}
-              subagentCount={currentSubagentCount ?? subagentCount}
-              backgroundTaskCount={currentBackgroundTaskCount ?? 0}
-              onRefreshOverview={refreshOverviewCounts}
-              onOpenDrawerTab={onOpenDrawerTab ?? (() => {})}
-              onOpenPlugins={onOpenPlugins ?? (() => {})}
-              onOpenSubagents={onOpenSubagents ?? (() => {})}
-              onOpenBackgroundTasks={onOpenBackgroundTasks ?? (() => {})}
-              onStatusToast={onStatusToast ?? (() => {})}
-            />
-          )}
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (isOverviewPanelActive) {
+                  onOpenDrawerTab?.("files");
+                } else {
+                  onToggleRightDrawer();
+                }
+              }}
+              className={`p-1.5 rounded-lg transition ${
+                isWorkspaceDrawerActive
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              }`}
+              title={isWorkspaceDrawerActive ? "收起右侧工作区" : "展开右侧工作区"}
+            >
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+                <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
+                <line x1="11.4" y1="2.4" x2="11.4" y2="15.6" />
+              </svg>
+            </button>
 
-        <button
-          type="button"
-          onClick={onToggleRightDrawer}
-          className={`p-1.5 rounded-lg transition ${
-            rightDrawerOpen
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-              : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-          }`}
-          title={rightDrawerOpen ? "收起右侧抽屉" : "展开右侧抽屉"}
-        >
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
-            <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
-            <line x1="11.4" y1="2.4" x2="11.4" y2="15.6" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleBottomTerminal}
-          className={`p-1.5 rounded-lg transition ${
-            bottomTerminalOpen
-              ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-              : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
-          }`}
-          title={bottomTerminalOpen ? "收起底部终端" : "展开底部终端"}
-        >
-          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
-            <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
-            <line x1="2.4" y1="11.4" x2="15.6" y2="11.4" />
-          </svg>
-        </button>
+            <button
+              type="button"
+              onClick={onToggleBottomTerminal}
+              className={`p-1.5 rounded-lg transition ${
+                bottomTerminalOpen
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
+              }`}
+              title={bottomTerminalOpen ? "收起底部终端" : "展开底部终端"}
+            >
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+                <rect x="2.2" y="2.2" width="13.6" height="13.6" rx="3" />
+                <line x1="2.4" y1="11.4" x2="15.6" y2="11.4" />
+              </svg>
+            </button>
+          </>
+        )}
 
         <div className="flex items-center ml-1 pl-1 border-l border-[var(--border-subtle)]">
           <button

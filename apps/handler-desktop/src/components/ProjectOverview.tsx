@@ -7,7 +7,6 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
-  Coins,
   Eye,
   EyeOff,
   FileCode2,
@@ -63,7 +62,6 @@ import { MemoryListView } from "./MemoryListView";
 import { ProjectConsoleDashboard } from "./pentest/ProjectConsoleDashboard";
 import type { PentestSubView } from "./pentest/PentestWorkbenchView";
 import { WorkspaceFileEditorPane } from "./WorkspaceFileEditorPane";
-import { v080Rpc, type ProjectUsageSummaryDto } from "../api/v080Rpc";
 
 interface ProjectOverviewProps {
   workspace: WorkspaceSummaryDto;
@@ -301,20 +299,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       window.removeEventListener("handler:native-drag-state", onDragState);
     };
   }, []);
-
-  const [projectUsage, setProjectUsage] = useState<ProjectUsageSummaryDto | null>(null);
-  const [usageModalOpen, setUsageModalOpen] = useState(false);
-
-  useEffect(() => {
-    const slug = workspace.slug || workspace.display_name || "";
-    if (!slug) return;
-    void v080Rpc<ProjectUsageSummaryDto>("usage/project_summary", {
-      project_id: slug,
-      range: "all",
-    })
-      .then(setProjectUsage)
-      .catch(() => setProjectUsage(null));
-  }, [workspace.slug, workspace.display_name, runs.length, metaRefreshNonce]);
 
   const isCtf = workspace.project_mode === "ctf";
   const loadOverviewMeta = useCallback(async () => {
@@ -904,83 +888,6 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
                   renderTreeNodes(fileTree, 0)
                 )}
               </div>
-            </div>
-
-            {/* Card 2.4: M8 Real Project Token Usage Ledger Card (available in ALL project modes) */}
-            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Coins className="w-3.5 h-3.5 text-[var(--accent-coral)]" />
-                  <span>Token 用量</span>
-                </span>
-                {projectUsage && projectUsage.total_tokens > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setUsageModalOpen((v) => !v)}
-                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                  >
-                    {usageModalOpen ? "收起明细" : "查看明细"}
-                  </button>
-                )}
-              </div>
-              {!projectUsage || projectUsage.total_tokens === 0 ? (
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  暂无 LLM Token 消耗记录，开始会话后实时统计。
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex items-baseline justify-between">
-                    <span className="text-[18px] font-semibold font-mono text-[var(--text-primary)]">
-                      {projectUsage.total_tokens >= 1_000_000
-                        ? `${(projectUsage.total_tokens / 1_000_000).toFixed(2)}M`
-                        : projectUsage.total_tokens >= 1_000
-                          ? `${(projectUsage.total_tokens / 1_000).toFixed(1)}k`
-                          : projectUsage.total_tokens}
-                    </span>
-                    <span className="text-[11px] font-mono text-emerald-400">
-                      Cache {projectUsage.cache_hit_pct.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-[var(--bg-canvas)] overflow-hidden flex">
-                    <div
-                      style={{
-                        width: `${Math.min(100, Math.round((projectUsage.cache_read_tokens / Math.max(1, projectUsage.total_tokens)) * 100))}%`,
-                      }}
-                      className="bg-emerald-400/80"
-                      title="缓存读取"
-                    />
-                    <div
-                      style={{
-                        width: `${Math.min(100, Math.round((projectUsage.input_tokens / Math.max(1, projectUsage.total_tokens)) * 100))}%`,
-                      }}
-                      className="bg-sky-400/75"
-                      title="输入"
-                    />
-                    <div
-                      style={{
-                        width: `${Math.min(100, Math.round((projectUsage.output_tokens / Math.max(1, projectUsage.total_tokens)) * 100))}%`,
-                      }}
-                      className="bg-[var(--accent-coral)]"
-                      title="输出"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] font-mono">
-                    <span>主会话 {Math.round(projectUsage.main_tokens / 1000)}k</span>
-                    <span>子代理 {Math.round(projectUsage.subagent_tokens / 1000)}k</span>
-                    <span>{projectUsage.calls} 次</span>
-                  </div>
-                  {usageModalOpen && projectUsage.by_model.length > 0 && (
-                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1 text-[11px]">
-                      {projectUsage.by_model.slice(0, 5).map((m) => (
-                        <div key={`${m.provider}:${m.model}`} className="flex items-center justify-between font-mono">
-                          <span className="truncate max-w-[140px] text-[var(--text-secondary)]">{m.model}</span>
-                          <span className="text-[var(--text-muted)]">{Math.round(m.total_tokens / 1000)}k</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Card 2.5: 仅普通项目显示态势图 */}

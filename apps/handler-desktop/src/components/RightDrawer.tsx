@@ -499,10 +499,26 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     { uid: "tab_new_0", kind: "new_tab", label: "新标签页" },
   ]);
   const [activeLauncherUid, setActiveLauncherUid] = useState<string>("tab_new_0");
+  const [subagentsFocused, setSubagentsFocused] = useState<boolean>(false);
   const [launcherSearch, setLauncherSearch] = useState("");
+  const [filesFilterQuery, setFilesFilterQuery] = useState("");
+  const [pendingBrowserUrl, setPendingBrowserUrl] = useState<{ url: string; nonce: number } | null>(null);
   const [launcherMoreOpen, setLauncherMoreOpen] = useState(false);
   const [drawerExpandedWide, setDrawerExpandedWide] = useState(false);
   const prevExternalTabRef = useRef<DrawerTab>(activeTab);
+
+  const normalizeLauncherUrl = (raw: string): string | null => {
+    const q = raw.trim();
+    if (!q || /\s/.test(q)) return null;
+    if (/^https?:\/\//i.test(q)) return q;
+    if (/^(localhost|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(q)) {
+      return `http://${q}`;
+    }
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/.*)?$/i.test(q)) {
+      return `https://${q}`;
+    }
+    return null;
+  };
 
   const labelForDrawerKind = (kind: "new_tab" | DrawerTab): string => {
     switch (kind) {
@@ -529,6 +545,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const openOrFocusLauncherKind = (kind: DrawerTab, replaceCurrentIfBlank = true) => {
     onSelectTab(kind);
+    // Fig 9 fix: Subagents has a dedicated left-header button; never spawn a duplicate `子智能体 ×` tab pill!
+    if (kind === "subagents") {
+      setSubagentsFocused(true);
+      return;
+    }
+    setSubagentsFocused(false);
     setDrawerTabs((prev) => {
       const existing = prev.find((t) => t.kind === kind);
       if (existing) {
@@ -549,6 +571,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   };
 
   const addNewLauncherTab = () => {
+    setSubagentsFocused(false);
     const uid = `tab_new_${Date.now()}`;
     setDrawerTabs((prev) => [...prev, { uid, kind: "new_tab", label: "新标签页" }]);
     setActiveLauncherUid(uid);
@@ -574,7 +597,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     });
   };
 
-  // Sync external tab requests (e.g. clicking "侧聊" / "子智能体" / "终端" from outside)
+  const launchUrlInBrowser = (url: string) => {
+    setPendingBrowserUrl({ url, nonce: Date.now() });
+    openOrFocusLauncherKind("browser", true);
+    setLauncherSearch("");
+    onStatusToast(`正在页面中打开 ${url}`);
+  };
+
+  // Sync external tab requests (e.g. clicking "侧聊" / "子智能体" / "终端" / "会话概览" from outside)
   React.useEffect(() => {
     if (prevExternalTabRef.current !== activeTab) {
       prevExternalTabRef.current = activeTab;
@@ -585,7 +615,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const activeLauncherTab =
     drawerTabs.find((t) => t.uid === activeLauncherUid) ?? drawerTabs[0];
-  const effectiveRenderKind: "new_tab" | DrawerTab = activeLauncherTab?.kind ?? "new_tab";
+  const effectiveRenderKind: "new_tab" | DrawerTab = subagentsFocused
+    ? "subagents"
+    : (activeLauncherTab?.kind ?? "new_tab");
 
   React.useEffect(() => {
     if (!runId) {
@@ -1345,18 +1377,28 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
         >
           {/* Fixed inner width prevents text wrapping jitter during smooth horizontal glide */}
           <div style={{ width: `${effectiveDrawerW}px` }} className="h-full flex flex-col overflow-hidden min-w-0">
-          {/* Image 4: Multi-Tab Workspace Header ([🤖 子智能体] | [+ 新标签页 ×] [+] | [⤢] [◫]) */}
+          {/* Fig 9 Fixed Header: [🤖 子智能体 (toggle)] | [Tab Pills] [+] | [⤢] [◫] — Zero duplicate Subagents tab */}
           <div className="h-10 px-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/50">
-            {/* Left: Subagents quick entry */}
+            {/* Left: Subagents dedicated toggle (never spawns duplicate pill) */}
             <button
               type="button"
-              onClick={() => openOrFocusLauncherKind("subagents", true)}
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[12px] whitespace-nowrap shrink-0 transition ${
-                effectiveRenderKind === "subagents"
-                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+              onClick={() => {
+                if (subagentsFocused) {
+                  setSubagentsFocused(false);
+                  if (activeLauncherTab && activeLauncherTab.kind !== "new_tab") {
+                    onSelectTab(activeLauncherTab.kind);
+                  }
+                } else {
+                  setSubagentsFocused(true);
+                  onSelectTab("subagents");
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] whitespace-nowrap shrink-0 transition ${
+                subagentsFocused
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
               }`}
-              title="查看子智能体会话"
+              title={subagentsFocused ? "返回工作区标签页" : "查看子智能体会话"}
             >
               <Bot className="w-3.5 h-3.5 stroke-[1.75]" />
               <span>子智能体</span>
@@ -1370,11 +1412,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
             {/* Center: Dynamic closable tab pills + '+' new tab button */}
             <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
               {drawerTabs.map((t) => {
-                const isAct = t.uid === activeLauncherTab?.uid;
+                const isAct = !subagentsFocused && t.uid === activeLauncherTab?.uid;
                 return (
                   <div
                     key={t.uid}
                     onClick={() => {
+                      setSubagentsFocused(false);
                       setActiveLauncherUid(t.uid);
                       if (t.kind !== "new_tab") onSelectTab(t.kind);
                     }}
@@ -1418,13 +1461,25 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
                 title={drawerExpandedWide ? "还原宽度" : "加宽右侧栏"}
               >
-                <Maximize2 className="w-3.5 h-3.5" />
+                {drawerExpandedWide ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
               </button>
               <button
                 type="button"
-                onClick={addNewLauncherTab}
+                onClick={() => {
+                  setSubagentsFocused(false);
+                  const existingBlank = drawerTabs.find((t) => t.kind === "new_tab");
+                  if (existingBlank) {
+                    setActiveLauncherUid(existingBlank.uid);
+                  } else {
+                    addNewLauncherTab();
+                  }
+                }}
                 className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)] transition"
-                title="打开启动页"
+                title="回到启动页"
               >
                 <PanelRight className="w-3.5 h-3.5" />
               </button>
@@ -1443,62 +1498,110 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
             {effectiveRenderKind === "new_tab" && (
               <div className="h-full overflow-y-auto px-6 py-12 flex flex-col justify-center">
                 <div className="w-full max-w-[460px] mx-auto space-y-6">
-                  {/* Centered Pill Search Input (`搜索文件或输入 URL`) */}
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-4 top-1/2 -translate-y-1/2" />
-                    <input
-                      value={launcherSearch}
-                      onChange={(e) => setLauncherSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          const q = launcherSearch.trim();
-                          if (/^https?:\/\//i.test(q)) {
-                            openOrFocusLauncherKind("browser", true);
-                            onStatusToast(`已在页面标签打开 ${q}`);
-                          } else if (q) {
-                            const hit = visibleWorkspaceFiles.find((f) =>
+                  {/* Centered Pill Search Input (`搜索文件或输入 URL`) — Live URL navigation & File Search */}
+                  {(() => {
+                    const q = launcherSearch.trim();
+                    const resolvedUrl = normalizeLauncherUrl(q);
+                    const fileHits = q
+                      ? visibleWorkspaceFiles
+                          .filter(
+                            (f) =>
+                              !f.is_dir &&
                               f.relative_path.toLowerCase().includes(q.toLowerCase()),
-                            );
-                            if (hit) {
-                              onOpenWorkspaceFile?.(hit.relative_path);
-                            } else {
-                              openOrFocusLauncherKind("files", true);
-                            }
-                          }
-                        }
-                      }}
-                      placeholder="搜索文件或输入 URL"
-                      className="w-full pl-11 pr-4 py-3 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition"
-                    />
-                  </div>
-
-                  {/* Quick file hits when searching */}
-                  {launcherSearch.trim().length > 0 && !/^https?:\/\//i.test(launcherSearch.trim()) && (
-                    <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-                      {visibleWorkspaceFiles
-                        .filter((f) =>
-                          f.relative_path.toLowerCase().includes(launcherSearch.trim().toLowerCase()),
-                        )
-                        .slice(0, 6)
-                        .map((f) => (
-                          <button
-                            key={f.relative_path}
-                            type="button"
-                            onClick={() => onOpenWorkspaceFile?.(f.relative_path)}
-                            className="w-full px-3.5 py-2 text-left text-[12px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] truncate transition"
-                          >
-                            {f.relative_path}
-                          </button>
-                        ))}
-                      {visibleWorkspaceFiles.filter((f) =>
-                        f.relative_path.toLowerCase().includes(launcherSearch.trim().toLowerCase()),
-                      ).length === 0 && (
-                        <div className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
-                          未匹配到工作区文件，按 Enter 打开文件浏览器
+                          )
+                          .slice(0, 8)
+                      : [];
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-4 top-1/2 -translate-y-1/2" />
+                          <input
+                            value={launcherSearch}
+                            onChange={(e) => setLauncherSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                if (!q) return;
+                                if (resolvedUrl) {
+                                  launchUrlInBrowser(resolvedUrl);
+                                } else if (fileHits.length > 0) {
+                                  onOpenWorkspaceFile?.(fileHits[0].relative_path);
+                                  setLauncherSearch("");
+                                } else {
+                                  setFilesFilterQuery(q);
+                                  openOrFocusLauncherKind("files", true);
+                                  setLauncherSearch("");
+                                }
+                              }
+                            }}
+                            placeholder="搜索文件或输入 URL（回车打开）"
+                            className="w-full pl-11 pr-9 py-3 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition outline-none"
+                          />
+                          {q && (
+                            <button
+                              type="button"
+                              onClick={() => setLauncherSearch("")}
+                              className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              title="清空"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
+
+                        {q.length > 0 && (
+                          <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] overflow-hidden">
+                            {resolvedUrl && (
+                              <button
+                                type="button"
+                                onClick={() => launchUrlInBrowser(resolvedUrl)}
+                                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                              >
+                                <span className="inline-flex items-center gap-2 min-w-0">
+                                  <FileText className="w-3.5 h-3.5 text-[var(--accent-coral)] shrink-0" />
+                                  <span className="truncate font-mono">{resolvedUrl}</span>
+                                </span>
+                                <span className="text-[10.5px] text-[var(--text-muted)] shrink-0">
+                                  在内置页面打开 ↵
+                                </span>
+                              </button>
+                            )}
+                            {fileHits.map((f) => (
+                              <button
+                                key={f.relative_path}
+                                type="button"
+                                onClick={() => {
+                                  onOpenWorkspaceFile?.(f.relative_path);
+                                  setLauncherSearch("");
+                                }}
+                                className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-[12px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                              >
+                                <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                                  {fileIconForName(f.relative_path)}
+                                  <span className="truncate">{f.relative_path}</span>
+                                </span>
+                                <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                                  {formatBytes(f.size_bytes)}
+                                </span>
+                              </button>
+                            ))}
+                            {!resolvedUrl && fileHits.length === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFilesFilterQuery(q);
+                                  openOrFocusLauncherKind("files", true);
+                                  setLauncherSearch("");
+                                }}
+                                className="w-full px-3.5 py-2.5 text-left text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                              >
+                                未匹配到「{q}」，点击或按 Enter 在文件面板筛选
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* `打开` section + `...` overflow for optional overview/graph/background */}
                   <div className="space-y-3">
@@ -2582,8 +2685,63 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   </form>
                 )}
 
+                <div className="px-2.5 py-1.5 border-b border-[var(--border-subtle)] shrink-0">
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={filesFilterQuery}
+                      onChange={(e) => setFilesFilterQuery(e.target.value)}
+                      placeholder="筛选工作区文件..."
+                      className="w-full pl-7 pr-6 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                    />
+                    {filesFilterQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setFilesFilterQuery("")}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5">
-                  {fileTree.length === 0 ? (
+                  {filesFilterQuery.trim() ? (
+                    (() => {
+                      const q = filesFilterQuery.trim().toLowerCase();
+                      const hits = visibleWorkspaceFiles.filter(
+                        (f) => !f.is_dir && f.relative_path.toLowerCase().includes(q),
+                      );
+                      if (hits.length === 0) {
+                        return (
+                          <div className="p-4 text-center text-xs text-[var(--text-muted)]">
+                            未匹配到包含「{filesFilterQuery}」的文件
+                          </div>
+                        );
+                      }
+                      return hits.slice(0, 60).map((f) => (
+                        <button
+                          key={f.relative_path}
+                          type="button"
+                          onClick={() => onOpenWorkspaceFile?.(f.relative_path)}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-full text-xs transition text-left ${
+                            activeFilePath === f.relative_path
+                              ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-strong)] font-medium"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/70"
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0 font-mono truncate">
+                            {fileIconForName(f.relative_path)}
+                            <span className="truncate">{f.relative_path}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                            {formatBytes(f.size_bytes)}
+                          </span>
+                        </button>
+                      ));
+                    })()
+                  ) : fileTree.length === 0 ? (
                     <div className="p-4 text-center text-xs text-[var(--text-muted)]">
                       当前工作区暂无文件，点击上方图标新建文件或运行任务。
                     </div>
@@ -2682,6 +2840,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                 isResizing={isResizing}
                 overlayBlocked={overlayBlocked}
                 workspacePath={workspacePath}
+                pendingNavigateUrl={pendingBrowserUrl}
                 onOpenBrowserSettings={onOpenBrowserSettings}
                 onStatusToast={onStatusToast}
               />

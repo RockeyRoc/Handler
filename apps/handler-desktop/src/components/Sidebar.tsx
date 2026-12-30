@@ -42,6 +42,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { listRuns } from "../api/bridge";
+import { v080Rpc, type PentestCompanyDto } from "../api/v080Rpc";
 import type { PentestSubView } from "./pentest/PentestWorkbenchView";
 import type { SettingsModalSectionId } from "./SettingsModal";
 import { PortalPopover } from "./PortalPopover";
@@ -79,9 +80,11 @@ interface SidebarProps {
   topAppMode?: TopAppMode;
   pentestSubView?: PentestSubView;
   onSelectPentestSubView?: (view: PentestSubView) => void;
-  pentestExtraView?: "tools" | "traffic" | "guard" | null;
-  onSelectPentestExtraView?: (view: "tools" | "traffic" | "guard" | null) => void;
+  pentestExtraView?: "workspace" | "tools" | "traffic" | "guard" | null;
+  onSelectPentestExtraView?: (view: "workspace" | "tools" | "traffic" | "guard" | null) => void;
   pentestAllEnterprises?: boolean;
+  selectedEnterpriseLabel?: string | null;
+  onSelectEnterpriseCompany?: (company: PentestCompanyDto) => void;
   onSelectPentestAllEnterprises?: () => void;
   onManageEnterprises?: () => void;
   onOpenSettingsModal?: (section?: SettingsModalSectionId) => void;
@@ -157,6 +160,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   pentestExtraView = null,
   onSelectPentestExtraView,
   pentestAllEnterprises = false,
+  selectedEnterpriseLabel = null,
+  onSelectEnterpriseCompany,
   onSelectPentestAllEnterprises,
   onManageEnterprises,
   onOpenSettingsModal,
@@ -167,8 +172,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenGlobalSearch: _onOpenGlobalSearch,
   workspaces,
   selectedWorkspace,
-  drilledProjectPath,
-  onExitProjectDrilldown,
+  drilledProjectPath: _drilledProjectPath,
+  onExitProjectDrilldown: _onExitProjectDrilldown,
   onSelectWorkspaceProject,
   onOpenCreateProjectModal,
   onQuickNewTaskInProject,
@@ -190,14 +195,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onRenameStandaloneRun,
   onTogglePinStandaloneRun,
   onDeleteStandaloneRun,
-  onReorderRuns,
+  onReorderRuns: _onReorderRuns,
   gatewayStatus,
   runtimeMode,
 }) => {
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [standaloneOpen, setStandaloneOpen] = useState(true);
-  const [tasksOpen, setTasksOpen] = useState(true);
-  const [showAllProjectRuns, setShowAllProjectRuns] = useState(false);
+  const [pentestChatsOpen, setPentestChatsOpen] = useState(true);
+  const [pentestChatFilterOpen, setPentestChatFilterOpen] = useState(false);
+  const [pentestChatQuery, setPentestChatQuery] = useState("");
   const [showAllStandaloneRuns, setShowAllStandaloneRuns] = useState(false);
   const MAX_VISIBLE_TASKS = 5;
   const projectWorkspaces = workspaces.filter((w) => !w.is_standalone);
@@ -205,27 +211,42 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const spaceMenuRef = useRef<HTMLDivElement>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLButtonElement>(null);
+  const collapsedMoreMenuRef = useRef<HTMLButtonElement>(null);
   const [pentestProjectMenuOpen, setPentestProjectMenuOpen] = useState(false);
   const [enterpriseQuery, setEnterpriseQuery] = useState("");
+  const [registeredCompanies, setRegisteredCompanies] = useState<PentestCompanyDto[]>([]);
   const pentestProjectBtnRef = useRef<HTMLButtonElement>(null);
 
-  // Image 1 (Claude Desktop style): expandable per-project nested session tree
+  // Claude Desktop style (Figs 2/3/4): 1st click expands + opens Project Home; 2nd click collapses + stays on Project Home
   const [expandedProjectPaths, setExpandedProjectPaths] = useState<Record<string, boolean>>({});
   const [projectRunsCache, setProjectRunsCache] = useState<Record<string, RunRecord[]>>({});
 
   useEffect(() => {
-    if (selectedWorkspace && !projectWorkspaces.every((w) => w.path !== selectedWorkspace)) {
-      setExpandedProjectPaths((prev) =>
-        prev[selectedWorkspace] === undefined ? { ...prev, [selectedWorkspace]: true } : prev,
-      );
+    if (selectedWorkspace) {
       setProjectRunsCache((prev) => ({ ...prev, [selectedWorkspace]: runs }));
     }
   }, [selectedWorkspace, runs]);
 
+  useEffect(() => {
+    if (topAppMode !== "pentest") return;
+    let cancelled = false;
+    const pid = selectedWorkspace
+      ? projectWorkspaces.find((w) => w.path === selectedWorkspace)?.slug || "*"
+      : "*";
+    void v080Rpc<PentestCompanyDto[]>("pentest/company/list", { project_id: pid })
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setRegisteredCompanies(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [topAppMode, pentestProjectMenuOpen, selectedWorkspace, projectWorkspaces.length]);
+
   const toggleProjectTreeExpand = (wsPath: string) => {
     const nextOpen = !expandedProjectPaths[wsPath];
     setExpandedProjectPaths((prev) => ({ ...prev, [wsPath]: nextOpen }));
-    if (nextOpen && !projectRunsCache[wsPath]) {
+    if (nextOpen) {
       if (wsPath === selectedWorkspace) {
         setProjectRunsCache((prev) => ({ ...prev, [wsPath]: runs }));
       } else {
@@ -243,6 +264,49 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       `${w.display_name || ""} ${w.slug}`.toLowerCase().includes(q),
     );
   }, [projectWorkspaces, enterpriseQuery]);
+
+  const filteredCompanies = useMemo(() => {
+    const q = enterpriseQuery.trim().toLowerCase();
+    const wsNames = new Set(
+      projectWorkspaces.map((w) => (w.display_name || w.slug).trim().toLowerCase()),
+    );
+    const dedup = registeredCompanies.filter(
+      (c) => !wsNames.has(c.name.trim().toLowerCase()),
+    );
+    if (!q) return dedup;
+    return dedup.filter((c) => `${c.name} ${c.raw_scope}`.toLowerCase().includes(q));
+  }, [registeredCompanies, projectWorkspaces, enterpriseQuery]);
+
+  // Pentest mode flat conversation list (Fig 8): merges active enterprise runs + pentest standalone runs
+  const pentestConversationItems = useMemo(() => {
+    const byId = new Map<string, { run: RunRecord; workspacePath: string; isStandalone: boolean }>();
+    for (const r of runs) {
+      if (archivedRunIds?.has(r.id)) continue;
+      byId.set(r.id, { run: r, workspacePath: selectedWorkspace, isStandalone: false });
+    }
+    for (const item of standaloneRuns) {
+      if (!byId.has(item.run.id)) {
+        byId.set(item.run.id, {
+          run: item.run,
+          workspacePath: item.workspace_path,
+          isStandalone: true,
+        });
+      }
+    }
+    const q = pentestChatQuery.trim().toLowerCase();
+    return Array.from(byId.values())
+      .filter((entry) => {
+        if (!q) return true;
+        const t = `${entry.run.title || ""} ${entry.run.goal || ""} ${entry.run.target || ""}`.toLowerCase();
+        return t.includes(q);
+      })
+      .sort((a, b) => {
+        if (Boolean(a.run.pinned) !== Boolean(b.run.pinned)) {
+          return a.run.pinned ? -1 : 1;
+        }
+        return String(b.run.created_at || "").localeCompare(String(a.run.created_at || ""));
+      });
+  }, [runs, standaloneRuns, selectedWorkspace, archivedRunIds, pentestChatQuery]);
 
   const [menuWs, setMenuWs] = useState<WorkspaceSummaryDto | null>(null);
   const menuAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -265,9 +329,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [runRenameDraft, setRunRenameDraft] = useState("");
   const [deletingRun, setDeletingRun] = useState<RunActionTarget | null>(null);
 
-  const [draggedRunId, setDraggedRunId] = useState<string | null>(null);
-  const [dragOverRunId, setDragOverRunId] = useState<string | null>(null);
-
   const spaceBadge = teamStatus.active
     ? teamStatus.invite_code
       ? "Host"
@@ -289,75 +350,197 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         isResizing ? "will-change-[width] transition-none" : "transition-[width] duration-200 ease-out"
       }`}
     >
-      {/* Collapsed Icon Rail Layer (Sidebar toggle & Search now live in top TitleBar per Image 11) */}
+      {/* Collapsed Icon Rail Layer — 1:1 exact match with Expanded Nav in BOTH Pentest & Competition modes (Figs 13 & 14) */}
       <div
         aria-hidden={!collapsed}
-        className={`absolute inset-y-0 left-0 w-[56px] flex flex-col items-center py-3 gap-2 transition-opacity duration-200 ${
+        className={`absolute inset-y-0 left-0 w-[56px] flex flex-col items-center py-3 gap-1.5 transition-opacity duration-200 ${
           collapsed
             ? "opacity-100 pointer-events-auto"
             : "opacity-0 pointer-events-none"
         }`}
       >
-        <button
-          type="button"
-          onClick={onNewStandaloneTask}
-          className="p-2 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-primary)] hover:bg-[var(--bg-pill-selected)] transition"
-          title="新任务"
-        >
-          <Plus className="w-4 h-4" />
-        </button>
+        {topAppMode === "pentest" ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectPentestExtraView?.(null);
+                if (selectedWorkspace) {
+                  onQuickNewTaskInProject(selectedWorkspace);
+                } else {
+                  onNewStandaloneTask();
+                }
+              }}
+              className="p-2 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-primary)] hover:bg-[var(--bg-pill-selected)] transition"
+              title="新建渗透任务"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => onSelectSurface("hosts")}
-          className={`p-2 rounded-full transition ${
-            surface === "hosts"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-          title="主机 Hosts"
-        >
-          <Server className="w-4 h-4" />
-        </button>
+            {(
+              [
+                { id: "home" as const, label: "控制台", Icon: BarChart3 },
+                { id: "graph" as const, label: "态势图", Icon: Network },
+                { id: "findings" as const, label: "发现", Icon: Flag },
+                { id: "assets" as const, label: "资产", Icon: Target },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = surface === "project" && !pentestExtraView && pentestSubView === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    onSelectPentestExtraView?.(null);
+                    onSelectPentestSubView?.(id);
+                    onSelectSurface("project");
+                  }}
+                  className={`p-2 rounded-full transition ${
+                    active
+                      ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                  }`}
+                  title={label}
+                >
+                  <Icon className="w-4 h-4 stroke-[1.75]" />
+                </button>
+              );
+            })}
 
-        <button
-          type="button"
-          onClick={() => onSelectSurface("agents")}
-          className={`p-2 rounded-full transition ${
-            surface === "agents"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-          title="智能体 Agents"
-        >
-          <Bot className="w-4 h-4" />
-        </button>
+            {(
+              [
+                { id: "workspace" as const, label: "工作空间", Icon: Folder },
+                { id: "tools" as const, label: "工具执行", Icon: Terminal },
+                { id: "traffic" as const, label: "流量", Icon: Radio },
+                { id: "guard" as const, label: "防护与审批", Icon: Shield },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = surface === "project" && pentestExtraView === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    onSelectPentestExtraView?.(id);
+                    onSelectSurface("project");
+                  }}
+                  className={`p-2 rounded-full transition ${
+                    active
+                      ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                  }`}
+                  title={label}
+                >
+                  <Icon className="w-4 h-4 stroke-[1.75]" />
+                </button>
+              );
+            })}
 
-        <button
-          type="button"
-          onClick={() => onSelectSurface("arsenal")}
-          className={`p-2 rounded-full transition ${
-            surface === "arsenal"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-          title="武器库 Arsenal"
-        >
-          <Wrench className="w-4 h-4" />
-        </button>
+            <button
+              ref={collapsedMoreMenuRef}
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              className={`p-2 rounded-full transition ${
+                surface === "scheduled" || surface === "hosts" || surface === "agents" || surface === "arsenal" || surface === "kb"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="能力与更多"
+            >
+              <LayoutGrid className="w-4 h-4 stroke-[1.75]" />
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={onNewStandaloneTask}
+              className="p-2 rounded-full bg-[var(--bg-pill-hover)] text-[var(--text-primary)] hover:bg-[var(--bg-pill-selected)] transition"
+              title="新任务"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => onSelectSurface("kb")}
-          className={`p-2 rounded-full transition ${
-            surface === "kb"
-              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-          }`}
-          title="知识库 KB"
-        >
-          <BookOpen className="w-4 h-4" />
-        </button>
+            <button
+              type="button"
+              onClick={() => onSelectSurface("projects")}
+              className={`p-2 rounded-full transition ${
+                surface === "projects"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="项目"
+            >
+              <Box className="w-4 h-4 stroke-[1.75]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSurface("hosts")}
+              className={`p-2 rounded-full transition ${
+                surface === "hosts"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="主机"
+            >
+              <Server className="w-4 h-4 stroke-[1.75]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSurface("agents")}
+              className={`p-2 rounded-full transition ${
+                surface === "agents"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="智能体"
+            >
+              <Bot className="w-4 h-4 stroke-[1.75]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSurface("arsenal")}
+              className={`p-2 rounded-full transition ${
+                surface === "arsenal"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="武器库"
+            >
+              <Wrench className="w-4 h-4 stroke-[1.75]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectSurface("kb")}
+              className={`p-2 rounded-full transition ${
+                surface === "kb"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="知识库"
+            >
+              <BookOpen className="w-4 h-4 stroke-[1.75]" />
+            </button>
+
+            <button
+              ref={collapsedMoreMenuRef}
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              className={`p-2 rounded-full transition ${
+                surface === "scheduled"
+                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+              }`}
+              title="更多"
+            >
+              <LayoutGrid className="w-4 h-4 stroke-[1.75]" />
+            </button>
+          </>
+        )}
 
         <div className="mt-auto flex flex-col items-center gap-2">
           <button
@@ -374,7 +557,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </button>
           <button
             type="button"
-            onClick={() => onSelectSurface("settings")}
+            onClick={() =>
+              onOpenSettingsModal
+                ? onOpenSettingsModal("account_team")
+                : onSelectSurface("settings")
+            }
             className={`p-2 rounded-full transition ${
               surface === "settings"
                 ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
@@ -421,12 +608,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
                   {pentestAllEnterprises
                     ? "全部企业"
-                    : projectWorkspaces.find((w) => w.path === selectedWorkspace)?.display_name ||
+                    : selectedEnterpriseLabel ||
+                      projectWorkspaces.find((w) => w.path === selectedWorkspace)?.display_name ||
                       projectWorkspaces[0]?.display_name ||
                       "全部企业"}
                 </span>
                 <span className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                  {pentestAllEnterprises || projectWorkspaces.length === 0
+                  {pentestAllEnterprises || (!selectedEnterpriseLabel && projectWorkspaces.length === 0)
                     ? "显示全部目标"
                     : "当前评估企业"}
                 </span>
@@ -475,7 +663,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 </button>
 
                 {filteredEnterprises.map((ws) => {
-                  const isSel = !pentestAllEnterprises && ws.path === selectedWorkspace;
+                  const isSel =
+                    !pentestAllEnterprises &&
+                    !selectedEnterpriseLabel &&
+                    ws.path === selectedWorkspace;
                   return (
                     <button
                       key={ws.path}
@@ -495,6 +686,35 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                     </button>
                   );
                 })}
+
+                {filteredCompanies.length > 0 && (
+                  <>
+                    <div className="px-2.5 pt-1.5 pb-0.5 text-[10px] text-[var(--text-muted)]">
+                      资产企业
+                    </div>
+                    {filteredCompanies.map((cmp) => {
+                      const isSel = !pentestAllEnterprises && selectedEnterpriseLabel === cmp.name;
+                      return (
+                        <button
+                          key={cmp.id}
+                          type="button"
+                          onClick={() => {
+                            setPentestProjectMenuOpen(false);
+                            onSelectEnterpriseCompany?.(cmp);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12px] text-left transition ${
+                            isSel
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="truncate">{cmp.name}</span>
+                          {isSel && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
               </div>
             </div>
 
@@ -506,7 +726,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   if (onManageEnterprises) {
                     onManageEnterprises();
                   } else {
-                    onSelectSurface("projects");
+                    onSelectPentestExtraView?.(null);
+                    onSelectPentestSubView?.("assets");
+                    onSelectSurface("project");
                   }
                 }}
                 className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
@@ -529,14 +751,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] text-[13px] text-[var(--text-primary)] transition"
           >
             <SquarePen className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
-            <span>新建测试任务</span>
+            <span>新建渗透任务</span>
           </button>
 
           {[
             { id: "home" as const, label: "控制台", Icon: BarChart3 },
             { id: "graph" as const, label: "态势图", Icon: Network },
-            { id: "assets" as const, label: "资产", Icon: Target },
             { id: "findings" as const, label: "发现", Icon: Flag },
+            { id: "assets" as const, label: "资产", Icon: Target },
           ].map(({ id, label, Icon }) => {
             const active = surface === "project" && !pentestExtraView && pentestSubView === id;
             return (
@@ -559,6 +781,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => {
+              onSelectPentestExtraView?.("workspace");
+              onSelectSurface("project");
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
+              surface === "project" && pentestExtraView === "workspace"
+                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+            }`}
+          >
+            <Folder className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>工作空间</span>
+          </button>
 
           <button
             type="button"
@@ -725,10 +963,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       )}
       </AnimatePresence>
 
-      {/* Image 2: Monochrome "更多" Popover (no rainbow icons, overflow-hidden eliminates white edge line) */}
+      {/* Image 2: Monochrome "更多" Popover (anchored cleanly in both expanded & collapsed sidebar modes) */}
       <PortalPopover
         open={moreMenuOpen}
-        anchorRef={moreMenuRef}
+        anchorRef={collapsed ? collapsedMoreMenuRef : moreMenuRef}
         onClose={() => setMoreMenuOpen(false)}
         placement="right-start"
         offset={8}
@@ -943,385 +1181,289 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
               </>
             )}
           </div>
-        ) : (() => {
-          const drilledWs = drilledProjectPath
-            ? projectWorkspaces.find((w) => w.path === drilledProjectPath) ?? null
-            : null;
-          if (drilledWs) {
-            const label = drilledWs.display_name || drilledWs.slug;
-            const isCtfProject = drilledWs.project_mode === "ctf";
-            const isTestProject =
-              drilledWs.project_mode === "src" ||
-              drilledWs.project_mode === "pentest" ||
-              isCtfProject;
-            const archivedCount = runs.filter((r) => archivedRunIds?.has(r.id)).length;
-            const activeProjectRuns = isTestProject
-              ? runs.filter((r) => !archivedRunIds?.has(r.id))
-              : runs;
-            return (
-              <div className="space-y-3">
-                {/* Back to root Projects + Standalone Tasks */}
+        ) : topAppMode === "pentest" ? (
+          /* Fig 7 & 8: Pentest mode shows ONLY conversations below nav (enterprise selection is handled in top dropdown) */
+          <div className="space-y-2 pt-1">
+            <div className="flex items-center justify-between gap-1 px-1.5">
+              <button
+                type="button"
+                onClick={() => setPentestChatsOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-card)]/60 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+              >
+                <span>最近对话</span>
+                {pentestChatsOpen ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPentestChatFilterOpen((v) => !v);
+                  if (pentestChatFilterOpen) setPentestChatQuery("");
+                }}
+                className={`p-1.5 rounded-lg transition ${
+                  pentestChatFilterOpen || pentestChatQuery.trim()
+                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                }`}
+                title="筛选渗透对话"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {pentestChatFilterOpen && (
+              <div className="px-1">
+                <input
+                  autoFocus
+                  value={pentestChatQuery}
+                  onChange={(e) => setPentestChatQuery(e.target.value)}
+                  placeholder="筛选对话标题或目标..."
+                  className="w-full px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+              </div>
+            )}
+
+            {pentestChatsOpen && (
+              <div className="space-y-0.5">
+                {pentestConversationItems.length === 0 ? (
+                  <div className="px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
+                    {pentestChatQuery.trim() ? "无匹配对话" : "暂无渗透对话"}
+                  </div>
+                ) : (
+                  pentestConversationItems.slice(0, 30).map((entry) => {
+                    const pRun = entry.run;
+                    const active = pRun.id === selectedRunId && surface === "task";
+                    const isLive =
+                      Boolean(runningRunIds?.has(pRun.id)) || pRun.status === "running";
+                    const displayTitle =
+                      (pRun.title && pRun.title.trim()) ||
+                      pRun.goal ||
+                      pRun.target ||
+                      pRun.id.slice(0, 14);
+                    return (
+                      <div
+                        key={pRun.id}
+                        className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[12.5px] transition-colors duration-150 ${
+                          active
+                            ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (entry.isStandalone && onSelectStandaloneRun) {
+                              onSelectStandaloneRun(
+                                entry.workspacePath,
+                                pRun.id,
+                                displayTitle.slice(0, 18),
+                              );
+                            } else {
+                              onSelectRun(pRun.id);
+                            }
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                        >
+                          {isLive && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                          )}
+                          {pRun.pinned && (
+                            <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                          )}
+                          <span className="block min-w-0 flex-1 truncate">
+                            {displayTitle}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            runMenuAnchorRef.current = e.currentTarget;
+                            setMenuRun((prev) =>
+                              prev?.run.id === pRun.id
+                                ? null
+                                : {
+                                    run: pRun,
+                                    workspacePath: entry.workspacePath,
+                                    isStandalone: entry.isStandalone,
+                                  },
+                            );
+                          }}
+                          title="对话操作"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Competition Mode (Claude Figs 2/3/4): Inline expandable Projects tree + Standalone Tasks — NO sidebar takeover / back drilldown */
+          <>
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                 <button
                   type="button"
-                  onClick={onExitProjectDrilldown}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-full text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]/60 transition"
+                  onClick={() => setProjectsOpen((v) => !v)}
+                  className="flex items-center gap-1 hover:text-[var(--text-primary)] transition"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>返回</span>
+                  {projectsOpen ? (
+                    <ChevronDown className="w-3 h-3" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3" />
+                  )}
+                  <span>项目</span>
                 </button>
-
-                {/* Active Project Card:
-                    - Opens Project Settings when ALREADY on Project Home (surface === "project" && pentestSubView === "home").
-                    - Otherwise navigates cleanly back to Project Home (with Image 1 Console)! */}
                 <button
                   type="button"
-                  onClick={() => {
-                    if (surface === "project" && pentestSubView === "home") {
-                      onOpenProjectSettings(drilledWs.path);
-                    } else {
-                      onSelectPentestSubView?.("home");
-                      onSelectWorkspaceProject(drilledWs.path);
-                    }
-                  }}
-                  title={
-                    surface === "project" && pentestSubView === "home"
-                      ? "点击打开项目设置"
-                      : "点击返回项目首页"
-                  }
-                  className="w-full text-left px-3 py-2.5 rounded-2xl bg-[var(--bg-card)]/80 hover:bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition space-y-1 group"
+                  onClick={onOpenCreateProjectModal}
+                  className="p-1 rounded-full hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
+                  title="新建项目"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                        {label}
-                      </span>
-                    </span>
-                    {surface === "project" && pentestSubView === "home" && (
-                      <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 transition" />
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] pl-5">
-                    <span>
-                      {activeProjectRuns.length} 个任务
-                      {archivedCount > 0 ? ` · ${archivedCount} 已归档` : ""}
-                    </span>
-                    <span className="font-mono truncate max-w-[100px]">
-                      {drilledWs.default_host || "local"}
-                    </span>
-                  </div>
+                  <FolderPlus className="w-3.5 h-3.5" />
                 </button>
+              </div>
 
-                {/* Removed legacy 「竞赛项目」 workbench subgroup per v0.9.1 M5 §6.2; Pentest sub-views live cleanly under TopBar 渗透 mode */}
-
-                {/* Project Tasks Only */}
-                <div>
-                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-                    <button
-                      type="button"
-                      onClick={() => setTasksOpen((v) => !v)}
-                      className="flex items-center gap-1 hover:text-[var(--text-primary)] transition"
-                    >
-                      {tasksOpen ? (
-                        <ChevronDown className="w-3 h-3" />
-                      ) : (
-                        <ChevronRight className="w-3 h-3" />
-                      )}
-                      <span>项目任务</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onQuickNewTaskInProject(drilledWs.path)}
-                      className="p-1 rounded-full hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] transition"
-                      title="在此项目新建任务"
-                    >
-                      <SquarePen className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {tasksOpen && (
-                    <div className="space-y-0.5 mt-0.5">
-                      {activeProjectRuns.length === 0 ? (
-                        <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
-                          {archivedCount > 0
-                            ? `全部 ${archivedCount} 个任务已归档`
-                            : "当前项目暂无任务"}
-                        </div>
-                      ) : (
-                        <>
-                        {(showAllProjectRuns
-                          ? activeProjectRuns
-                          : activeProjectRuns.slice(0, MAX_VISIBLE_TASKS)
-                        ).map((run) => {
-                          const active = run.id === selectedRunId && surface === "task";
-                          const isLive =
-                            Boolean(runningRunIds?.has(run.id)) ||
-                            run.status === "running";
-                          const statusDot = isLive
-                            ? "bg-amber-400 animate-pulse"
-                            : run.status === "completed"
-                              ? "bg-emerald-400"
-                              : "bg-zinc-500";
-                          const displayTitle =
-                            (run.title && run.title.trim()) || run.goal || run.target;
-                          const isDropTarget =
-                            dragOverRunId === run.id && draggedRunId !== run.id;
-                          return (
-                            <div
-                              key={run.id}
-                              draggable
-                              onDragStart={(e) => {
-                                setDraggedRunId(run.id);
-                                e.dataTransfer.effectAllowed = "move";
-                                e.dataTransfer.setData("text/plain", run.id);
-                              }}
-                              onDragOver={(e) => {
-                                if (!draggedRunId || draggedRunId === run.id) return;
-                                e.preventDefault();
-                                setDragOverRunId(run.id);
-                              }}
-                              onDragLeave={() => {
-                                if (dragOverRunId === run.id) setDragOverRunId(null);
-                              }}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                const src = draggedRunId;
-                                setDraggedRunId(null);
-                                setDragOverRunId(null);
-                                if (!src || src === run.id) return;
-                                const list = runs.map((r) => r.id);
-                                const fromIdx = list.indexOf(src);
-                                const toIdx = list.indexOf(run.id);
-                                if (fromIdx < 0 || toIdx < 0) return;
-                                list.splice(fromIdx, 1);
-                                list.splice(toIdx, 0, src);
-                                void onReorderRuns(list);
-                              }}
-                              onDragEnd={() => {
-                                setDraggedRunId(null);
-                                setDragOverRunId(null);
-                              }}
-                              className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 cursor-grab active:cursor-grabbing ${
-                                isDropTarget
-                                  ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
-                                  : ""
-                              } ${
-                                active
-                                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onSelectRun(run.id)}
-                                className="flex-1 min-w-0 flex items-center gap-2 text-left"
-                              >
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
-                                />
-                                {run.pinned && (
-                                  <Pin className="w-3 h-3 text-amber-400 shrink-0" />
-                                )}
-                                <span
-                                  className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
-                                    Array.from(displayTitle).reduce(
-                                      (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
-                                      0,
-                                    ) > 11
-                                      ? "fade-text-right"
-                                      : ""
-                                  }`}
-                                >
-                                  {displayTitle}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  runMenuAnchorRef.current = e.currentTarget;
-                                  setMenuRun((prev) =>
-                                    prev?.run.id === run.id
-                                      ? null
-                                      : { run, isStandalone: false },
-                                  );
-                                }}
-                                title="任务操作"
-                                className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
-                              >
-                                <MoreHorizontal className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                        {activeProjectRuns.length > MAX_VISIBLE_TASKS && (
+              {projectsOpen && (
+                <div className="space-y-1 mt-1">
+                  {projectWorkspaces.map((ws) => {
+                    const active = ws.path === selectedWorkspace && surface === "project";
+                    const label = ws.display_name || ws.slug;
+                    const isExpanded = Boolean(expandedProjectPaths[ws.path]);
+                    const childRuns = (ws.path === selectedWorkspace ? runs : (projectRunsCache[ws.path] ?? []))
+                      .filter((r) => !archivedRunIds?.has(r.id));
+                    const isDropTarget =
+                      dragOverWsPath === ws.path && draggedWsPath !== ws.path;
+                    return (
+                      <div key={ws.path} className="space-y-0.5">
+                        {/* Claude Desktop Fig 2/4: 1st click expands + opens Project Home; 2nd click collapses + stays on Project Home */}
+                        <div
+                          draggable
+                          onDragStart={(e) => {
+                            setDraggedWsPath(ws.path);
+                            e.dataTransfer.effectAllowed = "move";
+                            e.dataTransfer.setData("text/plain", ws.path);
+                          }}
+                          onDragOver={(e) => {
+                            if (!draggedWsPath || draggedWsPath === ws.path) return;
+                            e.preventDefault();
+                            setDragOverWsPath(ws.path);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverWsPath === ws.path) setDragOverWsPath(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const src = draggedWsPath;
+                            setDraggedWsPath(null);
+                            setDragOverWsPath(null);
+                            if (!src || src === ws.path) return;
+                            const list = projectWorkspaces.map((w) => w.path);
+                            const fromIdx = list.indexOf(src);
+                            const toIdx = list.indexOf(ws.path);
+                            if (fromIdx < 0 || toIdx < 0) return;
+                            list.splice(fromIdx, 1);
+                            list.splice(toIdx, 0, src);
+                            void onReorderWorkspaces(list);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedWsPath(null);
+                            setDragOverWsPath(null);
+                          }}
+                          className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[13px] transition-colors duration-150 cursor-grab active:cursor-grabbing ${
+                            isDropTarget
+                              ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
+                              : ""
+                          } ${
+                            active
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                              : isExpanded
+                                ? "bg-[var(--bg-card)]/70 text-[var(--text-primary)]"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
                           <button
                             type="button"
-                            onClick={() => setShowAllProjectRuns((v) => !v)}
-                            className="w-full mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                            onClick={() => {
+                              toggleProjectTreeExpand(ws.path);
+                              onSelectWorkspaceProject(ws.path);
+                            }}
+                            className="flex-1 min-w-0 flex items-center gap-2 text-left"
                           >
-                            {showAllProjectRuns
-                              ? "收起任务列表"
-                              : `再显示 ${activeProjectRuns.length - MAX_VISIBLE_TASKS} 项`}
+                            <Box className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] stroke-[1.75]" />
+                            <span
+                              className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden font-normal ${
+                                Array.from(label).reduce(
+                                  (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                                  0,
+                                ) > 14
+                                  ? "fade-text-right"
+                                  : ""
+                              }`}
+                            >
+                              {label}
+                            </span>
                           </button>
-                        )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          }
 
-          /* Root Mode (Image 2): 项目 + 独立任务 */
-          return (
-            <>
-              <div>
-                <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-                  <button
-                    type="button"
-                    onClick={() => setProjectsOpen((v) => !v)}
-                    className="flex items-center gap-1 hover:text-[var(--text-primary)] transition"
-                  >
-                    {projectsOpen ? (
-                      <ChevronDown className="w-3 h-3" />
-                    ) : (
-                      <ChevronRight className="w-3 h-3" />
-                    )}
-                    <span>项目</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenCreateProjectModal}
-                    className="p-1 rounded-full hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
-                    title="新建项目"
-                  >
-                    <FolderPlus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {projectsOpen && (
-                  <div className="space-y-1 mt-1">
-                    {projectWorkspaces.map((ws) => {
-                      const active = ws.path === selectedWorkspace;
-                      const label = ws.display_name || ws.slug;
-                      const isExpanded = Boolean(expandedProjectPaths[ws.path]);
-                      const childRuns = ws.path === selectedWorkspace ? runs : (projectRunsCache[ws.path] ?? []);
-                      const isDropTarget =
-                        dragOverWsPath === ws.path && draggedWsPath !== ws.path;
-                      return (
-                        <div key={ws.path} className="space-y-0.5">
-                          {/* Image 1: Rounded project header capsule */}
-                          <div
-                            draggable
-                            onDragStart={(e) => {
-                              setDraggedWsPath(ws.path);
-                              e.dataTransfer.effectAllowed = "move";
-                              e.dataTransfer.setData("text/plain", ws.path);
-                            }}
-                            onDragOver={(e) => {
-                              if (!draggedWsPath || draggedWsPath === ws.path) return;
-                              e.preventDefault();
-                              setDragOverWsPath(ws.path);
-                            }}
-                            onDragLeave={() => {
-                              if (dragOverWsPath === ws.path) setDragOverWsPath(null);
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              const src = draggedWsPath;
-                              setDraggedWsPath(null);
-                              setDragOverWsPath(null);
-                              if (!src || src === ws.path) return;
-                              const list = projectWorkspaces.map((w) => w.path);
-                              const fromIdx = list.indexOf(src);
-                              const toIdx = list.indexOf(ws.path);
-                              if (fromIdx < 0 || toIdx < 0) return;
-                              list.splice(fromIdx, 1);
-                              list.splice(toIdx, 0, src);
-                              void onReorderWorkspaces(list);
-                            }}
-                            onDragEnd={() => {
-                              setDraggedWsPath(null);
-                              setDragOverWsPath(null);
-                            }}
-                            className={`group relative flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[13px] transition-colors duration-150 cursor-grab active:cursor-grabbing ${
-                              isDropTarget
-                                ? "ring-1 ring-[var(--border-strong)] bg-[var(--bg-pill-selected)]"
-                                : ""
-                            } ${
-                              active || isExpanded
-                                ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
+                          <div className="flex items-center gap-0.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => {
-                                toggleProjectTreeExpand(ws.path);
-                                onSelectWorkspaceProject(ws.path);
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                menuAnchorRef.current = e.currentTarget;
+                                setMenuWs((prev) =>
+                                  prev?.path === ws.path ? null : ws,
+                                );
                               }}
-                              className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                              title="项目操作"
+                              className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
                             >
-                              <Box className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] stroke-[1.75]" />
-                              <span
-                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden font-normal ${
-                                  Array.from(label).reduce(
-                                    (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
-                                    0,
-                                  ) > 14
-                                    ? "fade-text-right"
-                                    : ""
-                                }`}
-                              >
-                                {label}
-                              </span>
+                              <MoreHorizontal className="w-3.5 h-3.5" />
                             </button>
-
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  menuAnchorRef.current = e.currentTarget;
-                                  setMenuWs((prev) =>
-                                    prev?.path === ws.path ? null : ws,
-                                  );
-                                }}
-                                title="项目操作"
-                                className="opacity-60 group-hover:opacity-100 p-1 rounded-lg hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity"
-                              >
-                                <MoreHorizontal className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
                           </div>
+                        </div>
 
-                          {/* Image 1: Subtle 1px left vertical guide + nested child sessions */}
-                          <AnimatePresence initial={false}>
-                            {isExpanded && childRuns.length > 0 && (
-                              <motion.div
-                                initial={{ height: 0, opacity: 0 }}
-                                animate={{ height: "auto", opacity: 1 }}
-                                exit={{ height: 0, opacity: 0 }}
-                                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                                className="overflow-hidden"
-                              >
-                                <div className="ml-4 pl-3 border-l border-[var(--border-subtle)] space-y-0.5 py-1">
-                                  {childRuns.slice(0, 8).map((cRun) => {
-                                    const runActive =
-                                      cRun.id === selectedRunId &&
-                                      ws.path === selectedWorkspace &&
-                                      surface === "task";
-                                    const rTitle =
-                                      (cRun.title && cRun.title.trim()) ||
-                                      cRun.goal ||
-                                      cRun.target ||
-                                      cRun.id.slice(0, 14);
-                                    return (
+                        {/* Claude Fig 2/3: Subtle 1px left vertical guide + nested child sessions */}
+                        <AnimatePresence initial={false}>
+                          {isExpanded && childRuns.length > 0 && (
+                            <motion.div
+                              initial={{ height: 0, opacity: 0 }}
+                              animate={{ height: "auto", opacity: 1 }}
+                              exit={{ height: 0, opacity: 0 }}
+                              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                              className="overflow-hidden"
+                            >
+                              <div className="ml-4 pl-3 border-l border-[var(--border-subtle)] space-y-0.5 py-1">
+                                {childRuns.slice(0, 12).map((cRun) => {
+                                  const runActive =
+                                    cRun.id === selectedRunId &&
+                                    ws.path === selectedWorkspace &&
+                                    surface === "task";
+                                  const isLive =
+                                    Boolean(runningRunIds?.has(cRun.id)) ||
+                                    cRun.status === "running";
+                                  const rTitle =
+                                    (cRun.title && cRun.title.trim()) ||
+                                    cRun.goal ||
+                                    cRun.target ||
+                                    cRun.id.slice(0, 14);
+                                  return (
+                                    <div
+                                      key={cRun.id}
+                                      className={`group/child flex items-center gap-1 rounded-lg transition-colors ${
+                                        runActive
+                                          ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                                      }`}
+                                    >
                                       <button
-                                        key={cRun.id}
                                         type="button"
                                         onClick={() => {
                                           if (ws.path !== selectedWorkspace && onSelectStandaloneRun) {
@@ -1330,151 +1472,173 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                             onSelectRun(cRun.id);
                                           }
                                         }}
-                                        className={`w-full px-2 py-1.5 rounded-lg text-left text-[12.5px] truncate transition-colors ${
-                                          runActive
-                                            ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                                        }`}
+                                        className="flex-1 min-w-0 flex items-center gap-1.5 px-2 py-1.5 text-left text-[12.5px] truncate"
                                       >
-                                        {rTitle}
+                                        {isLive && (
+                                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                                        )}
+                                        {cRun.pinned && (
+                                          <Pin className="w-3 h-3 text-amber-400 shrink-0" />
+                                        )}
+                                        <span className="truncate">{rTitle}</span>
                                       </button>
-                                    );
-                                  })}
-                                </div>
-                              </motion.div>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          runMenuAnchorRef.current = e.currentTarget;
+                                          setMenuRun((prev) =>
+                                            prev?.run.id === cRun.id
+                                              ? null
+                                              : {
+                                                  run: cRun,
+                                                  workspacePath: ws.path,
+                                                  isStandalone: ws.path !== selectedWorkspace,
+                                                },
+                                          );
+                                        }}
+                                        title="任务操作"
+                                        className="opacity-0 group-hover/child:opacity-100 p-1 mr-0.5 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
+                                      >
+                                        <MoreHorizontal className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Standalone Tasks in default workspace */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setStandaloneOpen((v) => !v)}
+                className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+              >
+                {standaloneOpen ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+                <span>独立任务</span>
+              </button>
+
+              {standaloneOpen && (
+                <div className="space-y-0.5 mt-0.5">
+                  {standaloneRuns.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                      暂无独立任务
+                    </div>
+                  ) : (
+                    <>
+                    {(showAllStandaloneRuns
+                      ? standaloneRuns
+                      : standaloneRuns.slice(0, MAX_VISIBLE_TASKS)
+                    ).map((item) => {
+                      const sRun = item.run;
+                      const active =
+                        sRun.id === selectedRunId && surface === "task";
+                      const isLive =
+                        Boolean(runningRunIds?.has(sRun.id)) ||
+                        sRun.status === "running";
+                      const statusDot = isLive
+                        ? "bg-amber-400 animate-pulse"
+                        : sRun.status === "completed"
+                          ? "bg-emerald-400"
+                          : "bg-zinc-500";
+                      const displayTitle =
+                        (sRun.title && sRun.title.trim()) ||
+                        sRun.goal ||
+                        sRun.target ||
+                        sRun.id.slice(0, 14);
+                      return (
+                        <div
+                          key={sRun.id}
+                          className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 ${
+                            active
+                              ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectStandaloneRun?.(
+                                item.workspace_path,
+                                sRun.id,
+                                displayTitle.slice(0, 18),
+                              )
+                            }
+                            className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
+                            />
+                            {sRun.pinned && (
+                              <Pin className="w-3 h-3 text-amber-400 shrink-0" />
                             )}
-                          </AnimatePresence>
+                            <span
+                              className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
+                                Array.from(displayTitle).reduce(
+                                  (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
+                                  0,
+                                ) > 11
+                                  ? "fade-text-right"
+                                  : ""
+                              }`}
+                            >
+                              {displayTitle}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              runMenuAnchorRef.current = e.currentTarget;
+                              setMenuRun((prev) =>
+                                prev?.run.id === sRun.id
+                                  ? null
+                                  : {
+                                      run: sRun,
+                                      workspacePath: item.workspace_path,
+                                      isStandalone: true,
+                                    },
+                              );
+                            }}
+                            title="任务操作"
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       );
                     })}
-                  </div>
-                )}
-              </div>
-
-              {/* Standalone Tasks in default workspace */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setStandaloneOpen((v) => !v)}
-                  className="w-full flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                >
-                  {standaloneOpen ? (
-                    <ChevronDown className="w-3 h-3" />
-                  ) : (
-                    <ChevronRight className="w-3 h-3" />
-                  )}
-                  <span>独立任务</span>
-                </button>
-
-                {standaloneOpen && (
-                  <div className="space-y-0.5 mt-0.5">
-                    {standaloneRuns.length === 0 ? (
-                      <div className="px-3 py-2 text-[11px] text-[var(--text-muted)]">
-                        暂无独立任务
-                      </div>
-                    ) : (
-                      <>
-                      {(showAllStandaloneRuns
-                        ? standaloneRuns
-                        : standaloneRuns.slice(0, MAX_VISIBLE_TASKS)
-                      ).map((item) => {
-                        const sRun = item.run;
-                        const active =
-                          sRun.id === selectedRunId && surface === "task";
-                        const isLive =
-                          Boolean(runningRunIds?.has(sRun.id)) ||
-                          sRun.status === "running";
-                        const statusDot = isLive
-                          ? "bg-amber-400 animate-pulse"
-                          : sRun.status === "completed"
-                            ? "bg-emerald-400"
-                            : "bg-zinc-500";
-                        const displayTitle =
-                          (sRun.title && sRun.title.trim()) ||
-                          sRun.goal ||
-                          sRun.target ||
-                          sRun.id.slice(0, 14);
-                        return (
-                          <div
-                            key={sRun.id}
-                            className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs transition-colors duration-150 ${
-                              active
-                                ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-pill-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onSelectStandaloneRun?.(
-                                  item.workspace_path,
-                                  sRun.id,
-                                  displayTitle.slice(0, 18),
-                                )
-                              }
-                              className="flex-1 min-w-0 flex items-center gap-2 text-left"
-                            >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`}
-                              />
-                              {sRun.pinned && (
-                                <Pin className="w-3 h-3 text-amber-400 shrink-0" />
-                              )}
-                              <span
-                                className={`block min-w-0 flex-1 whitespace-nowrap overflow-hidden ${
-                                  Array.from(displayTitle).reduce(
-                                    (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 1 : 0.56),
-                                    0,
-                                  ) > 11
-                                    ? "fade-text-right"
-                                    : ""
-                                }`}
-                              >
-                                {displayTitle}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                runMenuAnchorRef.current = e.currentTarget;
-                                setMenuRun((prev) =>
-                                  prev?.run.id === sRun.id
-                                    ? null
-                                    : {
-                                        run: sRun,
-                                        workspacePath: item.workspace_path,
-                                        isStandalone: true,
-                                      },
-                                );
-                              }}
-                              title="任务操作"
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded-full hover:bg-[var(--bg-popover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-opacity shrink-0"
-                            >
-                              <MoreHorizontal className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        );
-                      })}
-                      {standaloneRuns.length > MAX_VISIBLE_TASKS && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllStandaloneRuns((v) => !v)}
-                          className="w-full mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
-                        >
-                          {showAllStandaloneRuns
-                            ? "收起独立任务"
-                            : `再显示 ${standaloneRuns.length - MAX_VISIBLE_TASKS} 项`}
-                        </button>
-                      )}
-                      </>
+                    {standaloneRuns.length > MAX_VISIBLE_TASKS && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllStandaloneRuns((v) => !v)}
+                        className="w-full mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-card)]/70 hover:bg-[var(--bg-card)] text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                      >
+                        {showAllStandaloneRuns
+                          ? "收起独立任务"
+                          : `再显示 ${standaloneRuns.length - MAX_VISIBLE_TASKS} 项`}
+                      </button>
                     )}
-                  </div>
-                )}
-              </div>
-            </>
-          );
-        })()}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
         {/* Shared Project & Task Popovers / Modals */}
         <PortalPopover

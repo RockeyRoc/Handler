@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Crosshair,
   Flame,
@@ -63,6 +64,15 @@ export const TeamCreateJoinModal: React.FC<TeamCreateJoinModalProps> = ({
     }
   }, [open, initialMode]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const handleCreate = async () => {
@@ -112,25 +122,27 @@ export const TeamCreateJoinModal: React.FC<TeamCreateJoinModalProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-[260] flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
-        className="w-full max-w-lg rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl bg-[var(--bg-canvas)] border border-[var(--border-strong)] shadow-2xl overflow-hidden animate-popover-in"
+        onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* Header + Top Capsule Mode Switcher */}
-        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Users className="w-4 h-4 text-emerald-400" />
+        {/* Header + Top Capsule Mode Switcher (Claude Desktop warm-charcoal editorial style) */}
+        <div className="h-12 px-5 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-[14px] font-medium text-[var(--text-primary)]">
+            <Users className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
             <span>局域网红队协同空间</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
           >
             <X className="w-4 h-4" />
           </button>
@@ -298,6 +310,7 @@ export const TeamCreateJoinModal: React.FC<TeamCreateJoinModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
