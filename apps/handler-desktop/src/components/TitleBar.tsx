@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowRight,
-  ListTodo,
+  List,
   Minus,
   Search,
   Shield,
@@ -12,13 +12,11 @@ import {
   X,
 } from "lucide-react";
 import {
-  listPendingGates,
-  listSubagents,
   windowClose,
   windowMinimize,
   windowToggleMaximize,
 } from "../api/bridge";
-import type { DrawerTab, OrchestrationGate, TeamRoomStatus, TopAppMode } from "../types/handler";
+import type { DrawerTab, TeamRoomStatus, TopAppMode } from "../types/handler";
 
 export interface OpenTabItem {
   id: string;
@@ -71,8 +69,6 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   topAppMode,
   onChangeTopAppMode,
   sidebarWidth = 256,
-  currentSubagentCount,
-  currentBackgroundTaskCount,
   sidebarCollapsed = false,
   onToggleSidebar,
   canGoBack = false,
@@ -86,36 +82,12 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
   onToggleRightDrawer,
   bottomTerminalOpen,
   onToggleBottomTerminal,
-  hasActiveInstall = false,
   onOpenDrawerTab,
   updateDownloadProgress,
 }) => {
   const [isMax, setIsMax] = useState(false);
-  const [pendingGates, setPendingGates] = useState<OrchestrationGate[]>([]);
-  const [subagentCount, setSubagentCount] = useState(0);
 
   const activeTabObj = openTabs.find((t) => t.id === activeTabId) ?? null;
-  const activeRunId = activeTabObj?.runId ?? activeTabId ?? null;
-
-  const refreshOverviewCounts = () => {
-    if (!activeRunId) {
-      setPendingGates([]);
-      setSubagentCount(0);
-      return;
-    }
-    const targetRid = activeRunId;
-    void Promise.all([listPendingGates(targetRid), listSubagents(targetRid)])
-      .then(([gates, subs]) => {
-        setPendingGates(gates);
-        setSubagentCount(subs.length);
-      })
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    refreshOverviewCounts();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRunId]);
 
   const handleMaximize = async () => {
     const next = await windowToggleMaximize();
@@ -286,21 +258,17 @@ export const TitleBar: React.FC<TitleBarProps> = React.memo(({
                 if (isOverviewPanelActive) {
                   onToggleRightDrawer();
                 } else {
-                  refreshOverviewCounts();
                   onOpenDrawerTab?.("overview");
                 }
               }}
               className={`relative p-1.5 rounded-lg transition ${
                 isOverviewPanelActive
-                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-1 ring-[#3b82f6]/75"
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] ring-2 ring-[#2563eb]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
               }`}
-              title={isOverviewPanelActive ? "收起会话进度与概览" : "打开会话进度与概览"}
+              title={isOverviewPanelActive ? "收起会话概述" : "打开会话概述（进度 / 子智能体 / 后台任务）"}
             >
-              <ListTodo className="w-4 h-4 stroke-[1.6]" />
-              {(pendingGates.length > 0 || (currentSubagentCount ?? subagentCount) > 0 || (currentBackgroundTaskCount ?? 0) > 0 || hasActiveInstall) && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[var(--accent-coral)]" />
-              )}
+              <List className="w-4 h-4 stroke-[1.9]" />
             </button>
 
             <button

@@ -424,7 +424,8 @@ impl V080ControlPlane {
             }
             "pentest/dashboard" => {
                 let pid = params.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
-                let tx_count = self.proxy.list_exchanges(Some(pid)).len();
+                let tx_filter = if pid.trim().is_empty() || pid == "*" { None } else { Some(pid) };
+                let tx_count = self.proxy.list_exchanges(tx_filter).len();
                 Some(self.pentest.lock().unwrap().dashboard_snapshot(pid, tx_count).map(|d| json!(d)).map_err(|e| e.to_string()))
             }
             "pentest/graph" => {

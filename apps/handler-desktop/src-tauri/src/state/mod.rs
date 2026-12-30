@@ -3989,6 +3989,7 @@ impl DesktopState {
             prompt_profile: Some("minimal".to_string()),
             policy_file: ws.policy_json_path().is_file().then(|| "policy.json".to_string()),
             layout_version: Some(layout_ver.to_string()),
+            linked_folders: Vec::new(),
         })
     }
 

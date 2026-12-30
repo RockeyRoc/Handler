@@ -2649,17 +2649,9 @@ impl DesktopState {
         let started = Instant::now();
         let server_name = server.name.clone();
         let transport = server.transport.clone();
-        if transport == "builtin_rust" || server_name == "cyberchef" || server_name == "kali_mcp" {
+        if let Some(builtin_srv) = self.resolve_builtin_mcp_server(&server_name) {
             let mut hub = McpHub::empty();
-            if server_name == "cyberchef" {
-                hub.register_builtin(
-                    Arc::clone(&self.cyberchef_server) as Arc<dyn handler_mcp::BuiltinMcpServer>
-                );
-            } else if server_name == "kali_mcp" {
-                hub.register_builtin(
-                    Arc::clone(&self.kali_server) as Arc<dyn handler_mcp::BuiltinMcpServer>
-                );
-            }
+            hub.register_builtin(builtin_srv);
             let tools: Vec<NamespacedTool> = hub.list_tools().into_iter().cloned().collect();
             if !tools.is_empty() {
                 return McpProbeResultDto {

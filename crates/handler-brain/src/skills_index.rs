@@ -1023,72 +1023,32 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> BrainResult<()> {
     Ok(())
 }
 
-/// CyberStrike's 5 security MCP templates decoupled as optional presets (`design_v0_4.md` §6.2).
+/// Built-in Rust security MCP server catalog (all 12 real compiled-in `handler-mcp` servers,
+/// zero broken external npm placeholders).
 pub fn cyberstrike_mcp_templates() -> Vec<McpServerConfig> {
+    let builtin = |name: &str, offline_safe: bool| McpServerConfig {
+        name: name.to_string(),
+        transport: "builtin_rust".to_string(),
+        command: None,
+        args: Vec::new(),
+        url: None,
+        offline_safe,
+        env: BTreeMap::new(),
+        headers: BTreeMap::new(),
+    };
     vec![
-        McpServerConfig {
-            name: "hackbrowser-mcp".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("npx".to_string()),
-            args: vec!["-y".to_string(), "@cyberstrike/hackbrowser-mcp".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::new(),
-            headers: BTreeMap::new(),
-        },
-        McpServerConfig {
-            name: "cve-mcp".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("npx".to_string()),
-            args: vec!["-y".to_string(), "@cyberstrike/cve-mcp".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::new(),
-            headers: BTreeMap::new(),
-        },
-        McpServerConfig {
-            name: "cve-mcp-badchars".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("uvx".to_string()),
-            args: vec!["--from".to_string(), "git+https://github.com/badchars/cve-mcp".to_string(), "cve-mcp".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::from([
-                ("NVD_API_KEY".to_string(), "".to_string()),
-                ("GITHUB_TOKEN".to_string(), "".to_string()),
-            ]),
-            headers: BTreeMap::new(),
-        },
-        McpServerConfig {
-            name: "osint-mcp-server".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("npx".to_string()),
-            args: vec!["-y".to_string(), "@cyberstrike/osint-mcp-server".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::new(),
-            headers: BTreeMap::new(),
-        },
-        McpServerConfig {
-            name: "cloud-audit-mcp".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("npx".to_string()),
-            args: vec!["-y".to_string(), "@cyberstrike/cloud-audit-mcp".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::new(),
-            headers: BTreeMap::new(),
-        },
-        McpServerConfig {
-            name: "github-security-mcp".to_string(),
-            transport: "stdio".to_string(),
-            command: Some("npx".to_string()),
-            args: vec!["-y".to_string(), "@cyberstrike/github-security-mcp".to_string()],
-            url: None,
-            offline_safe: false,
-            env: BTreeMap::from([("GITHUB_TOKEN".to_string(), "".to_string())]),
-            headers: BTreeMap::new(),
-        },
+        builtin("kali_mcp", true),
+        builtin("cyberchef", true),
+        builtin("docker-mcp", true),
+        builtin("cve-mcp", false),
+        builtin("kb-mcp", true),
+        builtin("memory-mcp", true),
+        builtin("aig-mcp-scan", true),
+        builtin("osint-mcp-server", false),
+        builtin("jadx-mcp", true),
+        builtin("trivy-mcp", true),
+        builtin("semgrep-mcp", true),
+        builtin("cloud-audit-mcp", true),
     ]
 }
 

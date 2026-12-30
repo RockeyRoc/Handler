@@ -303,6 +303,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
+  const hostBtnRef = useRef<HTMLButtonElement>(null);
+  const wsBtnRef = useRef<HTMLButtonElement>(null);
   const dragDepthRef = useRef(0);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [registeredAgents, setRegisteredAgents] = useState<AgentProfileDto[]>([]);
@@ -1201,9 +1203,10 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         {/* Top 3-Capsule Binding Bar (Quiet warm-charcoal header strip matching reference composer) */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2 pb-1.5 rounded-t-[20px] bg-transparent border-b border-[var(--divider-hairline)]">
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Capsule 1: Host Environment */}
+            {/* Capsule 1: Host Environment (PortalPopover — fixes Fig 9 overlap/clipping) */}
             <div className="relative">
               <button
+                ref={hostBtnRef}
                 type="button"
                 onClick={() => {
                   setHostMenuOpen((v) => !v);
@@ -1216,36 +1219,42 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
 
-              {hostMenuOpen && (
-                <div className="animate-popover-in absolute left-0 top-9 z-40 w-60 rounded-2xl bg-[var(--bg-popover)] ring-1 ring-[var(--ring-card)] shadow-2xl p-1.5 space-y-0.5">
-                  {hostEnvironments.map((env) => {
-                    const active = env.id === activeHost?.id;
-                    return (
-                      <button
-                        key={env.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectHostEnv(env.id);
-                          setHostMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
-                          active
-                            ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <span className="truncate">{env.label}</span>
-                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <PortalPopover
+                open={hostMenuOpen}
+                anchorRef={hostBtnRef}
+                onClose={() => setHostMenuOpen(false)}
+                placement="auto"
+                offset={6}
+                className="w-64 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+              >
+                {hostEnvironments.map((env) => {
+                  const active = env.id === activeHost?.id;
+                  return (
+                    <button
+                      key={env.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectHostEnv(env.id);
+                        setHostMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
+                        active
+                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="truncate">{env.label}</span>
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </PortalPopover>
             </div>
 
-            {/* Capsule 2: Project Workspace */}
+            {/* Capsule 2: Project Workspace (PortalPopover — fixes Fig 9 overlap/clipping) */}
             <div className="relative">
               <button
+                ref={wsBtnRef}
                 type="button"
                 onClick={() => {
                   setWsMenuOpen((v) => !v);
@@ -1262,47 +1271,52 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
 
-              {wsMenuOpen && (
-                <div className="animate-popover-in absolute left-0 top-9 z-40 w-68 max-h-64 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] ring-1 ring-[var(--ring-card)] shadow-2xl p-1.5 space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectWorkspace("");
-                      setWsMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
-                      !selectedWorkspace
-                        ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <span className="truncate">默认工作目录（自动分会话）</span>
-                    {!selectedWorkspace && <Check className="w-3.5 h-3.5 shrink-0" />}
-                  </button>
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  {workspaces.map((ws) => {
-                    const active = ws.path === selectedWorkspace;
-                    return (
-                      <button
-                        key={ws.path}
-                        type="button"
-                        onClick={() => {
-                          onSelectWorkspace(ws.path);
-                          setWsMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
-                          active
-                            ? "bg-[var(--bg-card)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        <span className="truncate">{ws.display_name || ws.slug}</span>
-                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <PortalPopover
+                open={wsMenuOpen}
+                anchorRef={wsBtnRef}
+                onClose={() => setWsMenuOpen(false)}
+                placement="auto"
+                offset={6}
+                className="w-72 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectWorkspace("");
+                    setWsMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
+                    !selectedWorkspace
+                      ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span className="truncate">默认工作目录（自动分会话）</span>
+                  {!selectedWorkspace && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                {workspaces.map((ws) => {
+                  const active = ws.path === selectedWorkspace;
+                  return (
+                    <button
+                      key={ws.path}
+                      type="button"
+                      onClick={() => {
+                        onSelectWorkspace(ws.path);
+                        setWsMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
+                        active
+                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="truncate">{ws.display_name || ws.slug}</span>
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </PortalPopover>
             </div>
 
             {/* Capsule 3: Air-Gap Egress Lock */}

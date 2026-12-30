@@ -19,8 +19,10 @@ import {
   Plug,
   RefreshCw,
   Scale,
+  Search,
   Settings,
   Sparkles,
+  Trash2,
   Wand2,
   X,
 } from "lucide-react";
@@ -34,10 +36,13 @@ import {
   memoryRead,
   memoryWrite,
   openLocalPath,
+  pickLocalDirectory,
   pickLocalFilesDialog,
+  saveProjectMeta,
   stageWorkspaceFilesFromPaths,
   updateMemoryItem,
 } from "../api/bridge";
+import { PortalPopover } from "./PortalPopover";
 import {
   extractFilesFromDataTransfer,
   isExternalFileDrag,
@@ -187,7 +192,11 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     memory_summary: "",
     goal_url: "",
     goal_prompt: "",
+    linked_folders: [],
   });
+  const [folderMenuOpen, setFolderMenuOpen] = useState(false);
+  const [folderSearch, setFolderSearch] = useState("");
+  const folderBtnRef = useRef<HTMLButtonElement>(null);
   const [memories, setMemories] = useState<SharedMemoryRecord[]>([]);
   const [editingMemory, setEditingMemory] = useState<MemoryEditorDraft | null>(null);
   const [savingMemory, setSavingMemory] = useState(false);
@@ -305,11 +314,13 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
     try {
       const m = await getProjectMeta(workspace.path);
       setMeta({
+        ...m,
         scope: m.scope || "",
         custom_prompt: m.custom_prompt || "",
         memory_summary: isCtf ? "" : m.memory_summary || "",
         goal_url: m.goal_url || "",
         goal_prompt: m.goal_prompt || "",
+        linked_folders: Array.isArray(m.linked_folders) ? m.linked_folders : [],
       });
     } catch {
       // ignore
@@ -580,6 +591,65 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
       );
     });
 
+  const handleAddLinkedFolder = async () => {
+    setFolderMenuOpen(false);
+    const picked = await pickLocalDirectory("选择要关联到此项目的文件夹");
+    if (!picked) return;
+    const norm = picked.trim();
+    if (!norm) return;
+    const existing = Array.isArray(meta.linked_folders) ? meta.linked_folders : [];
+    if (existing.some((p) => p.toLowerCase() === norm.toLowerCase())) {
+      onStatusToast("该文件夹已关联到此项目");
+      return;
+    }
+    const nextMeta: ProjectMetaDto = {
+      ...meta,
+      linked_folders: [...existing, norm],
+    };
+    try {
+      const saved = await saveProjectMeta(workspace.path, nextMeta);
+      setMeta({
+        ...saved,
+        linked_folders: Array.isArray(saved.linked_folders) ? saved.linked_folders : nextMeta.linked_folders,
+      });
+      const baseName = norm.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || norm;
+      onStatusToast(`已关联文件夹「${baseName}」到当前项目`);
+    } catch (e) {
+      onStatusToast(`保存关联文件夹失败: ${String(e)}`);
+    }
+  };
+
+  const handleRemoveLinkedFolder = async (folderPath: string) => {
+    const existing = Array.isArray(meta.linked_folders) ? meta.linked_folders : [];
+    const nextMeta: ProjectMetaDto = {
+      ...meta,
+      linked_folders: existing.filter((p) => p !== folderPath),
+    };
+    try {
+      const saved = await saveProjectMeta(workspace.path, nextMeta);
+      setMeta({
+        ...saved,
+        linked_folders: Array.isArray(saved.linked_folders) ? saved.linked_folders : nextMeta.linked_folders,
+      });
+      onStatusToast("已移除关联文件夹");
+    } catch (e) {
+      onStatusToast(`移除文件夹失败: ${String(e)}`);
+    }
+  };
+
+  const linkedFolders = Array.isArray(meta.linked_folders) ? meta.linked_folders : [];
+  const filteredLinkedFolders = useMemo(() => {
+    const q = folderSearch.trim().toLowerCase();
+    const list = [
+      ...(workspace.source_dir && workspace.source_dir !== workspace.path
+        ? [{ path: workspace.source_dir, removable: false }]
+        : []),
+      ...linkedFolders.map((p) => ({ path: p, removable: true })),
+    ];
+    if (!q) return list;
+    return list.filter((item) => item.path.toLowerCase().includes(q));
+  }, [workspace.source_dir, workspace.path, linkedFolders, folderSearch]);
+
   const hasInstructions = Boolean(
     meta.custom_prompt.trim() || meta.goal_prompt?.trim() || meta.goal_url?.trim(),
   );
@@ -635,6 +705,127 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
 
             {/* Embedded Composer */}
             {composerElement}
+
+            {/* Fig 10 Claude Desktop Multi-Folder Bar (`添加文件夹 ⌄` right below Project Home Composer) */}
+            <div className="flex flex-wrap items-center gap-2 -mt-3 px-1">
+              <button
+                ref={folderBtnRef}
+                type="button"
+                onClick={() => setFolderMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-[var(--bg-card)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+              >
+                <Folder className="w-3.5 h-3.5 text-[var(--text-muted)] stroke-[1.75]" />
+                <span>
+                  {linkedFolders.length > 0 ? `已关联文件夹 (${linkedFolders.length})` : "添加文件夹"}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
+              </button>
+
+              {linkedFolders.slice(0, 4).map((fp) => {
+                const bname = fp.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || fp;
+                return (
+                  <span
+                    key={fp}
+                    className="group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] max-w-[200px]"
+                    title={fp}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void openLocalPath(fp).catch(() => {})}
+                      className="inline-flex items-center gap-1 min-w-0 hover:text-[var(--text-primary)] transition"
+                    >
+                      <Folder className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
+                      <span className="truncate">{bname}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveLinkedFolder(fp)}
+                      className="text-[var(--text-muted)] hover:text-rose-400 transition shrink-0"
+                      title="取消关联"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                );
+              })}
+
+              <PortalPopover
+                open={folderMenuOpen}
+                anchorRef={folderBtnRef}
+                onClose={() => setFolderMenuOpen(false)}
+                placement="auto"
+                offset={6}
+                className="w-[420px] max-w-[90vw] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+              >
+                <div className="px-3 py-2.5 border-b border-[var(--border-subtle)] flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                  <input
+                    value={folderSearch}
+                    onChange={(e) => setFolderSearch(e.target.value)}
+                    placeholder="搜索文件夹"
+                    className="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                  />
+                </div>
+                <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
+                  {filteredLinkedFolders.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+                      暂无已关联的本地文件夹，点击下方按钮添加
+                    </div>
+                  ) : (
+                    filteredLinkedFolders.map((item) => {
+                      const bname = item.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.path;
+                      return (
+                        <div
+                          key={item.path}
+                          className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-[var(--bg-card)] transition"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFolderMenuOpen(false);
+                              void openLocalPath(item.path).catch((e) =>
+                                onStatusToast(`打开文件夹失败: ${String(e)}`),
+                              );
+                            }}
+                            className="flex items-start gap-2.5 min-w-0 flex-1 text-left"
+                          >
+                            <Folder className="w-4 h-4 text-[var(--text-secondary)] shrink-0 mt-0.5 stroke-[1.75]" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                                {bname}
+                              </span>
+                              <span className="block text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                                {item.path}
+                              </span>
+                            </span>
+                          </button>
+                          {item.removable && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveLinkedFolder(item.path)}
+                              className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-400 hover:bg-[var(--bg-canvas)] transition shrink-0"
+                              title="移除此关联文件夹"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="border-t border-[var(--border-subtle)] p-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleAddLinkedFolder()}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+                  >
+                    <FolderPlus className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
+                    <span>添加文件夹</span>
+                  </button>
+                </div>
+              </PortalPopover>
+            </div>
 
             {/* Pentest mode ONLY: Enterprise console statistics dashboard (removed from CTF / Competition mode) */}
             {topAppMode === "pentest" && !isCtf ? (

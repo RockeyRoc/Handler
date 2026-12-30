@@ -848,6 +848,7 @@ export interface ProjectMetaDto {
   prompt_profile?: PromptProfile | null;
   policy_file?: string | null;
   layout_version?: string | null;
+  linked_folders?: string[];
 }
 
 export interface CapabilityCheckpoint {

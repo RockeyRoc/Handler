@@ -86,6 +86,7 @@ import { HostPoolSidebarSection } from "./components/HostPoolSidebarSection";
 import type { HostWorkspaceTab } from "./components/HostsView";
 import { ProfileModal } from "./components/ProfileModal";
 import { ProjectOverview } from "./components/ProjectOverview";
+import { ProjectConsoleDashboard } from "./components/pentest/ProjectConsoleDashboard";
 import {
   ProjectSettingsModal,
   type ProjectSettingsTab,
@@ -3025,21 +3026,44 @@ export function App() {
           }
         }}
         sidebarWidth={sidebarWidth}
-        breadcrumbText={
-          surface === "welcome"
-            ? null
-            : surface === "projects"
-              ? "项目"
-              : surface === "scheduled"
-                ? "定时任务"
-                : activeWsObj
-                  ? `${activeWsObj.display_name || activeWsObj.slug}${
-                      selectedRunId && openTabs.find((t) => t.id === activeTabId)?.label
-                        ? ` / ${openTabs.find((t) => t.id === activeTabId)?.label}`
-                        : ""
-                    }`
-                  : null
-        }
+        breadcrumbText={(() => {
+          if (surface === "welcome") return null;
+          if (surface === "projects") return "项目";
+          if (surface === "scheduled") return "定时任务";
+          if (topAppMode === "pentest" && surface === "project") {
+            const viewLabel =
+              pentestExtraView === "workspace"
+                ? "工作空间"
+                : pentestExtraView === "tools"
+                  ? "工具执行"
+                  : pentestExtraView === "traffic"
+                    ? "流量"
+                    : pentestExtraView === "guard"
+                      ? "防护与审批"
+                      : pentestSubView === "graph"
+                        ? "态势图"
+                        : pentestSubView === "findings"
+                          ? "发现"
+                          : pentestSubView === "assets"
+                            ? "资产"
+                            : "控制台";
+            const entName = pentestAllEnterprises
+              ? "全部企业"
+              : selectedEnterpriseLabel ||
+                activeWsObj?.display_name ||
+                activeWsObj?.slug ||
+                "全部企业";
+            return `${entName} / ${viewLabel}`;
+          }
+          if (activeWsObj) {
+            return `${activeWsObj.display_name || activeWsObj.slug}${
+              selectedRunId && openTabs.find((t) => t.id === activeTabId)?.label
+                ? ` / ${openTabs.find((t) => t.id === activeTabId)?.label}`
+                : ""
+            }`;
+          }
+          return null;
+        })()}
         runningRunIds={runningRunIds}
         currentSubagentCount={selectedRunId ? subagents.length : 0}
         currentBackgroundTaskCount={
@@ -3621,8 +3645,8 @@ export function App() {
             resizingLeft ? "pointer-events-none select-none" : ""
           }`}
         >
-          {/* Center-only Open Task Tabs ONLY on 新任务 (welcome) and 项目 (project) — hidden on 主机/武器库/知识库/设置 (Figure 1) */}
-          {(surface === "welcome" || surface === "project") && openTabs.length > 0 && (
+          {/* Ghost openTabs strip removed from `project` / pentest console (fixes Fig 12 header overlap) */}
+          {surface === "welcome" && openTabs.length > 0 && (
             <div className="h-11 shrink-0 px-4 flex items-center gap-1.5 overflow-x-auto no-scrollbar fade-scroll-right bg-[var(--bg-canvas)]">
               {openTabs.map((tab) => {
                 const isLive = runningRunIds.has(tab.runId);
@@ -3793,7 +3817,9 @@ export function App() {
 
           {surface === "project" && pentestExtraView === "workspace" && (
             <WorkspaceManagerView
-              workspaces={bootstrap.workspaces}
+              workspaces={bootstrap.workspaces.filter(
+                (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+              )}
               activeWorkspace={activeWsObj ?? null}
               allEnterprises={pentestAllEnterprises || !activeWsObj}
               onStatusToast={pushToast}
@@ -3904,15 +3930,59 @@ export function App() {
                 </Suspense>
               );
             }
+            // Fig 12 Fix: When Pentest Mode + `全部企业` is active, render a clean Global All-Enterprises Console
+            // (NO single-project WSL path, NO leaked single-project right-column files or memories!)
+            if (topAppMode === "pentest" && pentestAllEnterprises) {
+              const pentestProjCount = bootstrap.workspaces.filter(
+                (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+              ).length;
+              return (
+                <div
+                  key="pentest-all-enterprises-console"
+                  className="h-full overflow-y-auto bg-[var(--bg-canvas)] px-7 py-6 animate-view-enter"
+                >
+                  <div className="max-w-[1160px] mx-auto space-y-5">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                      <div>
+                        <h1 className="font-editorial-serif text-[28px] sm:text-[32px] font-normal text-[var(--text-primary)] tracking-[-0.015em] leading-tight">
+                          全部企业
+                        </h1>
+                        <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                          渗透评估全局控制台 · 聚合 {pentestProjCount} 个渗透项目与全部资产目标
+                        </p>
+                      </div>
+                    </div>
+
+                    {composerElement}
+
+                    <ProjectConsoleDashboard
+                      projectId="*"
+                      projectMode="pentest"
+                      runs={runs}
+                      onSelectRun={(runId) => {
+                        void openTaskSurface(
+                          selectedWorkspace || effectiveProjectWs.path,
+                          runId,
+                          runs.find((r) => r.id === runId)?.goal.slice(0, 18),
+                        );
+                      }}
+                      onNavigateWorkbench={(view) => {
+                        setPentestSubView(view);
+                        setSurface("project");
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            }
+
             return (
               <ProjectOverview
                 key={JSON.stringify([effectiveProjectWs.path, effectiveProjectWs.project_mode, topAppMode, pentestAllEnterprises])}
                 workspace={
-                  pentestAllEnterprises && topAppMode === "pentest"
-                    ? { ...effectiveProjectWs, display_name: "全部企业" }
-                    : selectedEnterpriseLabel && topAppMode === "pentest"
-                      ? { ...effectiveProjectWs, display_name: selectedEnterpriseLabel }
-                      : effectiveProjectWs
+                  selectedEnterpriseLabel && topAppMode === "pentest"
+                    ? { ...effectiveProjectWs, display_name: selectedEnterpriseLabel }
+                    : effectiveProjectWs
                 }
                 topAppMode={topAppMode}
                 showAssetGraph={showAssetGraph}

@@ -202,10 +202,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [standaloneOpen, setStandaloneOpen] = useState(true);
   const [pentestChatsOpen, setPentestChatsOpen] = useState(true);
-  const [pentestChatFilterOpen, setPentestChatFilterOpen] = useState(false);
-  const [pentestChatQuery, setPentestChatQuery] = useState("");
   const [showAllStandaloneRuns, setShowAllStandaloneRuns] = useState(false);
-  const MAX_VISIBLE_TASKS = 5;
+  const [expandedAllRunsByProject, setExpandedAllRunsByProject] = useState<Record<string, boolean>>({});
+  const MAX_VISIBLE_TASKS = 6;
   const projectWorkspaces = workspaces.filter((w) => !w.is_standalone);
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const spaceMenuRef = useRef<HTMLDivElement>(null);
@@ -217,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [registeredCompanies, setRegisteredCompanies] = useState<PentestCompanyDto[]>([]);
   const pentestProjectBtnRef = useRef<HTMLButtonElement>(null);
 
-  // Claude Desktop style (Figs 2/3/4): 1st click expands + opens Project Home; 2nd click collapses + stays on Project Home
+  // Claude Desktop Fig 8: 3-state project tree expand/collapse
   const [expandedProjectPaths, setExpandedProjectPaths] = useState<Record<string, boolean>>({});
   const [projectRunsCache, setProjectRunsCache] = useState<Record<string, RunRecord[]>>({});
 
@@ -227,12 +226,49 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     }
   }, [selectedWorkspace, runs]);
 
+  // Aggregate ALL pentest projects' conversations when `全部企业` is active in Pentest mode
+  const pentestWsPathsSig = useMemo(
+    () => projectWorkspaces.map((w) => w.path).join("|"),
+    [projectWorkspaces],
+  );
+  useEffect(() => {
+    if (topAppMode !== "pentest" || !pentestAllEnterprises || projectWorkspaces.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      projectWorkspaces.map(async (ws) => {
+        try {
+          const list = await listRuns(ws.path);
+          return [ws.path, list] as const;
+        } catch {
+          return [ws.path, [] as RunRecord[]] as const;
+        }
+      }),
+    ).then((pairs) => {
+      if (cancelled) return;
+      setProjectRunsCache((prev) => {
+        const next = { ...prev };
+        for (const [p, list] of pairs) {
+          next[p] = list;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topAppMode, pentestAllEnterprises, pentestWsPathsSig]);
+
   useEffect(() => {
     if (topAppMode !== "pentest") return;
     let cancelled = false;
-    const pid = selectedWorkspace
-      ? projectWorkspaces.find((w) => w.path === selectedWorkspace)?.slug || "*"
-      : "*";
+    const pid = pentestAllEnterprises
+      ? "*"
+      : selectedWorkspace
+        ? projectWorkspaces.find((w) => w.path === selectedWorkspace)?.slug || "*"
+        : "*";
     void v080Rpc<PentestCompanyDto[]>("pentest/company/list", { project_id: pid })
       .then((list) => {
         if (!cancelled && Array.isArray(list)) setRegisteredCompanies(list);
@@ -241,12 +277,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     return () => {
       cancelled = true;
     };
-  }, [topAppMode, pentestProjectMenuOpen, selectedWorkspace, projectWorkspaces.length]);
+  }, [topAppMode, pentestAllEnterprises, pentestProjectMenuOpen, selectedWorkspace, projectWorkspaces.length]);
 
-  const toggleProjectTreeExpand = (wsPath: string) => {
-    const nextOpen = !expandedProjectPaths[wsPath];
-    setExpandedProjectPaths((prev) => ({ ...prev, [wsPath]: nextOpen }));
-    if (nextOpen) {
+  const handleClaudeProjectClick = (wsPath: string) => {
+    const isExpanded = Boolean(expandedProjectPaths[wsPath]);
+    const isOnProjectHome = surface === "project" && selectedWorkspace === wsPath;
+    if (isExpanded && isOnProjectHome) {
+      // Fig 8: Already on this project's Home while expanded -> collapse child list
+      setExpandedProjectPaths((prev) => ({ ...prev, [wsPath]: false }));
+      return;
+    }
+    if (!isExpanded) {
+      setExpandedProjectPaths((prev) => ({ ...prev, [wsPath]: true }));
       if (wsPath === selectedWorkspace) {
         setProjectRunsCache((prev) => ({ ...prev, [wsPath]: runs }));
       } else {
@@ -255,6 +297,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           .catch(() => {});
       }
     }
+    onSelectWorkspaceProject(wsPath);
   };
 
   const filteredEnterprises = useMemo(() => {
@@ -277,12 +320,33 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     return dedup.filter((c) => `${c.name} ${c.raw_scope}`.toLowerCase().includes(q));
   }, [registeredCompanies, projectWorkspaces, enterpriseQuery]);
 
-  // Pentest mode flat conversation list (Fig 8): merges active enterprise runs + pentest standalone runs
+  // Pentest mode flat conversation list: when `全部企业` is active, aggregates ALL pentest projects' conversations!
   const pentestConversationItems = useMemo(() => {
-    const byId = new Map<string, { run: RunRecord; workspacePath: string; isStandalone: boolean }>();
-    for (const r of runs) {
-      if (archivedRunIds?.has(r.id)) continue;
-      byId.set(r.id, { run: r, workspacePath: selectedWorkspace, isStandalone: false });
+    const byId = new Map<
+      string,
+      { run: RunRecord; workspacePath: string; isStandalone: boolean; projectLabel?: string }
+    >();
+    if (pentestAllEnterprises) {
+      for (const ws of projectWorkspaces) {
+        const wsRuns = ws.path === selectedWorkspace ? runs : (projectRunsCache[ws.path] ?? []);
+        const pLabel = ws.display_name || ws.slug;
+        for (const r of wsRuns) {
+          if (archivedRunIds?.has(r.id)) continue;
+          if (!byId.has(r.id)) {
+            byId.set(r.id, {
+              run: r,
+              workspacePath: ws.path,
+              isStandalone: ws.path !== selectedWorkspace,
+              projectLabel: pLabel,
+            });
+          }
+        }
+      }
+    } else {
+      for (const r of runs) {
+        if (archivedRunIds?.has(r.id)) continue;
+        byId.set(r.id, { run: r, workspacePath: selectedWorkspace, isStandalone: false });
+      }
     }
     for (const item of standaloneRuns) {
       if (!byId.has(item.run.id)) {
@@ -293,20 +357,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         });
       }
     }
-    const q = pentestChatQuery.trim().toLowerCase();
-    return Array.from(byId.values())
-      .filter((entry) => {
-        if (!q) return true;
-        const t = `${entry.run.title || ""} ${entry.run.goal || ""} ${entry.run.target || ""}`.toLowerCase();
-        return t.includes(q);
-      })
-      .sort((a, b) => {
-        if (Boolean(a.run.pinned) !== Boolean(b.run.pinned)) {
-          return a.run.pinned ? -1 : 1;
-        }
-        return String(b.run.created_at || "").localeCompare(String(a.run.created_at || ""));
-      });
-  }, [runs, standaloneRuns, selectedWorkspace, archivedRunIds, pentestChatQuery]);
+    return Array.from(byId.values()).sort((a, b) => {
+      if (Boolean(a.run.pinned) !== Boolean(b.run.pinned)) {
+        return a.run.pinned ? -1 : 1;
+      }
+      return String(b.run.created_at || "").localeCompare(String(a.run.created_at || ""));
+    });
+  }, [
+    pentestAllEnterprises,
+    projectWorkspaces,
+    projectRunsCache,
+    runs,
+    standaloneRuns,
+    selectedWorkspace,
+    archivedRunIds,
+  ]);
 
   const [menuWs, setMenuWs] = useState<WorkspaceSummaryDto | null>(null);
   const menuAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -1182,13 +1247,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             )}
           </div>
         ) : topAppMode === "pentest" ? (
-          /* Fig 7 & 8: Pentest mode shows ONLY conversations below nav (enterprise selection is handled in top dropdown) */
-          <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between gap-1 px-1.5">
+          /* Fig 4: Clean borderless `最近对话` header (NO border, NO filter icon); aggregates ALL pentest projects under `全部企业` */
+          <div className="space-y-1.5 pt-1">
+            <div className="px-2 py-0.5">
               <button
                 type="button"
                 onClick={() => setPentestChatsOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-card)]/60 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
               >
                 <span>最近对话</span>
                 {pentestChatsOpen ? (
@@ -1197,43 +1262,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                   <ChevronRight className="w-3 h-3" />
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPentestChatFilterOpen((v) => !v);
-                  if (pentestChatFilterOpen) setPentestChatQuery("");
-                }}
-                className={`p-1.5 rounded-lg transition ${
-                  pentestChatFilterOpen || pentestChatQuery.trim()
-                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-                }`}
-                title="筛选渗透对话"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              </button>
             </div>
-
-            {pentestChatFilterOpen && (
-              <div className="px-1">
-                <input
-                  autoFocus
-                  value={pentestChatQuery}
-                  onChange={(e) => setPentestChatQuery(e.target.value)}
-                  placeholder="筛选对话标题或目标..."
-                  className="w-full px-3 py-1.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
-                />
-              </div>
-            )}
 
             {pentestChatsOpen && (
               <div className="space-y-0.5">
                 {pentestConversationItems.length === 0 ? (
                   <div className="px-3 py-2 text-[11.5px] text-[var(--text-muted)]">
-                    {pentestChatQuery.trim() ? "无匹配对话" : "暂无渗透对话"}
+                    暂无渗透对话
                   </div>
                 ) : (
-                  pentestConversationItems.slice(0, 30).map((entry) => {
+                  pentestConversationItems.slice(0, 40).map((entry) => {
                     const pRun = entry.run;
                     const active = pRun.id === selectedRunId && surface === "task";
                     const isLive =
@@ -1245,7 +1283,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                       pRun.id.slice(0, 14);
                     return (
                       <div
-                        key={pRun.id}
+                        key={`${entry.workspacePath}::${pRun.id}`}
                         className={`group relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[12.5px] transition-colors duration-150 ${
                           active
                             ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium"
@@ -1255,7 +1293,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => {
-                            if (entry.isStandalone && onSelectStandaloneRun) {
+                            if (
+                              (entry.isStandalone || entry.workspacePath !== selectedWorkspace) &&
+                              onSelectStandaloneRun
+                            ) {
                               onSelectStandaloneRun(
                                 entry.workspacePath,
                                 pRun.id,
@@ -1266,6 +1307,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                             }
                           }}
                           className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                          title={entry.projectLabel ? `${entry.projectLabel} · ${displayTitle}` : displayTitle}
                         >
                           {isLive && (
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
@@ -1276,6 +1318,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           <span className="block min-w-0 flex-1 truncate">
                             {displayTitle}
                           </span>
+                          {pentestAllEnterprises && entry.projectLabel && (
+                            <span className="text-[10px] text-[var(--text-muted)] shrink-0 max-w-[64px] truncate">
+                              {entry.projectLabel}
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -1391,10 +1438,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                         >
                           <button
                             type="button"
-                            onClick={() => {
-                              toggleProjectTreeExpand(ws.path);
-                              onSelectWorkspaceProject(ws.path);
-                            }}
+                            onClick={() => handleClaudeProjectClick(ws.path)}
                             className="flex-1 min-w-0 flex items-center gap-2 text-left"
                           >
                             <Box className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] stroke-[1.75]" />
@@ -1430,7 +1474,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           </div>
                         </div>
 
-                        {/* Claude Fig 2/3: Subtle 1px left vertical guide + nested child sessions */}
+                        {/* Claude Fig 8: Subtle 1px left vertical guide + nested child sessions (max 6 visible + collapse toggle) */}
                         <AnimatePresence initial={false}>
                           {isExpanded && childRuns.length > 0 && (
                             <motion.div
@@ -1441,7 +1485,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                               className="overflow-hidden"
                             >
                               <div className="ml-4 pl-3 border-l border-[var(--border-subtle)] space-y-0.5 py-1">
-                                {childRuns.slice(0, 12).map((cRun) => {
+                                {(expandedAllRunsByProject[ws.path]
+                                  ? childRuns
+                                  : childRuns.slice(0, MAX_VISIBLE_TASKS)
+                                ).map((cRun) => {
                                   const runActive =
                                     cRun.id === selectedRunId &&
                                     ws.path === selectedWorkspace &&
@@ -1505,6 +1552,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                                     </div>
                                   );
                                 })}
+                                {childRuns.length > MAX_VISIBLE_TASKS && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedAllRunsByProject((prev) => ({
+                                        ...prev,
+                                        [ws.path]: !prev[ws.path],
+                                      }))
+                                    }
+                                    className="w-full px-2 py-1 rounded-lg text-left text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
+                                  >
+                                    {expandedAllRunsByProject[ws.path]
+                                      ? "收起任务列表"
+                                      : `展开其余 ${childRuns.length - MAX_VISIBLE_TASKS} 项`}
+                                  </button>
+                                )}
                               </div>
                             </motion.div>
                           )}

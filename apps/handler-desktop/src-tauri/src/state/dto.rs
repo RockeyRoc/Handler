@@ -328,6 +328,8 @@ pub struct ProjectMetaDto {
     pub policy_file: Option<String>,
     #[serde(default)]
     pub layout_version: Option<String>,
+    #[serde(default)]
+    pub linked_folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

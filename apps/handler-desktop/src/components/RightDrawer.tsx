@@ -20,6 +20,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  Globe,
   Layers,
   Maximize2,
   MessageSquare,
@@ -499,13 +500,24 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     { uid: "tab_new_0", kind: "new_tab", label: "新标签页" },
   ]);
   const [activeLauncherUid, setActiveLauncherUid] = useState<string>("tab_new_0");
-  const [subagentsFocused, setSubagentsFocused] = useState<boolean>(false);
+  const [draggedTabUid, setDraggedTabUid] = useState<string | null>(null);
+  const [dragOverTabUid, setDragOverTabUid] = useState<string | null>(null);
   const [launcherSearch, setLauncherSearch] = useState("");
   const [filesFilterQuery, setFilesFilterQuery] = useState("");
   const [pendingBrowserUrl, setPendingBrowserUrl] = useState<{ url: string; nonce: number } | null>(null);
   const [launcherMoreOpen, setLauncherMoreOpen] = useState(false);
-  const [drawerExpandedWide, setDrawerExpandedWide] = useState(false);
+  const [drawerFullscreen, setDrawerFullscreen] = useState(false);
+  const [overviewBgOpen, setOverviewBgOpen] = useState(false);
   const prevExternalTabRef = useRef<DrawerTab>(activeTab);
+
+  useEffect(() => {
+    if (!drawerFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerFullscreen]);
 
   const normalizeLauncherUrl = (raw: string): string | null => {
     const q = raw.trim();
@@ -529,7 +541,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
       case "terminal":
         return "终端";
       case "browser":
-        return "页面";
+        return "浏览器";
       case "files":
         return "文件";
       case "subagents":
@@ -539,18 +551,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
       case "background_tasks":
         return "后台任务";
       default:
-        return "会话概览";
+        return "概述";
     }
   };
 
   const openOrFocusLauncherKind = (kind: DrawerTab, replaceCurrentIfBlank = true) => {
     onSelectTab(kind);
-    // Fig 9 fix: Subagents has a dedicated left-header button; never spawn a duplicate `子智能体 ×` tab pill!
-    if (kind === "subagents") {
-      setSubagentsFocused(true);
-      return;
-    }
-    setSubagentsFocused(false);
     setDrawerTabs((prev) => {
       const existing = prev.find((t) => t.kind === kind);
       if (existing) {
@@ -571,7 +577,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   };
 
   const addNewLauncherTab = () => {
-    setSubagentsFocused(false);
     const uid = `tab_new_${Date.now()}`;
     setDrawerTabs((prev) => [...prev, { uid, kind: "new_tab", label: "新标签页" }]);
     setActiveLauncherUid(uid);
@@ -597,14 +602,27 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
     });
   };
 
+  const reorderLauncherTabs = (fromUid: string, toUid: string) => {
+    if (!fromUid || !toUid || fromUid === toUid) return;
+    setDrawerTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.uid === fromUid);
+      const toIdx = prev.findIndex((t) => t.uid === toUid);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
+
   const launchUrlInBrowser = (url: string) => {
     setPendingBrowserUrl({ url, nonce: Date.now() });
     openOrFocusLauncherKind("browser", true);
     setLauncherSearch("");
-    onStatusToast(`正在页面中打开 ${url}`);
+    onStatusToast(`正在内置浏览器中打开 ${url}`);
   };
 
-  // Sync external tab requests (e.g. clicking "侧聊" / "子智能体" / "终端" / "会话概览" from outside)
+  // Sync external tab requests (e.g. clicking "侧聊" / "子智能体" / "终端" / "概述" from outside)
   React.useEffect(() => {
     if (prevExternalTabRef.current !== activeTab) {
       prevExternalTabRef.current = activeTab;
@@ -615,9 +633,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const activeLauncherTab =
     drawerTabs.find((t) => t.uid === activeLauncherUid) ?? drawerTabs[0];
-  const effectiveRenderKind: "new_tab" | DrawerTab = subagentsFocused
-    ? "subagents"
-    : (activeLauncherTab?.kind ?? "new_tab");
+  const effectiveRenderKind: "new_tab" | DrawerTab = activeLauncherTab?.kind ?? "new_tab";
 
   React.useEffect(() => {
     if (!runId) {
@@ -1355,80 +1371,81 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
 
   const ptySessionKey = `conv:${graph?.run.id || workspacePath || "default"}`;
 
-  const effectiveDrawerW = drawerExpandedWide ? Math.max(width, 640) : width;
-
   return (
     <AnimatePresence initial={false}>
       {open && (
         <motion.aside
           key="right-drawer-animated"
           ref={drawerRef as React.Ref<HTMLElement>}
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: effectiveDrawerW, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
+          initial={drawerFullscreen ? { opacity: 0 } : { width: 0, opacity: 0 }}
+          animate={drawerFullscreen ? { width: "100vw", opacity: 1 } : { width, opacity: 1 }}
+          exit={drawerFullscreen ? { opacity: 0 } : { width: 0, opacity: 0 }}
           transition={
             isResizing
               ? { duration: 0 }
               : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
           }
-          className={`shrink-0 h-full bg-[var(--bg-canvas)] border-l border-[var(--border-subtle)] overflow-hidden min-w-0 will-change-[width,opacity] ${
-            isResizing ? "pointer-events-none select-none transition-none" : ""
-          }`}
+          className={
+            drawerFullscreen
+              ? "fixed inset-0 z-[180] bg-[var(--bg-canvas)] overflow-hidden min-w-0 flex flex-col"
+              : `shrink-0 h-full bg-[var(--bg-canvas)] border-l border-[var(--border-subtle)] overflow-hidden min-w-0 will-change-[width,opacity] ${
+                  isResizing ? "pointer-events-none select-none transition-none" : ""
+                }`
+          }
         >
-          {/* Fixed inner width prevents text wrapping jitter during smooth horizontal glide */}
-          <div style={{ width: `${effectiveDrawerW}px` }} className="h-full flex flex-col overflow-hidden min-w-0">
-          {/* Fig 9 Fixed Header: [🤖 子智能体 (toggle)] | [Tab Pills] [+] | [⤢] [◫] — Zero duplicate Subagents tab */}
+          {/* Fixed inner width prevents text wrapping jitter during smooth horizontal glide; full width in fullscreen */}
+          <div style={drawerFullscreen ? { width: "100%" } : { width: `${width}px` }} className="h-full flex flex-col overflow-hidden min-w-0">
+          {/* v0.9.12 Fig 1: Draggable Multi-Tab Header (NO fixed Subagents button) + Fullscreen Toggle */}
           <div className="h-10 px-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/50">
-            {/* Left: Subagents dedicated toggle (never spawns duplicate pill) */}
-            <button
-              type="button"
-              onClick={() => {
-                if (subagentsFocused) {
-                  setSubagentsFocused(false);
-                  if (activeLauncherTab && activeLauncherTab.kind !== "new_tab") {
-                    onSelectTab(activeLauncherTab.kind);
-                  }
-                } else {
-                  setSubagentsFocused(true);
-                  onSelectTab("subagents");
-                }
-              }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] whitespace-nowrap shrink-0 transition ${
-                subagentsFocused
-                  ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] font-medium border border-[var(--border-subtle)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
-              }`}
-              title={subagentsFocused ? "返回工作区标签页" : "查看子智能体会话"}
-            >
-              <Bot className="w-3.5 h-3.5 stroke-[1.75]" />
-              <span>子智能体</span>
-              {activeSubagentCount > 0 && (
-                <span className="px-1.5 py-0 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-primary)]">
-                  {activeSubagentCount}
-                </span>
-              )}
-            </button>
-
-            {/* Center: Dynamic closable tab pills + '+' new tab button */}
+            {/* Draggable closable tab pills + '+' new tab button */}
             <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar">
               {drawerTabs.map((t) => {
-                const isAct = !subagentsFocused && t.uid === activeLauncherTab?.uid;
+                const isAct = t.uid === activeLauncherTab?.uid;
+                const isDropTarget = dragOverTabUid === t.uid && draggedTabUid !== t.uid;
                 return (
                   <div
                     key={t.uid}
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedTabUid(t.uid);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", t.uid);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggedTabUid || draggedTabUid === t.uid) return;
+                      e.preventDefault();
+                      setDragOverTabUid(t.uid);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTabUid === t.uid) setDragOverTabUid(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedTabUid) {
+                        reorderLauncherTabs(draggedTabUid, t.uid);
+                      }
+                      setDraggedTabUid(null);
+                      setDragOverTabUid(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedTabUid(null);
+                      setDragOverTabUid(null);
+                    }}
                     onClick={() => {
-                      setSubagentsFocused(false);
                       setActiveLauncherUid(t.uid);
                       if (t.kind !== "new_tab") onSelectTab(t.kind);
                     }}
-                    className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[12px] cursor-pointer whitespace-nowrap shrink-0 transition ${
-                      isAct
-                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                    className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[12px] cursor-grab active:cursor-grabbing whitespace-nowrap shrink-0 transition ${
+                      isDropTarget
+                        ? "ring-1 ring-[#3b82f6] bg-[var(--bg-pill-selected)]"
+                        : isAct
+                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
                     }`}
+                    title="拖动可调整标签顺序"
                   >
                     {t.kind === "new_tab" && <Plus className="w-3 h-3 text-[var(--text-muted)]" />}
-                    <span className="max-w-[96px] truncate">{t.label}</span>
+                    <span className="max-w-[104px] truncate">{t.label}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1453,15 +1470,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               </button>
             </div>
 
-            {/* Right: Expand + Reset to launcher */}
+            {/* Right: True Fullscreen Toggle + Reset to launcher */}
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => setDrawerExpandedWide((v) => !v)}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)] transition"
-                title={drawerExpandedWide ? "还原宽度" : "加宽右侧栏"}
+                onClick={() => setDrawerFullscreen((v) => !v)}
+                className={`p-1.5 rounded-lg transition ${
+                  drawerFullscreen
+                    ? "bg-[var(--bg-pill-selected)] text-[var(--text-primary)] ring-1 ring-[var(--border-strong)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-pill-hover)]"
+                }`}
+                title={drawerFullscreen ? "退出全屏 (Esc)" : "全屏展开工作区"}
               >
-                {drawerExpandedWide ? (
+                {drawerFullscreen ? (
                   <Minimize2 className="w-3.5 h-3.5" />
                 ) : (
                   <Maximize2 className="w-3.5 h-3.5" />
@@ -1470,7 +1491,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => {
-                  setSubagentsFocused(false);
                   const existingBlank = drawerTabs.find((t) => t.kind === "new_tab");
                   if (existingBlank) {
                     setActiveLauncherUid(existingBlank.uid);
@@ -1656,7 +1676,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       )}
                     </div>
 
-                    {/* Image 4: Clean 4-tile launcher grid (`侧边聊天`, `终端`, `页面`, `文件`) */}
+                    {/* v0.9.12 Fig 1: Clean 4-tile launcher grid (`侧边聊天`, `终端`, `浏览器`, `文件`) */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       {[
                         {
@@ -1671,8 +1691,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                         },
                         {
                           kind: "browser" as DrawerTab,
-                          label: "页面",
-                          Icon: FileText,
+                          label: "浏览器",
+                          Icon: Globe,
                         },
                         {
                           kind: "files" as DrawerTab,
@@ -1713,6 +1733,144 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
             )}
             {effectiveRenderKind === "overview" && (
               <div className="h-full overflow-y-auto overflow-x-hidden p-3.5 space-y-2.5 text-xs min-w-0 max-w-full break-words">
+                {/* 0A. Fig 7 Claude/Handler Style: 子智能体 Card */}
+                <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
+                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openOrFocusLauncherKind("subagents", false)}
+                      className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:opacity-85 transition"
+                    >
+                      <span>子智能体</span>
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)]">
+                        {subagents.length}
+                      </span>
+                      {activeSubagentCount > 0 && (
+                        <span className="text-[10px] font-mono text-amber-400">
+                          {activeSubagentCount} 运行中
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRefreshSubagents?.();
+                        openOrFocusLauncherKind("subagents", false);
+                      }}
+                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    >
+                      详情
+                    </button>
+                  </div>
+                  {subagents.length === 0 ? (
+                    <div className="px-3.5 pb-3 text-[11.5px] text-[var(--text-muted)]">
+                      当前会话暂无委派子智能体
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                      {subagents.slice(0, 8).map((sa) => {
+                        const stLow = (sa.status || "").toLowerCase();
+                        const isRun = stLow === "running" || stLow === "queued" || stLow === "active";
+                        const isErr = stLow === "failed" || stLow === "error";
+                        return (
+                          <button
+                            key={sa.dispatch_id}
+                            type="button"
+                            onClick={() => openOrFocusLauncherKind("subagents", false)}
+                            className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--bg-card-hover)] transition"
+                          >
+                            {isRun ? (
+                              <span className="w-3.5 h-3.5 rounded-full border-2 border-[var(--text-secondary)] border-t-transparent animate-spin shrink-0" />
+                            ) : isErr ? (
+                              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 stroke-[1.75]" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 stroke-[1.6]" />
+                            )}
+                            <span className="flex-1 min-w-0 truncate text-[12.5px] text-[var(--text-primary)]">
+                              {sa.objective || sa.worker_kind || sa.task_id}
+                            </span>
+                            {isRun && (
+                              <span className="text-[10px] font-mono text-amber-400 shrink-0">
+                                运行中
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 0B. Fig 7 Claude/Handler Style: 后台任务 Collapsible Box */}
+                <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setOverviewBgOpen((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-card-hover)] transition"
+                  >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
+                      <span>后台任务</span>
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)]">
+                        {backgroundTasks.length}
+                      </span>
+                    </span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${
+                        overviewBgOpen ? "rotate-90" : ""
+                      }`}
+                    />
+                  </button>
+                  {overviewBgOpen && (
+                    <div className="border-t border-[var(--border-subtle)]">
+                      {backgroundTasks.length === 0 ? (
+                        <div className="px-3.5 py-3 text-[11.5px] text-[var(--text-muted)]">
+                          当前暂无后台运行任务
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                          {backgroundTasks.slice(0, 8).map((bg) => {
+                            const isRun = bg.status === "running";
+                            return (
+                              <button
+                                key={bg.id}
+                                type="button"
+                                onClick={() => {
+                                  if (onOpenBackgroundTask) onOpenBackgroundTask(bg);
+                                  else openOrFocusLauncherKind("background_tasks", false);
+                                }}
+                                className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-card-hover)] transition"
+                              >
+                                <span className="inline-flex items-center gap-2 min-w-0">
+                                  {isRun ? (
+                                    <span className="w-3 h-3 rounded-full border-2 border-[var(--accent-coral)] border-t-transparent animate-spin shrink-0" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 stroke-[1.6]" />
+                                  )}
+                                  <span className="truncate text-[12px] text-[var(--text-primary)]">
+                                    {bg.title || bg.command || bg.id}
+                                  </span>
+                                </span>
+                                <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                                  {bg.status}
+                                </span>
+                              </button>
+                            );
+                          })}
+                          {backgroundTasks.length > 8 && (
+                            <button
+                              type="button"
+                              onClick={() => openOrFocusLauncherKind("background_tasks", false)}
+                              className="w-full px-3.5 py-2 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition"
+                            >
+                              查看全部 {backgroundTasks.length} 个后台任务 →
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {/* 1. 步骤 (Antigravity Step-by-Step Plan Mode) */}
                 <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
                   <button

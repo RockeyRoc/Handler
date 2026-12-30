@@ -1,5 +1,5 @@
 {
-  "version": "0.9.11",
+  "version": "0.9.12",
   "license": "Apache-2.0",
   "count": 105,
   "skills": [
@@ -29,7 +29,7 @@
         "macos"
       ],
       "author": "Handler Official",
-      "version": "0.9.11",
+      "version": "0.9.12",
       "examples": [
         "使用 /skillopt 将当前会话中已验证的关键复现步骤提炼为标准 SKILL.md",
         "使用 /skillopt 审查并精炼目标技能的触发条件与验证门禁"

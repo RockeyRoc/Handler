@@ -193,6 +193,7 @@ impl ToolRegistry {
             ("tshark", "TShark", "tshark", ToolCategory::TrafficAux, "tshark -r capture.pcap -Y http -T fields -e http.request.uri", "PCAP 流量解码与特征提取", Some("--version")),
             ("tcpdump", "tcpdump", "tcpdump", ToolCategory::TrafficAux, "tcpdump -i any -w capture.pcap", "轻量级命令行网络抓包工具", None),
             ("burpsuite", "Burp Suite", "burpsuite", ToolCategory::TrafficAux, "burpsuite", "Web 安全测试代理、Repeater 与 Intruder 套件", None),
+            ("yakit", "Yakit (Yaklang)", "yakit", ToolCategory::TrafficAux, "yakit", "交互式安全测试平台、MITM 抓包、Web Fuzzer 与插件联动套件", Some("--version")),
             ("jq", "jq", "jq", ToolCategory::TrafficAux, "jq .", "高速命令行 JSON 数据过滤与解析", None),
             ("python3", "Python 3 (pwntools / 武器库运行时)", "python3", ToolCategory::TrafficAux, "python3 -q", "PoC/Exploit 脚本与 pwntools/angr 运行环境", Some("--version")),
             ("docker", "Docker CLI", "docker", ToolCategory::TrafficAux, "docker ps", "隔离安全容器沙箱与靶机运行环境", Some("--version")),

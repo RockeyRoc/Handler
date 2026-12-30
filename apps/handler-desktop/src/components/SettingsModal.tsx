@@ -102,7 +102,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: "developer_about",
     group: "开发者与关于",
     label: "关于",
-    keywords: "about developer dump prompts 版本 0.9.11 更新 日志",
+    keywords: "about developer dump prompts 版本 0.9.12 更新 日志",
     icon: <Info className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "about",
   },
@@ -587,49 +587,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
 
-                  {/* Per-Model Bar Chart */}
+                  {/* Claude-style Model Usage Cards Grid when switched to Box/Table icon */}
                   {usageViewMode === "table" && (
                     <div className="pt-2">
                       {(() => {
                         const modelBars = globalUsage?.by_model ?? [];
-                        const maxModelTok = Math.max(
+                        const grandTotal = Math.max(
                           1,
-                          ...modelBars.map((m) => m.input_tokens + m.output_tokens + m.cache_read_tokens),
+                          modelBars.reduce(
+                            (acc, m) => acc + m.input_tokens + m.output_tokens + m.cache_read_tokens,
+                            0,
+                          ),
                         );
                         if (modelBars.length === 0) {
                           return (
-                            <div className="h-36 flex items-center justify-center text-[12px] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
-                              暂无分模型用量柱状图数据
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-2">
+                                <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                                  Tasks（全部会话汇总）
+                                </div>
+                                <div className="text-[20px] font-semibold font-mono text-[var(--text-primary)]">
+                                  {fmtTokens((globalUsage?.input_tokens ?? 0) + (globalUsage?.output_tokens ?? 0))}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  暂无分模型调用明细记录
+                                </div>
+                              </div>
                             </div>
                           );
                         }
                         return (
-                          <div className="space-y-2">
-                            <div className="h-40 flex items-end gap-3 px-2 border-b border-[var(--border-subtle)] pb-1">
-                              {modelBars.slice(0, 10).map((m) => {
-                                const tot = m.input_tokens + m.output_tokens + m.cache_read_tokens;
-                                const pct = Math.max(8, Math.round((tot / maxModelTok) * 100));
-                                return (
-                                  <div
-                                    key={`${m.provider}/${m.model}`}
-                                    className="flex-1 min-w-[20px] h-full flex flex-col justify-end items-center group"
-                                    title={`${m.provider}/${m.model}\n合计: ${fmtInt(tot)}\n调用: ${m.calls} 次`}
-                                  >
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {modelBars.map((m) => {
+                              const tot = m.input_tokens + m.output_tokens + m.cache_read_tokens;
+                              const sharePct = Math.max(4, Math.round((tot / grandTotal) * 100));
+                              const cachePct =
+                                m.input_tokens + m.cache_read_tokens > 0
+                                  ? Math.round(
+                                      (m.cache_read_tokens / (m.input_tokens + m.cache_read_tokens)) * 100,
+                                    )
+                                  : 0;
+                              return (
+                                <div
+                                  key={`${m.provider}/${m.model}`}
+                                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-2 min-w-0">
+                                      <span className="w-2.5 h-2.5 rounded-sm bg-[#d96b27] shrink-0" />
+                                      <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                                        {m.model}
+                                      </span>
+                                    </span>
+                                    <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                                      {m.calls} 次
+                                    </span>
+                                  </div>
+                                  <div className="flex items-baseline justify-between font-mono">
+                                    <span className="text-[18px] font-semibold text-[var(--text-primary)]">
+                                      {fmtTokens(tot)}
+                                    </span>
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                      {m.provider} · 占比 {sharePct}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 rounded-full bg-[var(--bg-card)] overflow-hidden">
                                     <div
-                                      style={{ height: `${pct}%` }}
-                                      className="w-full max-w-[40px] rounded-t-md bg-[#d96b27] group-hover:bg-[#ea7a33] transition-colors"
+                                      style={{ width: `${sharePct}%` }}
+                                      className="h-full rounded-full bg-[#d96b27]"
                                     />
                                   </div>
-                                );
-                              })}
-                            </div>
-                            <div className="flex items-center gap-3 px-2 text-[10px] font-mono text-[var(--text-muted)]">
-                              {modelBars.slice(0, 10).map((m) => (
-                                <span key={`lbl_${m.provider}/${m.model}`} className="flex-1 text-center truncate">
-                                  {m.model}
-                                </span>
-                              ))}
-                            </div>
+                                  <div className="grid grid-cols-3 gap-2 pt-1 text-[10.5px] font-mono text-[var(--text-muted)]">
+                                    <div>
+                                      <div className="text-[10px]">Input</div>
+                                      <div className="text-[var(--text-secondary)]">{fmtInt(m.input_tokens)}</div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[10px]">Output</div>
+                                      <div className="text-[var(--text-secondary)]">{fmtInt(m.output_tokens)}</div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[10px]">Cache {cachePct}%</div>
+                                      <div className="text-[var(--text-secondary)]">{fmtInt(m.cache_read_tokens)}</div>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         );
                       })()}

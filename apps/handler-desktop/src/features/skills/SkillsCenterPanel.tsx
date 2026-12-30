@@ -12,7 +12,6 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
-  Wand2,
   WifiOff,
 } from "lucide-react";
 import {
@@ -83,9 +82,9 @@ const SkillAuthorAvatar: React.FC<{
 
 export const SkillsCenterPanel: React.FC<SkillsCenterPanelProps> = ({
   libState,
-  stagedOptCount,
+  stagedOptCount: _stagedOptCount,
   onToggleRouter,
-  onOpenOptModal,
+  onOpenOptModal: _onOpenOptModal,
   onOpenAddSkillModal,
   onTriggerOpt,
   onInsertPrompt,
@@ -545,7 +544,7 @@ export const SkillsCenterPanel: React.FC<SkillsCenterPanelProps> = ({
         </div>
       ) : (
         <div className="flex-1 min-w-0 space-y-4">
-          {/* Top Row: Search + SkillOpt + Add Skill */}
+          {/* Top Row: Search + Add Skill (SkillOpt is a native built-in skill `/skillopt`) */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex-1 min-w-[240px] relative">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -556,15 +555,6 @@ export const SkillsCenterPanel: React.FC<SkillsCenterPanelProps> = ({
                 className="w-full pl-9 pr-4 py-2 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] transition"
               />
             </div>
-
-            <button
-              type="button"
-              onClick={onOpenOptModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] transition"
-            >
-              <Wand2 className="w-3.5 h-3.5 text-amber-300" />
-              <span>SkillOpt ({stagedOptCount})</span>
-            </button>
 
             <button
               type="button"
