@@ -1029,6 +1029,212 @@ impl V080ControlPlane {
                 let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
                 Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
             }
+            "proxy/config/get" => {
+                let base_dir = self.config_file.parent().unwrap_or(Path::new("."));
+                let path = base_dir.join("proxy_pool_config.json");
+                let mut val: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| {
+                        // Seed initial global_proxy from system_settings_v091.json if present
+                        let sys_p = base_dir.join("system_settings_v091.json");
+                        let existing_up = fs::read_to_string(&sys_p)
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                            .and_then(|v| v.get("upstream_proxy").and_then(Value::as_str).map(ToString::to_string))
+                            .unwrap_or_default();
+                        json!({
+                            "global_proxy": existing_up,
+                            "active_pool_id": Value::Null,
+                            "echo_url": "",
+                            "entries": []
+                        })
+                    });
+                // Redact stored raw addresses in pool entries when returning to UI (ARTEX write-only credential rule)
+                if let Some(entries) = val.get_mut("entries").and_then(Value::as_array_mut) {
+                    for ent in entries.iter_mut() {
+                        if let Some(addr) = ent.get("address").and_then(Value::as_str).map(ToString::to_string) {
+                            let has_auth = addr.contains('@');
+                            let masked = mask_proxy_address(&addr);
+                            if let Some(obj) = ent.as_object_mut() {
+                                obj.insert("address_masked".into(), json!(masked));
+                                obj.insert("has_credentials".into(), json!(has_auth));
+                                obj.remove("address");
+                            }
+                        }
+                    }
+                }
+                Some(Ok(val))
+            }
+            "proxy/config/set" => {
+                let base_dir = self.config_file.parent().unwrap_or(Path::new("."));
+                let path = base_dir.join("proxy_pool_config.json");
+                let mut stored: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({
+                        "global_proxy": "",
+                        "active_pool_id": Value::Null,
+                        "echo_url": "",
+                        "entries": []
+                    }));
+                let action = params.get("action").and_then(Value::as_str).unwrap_or("save_global");
+                match action {
+                    "save_global" => {
+                        let gp = params.get("global_proxy").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        if !gp.is_empty() && !(gp.starts_with("http://") || gp.starts_with("https://") || gp.starts_with("socks5://") || gp.starts_with("socks5h://")) {
+                            return Some(Err("代理地址必须以 http://、https:// 或 socks5:// 开头".into()));
+                        }
+                        stored["global_proxy"] = json!(gp);
+                        // ARTEX contract: manually saving global_proxy deactivates proxy pool selection
+                        stored["active_pool_id"] = Value::Null;
+                    }
+                    "save_echo_url" => {
+                        let eu = params.get("echo_url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        stored["echo_url"] = json!(eu);
+                    }
+                    "add_entry" => {
+                        let label = params.get("label").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        let addr = params.get("address").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                        if label.is_empty() || addr.is_empty() {
+                            return Some(Err("标签与代理地址均不能为空".into()));
+                        }
+                        if !(addr.starts_with("http://") || addr.starts_with("https://") || addr.starts_with("socks5://") || addr.starts_with("socks5h://")) {
+                            return Some(Err("代理地址必须以 http://、https:// 或 socks5:// 开头".into()));
+                        }
+                        let id = format!("px_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+                        let entries = stored.get_mut("entries").and_then(Value::as_array_mut);
+                        if let Some(arr) = entries {
+                            arr.push(json!({
+                                "id": id,
+                                "label": label,
+                                "address": addr,
+                                "last_ok": Value::Null,
+                                "exit_ip": Value::Null,
+                                "latency_ms": Value::Null,
+                                "last_checked_at": Value::Null
+                            }));
+                        }
+                    }
+                    "delete_entry" => {
+                        let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                        if stored.get("active_pool_id").and_then(Value::as_str) == Some(id) {
+                            stored["active_pool_id"] = Value::Null;
+                            stored["global_proxy"] = json!("");
+                        }
+                        if let Some(arr) = stored.get_mut("entries").and_then(Value::as_array_mut) {
+                            arr.retain(|e| e.get("id").and_then(Value::as_str) != Some(id));
+                        }
+                    }
+                    "activate_entry" => {
+                        let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                        let found_addr = stored
+                            .get("entries")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id)))
+                            .and_then(|e| e.get("address").and_then(Value::as_str))
+                            .map(ToString::to_string);
+                        if let Some(addr) = found_addr {
+                            stored["active_pool_id"] = json!(id);
+                            stored["global_proxy"] = json!(addr);
+                        } else {
+                            return Some(Err("未找到指定的代理池条目".into()));
+                        }
+                    }
+                    "deactivate_pool" => {
+                        stored["active_pool_id"] = Value::Null;
+                        stored["global_proxy"] = json!("");
+                    }
+                    _ => {}
+                }
+                let encoded = serde_json::to_string_pretty(&stored).unwrap_or_else(|_| "{}".into());
+                if let Err(e) = atomic_write_file(&path, encoded.as_bytes()) {
+                    return Some(Err(e.to_string()));
+                }
+                // Sync active global_proxy into system_settings_v091.json `upstream_proxy`
+                let sys_p = base_dir.join("system_settings_v091.json");
+                let mut sys_val: Value = fs::read_to_string(&sys_p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({}));
+                sys_val["upstream_proxy"] = stored["global_proxy"].clone();
+                let _ = atomic_write_file(
+                    &sys_p,
+                    serde_json::to_string_pretty(&sys_val).unwrap_or_else(|_| "{}".into()).as_bytes(),
+                );
+                // Return redacted view
+                let mut ret = stored.clone();
+                if let Some(entries) = ret.get_mut("entries").and_then(Value::as_array_mut) {
+                    for ent in entries.iter_mut() {
+                        if let Some(addr) = ent.get("address").and_then(Value::as_str).map(ToString::to_string) {
+                            let has_auth = addr.contains('@');
+                            let masked = mask_proxy_address(&addr);
+                            if let Some(obj) = ent.as_object_mut() {
+                                obj.insert("address_masked".into(), json!(masked));
+                                obj.insert("has_credentials".into(), json!(has_auth));
+                                obj.remove("address");
+                            }
+                        }
+                    }
+                }
+                Some(Ok(ret))
+            }
+            "proxy/test" => {
+                let base_dir = self.config_file.parent().unwrap_or(Path::new("."));
+                let path = base_dir.join("proxy_pool_config.json");
+                let mut stored: Value = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| json!({ "global_proxy": "", "echo_url": "", "entries": [] }));
+                let entry_id = params.get("entry_id").and_then(Value::as_str).map(ToString::to_string);
+                let proxy_url = if let Some(ref eid) = entry_id {
+                    stored
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(eid.as_str())))
+                        .and_then(|e| e.get("address").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    params
+                        .get("proxy_url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| stored.get("global_proxy").and_then(Value::as_str).unwrap_or("").to_string())
+                };
+                if proxy_url.is_empty() {
+                    return Some(Ok(json!({ "ok": true, "latency_ms": 0, "exit_ip": Value::Null, "message": "直连模式（未配置代理地址）" })));
+                }
+                let echo_url = params
+                    .get("echo_url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| stored.get("echo_url").and_then(Value::as_str).unwrap_or("").to_string());
+                let probe = probe_proxy_endpoint(&proxy_url, &echo_url);
+                if let Some(ref eid) = entry_id {
+                    if let Some(arr) = stored.get_mut("entries").and_then(Value::as_array_mut) {
+                        if let Some(ent) = arr.iter_mut().find(|e| e.get("id").and_then(Value::as_str) == Some(eid.as_str())) {
+                            ent["last_ok"] = json!(probe.0);
+                            ent["latency_ms"] = json!(probe.1);
+                            ent["exit_ip"] = probe.2.as_ref().map(|ip| json!(ip)).unwrap_or(Value::Null);
+                            ent["last_checked_at"] = json!(chrono::Utc::now().to_rfc3339());
+                        }
+                    }
+                    let _ = atomic_write_file(
+                        &path,
+                        serde_json::to_string_pretty(&stored).unwrap_or_else(|_| "{}".into()).as_bytes(),
+                    );
+                }
+                Some(Ok(json!({
+                    "ok": probe.0,
+                    "latency_ms": probe.1,
+                    "exit_ip": probe.2,
+                    "message": probe.3
+                })))
+            }
             "tools/executions/list" => {
                 let q: handler_store::ToolExecutionQuery =
                     serde_json::from_value(params.clone()).unwrap_or_default();
@@ -1302,4 +1508,155 @@ async fn rerank_kb_entries_with_embedding_rrf(
         }
     }
     entries.extend(tail);
+}
+
+fn mask_proxy_address(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if let Some((_creds, host_part)) = rest.rsplit_once('@') {
+            return format!("{scheme}://***:***@{host_part}");
+        }
+        return format!("{scheme}://{rest}");
+    }
+    "***".to_string()
+}
+
+/// Real connectivity & optional echo-URL exit-IP check for ARTEX-compatible Global Proxy / Proxy Pool.
+fn probe_proxy_endpoint(proxy_url: &str, echo_url: &str) -> (bool, u64, Option<String>, String) {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    let trimmed = proxy_url.trim();
+    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+        return (false, 0, None, "代理地址格式错误（缺少协议头）".into());
+    };
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let (auth_part, host_port_raw) = match rest.rsplit_once('@') {
+        Some((a, h)) => (Some(a), h),
+        None => (None, rest),
+    };
+    let host_port = host_port_raw.split('/').next().unwrap_or(host_port_raw);
+    let addr_with_port = if host_port.contains(':') {
+        host_port.to_string()
+    } else if scheme == "https" {
+        format!("{host_port}:443")
+    } else if scheme.starts_with("socks5") {
+        format!("{host_port}:1080")
+    } else {
+        format!("{host_port}:8080")
+    };
+
+    let sock_addr = match addr_with_port.to_socket_addrs().ok().and_then(|mut it| it.next()) {
+        Some(a) => a,
+        None => {
+            return (
+                false,
+                started.elapsed().as_millis() as u64,
+                None,
+                format!("无法解析代理主机: {addr_with_port}"),
+            )
+        }
+    };
+
+    // 1. TCP reachability + SOCKS5 greeting handshake when scheme is socks5/socks5h
+    let mut stream = match TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                false,
+                started.elapsed().as_millis() as u64,
+                None,
+                format!("TCP 连接失败: {e}"),
+            )
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+
+    if scheme.starts_with("socks5") {
+        let methods: &[u8] = if auth_part.is_some() {
+            &[0x05, 0x02, 0x00, 0x02]
+        } else {
+            &[0x05, 0x01, 0x00]
+        };
+        if stream.write_all(methods).is_err() {
+            return (false, started.elapsed().as_millis() as u64, None, "SOCKS5 握手发送失败".into());
+        }
+        let mut resp = [0u8; 2];
+        if stream.read_exact(&mut resp).is_err() || resp[0] != 0x05 || resp[1] == 0xff {
+            return (
+                false,
+                started.elapsed().as_millis() as u64,
+                None,
+                format!("SOCKS5 握手被拒绝 (ver={}, method={})", resp[0], resp[1]),
+            );
+        }
+    }
+    drop(stream);
+
+    // 2. If echo_url is provided, perform a real proxied GET via curl to extract exit IP
+    if !echo_url.trim().is_empty() {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "8",
+            "--proxy",
+            trimmed,
+            echo_url.trim(),
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let body = String::from_utf8_lossy(&out.stdout);
+                let trimmed_body = body.trim();
+                let exit_ip = if trimmed_body.parse::<std::net::IpAddr>().is_ok() {
+                    Some(trimmed_body.to_string())
+                } else {
+                    None
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                let msg = match &exit_ip {
+                    Some(ip) => format!("回显测试成功 · 出口 IP {ip} ({ms}ms)"),
+                    None => format!("回显测试成功 ({ms}ms)"),
+                };
+                return (true, ms, exit_ip, msg);
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return (
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    format!("回显请求失败: {}", if err.is_empty() { "non-zero exit".into() } else { err }),
+                );
+            }
+            Err(e) => {
+                return (
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    format!("回显探测命令不可用: {e}"),
+                );
+            }
+        }
+    }
+
+    let ms = started.elapsed().as_millis() as u64;
+    (
+        true,
+        ms,
+        None,
+        format!(
+            "{} 可达性检查通过 ({ms}ms)",
+            scheme.to_ascii_uppercase()
+        ),
+    )
 }

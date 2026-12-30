@@ -467,8 +467,10 @@ impl PolicyEngine {
             };
         }
 
-        // 1. Basic validation
-        if req.tool_name.trim().is_empty() || req.canonical_resource.trim().is_empty() {
+        // 1. Basic validation: `tool_name` is always required; pure read-only introspection tools
+        //    (e.g., `list_agents`, `mcp_discover_tools`, `find_skill`) may omit a target/path
+        //    resource and normalize cleanly to `tool:<tool_name>` instead of false POLICY_DENIED.
+        if req.tool_name.trim().is_empty() {
             return PolicyDecision {
                 kind: PolicyDecisionKind::Deny,
                 reason: "invalid_tool_or_resource".to_string(),
@@ -480,6 +482,23 @@ impl PolicyEngine {
                 matched_approval_id: None,
                 hook_outcome: None,
             };
+        }
+        if req.canonical_resource.trim().is_empty() {
+            if matches!(req.action, PolicyAction::Read) {
+                req.canonical_resource = format!("tool:{}", req.tool_name.trim());
+            } else {
+                return PolicyDecision {
+                    kind: PolicyDecisionKind::Deny,
+                    reason: "invalid_tool_or_resource".to_string(),
+                    non_escalatable: true,
+                    effective_args_digest: req.args_digest(),
+                    effective_args: req.args,
+                    policy_revision: current_rev,
+                    matched_rule_id: None,
+                    matched_approval_id: None,
+                    hook_outcome: None,
+                };
+            }
         }
 
         // 2. Immutable safety invariants

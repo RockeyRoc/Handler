@@ -2,28 +2,46 @@ import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BarChart2,
+  Check,
   Cpu,
   Globe,
   Info,
   KeyRound,
+  Network,
   Palette,
+  Plus,
+  Radio,
   RefreshCw,
   Search,
   Sliders,
   Table2,
+  Trash2,
   User,
   Users,
   X,
 } from "lucide-react";
 import {
+  memoryGetEmbeddingConfig,
+  memoryTestAndSyncEmbeddings,
+  memoryUpdateEmbeddingConfig,
+  type EmbeddingSyncReportDto,
+} from "../api/bridge";
+import {
   v080Rpc,
   type ProjectUsageSummaryDto,
+  type ProxyPoolConfigDto,
+  type ProxyTestResultDto,
   type ScopeSentryConfigDto,
   type SystemSettingsV091Dto,
   type V080Config,
 } from "../api/v080Rpc";
 import { CapsuleSelect } from "./CapsuleSelect";
-import type { SettingsTab, UserProfileDto } from "../types/handler";
+import { CapsuleSwitch } from "./CapsuleSwitch";
+import type {
+  EmbeddingConfig,
+  SettingsTab,
+  UserProfileDto,
+} from "../types/handler";
 
 export type SettingsModalSectionId =
   | "account_team"
@@ -31,7 +49,9 @@ export type SettingsModalSectionId =
   | "general_concurrency"
   | "appearance"
   | "models_routing"
+  | "external_apis_memory"
   | "browser_ext"
+  | "proxy_network"
   | "developer_about";
 
 interface SettingsNavItem {
@@ -86,23 +106,37 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: "models_routing",
     group: "模型与裁决",
     label: "模型与网关",
-    keywords: "model llm provider api key 路由 jev 裁决 scopesentry dnslog interactsh webhook",
+    keywords: "model llm provider 路由 jev 裁决 网关",
     icon: <Cpu className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "models",
+  },
+  {
+    id: "external_apis_memory",
+    group: "模型与裁决",
+    label: "外部 API 与语义检索",
+    keywords: "api key scopesentry dnslog interactsh webhook shared memory embeddings rrf 语义 向量",
+    icon: <KeyRound className="w-4 h-4 stroke-[1.75]" />,
   },
   {
     id: "browser_ext",
     group: "集成",
     label: "浏览器",
-    keywords: "browser chromium cdp proxy 扩展 集成",
+    keywords: "browser chromium cdp 扩展 集成",
     icon: <Globe className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "browser",
+  },
+  {
+    id: "proxy_network",
+    group: "集成",
+    label: "代理",
+    keywords: "proxy global proxy pool 全局代理 代理池 socks5 http 回显 出口",
+    icon: <Radio className="w-4 h-4 stroke-[1.75]" />,
   },
   {
     id: "developer_about",
     group: "开发者与关于",
     label: "关于",
-    keywords: "about developer dump prompts 版本 0.9.13 更新 日志",
+    keywords: "about developer dump prompts 版本 0.9.14 更新 日志",
     icon: <Info className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "about",
   },
@@ -161,6 +195,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   });
   const [savingApi, setSavingApi] = useState(false);
 
+  // Shared Memory Embeddings RRF state (dedicated tab under 模型与裁决)
+  const [embeddingCfg, setEmbeddingCfg] = useState<EmbeddingConfig>({
+    enabled: false,
+    base_url: "",
+    api_key: "",
+    model: "text-embedding-3-small",
+  });
+  const [embeddingTesting, setEmbeddingTesting] = useState(false);
+  const [embeddingReport, setEmbeddingReport] = useState<EmbeddingSyncReportDto | null>(null);
+
+  // ARTEX-aligned Global Proxy & Proxy Pool state (Figs 9, 10, 11 — under 集成 -> 代理)
+  const [proxyCfg, setProxyCfg] = useState<ProxyPoolConfigDto>({
+    global_proxy: "",
+    active_pool_id: null,
+    echo_url: "",
+    entries: [],
+  });
+  const [globalProxyDraft, setGlobalProxyDraft] = useState("");
+  const [echoUrlDraft, setEchoUrlDraft] = useState("");
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestMsg, setProxyTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [proxySaving, setProxySaving] = useState(false);
+  const [addPoolModalOpen, setAddPoolModalOpen] = useState(false);
+  const [poolLabelDraft, setPoolLabelDraft] = useState("");
+  const [poolAddressDraft, setPoolAddressDraft] = useState("");
+  const [testingEntryId, setTestingEntryId] = useState<string | null>(null);
+
   // Image 5 local profile preferences (synced with localStorage & UserProfileModal)
   const [callMeName, setCallMeName] = useState<string>(() => {
     try {
@@ -203,6 +264,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const loadProxyConfig = () => {
+    void v080Rpc<ProxyPoolConfigDto>("proxy/config/get")
+      .then((res) => {
+        setProxyCfg(res);
+        setGlobalProxyDraft(res.global_proxy || "");
+        setEchoUrlDraft(res.echo_url || "");
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     if (!open) return;
     void v080Rpc<{ config: V080Config }>("config/get")
@@ -214,6 +285,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void v080Rpc<ScopeSentryConfigDto>("scopesentry/config/get")
       .then((res) => setScopeSentryCfg(res))
       .catch(() => {});
+    void memoryGetEmbeddingConfig()
+      .then((res) => setEmbeddingCfg(res))
+      .catch(() => {});
+    loadProxyConfig();
   }, [open]);
 
   const loadUsage = () => {
@@ -769,12 +844,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
 
-            {/* 5. 模型与网关 (Image 9 + ALL API Key / External Service API Configs consolidated here!) */}
+            {/* 5A. 模型与网关 (纯粹聚焦模型提供商、路由组与 JEV 裁决) */}
             {activeSection === "models_routing" && (
               <div className="space-y-6">
                 {renderLegacySettingsTab("models")}
+              </div>
+            )}
 
-                {/* Unified External Services & Security APIs Vault (ScopeSentry / DNSLog / Interactsh / Upstream Proxy / Webhooks) */}
+            {/* 5B. 外部 API 与语义检索 (独立标签：外部安全工具 API + Shared Memory /v1/embeddings RRF) */}
+            {activeSection === "external_apis_memory" && (
+              <div className="space-y-6">
+                {/* 1. 外部集成与安全工具 API 集中配置 */}
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
@@ -820,17 +900,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11.5px] text-[var(--text-secondary)]">上游抓包代理地址</span>
-                      <input
-                        value={sysCfg?.upstream_proxy ?? ""}
-                        onChange={(e) =>
-                          setSysCfg((prev) => ({ ...(prev ?? ({} as SystemSettingsV091Dto)), upstream_proxy: e.target.value }))
-                        }
-                        placeholder="http://127.0.0.1:8080"
-                        className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
-                      />
-                    </label>
-                    <label className="space-y-1">
                       <span className="text-[11.5px] text-[var(--text-secondary)]">DNSLog / OOB 域名</span>
                       <input
                         value={sysCfg?.dnslog_domain ?? ""}
@@ -841,7 +910,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
-
                     <label className="space-y-1">
                       <span className="text-[11.5px] text-[var(--text-secondary)]">Interactsh Server</span>
                       <input
@@ -853,6 +921,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
+
                     <label className="space-y-1">
                       <span className="text-[11.5px] text-[var(--text-secondary)]">Interactsh API Token</span>
                       <input
@@ -865,7 +934,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
-
                     <label className="space-y-1">
                       <span className="text-[11.5px] text-[var(--text-secondary)]">飞书 Webhook URL</span>
                       <input
@@ -877,7 +945,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono"
                       />
                     </label>
-                    <label className="space-y-1">
+                    <label className="space-y-1 sm:col-span-2">
                       <span className="text-[11.5px] text-[var(--text-secondary)]">钉钉 / 企业微信 / 通用 Webhook</span>
                       <input
                         value={sysCfg?.webhook_url ?? ""}
@@ -909,13 +977,509 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* 2. Shared Memory 可选语义检索 (/v1/embeddings RRF) */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                        Shared Memory 可选语义检索 (/v1/embeddings RRF)
+                      </h3>
+                      <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5">
+                        默认使用本地 SQLite FTS5 + [[slug]] 双向图扩散（零外部依赖）；启用后融合向量余弦 RRF 排序，同步赋能 Shared Memory 与知识库检索。
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-2.5 shrink-0">
+                      <span className="text-[12px] text-[var(--text-primary)] font-medium">启用向量检索</span>
+                      <CapsuleSwitch
+                        checked={embeddingCfg.enabled}
+                        onChange={() =>
+                          setEmbeddingCfg((prev) => ({ ...prev, enabled: !prev.enabled }))
+                        }
+                        ariaLabel="启用向量检索"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      value={embeddingCfg.base_url}
+                      onChange={(e) =>
+                        setEmbeddingCfg((prev) => ({ ...prev, base_url: e.target.value }))
+                      }
+                      placeholder="Base URL (如 https://api.openai.com/v1)"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)] outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={embeddingCfg.api_key}
+                      onChange={(e) =>
+                        setEmbeddingCfg((prev) => ({ ...prev, api_key: e.target.value }))
+                      }
+                      placeholder="Embedding API Key"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)] outline-none"
+                    />
+                    <input
+                      value={embeddingCfg.model}
+                      onChange={(e) =>
+                        setEmbeddingCfg((prev) => ({ ...prev, model: e.target.value }))
+                      }
+                      placeholder="Model (如 text-embedding-3-small)"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11.5px] text-[var(--text-primary)] outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-mono">
+                      {embeddingReport &&
+                        (embeddingReport.connected && !embeddingReport.error ? (
+                          <span className="text-emerald-400">
+                            ✓ 向量检索已就绪 · 维度 {embeddingReport.dim} · 已向量化{" "}
+                            {embeddingReport.indexed + embeddingReport.skipped}/{embeddingReport.total}{" "}
+                            条记忆 ({embeddingReport.latency_ms}ms)
+                          </span>
+                        ) : (
+                          <span className="text-rose-400 break-all">
+                            ✕ {embeddingReport.error || "连接失败"}
+                          </span>
+                        ))}
+                    </div>
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        type="button"
+                        disabled={embeddingTesting}
+                        onClick={async () => {
+                          setEmbeddingTesting(true);
+                          try {
+                            const rep = await memoryTestAndSyncEmbeddings(embeddingCfg);
+                            setEmbeddingReport(rep);
+                            onStatusToast?.(
+                              rep.connected && !rep.error
+                                ? `向量检索测试通过 (dim=${rep.dim})，已同步 ${rep.indexed + rep.skipped}/${rep.total} 条记忆`
+                                : `Embedding 测试失败: ${rep.error || "未知错误"}`,
+                            );
+                          } catch (e) {
+                            onStatusToast?.(`Embedding 测试失败: ${String(e)}`);
+                          } finally {
+                            setEmbeddingTesting(false);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[11.5px] text-[var(--text-primary)] font-medium disabled:opacity-50"
+                      >
+                        {embeddingTesting ? "测试与向量化中..." : "测试连接并向量化同步"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const saved = await memoryUpdateEmbeddingConfig(embeddingCfg);
+                            setEmbeddingCfg(saved);
+                            onStatusToast?.(
+                              saved.enabled
+                                ? "Shared Memory & 知识库向量检索配置已保存"
+                                : "Shared Memory 向量检索配置已保存",
+                            );
+                          } catch (e) {
+                            onStatusToast?.(`保存 Embedding 配置失败: ${String(e)}`);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11.5px] font-medium"
+                      >
+                        保存语义检索配置
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 
-            {/* 6. 浏览器 (集成) */}
+            {/* 6A. 浏览器 (集成) */}
             {activeSection === "browser_ext" && (
               <div className="space-y-5">
                 {renderLegacySettingsTab("browser")}
+              </div>
+            )}
+
+            {/* 6B. 代理 (集成 — Figs 9, 10, 11 ARTEX 全局代理 & 代理池) */}
+            {activeSection === "proxy_network" && (
+              <div className="space-y-5">
+                {/* Fig 9: 全局代理 Card */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-[14.5px] font-semibold text-[var(--text-primary)]">
+                      <Radio className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.8]" />
+                      <span>全局代理</span>
+                    </div>
+                    <div className="text-[12px] leading-[1.65] text-[var(--text-secondary)] space-y-1">
+                      <p>
+                        所有智能体的<strong className="text-[var(--text-primary)]">目标流量</strong>均通过此代理出站（隐藏源 IP / 使用跳板）。支持{" "}
+                        <strong className="text-[var(--text-primary)] font-mono">http / https / socks5</strong>，可选配{" "}
+                        <code className="font-mono text-[var(--text-primary)]">user:pass</code> 认证。留空表示直连。
+                      </p>
+                      <p>
+                        开启<strong className="text-[var(--text-primary)]">流量捕获</strong>时，它作为录制代理的<strong className="text-[var(--text-primary)]">上游</strong>（流量仍完整保存，然后通过此代理出站）；关闭捕获时，则直接注入智能体的 Bash / WebFetch 出站配置。与网页搜索代理、LLM 代理相互独立。
+                      </p>
+                      <p className="text-[var(--text-muted)]">
+                        注意：关闭流量捕获时，socks5 依赖各命令行工具遵循 ALL_PROXY（curl 支持，部分工具可能忽略）。如果主要使用 socks5，建议开启流量捕获——该路径由 MITM 代理自行建立连接，工具无感且能可靠生效。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-[12px] font-medium text-[var(--text-secondary)]">代理地址</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={globalProxyDraft}
+                        onChange={(e) => setGlobalProxyDraft(e.target.value)}
+                        placeholder="socks5://user:pass@host:1080 或 http://host:port（留空=直连）"
+                        className="flex-1 min-w-[240px] px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[12.5px] font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={proxyTesting}
+                        onClick={async () => {
+                          setProxyTesting(true);
+                          setProxyTestMsg(null);
+                          try {
+                            const res = await v080Rpc<ProxyTestResultDto>("proxy/test", {
+                              proxy_url: globalProxyDraft.trim(),
+                              echo_url: echoUrlDraft.trim(),
+                            });
+                            setProxyTestMsg({ ok: res.ok, text: res.message });
+                            onStatusToast?.(res.message);
+                          } catch (e) {
+                            setProxyTestMsg({ ok: false, text: String(e) });
+                            onStatusToast?.(`代理测试失败: ${String(e)}`);
+                          } finally {
+                            setProxyTesting(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)] transition disabled:opacity-50"
+                      >
+                        {proxyTesting ? "测试中..." : "测试连接"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={proxySaving}
+                        onClick={async () => {
+                          setProxySaving(true);
+                          try {
+                            const next = await v080Rpc<ProxyPoolConfigDto>("proxy/config/set", {
+                              action: "save_global",
+                              global_proxy: globalProxyDraft.trim(),
+                            });
+                            setProxyCfg(next);
+                            setGlobalProxyDraft(next.global_proxy || "");
+                            onStatusToast?.(
+                              next.global_proxy
+                                ? "全局代理已保存并生效（代理池激活状态已自动停用）"
+                                : "已切换为直连出网模式",
+                            );
+                          } catch (e) {
+                            onStatusToast?.(`保存全局代理失败: ${String(e)}`);
+                          } finally {
+                            setProxySaving(false);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12.5px] font-medium hover:opacity-90 transition disabled:opacity-50"
+                      >
+                        保存
+                      </button>
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      {proxyTestMsg ? (
+                        <span className={proxyTestMsg.ok ? "text-emerald-400" : "text-rose-400"}>
+                          {proxyTestMsg.ok ? "✓ " : "✕ "}
+                          {proxyTestMsg.text}
+                        </span>
+                      ) : proxyCfg.global_proxy ? (
+                        <span>
+                          已配置 · 当前出站代理：<code className="font-mono text-[var(--text-secondary)]">{proxyCfg.global_proxy}</code>
+                          {proxyCfg.active_pool_id ? "（来自代理池激活条目）" : ""}
+                        </span>
+                      ) : (
+                        "未配置 · 目标流量设置为直连出网"
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Fig 10: 代理池 Card */}
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 space-y-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-[14.5px] font-semibold text-[var(--text-primary)]">
+                      <Network className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.8]" />
+                      <span>代理池</span>
+                    </div>
+                    <div className="text-[12px] leading-[1.65] text-[var(--text-secondary)] space-y-1">
+                      <p>
+                        全局代理的候选列表。激活某个条目会把它的地址设为全局代理，因此代理池覆盖的流量与全局代理完全相同，不多也不少。手动保存全局代理会停用代理池。
+                      </p>
+                      <p className="text-[var(--text-muted)]">
+                        切换是渐进的：已经打开的连接和隧道会继续使用它们开始时的代理。关闭流量捕获时，正在运行的浏览器只有在重启后才会使用新代理，而且它拿到的地址不含用户名和密码；需要它们的条目可能通过检查，但浏览器仍然无法连接。开启捕获时，由录制代理代它向上游登录。地址只能写入，保存后不会再显示。
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* 条目 Header + 刷新 + 添加 */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[var(--text-primary)]">条目</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={loadProxyConfig}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] transition"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>刷新</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPoolLabelDraft("");
+                            setPoolAddressDraft("");
+                            setAddPoolModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium hover:opacity-90 transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>添加</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {proxyCfg.entries.length === 0 ? (
+                      <div className="text-[12px] text-[var(--text-muted)] py-1">
+                        代理池中还没有条目。
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden">
+                        {proxyCfg.entries.map((ent) => {
+                          const isActive = proxyCfg.active_pool_id === ent.id;
+                          return (
+                            <div
+                              key={ent.id}
+                              className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium text-[var(--text-primary)] truncate">
+                                    {ent.label}
+                                  </span>
+                                  {isActive && (
+                                    <span className="px-2 py-0.5 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] text-[10px] text-[var(--text-primary)] inline-flex items-center gap-1">
+                                      <Check className="w-2.5 h-2.5" /> 已激活
+                                    </span>
+                                  )}
+                                  {ent.exit_ip && (
+                                    <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                                      出口 {ent.exit_ip}
+                                    </span>
+                                  )}
+                                  {typeof ent.latency_ms === "number" && (
+                                    <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                                      {ent.latency_ms}ms
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono text-[var(--text-muted)] truncate">
+                                  {ent.address_masked || "已加密保存（仅写入可见）"}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={testingEntryId === ent.id}
+                                  onClick={async () => {
+                                    setTestingEntryId(ent.id);
+                                    try {
+                                      const res = await v080Rpc<ProxyTestResultDto>("proxy/test", {
+                                        entry_id: ent.id,
+                                        echo_url: echoUrlDraft.trim(),
+                                      });
+                                      onStatusToast?.(`${ent.label}: ${res.message}`);
+                                      loadProxyConfig();
+                                    } catch (e) {
+                                      onStatusToast?.(`检测失败: ${String(e)}`);
+                                    } finally {
+                                      setTestingEntryId(null);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                                >
+                                  {testingEntryId === ent.id ? "检测中..." : "检查"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const next = await v080Rpc<ProxyPoolConfigDto>("proxy/config/set", {
+                                        action: isActive ? "deactivate_pool" : "activate_entry",
+                                        id: ent.id,
+                                      });
+                                      setProxyCfg(next);
+                                      setGlobalProxyDraft(next.global_proxy || "");
+                                      onStatusToast?.(
+                                        isActive
+                                          ? `已停用代理池条目「${ent.label}」`
+                                          : `已激活「${ent.label}」为全局代理`,
+                                      );
+                                    } catch (e) {
+                                      onStatusToast?.(`切换失败: ${String(e)}`);
+                                    }
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg border text-[11px] transition ${
+                                    isActive
+                                      ? "bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                                      : "bg-[var(--accent-primary)] border-transparent text-[var(--accent-fg)]"
+                                  }`}
+                                >
+                                  {isActive ? "停用" : "激活"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const next = await v080Rpc<ProxyPoolConfigDto>("proxy/config/set", {
+                                        action: "delete_entry",
+                                        id: ent.id,
+                                      });
+                                      setProxyCfg(next);
+                                      setGlobalProxyDraft(next.global_proxy || "");
+                                      onStatusToast?.(`已删除代理池条目「${ent.label}」`);
+                                    } catch (e) {
+                                      onStatusToast?.(`删除失败: ${String(e)}`);
+                                    }
+                                  }}
+                                  className="p-1.5 rounded-lg hover:bg-rose-500/15 text-[var(--text-muted)] hover:text-rose-400 transition"
+                                  title="删除条目"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 检查用的回显 URL */}
+                  <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                    <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      检查用的回显 URL
+                    </div>
+                    <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                      未设置回显 URL 时，检查只测试可达性：http 测 TCP，https 测 TLS，SOCKS5 测握手和登录。设置后，会通过代理请求该 URL，并在响应正文是 IP 地址时记录出口 IP。不内置任何第三方主机。
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={echoUrlDraft}
+                        onChange={(e) => setEchoUrlDraft(e.target.value)}
+                        placeholder="https://echo.example/ip（留空 = 仅测试可达性）"
+                        className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[12.5px] font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const next = await v080Rpc<ProxyPoolConfigDto>("proxy/config/set", {
+                              action: "save_echo_url",
+                              echo_url: echoUrlDraft.trim(),
+                            });
+                            setProxyCfg(next);
+                            onStatusToast?.("回显 URL 已保存");
+                          } catch (e) {
+                            onStatusToast?.(`保存失败: ${String(e)}`);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-primary)] transition"
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Fig 11: 添加代理池条目 Modal */}
+                {addPoolModalOpen && (
+                  <div
+                    onMouseDown={(e) => {
+                      if (e.target === e.currentTarget) setAddPoolModalOpen(false);
+                    }}
+                    className="fixed inset-0 z-[130] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+                  >
+                    <div className="w-full max-w-[440px] rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden animate-popover-in">
+                      <div className="px-5 pt-5 pb-3 flex items-start justify-between gap-2">
+                        <div>
+                          <h4 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                            添加代理池条目
+                          </h4>
+                          <p className="text-[12px] text-[var(--text-muted)] mt-1">
+                            添加或编辑条目不会改变全局代理，除非激活该条目。
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAddPoolModalOpen(false)}
+                          className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)] transition"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="px-5 pb-5 space-y-3.5 text-[12.5px]">
+                        <label className="block space-y-1.5">
+                          <span className="text-[var(--text-secondary)] font-medium">标签</span>
+                          <input
+                            autoFocus
+                            value={poolLabelDraft}
+                            onChange={(e) => setPoolLabelDraft(e.target.value)}
+                            placeholder="例如：出口节点 A"
+                            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-[var(--text-primary)] outline-none"
+                          />
+                        </label>
+                        <label className="block space-y-1.5">
+                          <span className="text-[var(--text-secondary)] font-medium">代理地址</span>
+                          <input
+                            value={poolAddressDraft}
+                            onChange={(e) => setPoolAddressDraft(e.target.value)}
+                            placeholder="socks5://user:pass@host:1080 或 http://host:port"
+                            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                          />
+                        </label>
+                      </div>
+                      <div className="px-5 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAddPoolModalOpen(false)}
+                          className="px-4 py-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!poolLabelDraft.trim() || !poolAddressDraft.trim()}
+                          onClick={async () => {
+                            try {
+                              const next = await v080Rpc<ProxyPoolConfigDto>("proxy/config/set", {
+                                action: "add_entry",
+                                label: poolLabelDraft.trim(),
+                                address: poolAddressDraft.trim(),
+                              });
+                              setProxyCfg(next);
+                              setAddPoolModalOpen(false);
+                              onStatusToast?.(`已添加代理池条目「${poolLabelDraft.trim()}」`);
+                            } catch (e) {
+                              onStatusToast?.(`添加失败: ${String(e)}`);
+                            }
+                          }}
+                          className="px-4 py-1.5 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12.5px] font-medium disabled:opacity-40 transition"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

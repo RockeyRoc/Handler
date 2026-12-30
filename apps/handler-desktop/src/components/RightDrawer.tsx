@@ -508,6 +508,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
   const [launcherMoreOpen, setLauncherMoreOpen] = useState(false);
   const [drawerFullscreen, setDrawerFullscreen] = useState(false);
   const [overviewBgOpen, setOverviewBgOpen] = useState(false);
+  const [overviewSubagentsOpen, setOverviewSubagentsOpen] = useState(false);
   const prevExternalTabRef = useRef<DrawerTab>(activeTab);
 
   useEffect(() => {
@@ -2096,70 +2097,69 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                   )}
                 </div>
 
-                {/* 2B. v0.9.13 Fig 6: 子智能体 + 后台任务 directly ABOVE 成果与能力 */}
+                {/* 2B. v0.9.14 Fig 1: 子智能体 collapsible card matching 后台任务 (NO 详情 button) */}
                 <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
-                  <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openOrFocusLauncherKind("subagents", false)}
-                      className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)] hover:opacity-85 transition"
-                    >
+                  <button
+                    type="button"
+                    onClick={() => setOverviewSubagentsOpen((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-card-hover)] transition"
+                  >
+                    <span className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)]">
                       <span>子智能体</span>
                       <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10.5px] font-mono text-[var(--text-secondary)]">
                         {subagents.length}
                       </span>
                       {activeSubagentCount > 0 && (
-                        <span className="text-[10px] font-mono text-amber-400">
+                        <span className="text-[10px] font-mono text-[var(--text-muted)]">
                           {activeSubagentCount} 运行中
                         </span>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRefreshSubagents?.();
-                        openOrFocusLauncherKind("subagents", false);
-                      }}
-                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-                    >
-                      详情
-                    </button>
-                  </div>
-                  {subagents.length === 0 ? (
-                    <div className="px-3.5 pb-3 text-[11.5px] text-[var(--text-muted)]">
-                      当前会话暂无委派子智能体
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-                      {subagents.slice(0, 8).map((sa) => {
-                        const stLow = (sa.status || "").toLowerCase();
-                        const isRun = stLow === "running" || stLow === "queued" || stLow === "active";
-                        const isErr = stLow === "failed" || stLow === "error";
-                        return (
-                          <button
-                            key={sa.dispatch_id}
-                            type="button"
-                            onClick={() => openOrFocusLauncherKind("subagents", false)}
-                            className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--bg-card-hover)] transition"
-                          >
-                            {isRun ? (
-                              <span className="w-3.5 h-3.5 rounded-full border-2 border-[var(--text-secondary)] border-t-transparent animate-spin shrink-0" />
-                            ) : isErr ? (
-                              <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 stroke-[1.75]" />
-                            ) : (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 stroke-[1.6]" />
-                            )}
-                            <span className="flex-1 min-w-0 truncate text-[12.5px] text-[var(--text-primary)]">
-                              {sa.objective || sa.worker_kind || sa.task_id}
-                            </span>
-                            {isRun && (
-                              <span className="text-[10px] font-mono text-amber-400 shrink-0">
-                                运行中
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                    </span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${
+                        overviewSubagentsOpen ? "rotate-90" : ""
+                      }`}
+                    />
+                  </button>
+                  {overviewSubagentsOpen && (
+                    <div className="border-t border-[var(--border-subtle)]">
+                      {subagents.length === 0 ? (
+                        <div className="px-3.5 py-3 text-[11.5px] text-[var(--text-muted)]">
+                          当前会话暂无委派子智能体
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                          {subagents.slice(0, 8).map((sa) => {
+                            const stLow = (sa.status || "").toLowerCase();
+                            const isRun = stLow === "running" || stLow === "queued" || stLow === "active";
+                            const isErr = stLow === "failed" || stLow === "error";
+                            return (
+                              <button
+                                key={sa.dispatch_id}
+                                type="button"
+                                onClick={() => openOrFocusLauncherKind("subagents", false)}
+                                className="w-full px-3.5 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--bg-card-hover)] transition"
+                              >
+                                {isRun ? (
+                                  <span className="w-3.5 h-3.5 rounded-full border-2 border-[var(--text-secondary)] border-t-transparent animate-spin shrink-0" />
+                                ) : isErr ? (
+                                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 stroke-[1.75]" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 stroke-[1.6]" />
+                                )}
+                                <span className="flex-1 min-w-0 truncate text-[12.5px] text-[var(--text-primary)]">
+                                  {sa.objective || sa.worker_kind || sa.task_id}
+                                </span>
+                                {isRun && (
+                                  <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                                    运行中
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

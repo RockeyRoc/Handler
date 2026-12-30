@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "handler-bench"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "handler-brain"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "chrono",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "handler-cli"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "handler-collab"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "handler-core"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "handler-exec"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "chrono",
  "handler-core",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "handler-execd"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "chrono",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "handler-gateway"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "axum",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "handler-judge"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "handler-kb"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "chrono",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "handler-llm"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "handler-core",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "handler-mcp"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "handler-memory"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "chrono",
  "handler-core",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "handler-policy"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "handler-prompt"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "chrono",
  "serde",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "handler-protocol"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "chrono",
  "handler-core",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "handler-runner"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "handler-runtime"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "handler-server"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "axum",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "handler-store"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "handler-swarm"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1192,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "handler-tools"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "async-trait",
  "chrono",

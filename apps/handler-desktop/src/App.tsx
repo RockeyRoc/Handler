@@ -1384,14 +1384,9 @@ export function App() {
     }
   }, [rightDrawerWidth]);
 
-  // UI-4 (§7.1.2 & §7.1.3): Auto-yield left sidebar when right drawer opens, and auto-fold
-  // bottom PTY terminal into compact status strip on management surfaces (restoring on task/hosts).
+  // v0.9.14: Opening the right drawer NEVER forces the left sidebar to collapse;
+  // bottom PTY terminal still auto-folds cleanly on management surfaces.
   const prevBottomTerminalBeforeMgmtRef = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (rightDrawerOpen && !sidebarCollapsed) {
-      setSidebarCollapsed(true);
-    }
-  }, [rightDrawerOpen]);
 
   useEffect(() => {
     const isManagementSurface =
@@ -2211,6 +2206,7 @@ export function App() {
       }
 
       if (cmd === "goal") {
+        setGoalModeEnabled(true);
         try {
           const res = await executeSlashCommand({
             workspacePath: selectedWorkspace,
@@ -2224,12 +2220,11 @@ export function App() {
           if (res.synced_goal_text) {
             setGoal(res.synced_goal_text);
           }
-          setGoalModeEnabled(true);
           pushToast(
-            res.message || "已同步靶标栏并激活 Goal 自主推进模式，发送后将持续探索",
+            res.message || "已激活 /goal 目标模式，发送后将持续自主推进",
           );
         } catch {
-          pushToast("已同步靶标栏并激活 Goal 自主推进模式");
+          pushToast("已激活 /goal 目标模式");
         }
         return;
       }

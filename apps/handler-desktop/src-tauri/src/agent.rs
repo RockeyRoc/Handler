@@ -566,10 +566,18 @@ where
                     .or_else(|| args.get("command"))
                     .or_else(|| args.get("slug"))
                     .or_else(|| args.get("url"))
+                    .or_else(|| args.get("query"))
+                    .or_else(|| args.get("server"))
+                    .or_else(|| args.get("tool_name"))
+                    .or_else(|| args.get("name"))
+                    .or_else(|| args.get("task_id"))
+                    .or_else(|| args.get("dispatch_id"))
+                    .or_else(|| args.get("id"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&req.target)
-                    .to_string(),
+                    .or_else(|| (!req.target.trim().is_empty()).then_some(req.target.as_str()))
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("tool:{norm_name}@{}", ws.config().project_slug)),
                 argv: args
                     .get("command")
                     .and_then(Value::as_str)

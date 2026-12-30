@@ -460,6 +460,31 @@ export interface TrafficHookRecordDto {
   updated_at: string;
 }
 
+export interface ProxyPoolEntryDto {
+  id: string;
+  label: string;
+  address_masked?: string;
+  has_credentials?: boolean;
+  last_ok?: boolean | null;
+  exit_ip?: string | null;
+  latency_ms?: number | null;
+  last_checked_at?: string | null;
+}
+
+export interface ProxyPoolConfigDto {
+  global_proxy: string;
+  active_pool_id: string | null;
+  echo_url: string;
+  entries: ProxyPoolEntryDto[];
+}
+
+export interface ProxyTestResultDto {
+  ok: boolean;
+  latency_ms: number;
+  exit_ip?: string | null;
+  message: string;
+}
+
 /** Single-core RPC bridge shared with CLI via Tauri `v080_rpc` or `127.0.0.1:6522/rpc`. */
 export async function v080Rpc<T = unknown>(
   method: string,

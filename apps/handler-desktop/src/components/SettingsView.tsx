@@ -1377,7 +1377,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Shared Memory Embedding Config */}
+              {/* Shared Memory Embedding Config (shown in standalone route; embedded SettingsModal hosts it in its own dedicated tab) */}
+              {!embedded && (
               <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1490,6 +1491,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>

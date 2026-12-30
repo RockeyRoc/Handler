@@ -129,6 +129,7 @@ const SECTION_COMMUNICATION_STYLE: &str = "\
 - **Lead with the outcome (TLDR first)**: Put the key conclusion, verdict, or result in the first sentence.
 - **Concise & clean**: Do not dump raw internal deliberation or internal debug tags (such as `[fork_turns=none | outcome=unknown]`) into user-facing replies.
 - **Quiet tool narration**: State your intent in at most one brief sentence before a tool batch; avoid repetitive step-by-step play-by-play narration.
+- **Concise intermediate turns (Codex protocol)**: During multi-step exploration, WAF bypass, or pivot turns, keep intermediate prose strictly terse (≤2 short sentences + exact tool calls) and reserve full structured explanations for the final verified conclusion.
 - **Format to complexity**: Answer simple questions in plain prose without unnecessary headings or tables. Reference code locations as `file_path:line_number`.
 - **Minimal comments**: Default to zero redundant comments when writing code; only comment non-obvious invariants or constraints.";
 

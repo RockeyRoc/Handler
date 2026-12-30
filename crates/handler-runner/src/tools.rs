@@ -684,6 +684,18 @@ pub fn detect_local_tscanplus_binary() -> Option<String> {
             if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
                 roots.push(std::path::PathBuf::from(&home).join("Tools"));
             }
+            for generic_root in [
+                "D:/Security/Tools",
+                "C:/Security/Tools",
+                "E:/Security/Tools",
+                "D:/Tools",
+                "C:/Tools",
+            ] {
+                let p = std::path::PathBuf::from(generic_root);
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();
             for root in roots {
                 let Ok(entries) = std::fs::read_dir(&root) else {

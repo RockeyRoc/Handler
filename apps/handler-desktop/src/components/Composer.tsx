@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUp,
   Atom,
   Bot,
@@ -26,8 +27,12 @@ import {
   Minimize2,
   Network,
   Paperclip,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
   Plug,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   ShieldAlert,
@@ -35,6 +40,7 @@ import {
   Sparkles,
   Square,
   Target,
+  Trash2,
   X,
   Zap,
 } from "lucide-react";
@@ -166,22 +172,22 @@ const JEV_GUARD_OPTIONS: {
     id: "request_review",
     label: "请求批准",
     desc: "高危操作阻塞并弹出人工审批卡片",
-    tone: "text-zinc-200",
-    icon: <Lock className="w-3.5 h-3.5" />,
+    tone: "text-[var(--text-secondary)]",
+    icon: <Lock className="w-3.5 h-3.5 stroke-[1.75]" />,
   },
   {
     id: "jev_auto_judge",
     label: "JEV 裁决",
     desc: "JEV 结合 scope 自动判定，高危/越界自动降级审批",
-    tone: "text-sky-300",
-    icon: <ShieldCheck className="w-3.5 h-3.5" />,
+    tone: "text-[var(--text-secondary)]",
+    icon: <ShieldCheck className="w-3.5 h-3.5 stroke-[1.75]" />,
   },
   {
     id: "turbo",
     label: "Turbo 全权限",
     desc: "跳过执行前人工阻塞，轨 A 防幻觉核查始终开启",
-    tone: "text-amber-300",
-    icon: <AlertTriangle className="w-3.5 h-3.5" />,
+    tone: "text-[var(--text-secondary)]",
+    icon: <AlertTriangle className="w-3.5 h-3.5 stroke-[1.75]" />,
   },
 ];
 
@@ -335,14 +341,63 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       }));
   }, [registeredAgents]);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
+  const [contextHoverOpen, setContextHoverOpen] = useState(false);
   const [jevMenuOpen, setJevMenuOpen] = useState(false);
+
+  // Fig 8 (Antigravity): Queued messages panel above Composer (auto-send after completion, or click → to inject immediately)
+  const [queuedMessages, setQueuedMessages] = useState<{ id: string; text: string }[]>([]);
+  const [queuePanelOpen, setQueuePanelOpen] = useState(true);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueDraft, setEditingQueueDraft] = useState("");
+  const prevRunningForQueueRef = useRef(running);
+
+  useEffect(() => {
+    const wasRunning = prevRunningForQueueRef.current;
+    prevRunningForQueueRef.current = running;
+    if (wasRunning && !running && queuedMessages.length > 0) {
+      const [first, ...rest] = queuedMessages;
+      setQueuedMessages(rest);
+      if (first?.text.trim()) {
+        onPromptChange(first.text);
+        setTimeout(() => {
+          onSend();
+        }, 60);
+      }
+    }
+  }, [running, queuedMessages, onPromptChange, onSend]);
+
+  // Video 2 (Codex): Goal Mode docked bar (Paused / Running + live seconds + Clear / Pause-Resume / Edit panel)
+  const [goalPaused, setGoalPaused] = useState(false);
+  const [goalElapsedSecs, setGoalElapsedSecs] = useState(0);
+  const [goalEditorOpen, setGoalEditorOpen] = useState(false);
+  const [goalEditorDraft, setGoalEditorDraft] = useState(goal);
+  const [goalPrevSaved, setGoalPrevSaved] = useState(goal);
+  const [goalJustUpdated, setGoalJustUpdated] = useState(false);
+
+  useEffect(() => {
+    setGoalEditorDraft(goal);
+  }, [goal]);
+
+  useEffect(() => {
+    if (!goalModeEnabled || goalPaused) return;
+    const timer = window.setInterval(() => {
+      setGoalElapsedSecs((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [goalModeEnabled, goalPaused]);
+
+  useEffect(() => {
+    if (!goalModeEnabled) {
+      setGoalElapsedSecs(0);
+      setGoalPaused(false);
+    }
+  }, [goalModeEnabled]);
   const [popoverDir, setPopoverDir] = useState<"up" | "down">("down");
   const [activeCat, setActiveCat] = useState<
     "mode" | "model" | "subagent" | "effort" | "context" | null
   >(null);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
-  const [showTargetMeta, setShowTargetMeta] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
   const [subagentSearch, setSubagentSearch] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<ChatAttachmentItem[]>([]);
@@ -517,11 +572,6 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       return;
     }
 
-    if (item.id === "goal") {
-      setShowTargetMeta(true);
-      onToggleGoalMode?.(true);
-    }
-
     if (fillOnly || item.needsArg) {
       onPromptChange(`${item.command} `);
       setSlashDismissed(true);
@@ -545,7 +595,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     const arg = (match[2] || "").trim();
 
     if (cmd === "goal") {
-      setShowTargetMeta(true);
+      onToggleGoalMode?.(true);
+      setGoalPaused(false);
       if (arg) {
         const urlWithGoal = arg.match(/^(https?:\/\/\S+)\s+([\s\S]+)$/i);
         if (urlWithGoal && !target.trim()) {
@@ -554,11 +605,15 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         } else {
           onGoalChange(arg);
         }
+        setGoalEditorOpen(false);
         onPromptChange("");
         void onExecuteSlashCommand?.(trimmed);
       } else {
+        setGoalPrevSaved(goal);
+        setGoalEditorDraft(goal);
+        setGoalEditorOpen(true);
         onPromptChange("");
-        onStatusToast?.("已展开靶标栏：填入目标后发送即可自动开启 Goal 自主推进模式");
+        onStatusToast?.("已开启 /goal 目标模式：请直接填写目标并保存");
       }
       return true;
     }
@@ -955,14 +1010,21 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     effectiveUsedTokens > 0 && contextPercent === 0 ? "<1%" : `${contextPercent}%`;
   const effectiveRingPct =
     effectiveUsedTokens > 0 ? Math.max(4, contextPercent) : 0;
-  const ringCircumference = 2 * Math.PI * 10;
+  const ringCircumference = 2 * Math.PI * 9.5;
   const ringOffset = ringCircumference * (1 - effectiveRingPct / 100);
+  // Fig 3: Monochrome grey/white context ring matching Claude / Codex
   const ringColor =
-    contextPercent >= 85
-      ? "#f43f5e"
-      : contextPercent >= 65
-        ? "#f59e0b"
-        : "#38bdf8";
+    effectiveUsedTokens === 0
+      ? "rgba(161,161,161,0.38)"
+      : contextPercent >= 85
+        ? "rgba(244,244,245,0.95)"
+        : "rgba(212,212,216,0.82)";
+
+  const slashHighlightParts = useMemo(() => {
+    const m = prompt.match(/^(\s*)(\/)([A-Za-z0-9_:-]+)([\s\S]*)$/);
+    if (!m) return null;
+    return { lead: m[1], slash: m[2], cmd: m[3], rest: m[4] };
+  }, [prompt]);
 
   const formatTok = (n: number) =>
     n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`;
@@ -1183,6 +1245,265 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         </div>
       )}
 
+      {/* Fig 8 (Antigravity): Queued Messages Panel docked right above Composer */}
+      {(queuedMessages.length > 0 || (running && pendingInjections.length > 0)) && (
+        <div className="mb-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] overflow-hidden shadow-sm animate-popover-in">
+          <button
+            type="button"
+            onClick={() => setQueuePanelOpen((v) => !v)}
+            className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-white/[0.02] transition"
+          >
+            <span className="inline-flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+              <span className="font-medium text-[var(--text-primary)]">排队消息</span>
+              <span className="w-4 h-4 rounded-full bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-primary)] inline-flex items-center justify-center">
+                {queuedMessages.length + (running ? pendingInjections.length : 0)}
+              </span>
+              <span className="text-[11.5px] text-[var(--text-muted)]">
+                智能体完成工作后发送
+              </span>
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${
+                queuePanelOpen ? "" : "-rotate-90"
+              }`}
+            />
+          </button>
+          {queuePanelOpen && (
+            <div className="px-3.5 pb-2.5 space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+              {pendingInjections.map((inj, idx) => (
+                <div
+                  key={`inj_${idx}`}
+                  className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--text-secondary)]"
+                >
+                  <span className="truncate flex-1">{inj.content}</span>
+                  <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                    已插入 · 待吸收
+                  </span>
+                </div>
+              ))}
+              {queuedMessages.map((qItem) => {
+                const isEditing = editingQueueId === qItem.id;
+                return (
+                  <div
+                    key={qItem.id}
+                    className="group flex items-center justify-between gap-2 text-[12.5px] text-[var(--text-primary)]"
+                  >
+                    {isEditing ? (
+                      <div className="flex-1 flex items-center gap-1.5">
+                        <input
+                          autoFocus
+                          value={editingQueueDraft}
+                          onChange={(e) => setEditingQueueDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && editingQueueDraft.trim()) {
+                              setQueuedMessages((prev) =>
+                                prev.map((it) =>
+                                  it.id === qItem.id
+                                    ? { ...it, text: editingQueueDraft.trim() }
+                                    : it,
+                                ),
+                              );
+                              setEditingQueueId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingQueueId(null);
+                            }
+                          }}
+                          className="flex-1 px-2.5 py-1 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[12px] text-[var(--text-primary)] outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingQueueDraft.trim()) {
+                              setQueuedMessages((prev) =>
+                                prev.map((it) =>
+                                  it.id === qItem.id
+                                    ? { ...it, text: editingQueueDraft.trim() }
+                                    : it,
+                                ),
+                              );
+                            }
+                            setEditingQueueId(null);
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="truncate flex-1">{qItem.text}</span>
+                        <div className="flex items-center gap-1 shrink-0 text-[var(--text-muted)]">
+                          {onInjectMessage && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQueuedMessages((prev) =>
+                                  prev.filter((it) => it.id !== qItem.id),
+                                );
+                                onInjectMessage(qItem.text);
+                              }}
+                              className="p-1 rounded-md hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] transition"
+                              title="立即插入到当前运行任务"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQueueId(qItem.id);
+                              setEditingQueueDraft(qItem.text);
+                            }}
+                            className="p-1 rounded-md hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] transition"
+                            title="编辑排队消息"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQueuedMessages((prev) =>
+                                prev.filter((it) => it.id !== qItem.id),
+                              )
+                            }
+                            className="p-1 rounded-md hover:bg-[var(--bg-card)] hover:text-rose-400 transition"
+                            title="删除排队消息"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Video 2 (Codex): Goal Mode Docked Status Strip & Inline Editor */}
+      {goalAutoActive && (
+        <div className="mx-1 rounded-t-2xl bg-[var(--bg-card)]/90 border border-b-0 border-[var(--border-subtle)] px-3.5 py-2 space-y-2 animate-popover-in">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <div className="flex items-center gap-2 min-w-0">
+              {goalPaused ? (
+                <PauseCircle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 stroke-[1.75]" />
+              ) : (
+                <span className="w-3.5 h-3.5 rounded-full border-[1.75px] border-[var(--text-secondary)] border-t-transparent animate-spin shrink-0" />
+              )}
+              <span className="font-medium text-[var(--text-secondary)] shrink-0">
+                {goalPaused ? "已暂停的目标" : "进行中的目标"}
+              </span>
+              <span className="truncate text-[var(--text-primary)]">
+                {goal.trim() || "未设置具体目标"}
+              </span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                · {goalElapsedSecs}s
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0 text-[var(--text-muted)]">
+              <button
+                type="button"
+                onClick={() => {
+                  onGoalChange("");
+                  onToggleGoalMode?.(false);
+                  setGoalEditorOpen(false);
+                }}
+                className="p-1 rounded-md hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] transition"
+                title="清除目标"
+              >
+                <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGoalPaused((v) => !v)}
+                className="p-1 rounded-md hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] transition"
+                title={goalPaused ? "继续目标" : "暂停目标"}
+              >
+                {goalPaused ? (
+                  <PlayCircle className="w-3.5 h-3.5 stroke-[1.75]" />
+                ) : (
+                  <PauseCircle className="w-3.5 h-3.5 stroke-[1.75]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoalPrevSaved(goal);
+                  setGoalEditorDraft(goal);
+                  setGoalEditorOpen((v) => !v);
+                }}
+                className={`p-1 rounded-md transition ${
+                  goalEditorOpen
+                    ? "bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                    : "hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                }`}
+                title="编辑目标"
+              >
+                <Pencil className="w-3.5 h-3.5 stroke-[1.75]" />
+              </button>
+            </div>
+          </div>
+
+          {goalEditorOpen && (
+            <div className="rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-subtle)] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <Target className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>编辑目标</span>
+                  {goalJustUpdated && (
+                    <span className="text-[10.5px] font-normal text-[var(--text-muted)]">
+                      · 刚刚更新
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setGoalEditorDraft(goalPrevSaved)}
+                    className="p-1 rounded-md hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+                    title="撤销更改"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = goalEditorDraft.trim();
+                      onGoalChange(next);
+                      setGoalPrevSaved(next);
+                      setGoalJustUpdated(true);
+                      window.setTimeout(() => setGoalJustUpdated(false), 2500);
+                      setGoalEditorOpen(false);
+                    }}
+                    className="px-2.5 py-0.5 rounded-md bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[11px] font-medium"
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGoalEditorOpen(false)}
+                    className="p-1 rounded-md hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    title="关闭编辑"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <textarea
+                autoFocus
+                rows={3}
+                value={goalEditorDraft}
+                onChange={(e) => setGoalEditorDraft(e.target.value)}
+                placeholder="描述自主推进的验收目标（例如：验证靶标权限绕过并输出 PoC 证据）..."
+                className="w-full resize-none bg-transparent text-[12.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Composer Card (native Chromium WebView2 HTML5 drag-drop with `+ 复制` cursor + folder support) */}
       <div
         data-drop-zone="composer"
@@ -1370,81 +1691,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               )}
             </button>
           </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !goalAutoActive;
-                onToggleGoalMode?.(next);
-                if (next) setShowTargetMeta(true);
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono font-semibold tracking-wide transition ${
-                goalAutoActive
-                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20"
-                  : "bg-[var(--bg-canvas)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-              title={
-                goalAutoActive
-                  ? "Goal 自主推进模式已开启（点击关闭）"
-                  : "点击手动开启 Goal 自主推进模式（默认关闭，普通对话不会自动触发）"
-              }
-            >
-              <Target className="w-2.5 h-2.5" />
-              <span>GOAL</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTargetMeta((v) => !v)}
-              className="px-2.5 py-0.5 rounded-full hover:bg-[var(--bg-canvas)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition max-w-[220px] truncate"
-            >
-              {showTargetMeta
-                ? "收起靶标栏"
-                : `靶标: ${target || goal || "未设置"}`}
-            </button>
-          </div>
         </div>
-
-        {/* Optional Target & Goal row (Goal Autonomous Mode requires explicit GOAL toggle or /goal) */}
-        {showTargetMeta && (
-          <div className="px-3.5 pt-2.5 space-y-1.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                value={target}
-                onChange={(e) => onTargetChange(e.target.value)}
-                placeholder="授权靶标 / 域名 (e.g. https://target.example.com)"
-                className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
-              />
-              <input
-                value={goal}
-                onChange={(e) => onGoalChange(e.target.value)}
-                placeholder="可选任务目标（需手动点亮右上角 GOAL 或使用 /goal 才开启自主推进）"
-                className="px-3.5 py-1.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] text-xs text-[var(--text-primary)] outline-none"
-              />
-            </div>
-            {goalAutoActive && (
-              <div className="flex items-center justify-between px-1 text-[10.5px] text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1 text-emerald-300">
-                  <Target className="w-3 h-3" />
-                  <span>
-                    Goal 自主推进已开启：发送任务将持续探索直至 JEV 确认达成、命中红线或手动停止
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleGoalMode?.(false);
-                    onTargetChange("");
-                    onGoalChange("");
-                  }}
-                  className="text-[10px] hover:text-[var(--text-primary)] underline shrink-0 ml-2"
-                >
-                  关闭并清空
-                </button>
-              </div>
-            )}
-          </div>
-        )}
 
         {/* Active Status Chips: Mentioned Skills / Plan-First / Mounted MCPs */}
         {(mentionedSkills.length > 0 || planFirstActive || mountedMcpServers.length > 0) && (
@@ -1524,87 +1771,96 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               </span>
             </div>
           )}
-          {running && pendingInjections.length > 0 && (
-            <div className="mb-2 flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-200">
-              <span className="px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-mono text-[10px] shrink-0">
-                已排队插入 ({pendingInjections.length})
-              </span>
-              <span className="truncate flex-1 text-sky-100/90">
-                {pendingInjections[pendingInjections.length - 1]?.content}
-              </span>
-              <span className="text-[10px] text-sky-300/75 shrink-0">
-                将在下一步自动吸收
-              </span>
-            </div>
-          )}
-          <textarea
-            ref={textareaRef}
-            rows={compact ? 2 : 3}
-            value={prompt}
-            onChange={(e) => onPromptChange(e.target.value)}
-            onPaste={(e) => void handlePasteClipboard(e)}
-            onKeyDown={(e) => {
-              if (slashResults && slashResults.flat.length > 0) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setSlashActiveIndex((prev) => (prev + 1) % slashResults.flat.length);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setSlashActiveIndex(
-                    (prev) =>
-                      (prev - 1 + slashResults.flat.length) % slashResults.flat.length,
-                  );
-                  return;
-                }
-                if (e.key === "Tab") {
-                  e.preventDefault();
-                  const item =
-                    slashResults.flat[
-                      Math.min(slashActiveIndex, slashResults.flat.length - 1)
-                    ];
-                  if (item) handleSelectSlashItem(item, true);
-                  return;
-                }
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  const item =
-                    slashResults.flat[
-                      Math.min(slashActiveIndex, slashResults.flat.length - 1)
-                    ];
-                  if (item) handleSelectSlashItem(item, false);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setSlashDismissed(true);
-                  return;
-                }
-              }
-
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                if (running) {
-                  const trimmed = prompt.trim();
-                  if (/^\/(find-skill|context|btw|compact|mcp|report)\b/i.test(trimmed)) {
-                    tryHandleDirectSlashSubmission(prompt);
-                  } else if (trimmed && onInjectMessage) {
-                    setLocalPrompt("");
-                    onInjectMessage(trimmed);
+          {/* Textarea with Fig 7 Claude-style Blue `/command` Highlight Backdrop */}
+          <div className="relative">
+            {slashHighlightParts && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 whitespace-pre-wrap break-words text-sm leading-relaxed select-none overflow-hidden"
+              >
+                <span>{slashHighlightParts.lead}</span>
+                <span className="text-[#6c8bb8]">{slashHighlightParts.slash}</span>
+                <span className="text-[#4f8ff7] font-medium">{slashHighlightParts.cmd}</span>
+                <span className="text-[var(--text-primary)]">{slashHighlightParts.rest}</span>
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              rows={compact ? 2 : 3}
+              value={prompt}
+              onChange={(e) => onPromptChange(e.target.value)}
+              onPaste={(e) => void handlePasteClipboard(e)}
+              onKeyDown={(e) => {
+                if (slashResults && slashResults.flat.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSlashActiveIndex((prev) => (prev + 1) % slashResults.flat.length);
+                    return;
                   }
-                } else if (prompt.trim() || attachedFiles.length > 0) {
-                  handleSendWithAttachments();
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSlashActiveIndex(
+                      (prev) =>
+                        (prev - 1 + slashResults.flat.length) % slashResults.flat.length,
+                    );
+                    return;
+                  }
+                  if (e.key === "Tab") {
+                    e.preventDefault();
+                    const item =
+                      slashResults.flat[
+                        Math.min(slashActiveIndex, slashResults.flat.length - 1)
+                      ];
+                    if (item) handleSelectSlashItem(item, true);
+                    return;
+                  }
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    const item =
+                      slashResults.flat[
+                        Math.min(slashActiveIndex, slashResults.flat.length - 1)
+                      ];
+                    if (item) handleSelectSlashItem(item, false);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setSlashDismissed(true);
+                    return;
+                  }
                 }
+
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (running) {
+                    const trimmed = prompt.trim();
+                    if (/^\/(find-skill|context|btw|compact|mcp|report)\b/i.test(trimmed)) {
+                      tryHandleDirectSlashSubmission(prompt);
+                    } else if (trimmed) {
+                      setQueuedMessages((prev) => [
+                        ...prev,
+                        { id: `q_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`, text: trimmed },
+                      ]);
+                      setLocalPrompt("");
+                      onExternalPromptChange("");
+                    }
+                  } else if (prompt.trim() || attachedFiles.length > 0) {
+                    handleSendWithAttachments();
+                  }
+                }
+              }}
+              placeholder={
+                running
+                  ? "随时提问、回车排队发送（可一键 → 插入），或 /btw 旁路提问..."
+                  : "输入研究目标、/ 打开统一命令与技能面板、@ 引用图谱节点或 bash: 执行命令..."
               }
-            }}
-            placeholder={
-              running
-                ? "任务进行中，输入补充纠偏指令，或 /btw 旁路提问、/compact 压缩上下文..."
-                : "输入研究目标、/ 打开统一命令与技能面板、@ 引用图谱节点或 bash: 执行命令..."
-            }
-            className="w-full resize-none bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none leading-relaxed"
-          />
+              className={`relative z-10 w-full resize-none bg-transparent text-sm placeholder:text-[var(--text-muted)] outline-none leading-relaxed ${
+                slashHighlightParts
+                  ? "text-transparent caret-[var(--text-primary)]"
+                  : "text-[var(--text-primary)]"
+              }`}
+            />
+          </div>
         </div>
 
         {/* Bottom Controls: `+` (Upload File Popover) + Unified Model Capsule + Prompt Profile + Right Actions */}
@@ -2139,43 +2395,63 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             </div>
           </div>
 
-          {/* Right Side: Context Progress Ring (Task Conversation Only) + Send / Cancel Button */}
+          {/* Right Side: Fig 3 Monochrome Context Progress Ring + Monochrome Permission Mode + Queue/Stop/Send */}
           <div className="flex items-center gap-2 shrink-0">
             {showContextRing && (
-            <div className="relative">
+            <div
+              className="relative"
+              onMouseEnter={() => setContextHoverOpen(true)}
+              onMouseLeave={() => setContextHoverOpen(false)}
+            >
               <button
                 ref={contextRingRef}
                 type="button"
-                onClick={() => setContextPopoverOpen((v) => !v)}
-                className={`w-8 h-8 rounded-full bg-[var(--bg-canvas)] border flex items-center justify-center transition ${
+                onClick={() => {
+                  setContextHoverOpen(false);
+                  setContextPopoverOpen((v) => !v);
+                }}
+                className={`w-7 h-7 rounded-full flex items-center justify-center transition ${
                   contextPopoverOpen
-                    ? "border-[var(--border-strong)] ring-2 ring-[var(--border-subtle)]"
-                    : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
+                    ? "bg-[var(--bg-card)] ring-1 ring-[var(--border-strong)]"
+                    : "hover:bg-white/[0.06]"
                 }`}
-                title={`点击展开/收起上下文窗口详情 · ${contextPercentLabel} (${formatTok(effectiveUsedTokens)} / ${formatTok(effectiveMaxCtx)})`}
+                aria-label={`背景信息窗口 ${contextPercentLabel}`}
               >
-                <svg className="w-6 h-6 -rotate-90" viewBox="0 0 24 24">
+                <svg className="w-[18px] h-[18px] -rotate-90" viewBox="0 0 24 24">
                   <circle
                     cx="12"
                     cy="12"
-                    r="10"
+                    r="9.5"
                     fill="none"
-                    stroke="rgba(161,161,161,0.22)"
-                    strokeWidth="2.5"
+                    stroke="rgba(161,161,161,0.24)"
+                    strokeWidth="2.4"
                   />
                   <circle
                     cx="12"
                     cy="12"
-                    r="10"
+                    r="9.5"
                     fill="none"
                     stroke={ringColor}
-                    strokeWidth="2.5"
+                    strokeWidth="2.4"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
                     strokeDashoffset={ringOffset}
                   />
                 </svg>
               </button>
+
+              {/* Fig 3: Hover Tooltip (`背景信息窗口： / X% 已用（剩余 Y%） / 已用 A 标记，共 B`) */}
+              {contextHoverOpen && !contextPopoverOpen && (
+                <div className="pointer-events-none absolute bottom-full right-0 mb-2 z-50 w-max rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl px-3.5 py-2.5 text-center space-y-0.5 animate-popover-in">
+                  <div className="text-[11px] text-[var(--text-muted)]">背景信息窗口：</div>
+                  <div className="text-[12.5px] font-medium text-[var(--text-primary)] whitespace-nowrap">
+                    {contextPercent}% 已用（剩余 {Math.max(0, 100 - contextPercent)}%）
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-secondary)] font-mono whitespace-nowrap">
+                    已用 {formatTok(effectiveUsedTokens)} 标记，共 {formatTok(effectiveMaxCtx)}
+                  </div>
+                </div>
+              )}
 
               <PortalPopover
                 open={contextPopoverOpen}
@@ -2187,7 +2463,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--text-primary)]">
-                    活跃窗口 {contextPercentLabel}
+                    背景信息窗口 · {contextPercentLabel}
                   </span>
                   <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                     {formatTok(effectiveUsedTokens)} / {formatTok(effectiveMaxCtx)}
@@ -2251,7 +2527,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             </div>
             )}
 
-            {/* v0.6.1 JEV Track-B Permission Mode Icon Button (🔒 Request Review / 🛡️ JEV Auto-Judge / ⚠️ Turbo) */}
+            {/* Fig 2 -> Fig 3: Monochrome Grey Claude-style Execution Permission Mode */}
             <div className="relative">
               {(() => {
                 const curJev =
@@ -2264,15 +2540,11 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                       ref={jevBtnRef}
                       type="button"
                       onClick={() => setJevMenuOpen((v) => !v)}
-                      className={`w-8 h-8 rounded-full bg-[var(--bg-canvas)] border flex items-center justify-center transition ${
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center transition text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${
                         jevMenuOpen
-                          ? "border-[var(--border-strong)] ring-2 ring-[var(--border-subtle)]"
-                          : jevGuardMode === "turbo"
-                            ? "border-amber-500/45 hover:border-amber-400/70"
-                            : jevGuardMode === "jev_auto_judge"
-                              ? "border-sky-500/45 hover:border-sky-400/70"
-                              : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
-                      } ${curJev.tone}`}
+                          ? "bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                          : "bg-transparent border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-white/[0.05]"
+                      }`}
                       title={`执行权限模式：${curJev.label}（${isSessionOverride ? "当前会话覆盖" : "来自全局默认"}）· 轨 A 防幻觉核查强制开启`}
                     >
                       {curJev.icon}
@@ -2290,13 +2562,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                         <span className="font-semibold text-[var(--text-primary)]">
                           执行权限模式
                         </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
-                            isSessionOverride
-                              ? "bg-sky-500/15 text-sky-300"
-                              : "bg-[var(--bg-card)] text-[var(--text-muted)]"
-                          }`}
-                        >
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
                           {isSessionOverride ? "当前会话覆盖" : "来自全局默认"}
                         </span>
                       </div>
@@ -2317,7 +2583,13 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70"
                               }`}
                             >
-                              <span className={`mt-0.5 shrink-0 ${opt.tone}`}>
+                              <span
+                                className={`mt-0.5 shrink-0 ${
+                                  active
+                                    ? "text-[var(--text-primary)]"
+                                    : "text-[var(--text-muted)]"
+                                }`}
+                              >
                                 {opt.icon}
                               </span>
                               <span className="flex-1 min-w-0">
@@ -2329,15 +2601,16 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                                 </span>
                               </span>
                               {active && (
-                                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                                <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0 mt-0.5" />
                               )}
                             </button>
                           );
                         })}
                       </div>
                       <div className="pt-1.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 px-2">
-                        <span className="text-[10px] text-emerald-300/90 font-mono">
-                          🛡️ 轨 A 防幻觉核查常驻开启
+                        <span className="inline-flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] font-mono">
+                          <Shield className="w-3 h-3 text-[var(--text-secondary)]" />
+                          <span>轨 A 防幻觉核查常驻开启</span>
                         </span>
                         {isSessionOverride && onSetDefaultJevGuardMode && (
                           <button
@@ -2346,7 +2619,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                               onSetDefaultJevGuardMode(jevGuardMode);
                               setJevMenuOpen(false);
                             }}
-                            className="text-[10px] text-sky-300 hover:underline shrink-0"
+                            className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline shrink-0"
                           >
                             设为全局默认
                           </button>
@@ -2360,37 +2633,37 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
 
             {running ? (
               <div className="flex items-center gap-1.5">
-                {onInjectMessage && (
+                {prompt.trim() && (
                   <button
                     type="button"
-                    disabled={!prompt.trim() || stopping}
+                    disabled={stopping}
                     onClick={() => {
                       const trimmed = prompt.trim();
                       if (!trimmed) return;
+                      setQueuedMessages((prev) => [
+                        ...prev,
+                        { id: `q_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`, text: trimmed },
+                      ]);
                       setLocalPrompt("");
-                      onInjectMessage(trimmed);
+                      onExternalPromptChange("");
                     }}
-                    className="h-8 px-3 rounded-full bg-sky-500/20 border border-sky-500/45 text-sky-200 text-xs font-medium inline-flex items-center gap-1 disabled:opacity-35 disabled:cursor-not-allowed hover:bg-sky-500/30 transition"
-                    title="在任务进行中实时插入补充信息（Enter）"
+                    className="h-8 px-3 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] text-xs font-medium inline-flex items-center gap-1 disabled:opacity-35 hover:bg-[var(--bg-card-hover)] transition"
+                    title="加入排队消息（完成后自动发送，或点击 → 立即插入）"
                   >
                     <ArrowUp className="w-3.5 h-3.5" />
-                    <span>插入</span>
+                    <span>排队</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={onCancel}
-                  className="h-8 px-3.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs font-medium flex items-center gap-1.5 hover:bg-rose-500/30 transition"
+                  className="w-8 h-8 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] flex items-center justify-center hover:bg-rose-500/20 hover:border-rose-500/45 transition"
                   title={stopping ? "再次点击强制重试中断当前会话" : "立即中断当前会话并保存已有进展"}
                 >
                   {stopping ? (
-                    <>
-                      <Loader2 className="w-3 h-3 animate-spin" /> 正在停止
-                    </>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <>
-                      <Square className="w-3 h-3 fill-current" /> 停止
-                    </>
+                    <Square className="w-3 h-3 fill-rose-400 text-rose-400" />
                   )}
                 </button>
               </div>

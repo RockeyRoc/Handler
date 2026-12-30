@@ -1228,8 +1228,8 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                           {msg.content}
                         </div>
 
-                        {/* Claude Desktop Fig 9: User message footer action strip ([Date] [↻ 重做] [✎ 更改] [❐ 复制]) */}
-                        <div className="flex items-center gap-1 px-1 text-[11px] text-[var(--text-muted)] opacity-60 group-hover/user:opacity-100 transition-opacity">
+                        {/* Claude Desktop Video 1 / Fig 9: User message footer action strip — hidden until hover near message */}
+                        <div className="flex items-center gap-1 px-1 text-[11px] text-[var(--text-muted)] opacity-0 group-hover/user:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
                           {formattedShortTime && (
                             <span className="mr-1 font-mono text-[10.5px] opacity-80">
                               {formattedShortTime}
