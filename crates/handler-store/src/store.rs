@@ -2399,6 +2399,43 @@ impl GraphStore {
         Ok(out)
     }
 
+    /// Claude-style in-place regenerate support: removes the target user message (or assistant
+    /// message's parent user message) AND every subsequent message in both `chat_messages` and
+    /// `session_messages`, returning the count of removed chat messages so re-launching produces
+    /// a clean in-place regeneration with zero duplicate user bubbles.
+    pub fn truncate_chat_from_message(
+        &self,
+        run_id: &str,
+        message_id: &str,
+    ) -> StoreResult<usize> {
+        let msgs = self.list_chat_messages(run_id)?;
+        let Some(pos) = msgs.iter().position(|m| m.id == message_id) else {
+            return Ok(0);
+        };
+        let to_remove: Vec<&str> = msgs[pos..].iter().map(|m| m.id.as_str()).collect();
+        let removed_count = to_remove.len();
+        for mid in &to_remove {
+            let _ = self.conn.execute(
+                "DELETE FROM chat_messages WHERE run_id = ?1 AND id = ?2",
+                params![run_id, mid],
+            );
+        }
+        // Keep `session_messages` aligned by trimming the corresponding tail count from session_messages.
+        let keep_user_assistant_count = pos as i64;
+        let _ = self.conn.execute(
+            "DELETE FROM session_messages
+             WHERE run_id = ?1
+               AND id NOT IN (
+                   SELECT id FROM session_messages
+                   WHERE run_id = ?1
+                   ORDER BY seq ASC, rowid ASC
+                   LIMIT ?2
+               )",
+            params![run_id, keep_user_assistant_count],
+        );
+        Ok(removed_count)
+    }
+
     // ---- v0.5.1 Three-Tier Memory (L1 session_messages, L2 core_state_blocks, L3 agent_messages) ----
 
     /// Appends an L1 session message, assigning a monotonic `seq` per run if `msg.seq <= 0`.

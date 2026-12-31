@@ -81,6 +81,26 @@ impl DesktopState {
         Ok(norm)
     }
 
+    pub fn unmount_session_mcp(
+        &self,
+        run_id: &str,
+        server_name: &str,
+        workspace_path: Option<&Path>,
+    ) -> Vec<String> {
+        let target = server_name.trim().to_ascii_lowercase().replace('_', "-");
+        let key = if run_id.trim().is_empty() {
+            workspace_path
+                .map(|p| format!("ws:{}", p.display()))
+                .unwrap_or_else(|| "global".to_string())
+        } else {
+            run_id.trim().to_string()
+        };
+        let mut guard = lock_or_recover(&self.session_mounted_mcps);
+        let list = guard.entry(key).or_default();
+        list.retain(|s| s.trim().to_ascii_lowercase().replace('_', "-") != target);
+        list.clone()
+    }
+
     // ---- On-Demand Progressive MCP Mounting (/mcp <name>) ----
 
     pub fn mount_session_mcp(

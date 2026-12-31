@@ -92,8 +92,16 @@ interface TaskWorkbenchViewProps {
   operatorName: string;
   onRefreshGraph: () => Promise<void>;
   onRefreshFiles: () => Promise<void>;
-  onRetryUserMessage?: (content: string, attachments?: ChatAttachmentItem[]) => Promise<void> | void;
-  onEditUserMessage?: (content: string, attachments?: ChatAttachmentItem[]) => Promise<void> | void;
+  onRetryUserMessage?: (
+    content: string,
+    attachments?: ChatAttachmentItem[],
+    messageId?: string,
+  ) => Promise<void> | void;
+  onEditUserMessage?: (
+    content: string,
+    attachments?: ChatAttachmentItem[],
+    messageId?: string,
+  ) => Promise<void> | void;
   onOpenFolder?: (path: string) => void;
   onStatusToast: (msg: string) => void;
   overlayBlocked?: boolean;
@@ -695,8 +703,11 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
       } else if (ev.event === "content_delta") {
         contentText += ev.text;
       } else if (ev.event === "narration") {
+        if (contentText.trim()) {
+          entries.push({ kind: "text", content: contentText.trim() });
+          contentText = "";
+        }
         entries.push({ kind: "narration", text: ev.text });
-        contentText = "";
       } else if (ev.event === "step_group_updated") {
         const cat = inferStepCategory(ev.items[0]);
         const nextGroup: TimelineEntry = {
@@ -712,9 +723,13 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
         if (existingIdx >= 0) {
           entries[existingIdx] = nextGroup;
         } else {
+          // Claude Desktop Fig 8: preserve streamed methodology prose BEFORE tool group arrives!
+          if (contentText.trim()) {
+            entries.push({ kind: "text", content: contentText.trim() });
+            contentText = "";
+          }
           entries.push(nextGroup);
         }
-        contentText = "";
       } else if (ev.event === "final_report") {
         finalReport = {
           markdown: ev.markdown,
@@ -793,6 +808,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
     elapsedMs: number,
     isRunning: boolean,
     fallbackThinking?: string | null,
+    finalAnswerText?: string | null,
   ) => {
     const mergedThinking = stripInternalDebugTags(
       fallbackThinking?.trim() ||
@@ -810,43 +826,60 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
       ? mergedThinking.split(/\r?\n/)[0].replace(/^[#*\-\s]+/, "").trim().slice(0, 72)
       : "";
 
-    // Flatten step_groups into M6 ProgressiveToolTimeline steps (eliminating stacked noisy cards & SkillRouter pills)
-    const flattenedSteps: TimelineToolStepV090[] = [];
-    const narrations: string[] = [];
-    for (const entry of entries) {
-      if (entry.kind === "narration") {
-        const cleanNar = stripInternalDebugTags(entry.text);
-        if (cleanNar) narrations.push(cleanNar);
+    // Fig 8 (Claude Desktop): preserve TRUE temporal interleaving of
+    // [thinking] -> [methodology prose] -> [collapsed tool group] -> [next methodology prose] -> [next tool group]
+    const normFinal = (finalAnswerText || "").trim();
+    type InterleavedSegment =
+      | { kind: "prose"; text: string }
+      | { kind: "steps"; key: string; steps: TimelineToolStepV090[] };
+    const segments: InterleavedSegment[] = [];
+
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      const entry = entries[idx];
+      if (entry.kind === "thought") continue;
+      if (entry.kind === "narration" || entry.kind === "text") {
+        const raw = entry.kind === "narration" ? entry.text : entry.content;
+        const clean = stripInternalDebugTags(raw).trim();
+        if (!clean) continue;
+        if (normFinal && clean === normFinal && idx === entries.length - 1) continue;
+        segments.push({ kind: "prose", text: clean });
       } else if (entry.kind === "step_group") {
         if (entry.label.includes("SkillRouter")) continue;
-        for (const item of entry.items) {
-          flattenedSteps.push({
-            tool_call_id: item.id,
-            attempt_id: "1",
-            tool_name: item.kind || "run_shell",
-            read_only: /^(read|glob|grep|list|find_skill|load_skill|kb_|memory_)/i.test(item.kind || ""),
-            label: stripInternalDebugTags(item.title || item.detail || item.kind),
-            status:
-              item.status === "failed" || item.status === "error"
-                ? "failed"
-                : item.status === "denied"
-                  ? "denied"
-                  : item.status === "running"
-                    ? "async_started"
-                    : "succeeded",
-            request_preview: item.detail || item.title || "",
-            response_preview: item.output_preview || "",
-            exit_code: item.exit_code ?? undefined,
-            elapsed_ms: item.elapsed_ms ?? undefined,
-            artifact_name: item.evidence_path ?? undefined,
-          });
+        const mapped: TimelineToolStepV090[] = entry.items.map((item) => ({
+          tool_call_id: item.id,
+          attempt_id: "1",
+          tool_name: item.kind || "run_shell",
+          read_only: /^(read|glob|grep|list|find_skill|load_skill|kb_|memory_|subagent:list)/i.test(
+            item.kind || "",
+          ),
+          label: stripInternalDebugTags(item.title || item.detail || item.kind),
+          status:
+            item.status === "failed" || item.status === "error"
+              ? "failed"
+              : item.status === "denied"
+                ? "denied"
+                : item.status === "running"
+                  ? "async_started"
+                  : "succeeded",
+          request_preview: item.detail || item.title || "",
+          response_preview: item.output_preview || "",
+          exit_code: item.exit_code ?? undefined,
+          elapsed_ms: item.elapsed_ms ?? undefined,
+          artifact_name: item.evidence_path ?? undefined,
+        }));
+        if (mapped.length === 0) continue;
+        const prevSeg = segments[segments.length - 1];
+        if (prevSeg && prevSeg.kind === "steps") {
+          prevSeg.steps.push(...mapped);
+        } else {
+          segments.push({ kind: "steps", key: `${scopeKey}_grp_${idx}`, steps: mapped });
         }
       }
     }
 
     return (
-      <div className="space-y-1.5">
-        {/* Quiet single-line collapsible thinking header (M6 §7.2) */}
+      <div className="space-y-2.5">
+        {/* Quiet single-line collapsible thinking header (Claude Fig 8) */}
         {mergedThinking && (
           <div className="space-y-1">
             <button
@@ -861,7 +894,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                   }));
                 }
               }}
-              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition max-w-full"
+              className="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] transition max-w-full"
             >
               {isRunning ? (
                 <ShimmerText text={firstThinkTitle || "正在思考..."} />
@@ -889,28 +922,28 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
           </div>
         )}
 
-        {/* Quiet 1-2 sentence assistant intent narration */}
-        {narrations.map((text, idx) => (
-          <p
-            key={`nar_${idx}`}
-            className="text-[13px] text-[var(--text-primary)]/90 leading-relaxed break-words"
-          >
-            {renderInlineFormatted(text)}
-          </p>
-        ))}
-
-        {/* M6 3-Layer Progressive Tool Timeline (Level 0 summary -> Level 1 hairline -> Level 2 Figure 7 Dual-Box) */}
-        {flattenedSteps.length > 0 && (
-          <ProgressiveToolTimeline
-            steps={flattenedSteps}
-            workspaceRoot={workspacePath}
-            onOpenArtifact={(p) => {
-              void handleOpenEvidence(p);
-            }}
-            onSelectSubagent={() => {
-              onOpenDrawerTab?.("subagents");
-            }}
-          />
+        {/* Claude-style interleaved methodology prose & compact collapsible tool groups */}
+        {segments.map((seg, sIdx) =>
+          seg.kind === "prose" ? (
+            <div
+              key={`${scopeKey}_prose_${sIdx}`}
+              className="text-[13.5px] text-[var(--text-primary)]/95 leading-[1.7] break-words space-y-1.5"
+            >
+              {renderMarkdownBlocks(seg.text)}
+            </div>
+          ) : (
+            <ProgressiveToolTimeline
+              key={seg.key}
+              steps={seg.steps}
+              workspaceRoot={workspacePath}
+              onOpenArtifact={(p) => {
+                void handleOpenEvidence(p);
+              }}
+              onSelectSubagent={() => {
+                onOpenDrawerTab?.("overview");
+              }}
+            />
+          ),
         )}
       </div>
     );
@@ -1155,7 +1188,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                               const nextText = editingUserDraft.trim();
                               if (nextText) {
                                 setEditingUserMsgId(null);
-                                void onEditUserMessage?.(nextText, msgAttachments);
+                                void onEditUserMessage?.(nextText, msgAttachments, msg.id);
                               }
                             }
                           }}
@@ -1176,7 +1209,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                               const nextText = editingUserDraft.trim();
                               if (!nextText) return;
                               setEditingUserMsgId(null);
-                              void onEditUserMessage?.(nextText, msgAttachments);
+                              void onEditUserMessage?.(nextText, msgAttachments, msg.id);
                             }}
                             className="px-3.5 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-fg)] text-[12px] font-medium disabled:opacity-40 transition"
                           >
@@ -1239,9 +1272,9 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                             <button
                               type="button"
                               disabled={running}
-                              onClick={() => void onRetryUserMessage(msg.content, msgAttachments)}
+                              onClick={() => void onRetryUserMessage(msg.content, msgAttachments, msg.id)}
                               className="p-1.5 rounded-lg hover:bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35 transition"
-                              title="重做（重新发送该指令）"
+                              title="重做（原地重新生成）"
                               aria-label="重做"
                             >
                               <RotateCcw className="w-3.5 h-3.5 stroke-[1.75]" />
@@ -1295,6 +1328,7 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                       parsed.elapsedMs,
                       false,
                       msg.thinking,
+                      msg.content,
                     )
                   ) : (
                     msg.thinking && (
@@ -1371,10 +1405,10 @@ export const TaskWorkbenchView: React.FC<TaskWorkbenchViewProps> = ({
                                     // ignore
                                   }
                                 }
-                                void onRetryUserMessage(targetUser.content, atts);
+                                void onRetryUserMessage(targetUser.content, atts, targetUser.id);
                               }}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white/[0.06] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-35 transition"
-                              title="重做上一条指令"
+                              title="原地重新生成该轮回复"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
                               <span>重做</span>

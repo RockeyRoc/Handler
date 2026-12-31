@@ -291,21 +291,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     loadProxyConfig();
   }, [open]);
 
-  const loadUsage = () => {
+  const usageReqSeqRef = React.useRef(0);
+  const loadUsage = (targetRange = usageRange) => {
+    const seq = ++usageReqSeqRef.current;
     void v080Rpc<ProjectUsageSummaryDto>("usage/project_summary", {
       project_id: "*",
-      range: usageRange,
+      range: targetRange,
     })
       .then((res) => {
+        if (seq !== usageReqSeqRef.current) return;
         setGlobalUsage(res);
-        setUsageUpdatedAt("不到 1 分钟前");
+        const now = new Date();
+        setUsageUpdatedAt(
+          `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")} 更新`,
+        );
       })
-      .catch(() => setGlobalUsage(null));
+      .catch(() => {
+        if (seq === usageReqSeqRef.current) setGlobalUsage(null);
+      });
   };
 
   useEffect(() => {
     if (!open || activeSection !== "token_usage") return;
-    loadUsage();
+    loadUsage(usageRange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeSection, usageRange]);
 
@@ -365,7 +373,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const activeNav = NAV_ITEMS.find((i) => i.id === activeSection) ?? NAV_ITEMS[0];
   const dailyPoints = globalUsage?.daily_series ?? [];
-  const maxDailyTok = Math.max(1, ...dailyPoints.map((d) => d.input_tokens + d.output_tokens));
 
   return createPortal(
     <div
@@ -610,15 +617,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {usageViewMode === "chart" && (
                     <div className="pt-2">
                       {(() => {
+                        const emptyCount =
+                          usageRange === "today" ? 1 : usageRange === "7d" ? 7 : 14;
                         const bars =
                           dailyPoints.length > 0
-                            ? dailyPoints.slice(-30)
-                            : Array.from({ length: 7 }, (_, i) => {
+                            ? dailyPoints.slice(-60)
+                            : Array.from({ length: emptyCount }, (_, i) => {
                                 const d = new Date();
-                                d.setDate(d.getDate() - (6 - i));
+                                d.setDate(d.getDate() - (emptyCount - 1 - i));
                                 const day = d.toISOString().slice(0, 10);
-                                return { day, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+                                return { day, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
                               });
+                        const localMax = Math.max(
+                          1,
+                          ...bars.map((b) => (b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens)),
+                        );
                         const hasAny = dailyPoints.length > 0;
                         return (
                           <div className="space-y-2 relative">
@@ -629,13 +642,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             )}
                             <div className="h-40 flex items-end gap-2 px-1 border-b border-[var(--border-subtle)] pb-1">
                               {bars.map((pt) => {
-                                const io = pt.input_tokens + pt.output_tokens;
-                                const pct = io > 0 ? Math.max(6, Math.round((io / maxDailyTok) * 100)) : 3;
+                                const io = pt.total_tokens || pt.input_tokens + pt.output_tokens + pt.cache_read_tokens;
+                                const pct = io > 0 ? Math.max(6, Math.round((io / localMax) * 100)) : 3;
                                 return (
                                   <div
                                     key={pt.day}
-                                    className="flex-1 min-w-[8px] h-full flex items-end justify-center group relative"
-                                    title={`${pt.day}\nInput: ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
+                                    className="flex-1 min-w-[6px] h-full flex items-end justify-center group relative"
+                                    title={`${pt.day}\n总计: ${fmtInt(io)}\nInput(未命中): ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
                                   >
                                     <div
                                       style={{ height: `${pct}%` }}
@@ -790,26 +803,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {(globalUsage?.cache_hit_pct ?? 0).toFixed(1)}%
                           </td>
                         </tr>
-                        {(globalUsage?.by_model ?? []).map((m) => (
-                          <tr key={`${m.provider}/${m.model}`}>
-                            <td className="py-2 text-[var(--text-secondary)] pl-4">
-                              {m.provider}/{m.model}
-                            </td>
-                            <td className="py-2 text-right text-[var(--text-secondary)]">
-                              {fmtInt(m.input_tokens)}
-                            </td>
-                            <td className="py-2 text-right text-[var(--text-secondary)]">
-                              {fmtInt(m.output_tokens)}
-                            </td>
-                            <td className="py-2 text-right text-[var(--text-secondary)]">
-                              {fmtInt(m.cache_read_tokens)}
-                            </td>
-                            <td className="py-2 text-right text-[var(--text-muted)]">0</td>
-                            <td className="py-2 text-right text-[var(--text-muted)]">
-                              {m.calls} 次
-                            </td>
-                          </tr>
-                        ))}
+                        {(globalUsage?.by_model ?? []).map((m) => {
+                          const cw = m.cache_write_tokens ?? 0;
+                          const hitPct =
+                            typeof m.cache_hit_pct === "number"
+                              ? m.cache_hit_pct
+                              : m.input_tokens + m.cache_read_tokens + cw > 0
+                                ? (m.cache_read_tokens / (m.input_tokens + m.cache_read_tokens + cw)) * 100
+                                : 0;
+                          return (
+                            <tr key={`${m.provider}/${m.model}`}>
+                              <td className="py-2 text-[var(--text-secondary)] pl-4">
+                                <span>{m.provider}/{m.model}</span>
+                                <span className="ml-2 text-[10.5px] text-[var(--text-muted)]">
+                                  ({m.calls} 次)
+                                </span>
+                              </td>
+                              <td className="py-2 text-right text-[var(--text-secondary)]">
+                                {fmtInt(m.input_tokens)}
+                              </td>
+                              <td className="py-2 text-right text-[var(--text-secondary)]">
+                                {fmtInt(m.output_tokens)}
+                              </td>
+                              <td className="py-2 text-right text-[var(--text-secondary)]">
+                                {fmtInt(m.cache_read_tokens)}
+                              </td>
+                              <td className="py-2 text-right text-[var(--text-muted)]">
+                                {fmtInt(cw)}
+                              </td>
+                              <td className="py-2 text-right text-emerald-400">
+                                {hitPct.toFixed(1)}%
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -821,7 +848,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={loadUsage}
+                  onClick={() => loadUsage(usageRange)}
                   className="inline-flex items-center gap-2 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />

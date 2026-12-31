@@ -33,6 +33,8 @@ import {
   listSubagents,
   listWorkspaceFiles,
   mountSessionMcp,
+  unmountSessionMcp,
+  truncateChatTurn,
   openLocalPath,
   refreshSecurityTools,
   renameRun,
@@ -494,7 +496,24 @@ export function App() {
   const [target, setTarget] = useState("");
   const [goal, setGoal] = useState("");
   const [goalModeEnabled, setGoalModeEnabled] = useState(false);
-  const [selectedHostEnv, setSelectedHostEnv] = useState("wsl_kali");
+  const [selectedHostEnv, setSelectedHostEnv] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("handler.lastHostEnv")?.trim();
+      if (saved) return saved === "local" ? "host_local" : saved;
+    } catch {
+      // ignore
+    }
+    return "wsl_kali";
+  });
+  const handleSelectHostEnv = useCallback((rawHostId: string) => {
+    const nextId = rawHostId.trim() === "local" ? "host_local" : rawHostId.trim();
+    setSelectedHostEnv(nextId);
+    try {
+      window.localStorage.setItem("handler.lastHostEnv", nextId);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(
     savedGlobalSixDim.mode ?? "solo",
   );
@@ -1092,7 +1111,7 @@ export function App() {
     if (boot.jev_config?.default_jev_guard_mode && !savedGlobalSixDim.jev_guard_mode) {
       setJevGuardMode(boot.jev_config.default_jev_guard_mode);
     }
-  }, [applyTheme, selectedHostEnv, savedGlobalSixDim.jev_guard_mode]);
+  }, [applyTheme, savedGlobalSixDim.jev_guard_mode]);
 
   // Helper: apply 6-dim parameters cleanly with priority Session (Run) > Project (ProjectMeta) > Global
   const applySixDimInheritance = useCallback(
@@ -2889,7 +2908,12 @@ export function App() {
       defaultWorkDir={bootstrap.general_settings.default_work_dir ?? "~/handler-work"}
       hostEnvironments={bootstrap.host_environments}
       selectedHostEnv={selectedHostEnv}
-      onSelectHostEnv={setSelectedHostEnv}
+      onSelectHostEnv={(envId) => {
+        handleSelectHostEnv(envId);
+        const label =
+          bootstrap.host_environments.find((h) => h.id === envId)?.label || envId;
+        pushToast(`已切换执行主机：${label}`);
+      }}
       egressLocked={bootstrap.gateway_status.egress_locked}
       onToggleEgressLock={async () => {
         await toggleEgressLock(!bootstrap.gateway_status.egress_locked);
@@ -2970,6 +2994,25 @@ export function App() {
       onClearPlanFirst={() => setPlanFirstActive(false)}
       mcpServers={bootstrap.mcp_servers}
       mountedMcpServers={mountedMcpServers}
+      onUnmountMcpServer={async (srvName) => {
+        setMountedMcpServers((prev) =>
+          prev.filter(
+            (s) =>
+              s.trim().toLowerCase().replace(/_/g, "-") !==
+              srvName.trim().toLowerCase().replace(/_/g, "-"),
+          ),
+        );
+        try {
+          await unmountSessionMcp(
+            selectedRunId || "",
+            srvName,
+            selectedWorkspace || null,
+          );
+          pushToast(`已移除 MCP：${srvName}`);
+        } catch {
+          pushToast(`已从当前会话移除 MCP：${srvName}`);
+        }
+      }}
       securityAlerts={visibleSecurityAlerts}
       onDismissSecurityAlert={(alertId) =>
         setSecurityAlerts((prev) => prev.filter((x) => x.id !== alertId))
@@ -3901,7 +3944,7 @@ export function App() {
                     slug: "default",
                     display_name: selectedEnterpriseLabel || "全部企业",
                     project_mode: "pentest",
-                    default_host: "local",
+                    default_host: "host_local",
                     is_standalone: false,
                     runs_count: 0,
                   } as unknown as typeof bootstrap.workspaces[number])
@@ -4001,6 +4044,12 @@ export function App() {
                       projectId="*"
                       projectMode="pentest"
                       runs={runs}
+                      llmConfigured={Boolean(
+                        (bootstrap.providers ?? []).some(
+                          (p) => (p.models?.length ?? 0) > 0,
+                        ) || (bootstrap.routing_groups?.length ?? 0) > 0,
+                      )}
+                      pendingApprovalsCount={globalPendingPermissions.length}
                       onSelectRun={(runId) => {
                         void openTaskSurface(
                           selectedWorkspace || effectiveProjectWs.path,
@@ -4141,14 +4190,36 @@ export function App() {
               operatorName={operatorName}
               onRefreshGraph={refreshActiveGraph}
               onRefreshFiles={handleRefreshWorkspaceFilesStable}
-              onRetryUserMessage={async (content, atts) => {
+              onRetryUserMessage={async (content, atts, messageId) => {
                 if (running) return;
-                pushToast("正在重做该条指令...");
+                if (messageId && selectedWorkspace && selectedRunId) {
+                  try {
+                    await truncateChatTurn(selectedWorkspace, selectedRunId, messageId);
+                  } catch {
+                    // ignore in browser preview
+                  }
+                  setChatMessages((prev) => {
+                    const idx = prev.findIndex((m) => m.id === messageId);
+                    return idx >= 0 ? prev.slice(0, idx) : prev;
+                  });
+                }
+                pushToast("正在原地重新生成回复...");
                 await handleLaunch(atts, content);
               }}
-              onEditUserMessage={async (content, atts) => {
+              onEditUserMessage={async (content, atts, messageId) => {
                 if (running) return;
-                pushToast("已保存更改并重新发送...");
+                if (messageId && selectedWorkspace && selectedRunId) {
+                  try {
+                    await truncateChatTurn(selectedWorkspace, selectedRunId, messageId);
+                  } catch {
+                    // ignore in browser preview
+                  }
+                  setChatMessages((prev) => {
+                    const idx = prev.findIndex((m) => m.id === messageId);
+                    return idx >= 0 ? prev.slice(0, idx) : prev;
+                  });
+                }
+                pushToast("已更新指令并原地重新生成...");
                 await handleLaunch(atts, content);
               }}
               onOpenFolder={(p) =>

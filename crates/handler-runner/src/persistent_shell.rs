@@ -14,8 +14,9 @@ use crate::backend::{build_stdin_script, ExecutionOutput, ExecutionRequest};
 use crate::error::{RunnerError, RunnerResult};
 use crate::guard::check_command_safety;
 use crate::path_bridge::win_to_wsl_path;
-use crate::process::hidden_command;
+use crate::process::{hidden_command, terminate_process_tree_confirmed};
 use crate::spill::{append_audit_log, spill_if_needed, AuditLogEntry};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct PersistentShellInner {
     child: Child,
@@ -31,8 +32,7 @@ impl PersistentShellInner {
     }
 
     async fn kill_quietly(&mut self) {
-        let _ = self.child.kill().await;
-        let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
+        let _ = terminate_process_tree_confirmed(&mut self.child, 1, "persistent_shell_reset").await;
     }
 }
 
@@ -145,19 +145,28 @@ impl SshConnectionSpec {
     }
 }
 
-/// Long-lived WSL2 Kali (or native Linux bash) session using sentinel boundaries for <20ms latency.
+const DEFAULT_WARM_SHELL_SLOTS: usize = 4;
+
+/// Long-lived WSL2 Kali (or native Linux bash) multi-slot warm pool using sentinel boundaries
+/// for <20ms latency and true parallel read-only command execution (zero single-mutex bottleneck).
 pub struct PersistentWslShell {
     distro: String,
     proxy_inherit: bool,
-    inner: Mutex<Option<PersistentShellInner>>,
+    slots: Vec<Arc<Mutex<Option<PersistentShellInner>>>>,
+    rr: AtomicUsize,
 }
 
 impl PersistentWslShell {
     pub fn new(distro: impl Into<String>, proxy_inherit: bool) -> Self {
+        let mut slots = Vec::with_capacity(DEFAULT_WARM_SHELL_SLOTS);
+        for _ in 0..DEFAULT_WARM_SHELL_SLOTS {
+            slots.push(Arc::new(Mutex::new(None)));
+        }
         Self {
             distro: distro.into(),
             proxy_inherit,
-            inner: Mutex::new(None),
+            slots,
+            rr: AtomicUsize::new(0),
         }
     }
 
@@ -165,14 +174,28 @@ impl PersistentWslShell {
         &self.distro
     }
 
-    /// Executes a command inside the persistent shell, returning `(exit_code, timed_out, output, duration_ms)`.
+    /// Executes a command inside an idle warm slot (or round-robin fallback),
+    /// returning `(exit_code, timed_out, output, duration_ms)`.
     pub async fn execute_raw(
         &self,
         cwd: Option<&str>,
         command: &str,
         timeout_secs: u64,
     ) -> RunnerResult<(Option<i32>, bool, String, u64)> {
-        let mut guard = self.inner.lock().await;
+        let start_idx = self.rr.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        // Fast path: grab the first immediately free warm slot without waiting on busy slots.
+        let mut chosen_guard = None;
+        for offset in 0..self.slots.len() {
+            let idx = (start_idx + offset) % self.slots.len();
+            if let Ok(g) = self.slots[idx].try_lock() {
+                chosen_guard = Some(g);
+                break;
+            }
+        }
+        let mut guard = match chosen_guard {
+            Some(g) => g,
+            None => self.slots[start_idx].lock().await,
+        };
         let distro = self.distro.clone();
         let proxy_inherit = self.proxy_inherit;
         let effective_cmd = if proxy_inherit {
@@ -190,11 +213,13 @@ impl PersistentWslShell {
         .await
     }
 
-    /// Drops and terminates the underlying shell process so the next call starts fresh.
+    /// Drops and terminates all underlying warm shell slots so the next calls start fresh.
     pub async fn reset(&self) {
-        let mut guard = self.inner.lock().await;
-        if let Some(mut shell) = guard.take() {
-            shell.kill_quietly().await;
+        for slot in &self.slots {
+            let mut guard = slot.lock().await;
+            if let Some(mut shell) = guard.take() {
+                shell.kill_quietly().await;
+            }
         }
     }
 }
@@ -327,13 +352,15 @@ impl PersistentShellPool {
         })
     }
 
-    /// Best-effort synchronous teardown of all persistent WSL/bash shells (for shutdown).
+    /// Best-effort synchronous teardown of all persistent WSL/bash shell slots (for shutdown).
     pub fn try_close_all(&self) {
         if let Ok(mut guard) = self.shells.try_lock() {
             for (_, shell) in guard.drain() {
-                if let Ok(mut inner) = shell.inner.try_lock() {
-                    if let Some(mut s) = inner.take() {
-                        let _ = s.child.start_kill();
+                for slot in &shell.slots {
+                    if let Ok(mut inner) = slot.try_lock() {
+                        if let Some(mut s) = inner.take() {
+                            let _ = s.child.start_kill();
+                        }
                     }
                 }
             }
@@ -548,24 +575,20 @@ where
             payload.push_str("exec 2>&1\nexport PS1=''\n");
             inner.initialized = true;
         }
+        // Isolate user command stdin (`</dev/null`) so Windows interop binaries (`netstat.exe`,
+        // `cmd.exe`, `powershell.exe`) and interactive tools NEVER inherit the persistent bash pipe
+        // and hang awaiting EOF or swallow the trailing sentinel line.
+        let mut norm = command.replace("\r\n", "\n");
+        if !norm.ends_with('\n') {
+            norm.push('\n');
+        }
         if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
             let escaped = dir.replace('\'', "'\\''");
             payload.push_str(&format!(
-                "if ! cd '{escaped}'; then\n  printf '[handler] ERROR: failed to enter working directory: %s\\n' '{escaped}' >&2\n  __handler_rc=1\nelse\n"
+                "if ! cd '{escaped}'; then\n  printf '[handler] ERROR: failed to enter working directory: %s\\n' '{escaped}' >&2\n  __handler_rc=1\nelse\n{{\n{norm}}} </dev/null\n__handler_rc=$?\nfi\n"
             ));
-            let mut norm = command.replace("\r\n", "\n");
-            if !norm.ends_with('\n') {
-                norm.push('\n');
-            }
-            payload.push_str(&norm);
-            payload.push_str("__handler_rc=$?\nfi\n");
         } else {
-            let mut norm = command.replace("\r\n", "\n");
-            if !norm.ends_with('\n') {
-                norm.push('\n');
-            }
-            payload.push_str(&norm);
-            payload.push_str("__handler_rc=$?\n");
+            payload.push_str(&format!("{{\n{norm}}} </dev/null\n__handler_rc=$?\n"));
         }
         payload.push_str(&format!(
             "printf '\\n{marker}%d\\n' \"$__handler_rc\"\n"
@@ -586,14 +609,14 @@ where
         }
 
         let timeout_dur = Duration::from_secs(timeout_secs.max(1));
+        let mut buf = String::new();
         let read_res = tokio::time::timeout(timeout_dur, async {
-            let mut buf = String::new();
             let mut line = String::new();
             loop {
                 line.clear();
                 let n = inner.stdout.read_line(&mut line).await?;
                 if n == 0 {
-                    return Ok::<(Option<i32>, String, bool), std::io::Error>((None, buf, true));
+                    return Ok::<(Option<i32>, bool), std::io::Error>((None, true));
                 }
                 if let Some(idx) = line.find(&marker) {
                     let before = &line[..idx];
@@ -602,7 +625,7 @@ where
                     }
                     let rc_str = line[idx + marker.len()..].trim();
                     let rc = rc_str.parse::<i32>().ok();
-                    return Ok((rc, buf, false));
+                    return Ok((rc, false));
                 }
                 buf.push_str(&line);
             }
@@ -610,16 +633,16 @@ where
         .await;
 
         match read_res {
-            Ok(Ok((exit_code, output, eof))) => {
+            Ok(Ok((exit_code, eof))) => {
                 if eof {
                     if let Some(mut dead) = slot.take() {
                         dead.kill_quietly().await;
                     }
-                    if attempt == 0 && output.is_empty() {
+                    if attempt == 0 && buf.is_empty() {
                         continue;
                     }
                 }
-                let trimmed = output.trim_matches('\n').to_string();
+                let trimmed = buf.trim_matches('\n').to_string();
                 let final_out = if trimmed.is_empty() {
                     String::new()
                 } else {
@@ -648,10 +671,16 @@ where
                 if let Some(mut dead) = slot.take() {
                     dead.kill_quietly().await;
                 }
+                let partial = buf.trim();
+                let out = if partial.is_empty() {
+                    format!("[timed out after {timeout_secs}s and killed]\n")
+                } else {
+                    format!("{partial}\n\n[timed out after {timeout_secs}s and killed — partial output preserved]\n")
+                };
                 return Ok((
                     None,
                     true,
-                    format!("[timed out after {timeout_secs}s and killed]\n"),
+                    out,
                     started.elapsed().as_millis() as u64,
                 ));
             }

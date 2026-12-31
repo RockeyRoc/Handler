@@ -5701,6 +5701,51 @@ export async function mountSessionMcp(
   return { server_name: serverName, tools: [], mounted_servers: [serverName] };
 }
 
+export async function unmountSessionMcp(
+  runId: string,
+  serverName: string,
+  workspacePath?: string | null,
+): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("unmount_session_mcp", {
+      runId,
+      serverName,
+      workspacePath: workspacePath ?? null,
+    });
+  }
+  return [];
+}
+
+export async function truncateChatTurn(
+  workspacePath: string,
+  runId: string,
+  messageId: string,
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("truncate_chat_turn", {
+      workspacePath,
+      runId,
+      messageId,
+    });
+  }
+  return 0;
+}
+
+export async function stageWorkspaceFolderFromPath(
+  workspacePath: string,
+  sourceDir: string,
+  subdir?: string | null,
+): Promise<WorkspaceFileDto[]> {
+  if (isTauriRuntime()) {
+    return invoke<WorkspaceFileDto[]>("stage_workspace_folder_from_path", {
+      workspacePath,
+      subdir: subdir ?? null,
+      sourceDir,
+    });
+  }
+  return [];
+}
+
 export async function listMountedSessionMcps(runId: string): Promise<string[]> {
   if (!runId) return [];
   if (isTauriRuntime()) {

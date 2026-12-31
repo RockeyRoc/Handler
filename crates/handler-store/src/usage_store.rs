@@ -73,6 +73,10 @@ pub struct ModelUsageRow {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
+    #[serde(default)]
+    pub cache_hit_pct: f64,
     pub total_tokens: i64,
     pub estimated_cost_usd: f64,
 }
@@ -226,7 +230,9 @@ impl TokenUsageStore {
         Ok(id)
     }
 
-    /// Computes exact cache hit percentage: `cache_read / (input + cache_read + cache_write) * 100`.
+    /// Computes exact cache hit percentage across BOTH Anthropic semantics (`input` excludes `cache_read`)
+    /// and OpenAI-compat / DeepSeek semantics (legacy rows where `input + output == total` so `input`
+    /// already includes `cache_read`, avoiding the 50% double-counting denominator cap).
     fn calc_cache_hit_pct(input: i64, cache_read: i64, cache_write: i64) -> f64 {
         let denom = (input + cache_read + cache_write).max(0);
         if denom == 0 || cache_read <= 0 {
@@ -235,6 +241,25 @@ impl TokenUsageStore {
             let raw = (cache_read as f64 / denom as f64) * 100.0;
             (raw * 10.0).round() / 10.0
         }
+    }
+
+    fn normalize_uncached_input(input: i64, output: i64, cache_read: i64, total: i64) -> i64 {
+        if cache_read > 0 && input >= cache_read && (input + output) >= total && total > 0 {
+            input - cache_read
+        } else {
+            input.max(0)
+        }
+    }
+
+    fn calc_truthful_cache_hit_pct(
+        input: i64,
+        output: i64,
+        cache_read: i64,
+        cache_write: i64,
+        total: i64,
+    ) -> f64 {
+        let uncached = Self::normalize_uncached_input(input, output, cache_read, total);
+        Self::calc_cache_hit_pct(uncached, cache_read, cache_write)
     }
 
     fn cutoff_for_range(range: Option<&str>) -> (String, Option<String>) {
@@ -273,11 +298,38 @@ impl TokenUsageStore {
         project_id: &str,
         range: Option<&str>,
     ) -> StoreResult<ProjectUsageSummary> {
-        let (range_label, cutoff) = Self::cutoff_for_range(range);
-        let is_global = project_id.trim().is_empty() || project_id == "*";
-        let cutoff_val = cutoff.unwrap_or_default();
+        self.project_summary_with_bounds(project_id, range, None, None)
+    }
 
-        let (calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, estimated_cost_usd): (i64, i64, i64, i64, i64, i64, i64, f64) = self.conn.query_row(
+    /// Aggregates project-wide token usage with optional explicit `start_date` / `end_date` ISO bounds.
+    pub fn project_summary_with_bounds(
+        &self,
+        project_id: &str,
+        range: Option<&str>,
+        start_date: Option<&str>,
+        end_date: Option<&str>,
+    ) -> StoreResult<ProjectUsageSummary> {
+        let (range_label, preset_cutoff) = Self::cutoff_for_range(range);
+        let is_global = project_id.trim().is_empty() || project_id == "*";
+        let start_val = start_date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or(preset_cutoff)
+            .unwrap_or_default();
+        let end_val = end_date
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.len() == 10 {
+                    format!("{s}T23:59:59.999Z")
+                } else {
+                    s.to_string()
+                }
+            })
+            .unwrap_or_default();
+
+        let (calls, raw_input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, estimated_cost_usd): (i64, i64, i64, i64, i64, i64, i64, f64) = self.conn.query_row(
             "SELECT
                 COUNT(*),
                 COALESCE(SUM(input_tokens), 0),
@@ -289,8 +341,9 @@ impl TokenUsageStore {
                 COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0)
              FROM token_usage_ledger
              WHERE (?1 = 1 OR project_id = ?2)
-               AND (?3 = '' OR created_at >= ?3)",
-            params![if is_global { 1 } else { 0 }, project_id, cutoff_val],
+               AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)",
+            params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -304,6 +357,12 @@ impl TokenUsageStore {
                 ))
             },
         )?;
+        let input_tokens = Self::normalize_uncached_input(
+            raw_input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            total_tokens,
+        );
 
         let (main_tokens, subagent_tokens, other_tokens): (i64, i64, i64) = self.conn.query_row(
             "SELECT
@@ -312,8 +371,9 @@ impl TokenUsageStore {
                 COALESCE(SUM(CASE WHEN call_kind NOT IN ('main_turn', 'subagent') AND subagent_id IS NULL THEN total_tokens ELSE 0 END), 0)
              FROM token_usage_ledger
              WHERE (?1 = 1 OR project_id = ?2)
-               AND (?3 = '' OR created_at >= ?3)",
-            params![if is_global { 1 } else { 0 }, project_id, cutoff_val],
+               AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)",
+            params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
 
@@ -322,28 +382,38 @@ impl TokenUsageStore {
                     COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(cache_write_tokens), 0),
                     COALESCE(SUM(total_tokens), 0),
                     COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0)
              FROM token_usage_ledger
              WHERE (?1 = 1 OR project_id = ?2)
                AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)
              GROUP BY provider, model
              ORDER BY SUM(total_tokens) DESC
              LIMIT 20",
         )?;
         let by_model = stmt_model
             .query_map(
-                params![if is_global { 1 } else { 0 }, project_id, cutoff_val],
+                params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
                 |row| {
+                    let raw_inp: i64 = row.get(3)?;
+                    let out_tok: i64 = row.get(4)?;
+                    let cr: i64 = row.get(5)?;
+                    let cw: i64 = row.get(6)?;
+                    let tot: i64 = row.get(7)?;
+                    let uncached = Self::normalize_uncached_input(raw_inp, out_tok, cr, tot);
                     Ok(ModelUsageRow {
                         provider: row.get(0)?,
                         model: row.get(1)?,
                         calls: row.get(2)?,
-                        input_tokens: row.get(3)?,
-                        output_tokens: row.get(4)?,
-                        cache_read_tokens: row.get(5)?,
-                        total_tokens: row.get(6)?,
-                        estimated_cost_usd: row.get(7)?,
+                        input_tokens: uncached,
+                        output_tokens: out_tok,
+                        cache_read_tokens: cr,
+                        cache_write_tokens: cw,
+                        cache_hit_pct: Self::calc_cache_hit_pct(uncached, cr, cw),
+                        total_tokens: tot,
+                        estimated_cost_usd: row.get(8)?,
                     })
                 },
             )?
@@ -361,26 +431,30 @@ impl TokenUsageStore {
              FROM token_usage_ledger
              WHERE (?1 = 1 OR project_id = ?2)
                AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)
              GROUP BY run_id
              ORDER BY SUM(total_tokens) DESC
              LIMIT 30",
         )?;
         let by_run = stmt_run
             .query_map(
-                params![if is_global { 1 } else { 0 }, project_id, cutoff_val],
+                params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
                 |row| {
-                    let inp: i64 = row.get(3)?;
+                    let raw_inp: i64 = row.get(3)?;
+                    let out_tok: i64 = row.get(4)?;
                     let cr: i64 = row.get(5)?;
                     let cw: i64 = row.get(6)?;
+                    let tot: i64 = row.get(7)?;
+                    let uncached = Self::normalize_uncached_input(raw_inp, out_tok, cr, tot);
                     Ok(RunUsageRow {
                         run_id: row.get(0)?,
                         project_id: row.get(1)?,
                         calls: row.get(2)?,
-                        input_tokens: inp,
-                        output_tokens: row.get(4)?,
+                        input_tokens: uncached,
+                        output_tokens: out_tok,
                         cache_read_tokens: cr,
-                        total_tokens: row.get(7)?,
-                        cache_hit_pct: Self::calc_cache_hit_pct(inp, cr, cw),
+                        total_tokens: tot,
+                        cache_hit_pct: Self::calc_cache_hit_pct(uncached, cr, cw),
                         subagent_count: row.get(8)?,
                         last_at: row.get(9)?,
                     })
@@ -397,24 +471,31 @@ impl TokenUsageStore {
              FROM token_usage_ledger
              WHERE (?1 = 1 OR project_id = ?2)
                AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)
              GROUP BY day
-             ORDER BY day ASC
-             LIMIT 90",
+             ORDER BY day DESC
+             LIMIT 366",
         )?;
-        let daily_series = stmt_day
+        let mut daily_series = stmt_day
             .query_map(
-                params![if is_global { 1 } else { 0 }, project_id, cutoff_val],
+                params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
                 |row| {
+                    let raw_inp: i64 = row.get(1)?;
+                    let out_tok: i64 = row.get(2)?;
+                    let cr: i64 = row.get(3)?;
+                    let tot: i64 = row.get(4)?;
+                    let uncached = Self::normalize_uncached_input(raw_inp, out_tok, cr, tot);
                     Ok(DailyUsagePoint {
                         day: row.get(0)?,
-                        input_tokens: row.get(1)?,
-                        output_tokens: row.get(2)?,
-                        cache_read_tokens: row.get(3)?,
-                        total_tokens: row.get(4)?,
+                        input_tokens: uncached,
+                        output_tokens: out_tok,
+                        cache_read_tokens: cr,
+                        total_tokens: tot,
                     })
                 },
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        daily_series.reverse();
 
         Ok(ProjectUsageSummary {
             project_id: if is_global { "*".into() } else { project_id.into() },
@@ -426,10 +507,12 @@ impl TokenUsageStore {
             cache_write_tokens,
             reasoning_tokens,
             total_tokens,
-            cache_hit_pct: Self::calc_cache_hit_pct(
-                input_tokens,
+            cache_hit_pct: Self::calc_truthful_cache_hit_pct(
+                raw_input_tokens,
+                output_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
+                total_tokens,
             ),
             estimated_cost_usd,
             main_tokens,

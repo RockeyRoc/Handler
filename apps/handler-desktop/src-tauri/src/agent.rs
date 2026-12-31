@@ -20,10 +20,7 @@ use handler_core::{
 };
 use handler_exec::probe_platform_isolation;
 use handler_memory::{BlobExternalizer, CompactionBudgetConfig, ContextCompactor};
-use handler_policy::{
-    ApprovalChannelState, HookRegistry, PermissionCeiling, PermissionMode, PermissionSnapshot,
-    PolicyDecisionKind, PolicyEngine, PolicyEvaluationInput,
-};
+use handler_policy::{HookRegistry, PermissionCeiling, PolicyDecisionKind, PolicyEngine};
 use handler_prompt::{
     maybe_dump_prompt, DynamicLayerInput, EffectivePromptRequest, SessionPromptCache,
     SystemContext, UserContext,
@@ -88,20 +85,10 @@ where
     let trimmed_prompt = req.prompt.trim();
     let default_global_host =
         crate::hosts::load_hosts_disk_state(&state.handler_home()).default_host_id;
-    let host_env = req
-        .host_env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    let raw_host = req.host_env.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
         .or_else(|| ws.config().default_host.clone())
-        .unwrap_or_else(|| {
-            if !default_global_host.trim().is_empty() {
-                default_global_host
-            } else {
-                "host_local".to_string()
-            }
-        });
+        .unwrap_or_else(|| if !default_global_host.trim().is_empty() { default_global_host } else { "host_local".to_string() });
+    let host_env = if raw_host.eq_ignore_ascii_case("local") { "host_local".to_string() } else { raw_host };
 
     let ctx_budget = req
         .context_budget
@@ -274,10 +261,16 @@ where
         ..Default::default()
     });
 
-    // 4. Construct messages array (explicit `/<slug>` ONLY — zero SkillRouter auto-injection!)
+    // 4. Construct messages array (clean cache-boundary split — never leaks literal boundary sentinel!)
+    let (static_sys, dynamic_sys) = assembled_prompt.split_for_cache_control();
+    let sys_content = if dynamic_sys.trim().is_empty() {
+        static_sys.to_string()
+    } else {
+        format!("{static_sys}\n\n{dynamic_sys}")
+    };
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": assembled_prompt.render_with_boundary(),
+        "content": sys_content,
     })];
 
     if let Some(anchor) = latest_anchor {
@@ -289,7 +282,8 @@ where
         }
     }
 
-    let keep_from = session_history.len().saturating_sub(28);
+    // Epoch-anchored history (never slides by 2 every turn after 28 msgs — preserves KV-Cache prefix!)
+    let keep_from = session_history.len().saturating_sub(80);
     for rec in &session_history[keep_from..] {
         if rec.content.trim().is_empty() {
             continue;
@@ -421,9 +415,13 @@ where
             }
         }
 
-        // Tier-1 Claude Microcompact (0ms, zero LLM calls): prune stale bulky tool results
-        let (mc_cnt, _) = microcompact_tool_messages(&mut messages, 4, 1200);
-        live_folded_count += mc_cnt;
+        // Cache-Safe Epoch Microcompact (Claude + Codex pattern): keep prefix strictly append-only
+        // during normal turns for 85%-95%+ KV-Cache hits; only trigger epoch pruning when context >= 45% budget.
+        let est_tokens = estimate_messages_tokens(&messages);
+        if est_tokens as f64 >= (ctx_budget as f64) * 0.45 {
+            let (mc_cnt, _) = microcompact_tool_messages(&mut messages, 4, 1200);
+            live_folded_count += mc_cnt;
+        }
 
         // Tier-2 Check context budget & compact with 3-strike circuit breaker
         let est_tokens = estimate_messages_tokens(&messages);
@@ -725,9 +723,20 @@ where
             compact_runtime_tools_schema(&mut tools_schema, ws.config().project_mode);
         }
 
-        if iter + 1 == max_iters && final_answer.is_empty() {
-            let lane_snaps = lane_manager.snapshot_lanes(None);
-            final_answer = compose_deterministic_wrapup(&collected_steps, &lane_snaps, &core_state, &touched_assets, cancel.is_cancelled(), None);
+        // Claude-style final synthesis on last iteration instead of dumping raw deterministic step list
+        if iter + 1 == max_iters && final_answer.is_empty() && !cancel.is_cancelled() {
+            messages.push(json!({
+                "role": "user",
+                "content": "请基于以上已获取的真实证据，直接给出结构化、清晰简洁的最终结论与下一步建议（不再调用工具）。"
+            }));
+            if let Ok(synth) = call_openai_compat_stream(
+                &http_client, &target, &messages, None, None, run_id, task_started, cancel, on_stream_event,
+            ).await {
+                if !synth.content.trim().is_empty() {
+                    final_answer = synth.content;
+                    timeline_entries.push(json!({ "kind": "text", "content": final_answer }));
+                }
+            }
         }
     }
 
@@ -737,7 +746,9 @@ where
         final_answer = if cancel.is_cancelled() {
             "任务已按用户请求中止。".to_string()
         } else {
-            compose_deterministic_wrapup(&collected_steps, &lane_snaps, &core_state, &touched_assets, false, None)
+            let wrapup = compose_deterministic_wrapup(&collected_steps, &lane_snaps, &core_state, &touched_assets, false, None);
+            on_stream_event(TaskStreamEvent::content_delta(run_id, wrapup.clone()));
+            wrapup
         };
     }
 

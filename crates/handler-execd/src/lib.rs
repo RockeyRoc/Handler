@@ -349,11 +349,15 @@ impl WarmShellSlot {
         }
         if self.is_windows_cmd {
             script.push_str(&format!(
-                "{command}\r\necho {sentinel}%ERRORLEVEL%\r\n"
+                "{command} < NUL\r\necho {sentinel}%ERRORLEVEL%\r\n"
             ));
         } else {
+            let mut norm = command.replace("\r\n", "\n");
+            if !norm.ends_with('\n') {
+                norm.push('\n');
+            }
             script.push_str(&format!(
-                "{command}\n__rc=$?\nprintf '\\n{sentinel}%d\\n' \"$__rc\"\n"
+                "{{\n{norm}}} </dev/null\n__rc=$?\nprintf '\\n{sentinel}%d\\n' \"$__rc\"\n"
             ));
         }
         self.stdin.write_all(script.as_bytes()).await?;

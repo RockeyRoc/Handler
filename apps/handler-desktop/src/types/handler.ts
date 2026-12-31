@@ -1620,6 +1620,7 @@ export interface StepStreamItem {
 export type TimelineEntry =
   | { kind: "thought"; text: string; elapsed_ms?: number }
   | { kind: "narration"; text: string }
+  | { kind: "text"; content: string }
   | {
       kind: "step_group";
       group_id: string;

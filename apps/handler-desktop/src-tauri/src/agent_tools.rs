@@ -1300,10 +1300,20 @@ pub(crate) fn build_agent_system_prompt(
         .take(36)
         .collect();
 
+    let host_shell_label = if is_wsl_exec {
+        format!("WSL2 `{wsl_distro}` bash")
+    } else if host_env.trim().starts_with("ssh_") {
+        format!("Remote SSH `{host_env}` Linux bash")
+    } else if cfg!(windows) {
+        "Windows Local PowerShell / cmd (`host_local`)".to_string()
+    } else {
+        "Local POSIX bash (`host_local`)".to_string()
+    };
+
     let prompt_work_dir = if is_wsl_exec {
         wsl_path_hint.clone()
     } else {
-        format!("{ws_display} (Linux/Kali path: {wsl_path_hint})")
+        ws_display.clone()
     };
 
     let prefer_host_shell = ws.config().project_mode != ProjectMode::Ctf
@@ -1313,7 +1323,7 @@ pub(crate) fn build_agent_system_prompt(
         role,
         &role_template,
         &DynamicPromptContext {
-            host_label: format!("{host_env} (WSL Distro: {wsl_distro}; SSH: {ssh_summary})"),
+            host_label: format!("{host_env} ({host_shell_label}; SSH: {ssh_summary})"),
             work_dir: prompt_work_dir.clone(),
             available_tools,
             project_instructions: agents_md,
@@ -1330,7 +1340,7 @@ pub(crate) fn build_agent_system_prompt(
     let mut prompt = format!(
         "{}\n\n## Live Desktop Agent Runtime\n\
          - **Active Mode**: `{}` (Execution Mode: {:?} | Prompt Runtime: `claude_6_layer_single_stack`)\n\
-         - **Default Execution Host**: `{host_env}` (WSL Distro: `{wsl_distro}`)\n\
+         - **Active Execution Host**: `{host_env}` -> **{host_shell_label}** (Use syntax native to THIS host ONLY!)\n\
          - **Configured SSH Hosts**: {ssh_summary}\n\
          - **Conversation Workdir**: `{prompt_work_dir}`\n\
          - **Conversational Intelligence Rule**:\n\
@@ -1385,17 +1395,17 @@ pub(crate) fn build_agent_system_prompt(
         let docker_summary = if docker_ok {
             if prefer_host_shell {
                 format!(
-                    "Docker standby ({}) — available via `docker` MCP & `container_*` when isolated runtime slots (java8/sage/pwn/forensics) are needed; for routine Web/SRC commands execute directly on active host `{host_env}` via `run_shell` (WSL Kali bash) & Arsenal MCPs",
+                    "Docker standby ({}) — available via `docker` MCP & `container_*` when isolated runtime slots are needed; for routine commands execute directly on active host `{host_env}` ({host_shell_label}) & Arsenal MCPs",
                     docker_ver.unwrap_or_else(|| "ready".to_string())
                 )
             } else {
                 format!(
-                    "Docker ONLINE ({}) — available via `docker` MCP & `container_*` for tool slots (java8/pwn/forensics/sage); for standard Kali commands run directly in WSL Kali bash (`run_shell`)",
+                    "Docker ONLINE ({}) — available via `docker` MCP & `container_*` for tool slots; for standard commands run directly on `{host_env}` ({host_shell_label})",
                     docker_ver.unwrap_or_else(|| "ready".to_string())
                 )
             }
         } else {
-            format!("Direct host execution on `{host_env}` via `run_shell` (WSL Kali bash) and Arsenal MCPs (Docker daemon offline)")
+            format!("Direct host execution on `{host_env}` ({host_shell_label}) and Arsenal MCPs (Docker daemon offline)")
         };
         let installed_cli_summary = if exec_mode == ExecutionMode::Swarm {
             let clis = list_available_external_cli_agents(state);
@@ -1425,7 +1435,7 @@ pub(crate) fn build_agent_system_prompt(
         };
         prompt.push_str(&format!(
             "  4. **Autonomous Drive & Anti-Loop**: Never stop halfway after writing a script or spawning subagents—execute and drive to JEV-verified completion or surface exhaustion; never ask unnecessary permission inside authorized scope. After 2–3 identical dead ends, immediately pivot vector or query `kb_search`/`memory_search`.\n\
-               5. **ReAct Micro-Narration**: Before each tool batch, write one crisp sentence in the user's language stating your hypothesis and what you are testing; emit 2–6 independent read-only probes/MCP calls in ONE turn.\n\
+               5. **Claude-Style Methodology Narration**: Before each tool batch, write 1–2 concise sentences in the user's language stating your current finding, hypothesis, and next step (e.g. '已确认目标开放 80/443，下一步并发检查指纹与敏感路由。'); emit 2–6 independent read-only probes/MCP calls in ONE turn.\n\
                6. **Runtime Arsenal (MCP-First High-Efficiency Routing)**:\n\
                   - **Enabled MCPs**: {}\n\
                   - **Docker**: {} | **Kali CLI**: [{}]\n\
@@ -2675,18 +2685,28 @@ pub(crate) async fn execute_agent_tool(
                 }
             }
 
-            let effective_host = args
+            let raw_host = args
                 .get("host_id")
+                .or_else(|| args.get("host"))
+                .or_else(|| args.get("host_env"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(host_env);
+            let effective_host = if raw_host.eq_ignore_ascii_case("local") {
+                "host_local"
+            } else {
+                raw_host
+            };
 
             let cmd_timeout = args
                 .get("timeout_secs")
                 .and_then(Value::as_u64)
-                .unwrap_or_else(|| cfg.runtime.default_timeout_secs.max(120))
-                .clamp(10, 600);
+                .unwrap_or_else(|| {
+                    let cfg_t = cfg.runtime.default_timeout_secs;
+                    if cfg_t == 0 { 45 } else { cfg_t.min(60) }
+                })
+                .clamp(5, 600);
 
             let handler_home = state.handler_home();
             let disk = crate::hosts::load_hosts_disk_state(&handler_home);
@@ -2859,6 +2879,21 @@ pub(crate) async fn execute_agent_tool(
                         chunk: format!("$ {cmd_str}\n{output}\n"),
                     });
 
+                    // POSIX `grep` / `rg` / `diff` / `findstr` return exit code 1 for "no matches found"
+                    // (not an execution failure!). Avoid falsely flagging clean empty searches as `失败`.
+                    let is_benign_nomatch_exit1 = !timed_out
+                        && exit_code == Some(1)
+                        && (cmd_str.contains("grep ")
+                            || cmd_str.contains("egrep ")
+                            || cmd_str.contains("fgrep ")
+                            || cmd_str.contains("rg ")
+                            || cmd_str.contains("findstr ")
+                            || cmd_str.contains("diff "))
+                        && !output.to_ascii_lowercase().contains("permission denied")
+                        && !output.to_ascii_lowercase().contains("no such file")
+                        && !output.to_ascii_lowercase().contains("command not found");
+                    let effective_exit = if is_benign_nomatch_exit1 { Some(0) } else { exit_code };
+
                     let verdict_status = if let Ok(HardGateOutcome::Decided(v)) =
                         (HardGateValidator).evaluate_deterministic(&JudgeRequest {
                             hypothesis: cmd_str.clone(),
@@ -2867,7 +2902,7 @@ pub(crate) async fn execute_agent_tool(
                             http_diff: None,
                             command_evidence: Some(CommandEvidence {
                                 command: cmd_str.clone(),
-                                exit_code,
+                                exit_code: effective_exit,
                                 timed_out,
                                 output_preview: output.clone(),
                                 expected_regex: None,
@@ -2878,7 +2913,7 @@ pub(crate) async fn execute_agent_tool(
                         None
                     };
 
-                    let status_str = if !timed_out && exit_code == Some(0) {
+                    let status_str = if !timed_out && effective_exit == Some(0) {
                         "done"
                     } else {
                         "error"
@@ -7946,6 +7981,16 @@ pub(crate) fn record_desktop_usage_to_ledger(
     target: &crate::agent_llm::ResolvedLlmTarget,
     usage: crate::agent_llm::LlmTokenUsage,
 ) {
+    // OpenAI-compat / DeepSeek `prompt_tokens` already includes `cached_tokens` (`cache_write_tokens == 0`).
+    // Store true uncached input tokens so `cache_hit_pct = cache_read / (input + cache_read + cache_write)` is exact.
+    let uncached_input = if usage.cache_write_tokens == 0
+        && usage.cache_read_tokens > 0
+        && usage.prompt_tokens >= usage.cache_read_tokens
+    {
+        usage.prompt_tokens - usage.cache_read_tokens
+    } else {
+        usage.prompt_tokens
+    };
     let entry = handler_store::TokenUsageEntry {
         id: String::new(),
         project_id: ws.config().project_slug.clone(),
@@ -7954,7 +7999,7 @@ pub(crate) fn record_desktop_usage_to_ledger(
         call_kind: call_kind.to_string(),
         provider: target.provider_id.clone(),
         model: target.model.clone(),
-        input_tokens: usage.prompt_tokens as i64,
+        input_tokens: uncached_input as i64,
         output_tokens: usage.completion_tokens as i64,
         cache_read_tokens: usage.cache_read_tokens as i64,
         cache_write_tokens: usage.cache_write_tokens as i64,

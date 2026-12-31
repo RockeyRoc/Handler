@@ -1677,8 +1677,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                       )}
                     </div>
 
-                    {/* v0.9.12 Fig 1: Clean 4-tile launcher grid (`侧边聊天`, `终端`, `浏览器`, `文件`) */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {/* v0.9.15 Figs 1-3: Responsive 2x2 (narrow drawer) / 4x1 (wide drawer) launcher grid */}
+                    <div
+                      className={`grid gap-2.5 ${
+                        drawerFullscreen || width >= 460 ? "grid-cols-4" : "grid-cols-2"
+                      }`}
+                    >
                       {[
                         {
                           kind: "side_chat" as DrawerTab,
@@ -1705,10 +1709,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = React.memo(({
                           key={kind}
                           type="button"
                           onClick={() => openOrFocusLauncherKind(kind, true)}
-                          className="flex flex-col items-start justify-between h-[84px] p-3.5 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition"
+                          className="flex flex-col items-start justify-between h-[84px] p-3.5 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-left transition min-w-0"
                         >
-                          <Icon className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
-                          <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                          <Icon className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75] shrink-0" />
+                          <span className="text-[12.5px] font-medium text-[var(--text-primary)] whitespace-nowrap truncate max-w-full">
                             {label}
                           </span>
                         </button>

@@ -10,13 +10,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
   FileArchive,
   FileCode2,
   FileImage,
   FileSpreadsheet,
   FileText,
   FileUp,
-  Folder,
   Gauge,
   Globe,
   Laptop,
@@ -38,7 +38,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Square,
   Target,
   Trash2,
   X,
@@ -151,6 +150,7 @@ interface ComposerProps {
   onClearPlanFirst?: () => void;
   mcpServers?: McpServerConfig[];
   mountedMcpServers?: string[];
+  onUnmountMcpServer?: (serverName: string) => Promise<void> | void;
   securityAlerts?: SecurityAlertEvent[];
   onDismissSecurityAlert?: (alertId: string) => void;
   onHoneypotAlertAction?: (
@@ -291,6 +291,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   onClearPlanFirst,
   mcpServers = [],
   mountedMcpServers = [],
+  onUnmountMcpServer,
   securityAlerts = [],
   onDismissSecurityAlert,
   onHoneypotAlertAction,
@@ -459,17 +460,6 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     return () => {
       if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
     };
-  }, []);
-
-  useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setHostMenuOpen(false);
-        setWsMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
   const showSubagentMenu =
@@ -1574,55 +1564,126 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         {/* Top 3-Capsule Binding Bar (Quiet warm-charcoal header strip matching reference composer) */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pt-2 pb-1.5 rounded-t-[20px] bg-transparent border-b border-[var(--divider-hairline)]">
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Capsule 1: Host Environment (PortalPopover — fixes Fig 9 overlap/clipping) */}
+            {/* Capsule 1: Fig 11 Claude-style Monochrome Host Switcher (`云主机` / `本地设备`) */}
             <div className="relative">
-              <button
-                ref={hostBtnRef}
-                type="button"
-                onClick={() => {
-                  setHostMenuOpen((v) => !v);
-                  setWsMenuOpen(false);
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                <Laptop className="w-3 h-3 text-emerald-500" />
-                <span>{activeHost?.label ?? "本地环境"}</span>
-                <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
-              </button>
-
-              <PortalPopover
-                open={hostMenuOpen}
-                anchorRef={hostBtnRef}
-                onClose={() => setHostMenuOpen(false)}
-                placement="auto"
-                offset={6}
-                className="w-64 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
-              >
-                {hostEnvironments.map((env) => {
-                  const active = env.id === activeHost?.id;
-                  return (
+              {(() => {
+                const isCloudHost =
+                  Boolean(activeHost?.id?.startsWith("ssh_")) ||
+                  activeHost?.kind === "ssh";
+                const cloudHosts = hostEnvironments.filter(
+                  (h) => h.id.startsWith("ssh_") || h.kind === "ssh",
+                );
+                const localHosts = hostEnvironments.filter(
+                  (h) => !h.id.startsWith("ssh_") && h.kind !== "ssh",
+                );
+                return (
+                  <>
                     <button
-                      key={env.id}
+                      ref={hostBtnRef}
                       type="button"
                       onClick={() => {
-                        onSelectHostEnv(env.id);
-                        setHostMenuOpen(false);
+                        setHostMenuOpen((v) => !v);
+                        setWsMenuOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
-                        active
-                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors ${
+                        hostMenuOpen
+                          ? "bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                          : "bg-[var(--bg-pill-hover)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-pill-selected)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <span className="truncate">{env.label}</span>
-                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      {isCloudHost ? (
+                        <Cloud className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
+                      ) : (
+                        <span className="relative inline-flex items-center">
+                          <Laptop className="w-3.5 h-3.5 text-[var(--text-secondary)] stroke-[1.75]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 absolute -bottom-0.5 -right-0.5 ring-1 ring-[var(--bg-composer)]" />
+                        </span>
+                      )}
+                      <span className="max-w-[140px] truncate">
+                        {activeHost?.label ?? "本地设备"}
+                      </span>
                     </button>
-                  );
-                })}
-              </PortalPopover>
+
+                    <PortalPopover
+                      open={hostMenuOpen}
+                      anchorRef={hostBtnRef}
+                      onClose={() => setHostMenuOpen(false)}
+                      placement="top-start"
+                      offset={8}
+                      className="w-60 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-2 space-y-2"
+                    >
+                      {cloudHosts.length > 0 && (
+                        <div className="space-y-0.5">
+                          <div className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                            云主机
+                          </div>
+                          {cloudHosts.map((env) => {
+                            const active = env.id === activeHost?.id;
+                            return (
+                              <button
+                                key={env.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectHostEnv(env.id);
+                                  setHostMenuOpen(false);
+                                }}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] transition ${
+                                  active
+                                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-semibold"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2.5 min-w-0">
+                                  <Cloud className="w-4 h-4 text-[var(--text-secondary)] shrink-0 stroke-[1.75]" />
+                                  <span className="truncate">{env.label}</span>
+                                </span>
+                                {active && <Check className="w-4 h-4 text-[var(--text-primary)] shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {localHosts.length > 0 && (
+                        <div className="space-y-0.5">
+                          <div className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                            本地设备
+                          </div>
+                          {localHosts.map((env) => {
+                            const active = env.id === activeHost?.id;
+                            return (
+                              <button
+                                key={env.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectHostEnv(env.id);
+                                  setHostMenuOpen(false);
+                                }}
+                                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] transition ${
+                                  active
+                                    ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-semibold"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-2.5 min-w-0">
+                                  <span className="relative inline-flex items-center shrink-0">
+                                    <Laptop className="w-4 h-4 text-[var(--text-secondary)] stroke-[1.75]" />
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 absolute -bottom-0.5 -right-0.5 ring-1 ring-[var(--bg-popover)]" />
+                                  </span>
+                                  <span className="truncate">{env.label}</span>
+                                </span>
+                                {active && <Check className="w-4 h-4 text-[var(--text-primary)] shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </PortalPopover>
+                  </>
+                );
+              })()}
             </div>
 
-            {/* Capsule 2: Project Workspace (PortalPopover — fixes Fig 9 overlap/clipping) */}
+            {/* Capsule 2: Fig 12 Claude-style Monochrome Project Switcher (`项目`) */}
             <div className="relative">
               <button
                 ref={wsBtnRef}
@@ -1631,41 +1692,47 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                   setWsMenuOpen((v) => !v);
                   setHostMenuOpen(false);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-pill-hover)] hover:bg-[var(--bg-pill-selected)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11.5px] font-medium transition-colors ${
+                  wsMenuOpen
+                    ? "bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)]"
+                    : "bg-[var(--bg-pill-hover)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-pill-selected)] hover:text-[var(--text-primary)]"
+                }`}
               >
-                <Folder className="w-3 h-3 text-amber-500" />
+                <Layers className="w-3.5 h-3.5 text-[var(--text-muted)] stroke-[1.75]" />
                 <span className="max-w-[180px] truncate">
-                  {activeWs
-                    ? activeWs.display_name || activeWs.slug
-                    : `默认 (${defaultWorkDir})`}
+                  {activeWs ? activeWs.display_name || activeWs.slug : "选择项目"}
                 </span>
-                <ChevronDown className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
 
               <PortalPopover
                 open={wsMenuOpen}
                 anchorRef={wsBtnRef}
                 onClose={() => setWsMenuOpen(false)}
-                placement="auto"
-                offset={6}
-                className="w-72 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5"
+                placement="top-start"
+                offset={8}
+                className="w-64 max-h-72 overflow-y-auto rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-2 space-y-0.5"
               >
+                <div className="px-2.5 pt-0.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  项目
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     onSelectWorkspace("");
                     setWsMenuOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] transition ${
                     !selectedWorkspace
-                      ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
+                      ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-semibold"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span className="truncate">默认工作目录（自动分会话）</span>
-                  {!selectedWorkspace && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Layers className="w-4 h-4 text-[var(--text-muted)] shrink-0 stroke-[1.75]" />
+                    <span className="truncate">默认独立会话 ({defaultWorkDir})</span>
+                  </span>
+                  {!selectedWorkspace && <Check className="w-4 h-4 text-[var(--text-primary)] shrink-0" />}
                 </button>
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
                 {workspaces.map((ws) => {
                   const active = ws.path === selectedWorkspace;
                   return (
@@ -1676,14 +1743,17 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                         onSelectWorkspace(ws.path);
                         setWsMenuOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-full text-xs transition ${
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] transition ${
                         active
-                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-medium"
+                          ? "bg-[var(--bg-card)] text-[var(--text-primary)] font-semibold"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-card)]/70 hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <span className="truncate">{ws.display_name || ws.slug}</span>
-                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <Layers className="w-4 h-4 text-[var(--text-secondary)] shrink-0 stroke-[1.75]" />
+                        <span className="truncate">{ws.display_name || ws.slug}</span>
+                      </span>
+                      {active && <Check className="w-4 h-4 text-[var(--text-primary)] shrink-0" />}
                     </button>
                   );
                 })}
@@ -1736,11 +1806,21 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
             {mountedMcpServers.map((srv) => (
               <span
                 key={`mcp_${srv}`}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)]"
-                title={`已通过 /mcp 按需挂载 ${srv}`}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-[11px] font-mono text-emerald-300"
+                title={`已通过 /mcp 挂载 ${srv}（点击 × 移除）`}
               >
                 <Plug className="w-3 h-3" />
-                <span>MCP: {srv}</span>
+                <span>@{srv}</span>
+                {onUnmountMcpServer && (
+                  <button
+                    type="button"
+                    onClick={() => void onUnmountMcpServer(srv)}
+                    className="hover:text-white transition"
+                    title={`卸载 MCP: ${srv}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </span>
             ))}
             {mentionedSkills.map((sk) => (
@@ -2662,13 +2742,13 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
                 <button
                   type="button"
                   onClick={onCancel}
-                  className="w-8 h-8 rounded-full bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] flex items-center justify-center hover:bg-rose-500/20 hover:border-rose-500/45 transition"
-                  title={stopping ? "再次点击强制重试中断当前会话" : "立即中断当前会话并保存已有进展"}
+                  className="w-8 h-8 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:bg-[var(--bg-card-hover)] hover:border-[var(--border-strong)] text-white flex items-center justify-center transition"
+                  title={stopping ? "再次点击强制重试中断当前会话" : "立即停止当前生成"}
                 >
                   {stopping ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-secondary)]" />
                   ) : (
-                    <Square className="w-3 h-3 fill-rose-400 text-rose-400" />
+                    <span className="w-3 h-3 rounded-[2.5px] bg-white block" />
                   )}
                 </button>
               </div>

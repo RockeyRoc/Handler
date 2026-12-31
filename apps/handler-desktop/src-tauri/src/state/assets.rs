@@ -504,23 +504,118 @@ impl DesktopState {
         Ok(out)
     }
 
-    /// Zero-copy staging of native local files directly into `<workspace>/uploads/` (or `attachments/` in CTF mode),
+    /// Zero-copy staging of native local files directly into `<workspace>/uploads/` (or `<dir>/<subdir>` for external folders),
     /// returning `WorkspaceFileDto` entries for the Project/RightDrawer file trees.
     pub fn stage_workspace_files_from_paths(
         &self,
         workspace_path: &Path,
         source_paths: Vec<String>,
     ) -> anyhow::Result<Vec<crate::state::WorkspaceFileDto>> {
-        let staged = self.stage_local_attachment_paths(Some(workspace_path), source_paths)?;
-        Ok(staged
-            .into_iter()
-            .map(|item| crate::state::WorkspaceFileDto {
-                name: item.name,
-                relative_path: item.path,
+        if Workspace::open(workspace_path).is_ok() {
+            let staged = self.stage_local_attachment_paths(Some(workspace_path), source_paths)?;
+            return Ok(staged
+                .into_iter()
+                .map(|item| crate::state::WorkspaceFileDto {
+                    name: item.name,
+                    relative_path: item.path,
+                    is_dir: false,
+                    size_bytes: item.size_bytes,
+                })
+                .collect());
+        }
+        // Fallback for external linked folders (non-Handler workspace root): copy directly into folder.
+        fs::create_dir_all(workspace_path)?;
+        let mut out = Vec::new();
+        for raw in source_paths {
+            let src = PathBuf::from(raw.trim());
+            if !src.is_file() {
+                continue;
+            }
+            let Some(fname) = src.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let dst = workspace_path.join(fname);
+            fs::copy(&src, &dst)?;
+            let sz = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+            out.push(crate::state::WorkspaceFileDto {
+                name: fname.to_string(),
+                relative_path: fname.to_string(),
                 is_dir: false,
-                size_bytes: item.size_bytes,
-            })
-            .collect())
+                size_bytes: sz,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Recursively uploads a local folder into `<root_dir>/<subdir>/<folder_name>/...`
+    /// preserving full nested directory hierarchy (works for BOTH Handler workspaces and external linked folders).
+    pub fn stage_workspace_folder_from_path(
+        &self,
+        root_dir: &Path,
+        subdir: Option<&str>,
+        source_dir: &Path,
+    ) -> anyhow::Result<Vec<crate::state::WorkspaceFileDto>> {
+        if !source_dir.is_dir() {
+            anyhow::bail!("所选路径不是有效文件夹: {}", source_dir.display());
+        }
+        let folder_name = source_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .unwrap_or("uploaded_folder");
+        let clean_sub = subdir
+            .map(|s| s.trim().trim_matches(|c| c == '/' || c == '\\'))
+            .unwrap_or("");
+        let target_base = if clean_sub.is_empty() {
+            root_dir.join(folder_name)
+        } else {
+            root_dir.join(clean_sub).join(folder_name)
+        };
+        fs::create_dir_all(&target_base)?;
+
+        let mut uploaded = Vec::new();
+        let mut stack = vec![(source_dir.to_path_buf(), target_base.clone())];
+        let max_files = 500usize;
+        while let Some((src_d, dst_d)) = stack.pop() {
+            let Ok(rd) = fs::read_dir(&src_d) else {
+                continue;
+            };
+            for ent in rd.flatten() {
+                if uploaded.len() >= max_files {
+                    break;
+                }
+                let sp = ent.path();
+                let name = ent.file_name().to_string_lossy().to_string();
+                if matches!(name.as_str(), ".git" | "node_modules" | "target" | "__pycache__") {
+                    continue;
+                }
+                let dp = dst_d.join(&name);
+                if sp.is_dir() {
+                    let _ = fs::create_dir_all(&dp);
+                    stack.push((sp, dp));
+                } else if sp.is_file() {
+                    if let Some(parent) = dp.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if fs::copy(&sp, &dp).is_ok() {
+                        let sz = fs::metadata(&dp).map(|m| m.len()).unwrap_or(0);
+                        let rel = dp
+                            .strip_prefix(root_dir)
+                            .unwrap_or(&dp)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        uploaded.push(crate::state::WorkspaceFileDto {
+                            name,
+                            relative_path: rel,
+                            is_dir: false,
+                            size_bytes: sz,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(uploaded)
     }
 
     fn persist_composer_attachment_from_path(

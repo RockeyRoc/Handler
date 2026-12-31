@@ -236,9 +236,9 @@ export const ProgressiveToolTimeline: React.FC<ProgressiveToolTimelineProps> = (
                         void toggleStep(step);
                       }
                     }}
-                    className={`group inline-flex items-center gap-2 text-[12.5px] transition-colors text-left min-w-0 ${
+                    className={`group inline-flex items-center gap-2 text-[12.5px] transition-colors text-left min-w-0 focus:outline-none focus-visible:outline-none ${
                       isCommandStep && isOpen
-                        ? "px-2.5 py-1 rounded-lg border border-sky-500/60 bg-sky-500/10 text-[var(--text-primary)]"
+                        ? "px-2 py-0.5 -ml-2 rounded-lg bg-white/[0.04] text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >

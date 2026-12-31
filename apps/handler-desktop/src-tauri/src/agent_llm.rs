@@ -648,6 +648,10 @@ where
 
     for attempt in 0..2 {
         let mut payload_val = build_chat_completions_payload(target, messages, tools);
+        if !run_id.trim().is_empty() {
+            // Codex pattern: stable session-scoped `prompt_cache_key` pins server-side KV-Cache routing
+            payload_val["prompt_cache_key"] = json!(format!("handler:{}", run_id.trim()));
+        }
         if attempt == 1 {
             payload_val["max_tokens"] = json!(16384);
         }
@@ -658,6 +662,9 @@ where
         }
 
         let mut req = http.post(&url).json(&payload_val);
+        if !run_id.trim().is_empty() {
+            req = req.header("x-session-id", run_id.trim());
+        }
         if !target.api_key.trim().is_empty() && target.api_key.trim() != "local-no-key" {
             req = req.bearer_auth(target.api_key.trim());
         }

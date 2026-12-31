@@ -686,9 +686,11 @@ impl V080ControlPlane {
                     .and_then(|v| v.as_str())
                     .unwrap_or("*");
                 let range = params.get("range").and_then(|v| v.as_str());
+                let start_date = params.get("start_date").and_then(|v| v.as_str());
+                let end_date = params.get("end_date").and_then(|v| v.as_str());
                 let store = self.usage.lock().map_err(|e| e.to_string());
                 Some(store.and_then(|s| {
-                    s.project_summary(pid, range)
+                    s.project_summary_with_bounds(pid, range, start_date, end_date)
                         .map_err(|e| e.to_string())
                         .map(|sum| serde_json::to_value(sum).unwrap_or(Value::Null))
                 }))

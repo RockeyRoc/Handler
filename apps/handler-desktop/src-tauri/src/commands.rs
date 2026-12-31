@@ -4046,6 +4046,66 @@ pub async fn mount_session_mcp(
 }
 
 #[tauri::command]
+pub async fn unmount_session_mcp(
+    state: State<'_, DesktopState>,
+    run_id: String,
+    server_name: String,
+    workspace_path: Option<String>,
+) -> Result<Vec<String>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state.unmount_session_mcp(
+            &run_id,
+            &server_name,
+            workspace_path.as_deref().map(Path::new),
+        )
+    })
+    .await
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn truncate_chat_turn(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    run_id: String,
+    message_id: String,
+) -> Result<usize, String> {
+    let _state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let ws = handler_core::Workspace::open(Path::new(&workspace_path)).map_err(err_str)?;
+        let store = handler_store::GraphStore::open(&ws.graph_db_path()).map_err(err_str)?;
+        let removed = store
+            .truncate_chat_from_message(&run_id, &message_id)
+            .map_err(err_str)?;
+        Ok(removed)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
+pub async fn stage_workspace_folder_from_path(
+    state: State<'_, DesktopState>,
+    workspace_path: String,
+    subdir: Option<String>,
+    source_dir: String,
+) -> Result<Vec<crate::state::WorkspaceFileDto>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<crate::state::WorkspaceFileDto>, String> {
+        state
+            .stage_workspace_folder_from_path(
+                Path::new(&workspace_path),
+                subdir.as_deref(),
+                Path::new(&source_dir),
+            )
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
 pub fn list_mounted_session_mcps(
     state: State<'_, DesktopState>,
     run_id: String,
