@@ -1020,6 +1020,25 @@ impl HandlerRuntime {
         }
         let args = decision.effective_args;
 
+        // 0b. Live `scope.md` enforcement for Pentest/SRC/Audit modes (aligned with Desktop v0.9.16)
+        if !matches!(
+            tool_name,
+            "read_file" | "Read" | "list_dir" | "ListDir" | "grep_files" | "Grep"
+                | "find_skill" | "load_skill" | "mcp_search_schema" | "verify_evidence"
+        ) && !self.workspace.is_ctf_project()
+        {
+            let scope_path = self.workspace.root().join("scope.md");
+            if let Ok(raw_scope) = std::fs::read_to_string(&scope_path) {
+                let guard = ScopeGuard::from_markdown(&raw_scope);
+                let combined_arg = args.to_string();
+                if let ScopeDecision::BlockedOutOfScope { target, reason } =
+                    guard.check_command(self.workspace.config().project_mode, &combined_arg)
+                {
+                    return Err(anyhow!("scope.md blocked `{tool_name}` ({target}): {reason}"));
+                }
+            }
+        }
+
         // 1. Content-addressed idempotent read-only cache check (0ms hit)
         if let Some(hit) = self.tool_cache.get(tool_name, &args, target_scope) {
             return Ok((hit.output, true));
@@ -1292,15 +1311,53 @@ impl HandlerRuntime {
                 let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                 let ev_path = args.get("evidence_path").and_then(|v| v.as_str());
                 let mut node = GraphNode::new(run_id, NodeType::Finding, title, summary);
+                let mut jev_verified = false;
+                let mut jev_sha: Option<String> = None;
                 if let Some(ep) = ev_path {
                     node = node.with_evidence_path(ep);
+                    let full = self
+                        .resolve_scoped_path(run_id, ep)
+                        .unwrap_or_else(|_| PathBuf::from(ep));
+                    if let Ok(rep) = self.verify_evidence_jev(&full, None) {
+                        jev_verified = rep.verified;
+                        if !rep.evidence_sha256.is_empty() {
+                            jev_sha = Some(rep.evidence_sha256);
+                        }
+                    }
                 }
+                node.verdict_status = Some(if jev_verified || jev_sha.is_some() {
+                    handler_core::VerdictStatus::Confirmed
+                } else {
+                    handler_core::VerdictStatus::NeedsVerify
+                });
                 let node_id = node.id.clone();
                 if let Ok(store) = self.open_store() {
                     store.insert_node(&node)?;
                 }
+                // Bridge confirmed finding into Claude TopicMemoryStore (`MEMORY.md` + `topics/*.md`)
+                if node.verdict_status == Some(handler_core::VerdictStatus::Confirmed) {
+                    let scope_id = self.workspace.config().project_slug.clone();
+                    if let Ok(mem_store) = handler_memory::TopicMemoryStore::open(
+                        scope_id.clone(),
+                        self.workspace.root(),
+                        handler_memory::MemoryIndexBudget::default(),
+                    ) {
+                        let _ = mem_store.write_note(
+                            &scope_id,
+                            &format!("finding-{}", &node_id[..node_id.len().min(12)]),
+                            title,
+                            &format!("{title}: {summary}"),
+                            summary,
+                            true,
+                            jev_sha,
+                        );
+                    }
+                }
                 self.tool_cache.bump_epoch(target_scope);
-                format!("recorded finding `{node_id}`: {title}")
+                format!(
+                    "recorded finding `{node_id}` (verdict={:?}): {title}",
+                    node.verdict_status
+                )
             }
             other if other.contains(':') => {
                 let action_id = format!("act_{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -1313,6 +1370,20 @@ impl HandlerRuntime {
                 res.inline_text
             }
             unknown => return Err(anyhow!("unsupported runtime tool: {unknown}")),
+        };
+
+        // 2b. Pentest/SRC-only L1 anti-honeypot output sanitization (strictly OFF in CTF mode!)
+        let output = if !self.workspace.is_ctf_project()
+            && matches!(tool_name, "run_shell" | "code_mode" | "run_python")
+        {
+            let l1 = scan_and_sanitize_l1(&output, Some(tool_name));
+            if l1.has_threats() || l1.stripped_invisible_count > 0 {
+                format!("[L1_ANTI_HONEYPOT_SANITIZED]\n{}", l1.sanitized_text)
+            } else {
+                l1.sanitized_text
+            }
+        } else {
+            output
         };
 
         // 3. Externalize large outputs (>20KB) to `blobs/<sha256>` atomically before returning
@@ -1410,8 +1481,13 @@ impl HandlerRuntime {
         let raw_bytes = std::fs::read(evidence_path)?;
         let raw_text = String::from_utf8_lossy(&raw_bytes).to_string();
         let (sha, _) = sha256_file_hex(evidence_path)?;
-        let l1 = scan_and_sanitize_l1(&raw_text, Some("evidence"));
-        let preview: String = l1.sanitized_text.chars().take(4096).collect();
+        // Mode-aware L1 sanitization: strictly Pentest/SRC only (never mutates intentional CTF evidence!)
+        let clean_text = if self.workspace.is_ctf_project() {
+            raw_text
+        } else {
+            scan_and_sanitize_l1(&raw_text, Some("evidence")).sanitized_text
+        };
+        let preview: String = clean_text.chars().take(4096).collect();
 
         let judge_req = JudgeRequest {
             hypothesis: "deterministic flag or exploitation proof".to_string(),
@@ -1457,7 +1533,7 @@ impl HandlerRuntime {
             evidence_sha256: sha,
             binding,
             reason,
-            sanitized_preview: l1.sanitized_text.chars().take(240).collect(),
+            sanitized_preview: clean_text.chars().take(240).collect(),
         })
     }
 

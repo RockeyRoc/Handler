@@ -3460,6 +3460,21 @@ pub async fn asset_graph_get(
 }
 
 #[tauri::command]
+pub async fn asset_graph_get_all(
+    state: State<'_, DesktopState>,
+    mode_filter: Option<String>,
+) -> Result<crate::state::AssetGraphViewDto, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<crate::state::AssetGraphViewDto, String> {
+        state
+            .asset_graph_get_all(mode_filter.as_deref())
+            .map_err(err_str)
+    })
+    .await
+    .map_err(err_str)?
+}
+
+#[tauri::command]
 pub async fn asset_graph_summary(
     state: State<'_, DesktopState>,
     workspace_path: String,

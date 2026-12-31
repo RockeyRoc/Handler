@@ -48,14 +48,16 @@ pub(crate) use crate::agent_llm::{
     StreamTurnOutput,
 };
 pub(crate) use crate::agent_tools::{
-    auto_phase_narration, build_agent_system_prompt, build_compact_skill_catalog_summary,
-    build_pending_step_item, build_policy_input, build_runtime_tools_schema,
-    build_runtime_tools_schema_for_session, build_truthful_context_usage, build_vision_image_parts,
-    classify_policy_action, compact_live_messages_in_place, compact_runtime_tools_schema,
-    compose_deterministic_wrapup, denied_step_item, denoise_tool_output,
-    dispatch_subagent_delegation_tool, estimate_messages_tokens, execute_agent_tool, extract_asset_candidates_from_text, extract_xml_tool_calls,
-    format_step_title, inject_runtime_feature_hints, is_image_attachment,
+    apply_pentest_honeypot_shield_on_output, auto_phase_narration, build_agent_system_prompt,
+    build_compact_skill_catalog_summary, build_pending_step_item, build_policy_input,
+    build_runtime_tools_schema, build_runtime_tools_schema_for_session, build_truthful_context_usage,
+    build_vision_image_parts, classify_policy_action, compact_live_messages_in_place,
+    compact_runtime_tools_schema, compose_deterministic_wrapup, denied_step_item,
+    denoise_tool_output, dispatch_subagent_delegation_tool, enforce_unified_policy_and_scope_gate,
+    estimate_messages_tokens, execute_agent_tool, extract_asset_candidates_from_text,
+    extract_xml_tool_calls, format_step_title, inject_runtime_feature_hints, is_image_attachment,
     is_known_ctf_environment_host, is_path_inside_workspace, is_transient_llm_error,
+    load_claude_memory_index, load_dynamic_src_frontier, load_pentest_scope_redlines,
     load_workspace_scope_guard, microcompact_tool_messages, normalize_tool_call_name,
     openai_tools_schema, partition_tool_call_batches, persist_conversation_memory_and_assets,
     record_desktop_usage_to_ledger, record_tool_execution_telemetry, shell_step_kind,
@@ -239,8 +241,8 @@ where
             host_label: host_env.clone(),
             work_dir: ws.task_work_dir(run_id).display().to_string(),
             isolation_level: format!("{:?}", isolation.isolation_level),
-            policy_redlines: None,
-            memory_index: None,
+            policy_redlines: load_pentest_scope_redlines(ws),
+            memory_index: load_claude_memory_index(ws),
             language_preference: None,
             mcp_instructions: if mounted_mcps.is_empty() {
                 None
@@ -256,7 +258,7 @@ where
         system_context: SystemContext {
             git_status_snapshot: None,
             workspace_mode: Some(ws.config().project_mode.as_str().to_string()),
-            src_coverage_frontier: None,
+            src_coverage_frontier: load_dynamic_src_frontier(state, ws),
         },
         ..Default::default()
     });
@@ -565,6 +567,7 @@ where
                         serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
                     let pol_in = build_policy_input(run_id, iter, &call.id, &norm_name, &args, &req.target, ws, &policy_engine);
                     let decision = policy_engine.evaluate(pol_in, cancel).await;
+                    let gate_res = enforce_unified_policy_and_scope_gate(state, ws, run_id, &norm_name, &args, &decision).await;
                     let st_c = state.clone();
                     let ws_c = ws.clone();
                     let cfg_c = cfg.clone();
@@ -572,8 +575,7 @@ where
                     let rid_c = run_id.to_string();
                     let lm_c = lane_manager.clone();
                     join_set.spawn(async move {
-                        let (raw_out, step_item) = if decision.kind == PolicyDecisionKind::Deny {
-                            let err_msg = format!("POLICY_DENIED ({norm_name}): {}", decision.reason);
+                        let (raw_out, step_item) = if let Err(err_msg) = gate_res {
                             (err_msg.clone(), denied_step_item(&call.id, &norm_name, &args, &err_msg))
                         } else if norm_name == "list_agents" {
                             let snap = lm_c.list_agents_primitive();
@@ -615,8 +617,8 @@ where
                         serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
                     let pol_in = build_policy_input(run_id, iter, &call.id, &norm_name, &args, &req.target, ws, &policy_engine);
                     let decision = policy_engine.evaluate(pol_in, cancel).await;
-                    let (raw_out, step_item) = if decision.kind == PolicyDecisionKind::Deny {
-                        let err_msg = format!("POLICY_DENIED ({norm_name}): {}", decision.reason);
+                    let gate_res = enforce_unified_policy_and_scope_gate(state, ws, run_id, &norm_name, &args, &decision).await;
+                    let (raw_out, step_item) = if let Err(err_msg) = gate_res {
                         (err_msg.clone(), denied_step_item(&call.id, &norm_name, &args, &err_msg))
                     } else if let Some((summary, item, sub_steps)) = dispatch_subagent_delegation_tool(
                         state, ws, store, run_id, &cfg, &target, &host_env, &mut core_state,
@@ -642,7 +644,9 @@ where
                 continue;
             };
             let call = &turn_out.tool_calls[idx];
-            let raw_out = denoise_tool_output(&raw_out_orig);
+            let call_args: Value = serde_json::from_str(&call.arguments_json).unwrap_or_else(|_| json!({}));
+            let shielded_out = apply_pentest_honeypot_shield_on_output(state, ws, run_id, &norm_name, &call_args, &raw_out_orig);
+            let raw_out = denoise_tool_output(&shielded_out);
 
             // Externalize oversized tool outputs (>20KB) atomically to `blobs/<sha256>`
             let bounded_out = if raw_out.len() >= 20_000 {

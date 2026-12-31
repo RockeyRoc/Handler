@@ -136,7 +136,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: "developer_about",
     group: "开发者与关于",
     label: "关于",
-    keywords: "about developer dump prompts 版本 0.9.15 更新 日志",
+    keywords: "about developer dump prompts 版本 0.9.16 更新 日志",
     icon: <Info className="w-4 h-4 stroke-[1.75]" />,
     legacyTab: "about",
   },
@@ -292,11 +292,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open]);
 
   const usageReqSeqRef = React.useRef(0);
+  const localDayStr = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+  const computeUsageBounds = (targetRange: "today" | "7d" | "30d" | "all") => {
+    const now = new Date();
+    const tz_offset_minutes = -now.getTimezoneOffset();
+    if (targetRange === "all") {
+      return { tz_offset_minutes };
+    }
+    const daysBack = targetRange === "today" ? 0 : targetRange === "7d" ? 6 : 29;
+    const startLocal = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - daysBack,
+      0,
+      0,
+      0,
+      0,
+    );
+    const endLocal = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      23,
+      59,
+      59,
+      999,
+    );
+    return {
+      start_date: startLocal.toISOString(),
+      end_date: endLocal.toISOString(),
+      tz_offset_minutes,
+    };
+  };
+
   const loadUsage = (targetRange = usageRange) => {
     const seq = ++usageReqSeqRef.current;
+    const bounds = computeUsageBounds(targetRange);
     void v080Rpc<ProjectUsageSummaryDto>("usage/project_summary", {
       project_id: "*",
       range: targetRange,
+      ...bounds,
     })
       .then((res) => {
         if (seq !== usageReqSeqRef.current) return;
@@ -613,26 +650,100 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Coral Daily Bar Chart matching Image 6 (always renders bar-chart axes) */}
+                  {/* Coral Daily/Hourly Bar Chart matching Image 6/7 — dynamically reshapes with date range */}
                   {usageViewMode === "chart" && (
                     <div className="pt-2">
                       {(() => {
-                        const emptyCount =
-                          usageRange === "today" ? 1 : usageRange === "7d" ? 7 : 14;
-                        const bars =
-                          dailyPoints.length > 0
-                            ? dailyPoints.slice(-60)
-                            : Array.from({ length: emptyCount }, (_, i) => {
-                                const d = new Date();
-                                d.setDate(d.getDate() - (emptyCount - 1 - i));
-                                const day = d.toISOString().slice(0, 10);
-                                return { day, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, total_tokens: 0 };
-                              });
+                        const now = new Date();
+                        const todayKey = localDayStr(now);
+                        const byKey = new Map<
+                          string,
+                          { day: string; label: string; input_tokens: number; output_tokens: number; cache_read_tokens: number; total_tokens: number }
+                        >();
+                        for (const pt of dailyPoints) {
+                          const prev = byKey.get(pt.day);
+                          if (prev) {
+                            prev.input_tokens += pt.input_tokens;
+                            prev.output_tokens += pt.output_tokens;
+                            prev.cache_read_tokens += pt.cache_read_tokens;
+                            prev.total_tokens += pt.total_tokens;
+                          } else {
+                            byKey.set(pt.day, { ...pt, label: pt.day });
+                          }
+                        }
+
+                        let bars: Array<{
+                          day: string;
+                          label: string;
+                          input_tokens: number;
+                          output_tokens: number;
+                          cache_read_tokens: number;
+                          total_tokens: number;
+                        }> = [];
+
+                        if (usageRange === "today") {
+                          const maxHour = Math.max(now.getHours(), 1);
+                          for (let h = 0; h <= maxHour; h += 1) {
+                            const hh = `${String(h).padStart(2, "0")}:00`;
+                            const fullKey = `${todayKey} ${hh}`;
+                            const found = byKey.get(fullKey);
+                            bars.push(
+                              found
+                                ? { ...found, label: hh }
+                                : {
+                                    day: fullKey,
+                                    label: hh,
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    cache_read_tokens: 0,
+                                    total_tokens: 0,
+                                  },
+                            );
+                          }
+                        } else if (usageRange === "7d" || usageRange === "30d") {
+                          const span = usageRange === "7d" ? 7 : 30;
+                          for (let i = span - 1; i >= 0; i -= 1) {
+                            const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+                            const key = localDayStr(d);
+                            const found = byKey.get(key);
+                            bars.push(
+                              found
+                                ? { ...found, label: key.slice(5) }
+                                : {
+                                    day: key,
+                                    label: key.slice(5),
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    cache_read_tokens: 0,
+                                    total_tokens: 0,
+                                  },
+                            );
+                          }
+                        } else {
+                          bars =
+                            dailyPoints.length > 0
+                              ? dailyPoints.slice(-60).map((pt) => ({ ...pt, label: pt.day }))
+                              : Array.from({ length: 7 }, (_, i) => {
+                                  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (6 - i));
+                                  const key = localDayStr(d);
+                                  return {
+                                    day: key,
+                                    label: key,
+                                    input_tokens: 0,
+                                    output_tokens: 0,
+                                    cache_read_tokens: 0,
+                                    total_tokens: 0,
+                                  };
+                                });
+                        }
+
                         const localMax = Math.max(
                           1,
-                          ...bars.map((b) => (b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens)),
+                          ...bars.map((b) => b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens),
                         );
-                        const hasAny = dailyPoints.length > 0;
+                        const hasAny = bars.some(
+                          (b) => (b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens) > 0,
+                        );
                         return (
                           <div className="space-y-2 relative">
                             {!hasAny && (
@@ -640,34 +751,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 暂无此时间段内的真实模型调用记录
                               </div>
                             )}
-                            <div className="h-40 flex items-end gap-2 px-1 border-b border-[var(--border-subtle)] pb-1">
+                            <div className="h-40 flex items-end gap-1.5 px-1 border-b border-[var(--border-subtle)] pb-1">
                               {bars.map((pt) => {
                                 const io = pt.total_tokens || pt.input_tokens + pt.output_tokens + pt.cache_read_tokens;
-                                const pct = io > 0 ? Math.max(6, Math.round((io / localMax) * 100)) : 3;
+                                const pct = io > 0 ? Math.max(6, Math.round((io / localMax) * 100)) : 2;
                                 return (
                                   <div
                                     key={pt.day}
-                                    className="flex-1 min-w-[6px] h-full flex items-end justify-center group relative"
+                                    className="flex-1 min-w-[4px] h-full flex items-end justify-center group relative"
                                     title={`${pt.day}\n总计: ${fmtInt(io)}\nInput(未命中): ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
                                   >
                                     <div
                                       style={{ height: `${pct}%` }}
-                                      className={`w-full max-w-[32px] rounded-t-md transition-colors ${
+                                      className={`w-full max-w-[28px] rounded-t-md transition-all duration-200 ${
                                         io > 0
                                           ? "bg-[#d96b27] group-hover:bg-[#ea7a33]"
-                                          : "bg-[var(--border-subtle)]"
+                                          : "bg-[var(--border-subtle)]/70"
                                       }`}
                                     />
                                   </div>
                                 );
                               })}
                             </div>
-                            <div className="flex items-center justify-between text-[10.5px] font-mono text-[var(--text-muted)] px-1">
-                              <span>{bars[0]?.day}</span>
+                            <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--text-muted)] px-1">
+                              <span>{bars[0]?.label}</span>
                               {bars.length > 2 && (
-                                <span>{bars[Math.floor(bars.length / 2)]?.day}</span>
+                                <span>{bars[Math.floor(bars.length / 2)]?.label}</span>
                               )}
-                              <span>{bars[bars.length - 1]?.day}</span>
+                              <span>{bars[bars.length - 1]?.label}</span>
                             </div>
                           </div>
                         );

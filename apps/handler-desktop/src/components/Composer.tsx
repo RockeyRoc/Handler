@@ -63,6 +63,7 @@ import { PortalPopover } from "./PortalPopover";
 import {
   SlashCommandPalette,
   filterSlashPaletteItems,
+  type LiveMcpCatalogEntry,
   type SlashPaletteItem,
 } from "./SlashCommandPalette";
 import type {
@@ -405,9 +406,13 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   const [modeSwitchNotice, setModeSwitchNotice] = useState<string | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [mcpStatusExpanded, setMcpStatusExpanded] = useState(false);
+  const [committedSlashToken, setCommittedSlashToken] = useState<string | null>(null);
+  const [liveMcpCatalog, setLiveMcpCatalog] = useState<LiveMcpCatalogEntry[]>([]);
   const [honeypotBusyId, setHoneypotBusyId] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const highlightOverlayRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const configCapsuleRef = useRef<HTMLButtonElement>(null);
@@ -478,6 +483,12 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
   const slashQuery = useMemo(() => {
     const trimmed = prompt.trimStart();
     if (!trimmed.startsWith("/")) return null;
+    if (
+      committedSlashToken &&
+      trimmed.toLowerCase().startsWith(committedSlashToken.toLowerCase())
+    ) {
+      return null;
+    }
     const mcpMatch = trimmed.match(/^\/mcp(?:\s+([A-Za-z0-9_.-]*)|\s+)?$/i);
     if (mcpMatch) {
       return trimmed.slice(1);
@@ -487,7 +498,20 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
     if (/[\\/.:?#]/.test(rest)) return null;
     if (rest.length > 0 && !/^[A-Za-z0-9_-]+$/.test(rest)) return null;
     return rest;
-  }, [prompt]);
+  }, [prompt, committedSlashToken]);
+
+  useEffect(() => {
+    const trimmed = prompt.trimStart().toLowerCase();
+    if (!trimmed.startsWith("/mcp")) {
+      setMcpStatusExpanded(false);
+    }
+    if (
+      committedSlashToken &&
+      !trimmed.startsWith(committedSlashToken.toLowerCase().trimEnd())
+    ) {
+      setCommittedSlashToken(null);
+    }
+  }, [prompt, committedSlashToken]);
 
   const slashResults = useMemo(() => {
     if (slashQuery === null || slashDismissed) return null;
@@ -497,8 +521,44 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       effectiveProjectMode,
       mcpServers,
       mountedMcpServers,
+      liveMcpCatalog,
+      mcpStatusExpanded,
     );
-  }, [slashQuery, slashDismissed, skills, effectiveProjectMode, mcpServers, mountedMcpServers]);
+  }, [
+    slashQuery,
+    slashDismissed,
+    skills,
+    effectiveProjectMode,
+    mcpServers,
+    mountedMcpServers,
+    liveMcpCatalog,
+    mcpStatusExpanded,
+  ]);
+
+  // Fetch real live MCP server statuses (`mcp/catalog`) whenever `/mcp` palette is active
+  useEffect(() => {
+    if (!slashResults || slashResults.mcpStage === "none") return;
+    let cancelled = false;
+    void v080Rpc<{ servers?: LiveMcpCatalogEntry[]; items?: LiveMcpCatalogEntry[] }>(
+      "mcp/catalog",
+      {},
+    )
+      .then((res) => {
+        if (cancelled) return;
+        const rows = Array.isArray(res?.servers)
+          ? res.servers
+          : Array.isArray(res?.items)
+            ? res.items
+            : Array.isArray(res)
+              ? (res as unknown as LiveMcpCatalogEntry[])
+              : [];
+        if (rows.length > 0) setLiveMcpCatalog(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [slashResults?.mcpStage]);
 
   useEffect(() => {
     setSlashActiveIndex(0);
@@ -541,33 +601,45 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
       const slug = item.command.replace(/^\//, "").trim();
       const rest = prompt.trimStart().replace(/^\/\S*\s*/, "");
       const chip = `@[skill:${slug}|${slug}]`;
+      setCommittedSlashToken(null);
       onPromptChange(`${chip} ${rest}`);
       textareaRef.current?.focus();
       return;
     }
 
+    // Claude Fig 2 -> Fig 3: selecting Stage 1 `/mcp` expands Stage 2 live MCP server status list (still white!)
+    if (item.id === "mcp-status-entry" || item.id === "mcp") {
+      setMcpStatusExpanded(true);
+      setSlashDismissed(false);
+      setCommittedSlashToken(null);
+      if (!prompt.trimStart().toLowerCase().startsWith("/mcp")) {
+        onPromptChange("/mcp");
+      }
+      textareaRef.current?.focus();
+      return;
+    }
+
+    // Stage 2 MCP server selected -> selection complete! Mount server & commit blue `/mcp <srv> ` token
     if (item.group === "mcp") {
-      onPromptChange("");
+      const committed = `${item.command} `;
+      setMcpStatusExpanded(false);
       setSlashDismissed(true);
+      setCommittedSlashToken(item.command);
+      onPromptChange(committed);
       void onExecuteSlashCommand?.(item.command);
       textareaRef.current?.focus();
       return;
     }
 
-    if (item.id === "mcp") {
-      onPromptChange("/mcp ");
-      setSlashDismissed(false);
-      textareaRef.current?.focus();
-      return;
-    }
-
     if (fillOnly || item.needsArg) {
+      setCommittedSlashToken(item.command);
       onPromptChange(`${item.command} `);
       setSlashDismissed(true);
       textareaRef.current?.focus();
       return;
     }
 
+    setCommittedSlashToken(null);
     onPromptChange("");
     setSlashDismissed(true);
     void onExecuteSlashCommand?.(item.command);
@@ -1009,11 +1081,42 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         ? "rgba(244,244,245,0.95)"
         : "rgba(212,212,216,0.82)";
 
-  // Fig 4: While typing `/...` keep text crisp white; ONLY once command is completed
-  // (trailing space like `/goal ...` or finalized exact command after palette dismissal) turn `/cmd` Claude blue.
+  // Fig 2 & Fig 3: Keep typed `/...` text crisp WHITE while typing or selecting in the palette
+  // (including `/mcp` Stage 1 & Stage 2!). ONLY turn Claude blue AFTER selection completes.
   const slashHighlightParts = useMemo(() => {
+    const paletteOpen = Boolean(slashResults && slashResults.flat.length > 0);
+    if (paletteOpen) return null;
+
+    if (committedSlashToken) {
+      const leadMatch = prompt.match(/^(\s*)/);
+      const lead = leadMatch ? leadMatch[1] : "";
+      const body = prompt.slice(lead.length);
+      if (body.toLowerCase().startsWith(committedSlashToken.toLowerCase())) {
+        const token = body.slice(0, committedSlashToken.length);
+        const rest = body.slice(committedSlashToken.length);
+        return {
+          lead,
+          slash: token.slice(0, 1),
+          cmd: token.slice(1),
+          rest,
+        };
+      }
+    }
+
+    // Completed `/mcp <server> <args>` once selection finished
+    const completedMcp = prompt.match(/^(\s*)(\/)(mcp\s+[A-Za-z0-9_.-]+)(\s[\s\S]*)$/);
+    if (completedMcp) {
+      return {
+        lead: completedMcp[1],
+        slash: completedMcp[2],
+        cmd: completedMcp[3],
+        rest: completedMcp[4],
+      };
+    }
+
+    // Completed non-mcp `/cmd <args>` (only when not still picking an MCP server)
     const completedWithSpace = prompt.match(/^(\s*)(\/)([A-Za-z0-9_:-]+)(\s[\s\S]*)$/);
-    if (completedWithSpace) {
+    if (completedWithSpace && completedWithSpace[3].toLowerCase() !== "mcp") {
       return {
         lead: completedWithSpace[1],
         slash: completedWithSpace[2],
@@ -1021,21 +1124,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         rest: completedWithSpace[4],
       };
     }
-    if (slashDismissed) {
-      const exactKnown = prompt.match(
-        /^(\s*)(\/)(find-skill|context|goal|compact|plan|btw|teamwork|mcp|report)$/i,
-      );
-      if (exactKnown) {
-        return {
-          lead: exactKnown[1],
-          slash: exactKnown[2],
-          cmd: exactKnown[3],
-          rest: "",
-        };
-      }
-    }
     return null;
-  }, [prompt, slashDismissed]);
+  }, [prompt, slashResults, committedSlashToken]);
 
   const formatTok = (n: number) =>
     n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`;
@@ -1050,7 +1140,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
         className="hidden"
       />
 
-      {/* Unified Minimalist-Icon `/` Slash Command Palette (Core + `/mcp` Picker + All Skills) */}
+      {/* Unified Minimalist-Icon `/` Slash Command Palette (Core + `/mcp` Two-Stage Picker + All Skills) */}
       {slashResults && slashResults.flat.length > 0 && (
         <SlashCommandPalette
           query={slashQuery ?? ""}
@@ -1059,6 +1149,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           skillItems={slashResults.skills}
           activeIndex={Math.min(slashActiveIndex, slashResults.flat.length - 1)}
           projectMode={effectiveProjectMode}
+          mcpStage={slashResults.mcpStage}
           onHoverIndex={setSlashActiveIndex}
           onSelect={(item) => handleSelectSlashItem(item, false)}
         />
@@ -1876,6 +1967,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
           <div className="relative">
             {slashHighlightParts && (
               <div
+                ref={highlightOverlayRef}
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 whitespace-pre-wrap break-words text-sm leading-relaxed select-none overflow-hidden"
               >
@@ -1890,9 +1982,19 @@ export const Composer: React.FC<ComposerProps> = React.memo(({
               rows={compact ? 2 : 3}
               value={prompt}
               onChange={(e) => onPromptChange(e.target.value)}
+              onScroll={(e) => {
+                if (highlightOverlayRef.current) {
+                  highlightOverlayRef.current.scrollTop = e.currentTarget.scrollTop;
+                }
+              }}
               onPaste={(e) => void handlePasteClipboard(e)}
               onKeyDown={(e) => {
                 if (slashResults && slashResults.flat.length > 0) {
+                  if (e.key === "ArrowRight" && slashResults.mcpStage === "entry") {
+                    e.preventDefault();
+                    setMcpStatusExpanded(true);
+                    return;
+                  }
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
                     setSlashActiveIndex((prev) => (prev + 1) % slashResults.flat.length);

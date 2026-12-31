@@ -390,9 +390,15 @@ export const GraphCanvas2D: React.FC<GraphCanvas2DProps> = ({
     markDirty();
   }, [markDirty]);
 
-  // Sync nodes & adjacency map
+  // ARTEX-style incremental zero-jitter node merge: preserve manually dragged coordinates across updates!
+  const hasFittedRef = useRef(false);
   useEffect(() => {
-    posNodesRef.current = positioned.map((n) => ({ ...n }));
+    const prevById = nodeMapRef.current;
+    const prevCount = prevById.size;
+    posNodesRef.current = positioned.map((n) => {
+      const existing = prevById.get(n.id);
+      return existing ? { ...n, x: existing.x, y: existing.y } : { ...n };
+    });
     const nm = new Map<string, PositionedNode>();
     for (const n of posNodesRef.current) nm.set(n.id, n);
     nodeMapRef.current = nm;
@@ -406,8 +412,15 @@ export const GraphCanvas2D: React.FC<GraphCanvas2DProps> = ({
     }
     adjacencyRef.current = adj;
     rebuildQuadtree();
-    fitView();
-  }, [positioned, edges, rebuildQuadtree, fitView]);
+    if (!hasFittedRef.current && posNodesRef.current.length > 0) {
+      hasFittedRef.current = true;
+      fitView();
+    } else if (prevCount === 0 && posNodesRef.current.length > 0) {
+      fitView();
+    } else {
+      markDirty();
+    }
+  }, [positioned, edges, rebuildQuadtree, fitView, markDirty]);
 
   // Render loop — strictly dirty-flagged requestAnimationFrame (0% idle CPU)
   useEffect(() => {

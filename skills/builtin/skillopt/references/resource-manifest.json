@@ -1,0 +1,17 @@
+{
+  "schema_version": "0.9.16",
+  "skill_id": "skillopt",
+  "file_count": 2,
+  "resources": [
+    {
+      "path": "SKILL.md",
+      "kind": "doc",
+      "size_bytes": 2652
+    },
+    {
+      "path": "agents/trigger.yaml",
+      "kind": "trigger",
+      "size_bytes": 291
+    }
+  ]
+}

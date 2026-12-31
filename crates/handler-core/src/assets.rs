@@ -1006,7 +1006,25 @@ impl ScopeGuard {
                     }
                 }
             }
-            ProjectMode::Pentest | ProjectMode::Ctf => ScopeDecision::Allowed,
+            ProjectMode::Pentest => {
+                if is_local_host(&host) {
+                    return ScopeDecision::Allowed;
+                }
+                if !self.config.in_scope_hosts.is_empty()
+                    && !self
+                        .config
+                        .in_scope_hosts
+                        .iter()
+                        .any(|r| host_matches_rule(&host, r))
+                {
+                    return ScopeDecision::BlockedOutOfScope {
+                        target: host,
+                        reason: "目标不在 scope.md 授权范围内（渗透模式安全护栏已拦截）".to_string(),
+                    };
+                }
+                ScopeDecision::Allowed
+            }
+            ProjectMode::Ctf => ScopeDecision::Allowed,
         }
     }
 

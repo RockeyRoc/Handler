@@ -125,78 +125,91 @@ export const UnifiedCanvasPane: React.FC<UnifiedCanvasPaneProps> = ({
     };
   }, []);
 
+  // Memoized graph projections (prevents click/selection re-renders from wiping node coordinates!)
+  const motivationNodes = React.useMemo<GraphCanvasNode[]>(
+    () =>
+      (researchGraph?.nodes ?? []).map((n) => {
+        const lock = teamStatus.claims.find((c) => c.node_id === n.id);
+        const vStatus = String(n.verdict_status || "").toLowerCase();
+        const severity: GraphCanvasNode["severity"] = n.is_stale
+          ? "stale"
+          : vStatus === "confirmed"
+            ? "confirmed"
+            : vStatus === "verify" || vStatus === "needs_probe"
+              ? "verify"
+              : undefined;
+        return {
+          id: n.id,
+          label: n.title || n.id,
+          subtitle: n.summary || "",
+          category: String(n.node_type || "analysis"),
+          severity,
+          lockedBy: lock?.member_name ?? null,
+        };
+      }),
+    [researchGraph?.nodes, teamStatus.claims],
+  );
+  const motivationEdges = React.useMemo<GraphCanvasEdge[]>(
+    () =>
+      (researchGraph?.edges ?? []).map((e) => ({
+        id: e.id,
+        source: e.from_node,
+        target: e.to_node,
+        label: String(e.relation || ""),
+      })),
+    [researchGraph?.edges],
+  );
+
+  const situationNodes = React.useMemo<GraphCanvasNode[]>(() => {
+    const severityRank: Record<string, number> = {
+      critical: 4,
+      high: 3,
+      medium: 2,
+      low: 1,
+      info: 0,
+    };
+    const anchorSeverityByAsset = new Map<string, GraphCanvasNode["severity"]>();
+    for (const anchor of situationData?.anchors ?? []) {
+      const sev = String(anchor.severity || "").toLowerCase();
+      if (!(sev in severityRank)) continue;
+      const prev = anchorSeverityByAsset.get(anchor.asset_id);
+      if (!prev || severityRank[sev] > (severityRank[prev] ?? -1)) {
+        anchorSeverityByAsset.set(anchor.asset_id, sev as GraphCanvasNode["severity"]);
+      }
+    }
+    return (situationData?.nodes ?? []).map((n) => ({
+      id: n.id,
+      label: n.display_name || n.canonical_key || n.id,
+      subtitle: `${n.asset_type} · ${n.test_status}`,
+      category: String(n.asset_type || "site"),
+      severity: anchorSeverityByAsset.get(n.id) ?? "info",
+    }));
+  }, [situationData?.nodes, situationData?.anchors]);
+
+  const situationEdges = React.useMemo<GraphCanvasEdge[]>(
+    () => [
+      ...(situationData?.nodes ?? [])
+        .filter((n) => n.parent_id)
+        .map((n) => ({
+          id: `parent_${n.parent_id}_${n.id}`,
+          source: n.parent_id!,
+          target: n.id,
+          label: "contains",
+        })),
+      ...(situationData?.cross_asset_edges ?? []).map((ce, idx) => ({
+        id: ce.id || `cross_${idx}_${ce.from_asset_id}_${ce.to_asset_id}`,
+        source: ce.from_asset_id,
+        target: ce.to_asset_id,
+        label: ce.label || ce.relation || "links",
+      })),
+    ],
+    [situationData?.nodes, situationData?.cross_asset_edges],
+  );
+
   // Conditional unmount: zero idle memory when collapsed or empty
   if (!open || tabs.length === 0 || !activeTab) {
     return null;
   }
-
-  // Convert ResearchGraph -> GraphCanvas2D nodes/edges
-  const motivationNodes: GraphCanvasNode[] = (researchGraph?.nodes ?? []).map((n) => {
-    const lock = teamStatus.claims.find((c) => c.node_id === n.id);
-    const vStatus = String(n.verdict_status || "").toLowerCase();
-    const severity: GraphCanvasNode["severity"] = n.is_stale
-      ? "stale"
-      : vStatus === "confirmed"
-        ? "confirmed"
-        : vStatus === "verify" || vStatus === "needs_probe"
-          ? "verify"
-          : undefined;
-    return {
-      id: n.id,
-      label: n.title || n.id,
-      subtitle: n.summary || "",
-      category: String(n.node_type || "analysis"),
-      severity,
-      lockedBy: lock?.member_name ?? null,
-    };
-  });
-  const motivationEdges: GraphCanvasEdge[] = (researchGraph?.edges ?? []).map((e) => ({
-    id: e.id,
-    source: e.from_node,
-    target: e.to_node,
-    label: String(e.relation || ""),
-  }));
-
-  // Convert AssetGraphViewDto -> GraphCanvas2D nodes/edges (deriving highest anchor severity per asset)
-  const severityRank: Record<string, number> = {
-    critical: 4,
-    high: 3,
-    medium: 2,
-    low: 1,
-    info: 0,
-  };
-  const anchorSeverityByAsset = new Map<string, GraphCanvasNode["severity"]>();
-  for (const anchor of situationData?.anchors ?? []) {
-    const sev = String(anchor.severity || "").toLowerCase();
-    if (!(sev in severityRank)) continue;
-    const prev = anchorSeverityByAsset.get(anchor.asset_id);
-    if (!prev || severityRank[sev] > (severityRank[prev] ?? -1)) {
-      anchorSeverityByAsset.set(anchor.asset_id, sev as GraphCanvasNode["severity"]);
-    }
-  }
-  const situationNodes: GraphCanvasNode[] = (situationData?.nodes ?? []).map((n) => ({
-    id: n.id,
-    label: n.display_name || n.canonical_key || n.id,
-    subtitle: `${n.asset_type} · ${n.test_status}`,
-    category: String(n.asset_type || "site"),
-    severity: anchorSeverityByAsset.get(n.id) ?? "info",
-  }));
-  const situationEdges: GraphCanvasEdge[] = [
-    ...(situationData?.nodes ?? [])
-      .filter((n) => n.parent_id)
-      .map((n) => ({
-        id: `parent_${n.parent_id}_${n.id}`,
-        source: n.parent_id!,
-        target: n.id,
-        label: "contains",
-      })),
-    ...(situationData?.cross_asset_edges ?? []).map((ce, idx) => ({
-      id: ce.id || `cross_${idx}_${ce.from_asset_id}_${ce.to_asset_id}`,
-      source: ce.from_asset_id,
-      target: ce.to_asset_id,
-      label: ce.label || ce.relation || "links",
-    })),
-  ];
 
   const containerClass = fullscreen
     ? "fixed inset-0 z-[80] flex flex-col bg-[var(--bg-canvas)]"

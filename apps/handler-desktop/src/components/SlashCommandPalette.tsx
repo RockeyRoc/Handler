@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import {
+  ChevronRight,
   FileText,
   Layers,
   ListChecks,
@@ -12,6 +13,19 @@ import {
   Users,
 } from "lucide-react";
 import type { McpServerConfig, ProjectMode, SkillIndexEntry } from "../types/handler";
+
+export interface LiveMcpCatalogEntry {
+  name: string;
+  transport?: string;
+  status?: string;
+  connected?: boolean;
+  enabled?: boolean;
+  auth_status?: string;
+  tool_count?: number;
+  description?: string;
+  url?: string;
+  command?: string;
+}
 
 export type CoreSlashCommandId =
   | "find-skill"
@@ -35,6 +49,10 @@ export interface SlashPaletteItem {
   category?: string;
   mounted?: boolean;
   transport?: string;
+  statusLabel?: string;
+  authLabel?: string;
+  connected?: boolean;
+  toolCount?: number;
   keywords: string[];
 }
 
@@ -240,58 +258,140 @@ export function filterSlashPaletteItems(
   projectMode?: ProjectMode,
   mcpServers: McpServerConfig[] = [],
   mountedMcpServers: string[] = [],
+  liveMcpCatalog: LiveMcpCatalogEntry[] = [],
+  mcpExpanded = false,
 ): {
   core: SlashPaletteItem[];
   mcp: SlashPaletteItem[];
   skills: SlashPaletteItem[];
   flat: SlashPaletteItem[];
+  mcpStage: "none" | "entry" | "list";
 } {
   const cleaned = rawQuery.replace(/^\/+/, "");
   const trimmed = cleaned.trim().toLowerCase();
-  const isMcpPickerMode =
-    trimmed === "mcp" ||
-    cleaned.toLowerCase().startsWith("mcp ") ||
-    trimmed.startsWith("mcp:");
-  const mcpSubQuery = isMcpPickerMode
+  const hasMcpArg =
+    cleaned.toLowerCase().startsWith("mcp ") || trimmed.startsWith("mcp:");
+  const isMcpExactEntry = trimmed === "mcp" && !hasMcpArg && !mcpExpanded;
+  const isMcpListMode = hasMcpArg || (trimmed === "mcp" && mcpExpanded);
+  const mcpSubQuery = isMcpListMode
     ? cleaned.replace(/^mcp[\s:]*/i, "").trim().toLowerCase()
     : trimmed;
 
+  // Stage 1 (Claude Fig 2): typing `/mcp` shows single clean status entry row `MCP  显示 MCP 服务器状态  >`
+  if (isMcpExactEntry) {
+    const entryItem: SlashPaletteItem = {
+      id: "mcp-status-entry",
+      group: "core",
+      command: "/mcp",
+      description: "显示 MCP 服务器状态",
+      needsArg: true,
+      iconKey: "mcp",
+      keywords: ["mcp", "status", "server", "服务器状态"],
+    };
+    return {
+      core: [entryItem],
+      mcp: [],
+      skills: [],
+      flat: [entryItem],
+      mcpStage: "entry",
+    };
+  }
+
   const mountedSet = new Set(mountedMcpServers.map((s) => s.toLowerCase()));
-  const mergedMcps: { name: string; transport: string; desc: string; offlineSafe: boolean }[] = [];
+  const liveByKey = new Map<string, LiveMcpCatalogEntry>();
+  for (const item of liveMcpCatalog) {
+    const k = (item.name || "").trim().toLowerCase();
+    if (k) liveByKey.set(k, item);
+  }
+  const mergedMcps: {
+    name: string;
+    transport: string;
+    desc: string;
+    offlineSafe: boolean;
+    statusLabel: string;
+    authLabel: string;
+    connected: boolean;
+    toolCount?: number;
+  }[] = [];
   const seenMcp = new Set<string>();
-  for (const s of mcpServers) {
-    const key = s.name.trim().toLowerCase();
-    if (!key || seenMcp.has(key)) continue;
+  const pushServer = (
+    name: string,
+    transport: string,
+    desc: string,
+    offlineSafe: boolean,
+    hasAuthHint: boolean,
+  ) => {
+    const key = name.trim().toLowerCase();
+    if (!key || seenMcp.has(key)) return;
     seenMcp.add(key);
+    const live = liveByKey.get(key);
+    const mounted = mountedSet.has(key);
+    const connected = Boolean(live?.connected || live?.status === "connected" || live?.status === "ready");
+    const statusLabel = mounted
+      ? "已挂载"
+      : connected
+        ? "已连接"
+        : live?.enabled === false
+          ? "已禁用"
+          : "已配置";
+    const authLabel =
+      live?.auth_status ||
+      (connected && typeof live?.tool_count === "number" && live.tool_count > 0
+        ? `已连接 · ${live.tool_count} 个工具`
+        : hasAuthHint
+          ? "已通过身份验证 (API 密钥)"
+          : offlineSafe
+            ? "本地就绪 · 无需身份验证"
+            : "不支持身份验证");
     mergedMcps.push({
-      name: s.name.trim(),
-      transport: s.transport || "stdio",
-      desc: s.url
+      name: name.trim(),
+      transport: live?.transport || transport || "stdio",
+      desc: live?.description || desc,
+      offlineSafe,
+      statusLabel,
+      authLabel,
+      connected,
+      toolCount: live?.tool_count,
+    });
+  };
+
+  for (const s of mcpServers) {
+    const hasKey = Boolean(
+      (s.env && Object.keys(s.env).some((k) => /key|token|auth|secret/i.test(k))) ||
+      (s.headers && Object.keys(s.headers).some((k) => /auth|key|token/i.test(k))),
+    );
+    pushServer(
+      s.name,
+      s.transport || "stdio",
+      s.url
         ? `${s.transport.toUpperCase()} · ${s.url}`
         : s.command
           ? `${s.transport.toUpperCase()} · ${s.command}`
           : `${s.transport.toUpperCase()} MCP 服务`,
-      offlineSafe: Boolean(s.offline_safe),
-    });
+      Boolean(s.offline_safe),
+      hasKey,
+    );
+  }
+  for (const live of liveMcpCatalog) {
+    if (!live.name) continue;
+    pushServer(
+      live.name,
+      live.transport || "stdio",
+      live.description || `${(live.transport || "stdio").toUpperCase()} MCP 服务`,
+      true,
+      Boolean(live.auth_status && /已通过|authenticated|api/i.test(live.auth_status)),
+    );
   }
   for (const b of BUILTIN_MCP_FALLBACKS) {
-    if (!seenMcp.has(b.name.toLowerCase())) {
-      seenMcp.add(b.name.toLowerCase());
-      mergedMcps.push({
-        name: b.name,
-        transport: b.transport,
-        desc: b.desc,
-        offlineSafe: true,
-      });
-    }
+    pushServer(b.name, b.transport, b.desc, true, false);
   }
 
-  const mcpCandidates: SlashPaletteItem[] = isMcpPickerMode
+  const mcpCandidates: SlashPaletteItem[] = isMcpListMode
     ? mergedMcps
         .map((srv) => {
           const score = mcpSubQuery
-            ? fuzzyScore(mcpSubQuery, [srv.name, srv.transport, srv.desc])
-            : 50 + (mountedSet.has(srv.name.toLowerCase()) ? 20 : 0);
+            ? fuzzyScore(mcpSubQuery, [srv.name, srv.transport, srv.desc, srv.authLabel])
+            : 50 + (mountedSet.has(srv.name.toLowerCase()) ? 20 : 0) + (srv.connected ? 10 : 0);
           return { srv, score };
         })
         .filter((x) => !mcpSubQuery || x.score > 0)
@@ -308,16 +408,21 @@ export function filterSlashPaletteItems(
           iconKey: "mcp",
           mounted: mountedSet.has(srv.name.toLowerCase()),
           transport: srv.transport,
+          statusLabel: srv.statusLabel,
+          authLabel: srv.authLabel,
+          connected: srv.connected,
+          toolCount: srv.toolCount,
           keywords: [srv.name, srv.transport, "mcp", srv.offlineSafe ? "offline" : "online"],
         }))
     : [];
 
-  if (isMcpPickerMode) {
+  if (isMcpListMode) {
     return {
       core: [],
       mcp: mcpCandidates,
       skills: [],
       flat: mcpCandidates,
+      mcpStage: "list",
     };
   }
 
@@ -370,6 +475,7 @@ export function filterSlashPaletteItems(
     mcp: [],
     skills: skillCandidates,
     flat: [...coreScored, ...skillCandidates],
+    mcpStage: "none",
   };
 }
 
@@ -406,6 +512,7 @@ interface SlashCommandPaletteProps {
   skillItems: SlashPaletteItem[];
   activeIndex: number;
   projectMode?: ProjectMode;
+  mcpStage?: "none" | "entry" | "list";
   onHoverIndex: (idx: number) => void;
   onSelect: (item: SlashPaletteItem) => void;
 }
@@ -417,6 +524,7 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
   skillItems,
   activeIndex,
   projectMode,
+  mcpStage = "none",
   onHoverIndex,
   onSelect,
 }) => {
@@ -428,6 +536,103 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
 
   const totalCount = coreItems.length + mcpItems.length + skillItems.length;
   if (totalCount === 0) return null;
+
+  // Claude Fig 2: Single clean `/mcp` status entry pill (`MCP  显示 MCP 服务器状态  >`)
+  if (mcpStage === "entry" && coreItems.length === 1) {
+    const item = coreItems[0];
+    return (
+      <div
+        role="listbox"
+        aria-label="MCP 服务器状态入口"
+        className="pointer-events-none absolute bottom-full left-0 right-0 mb-2 z-50 animate-popover-in"
+      >
+        <div className="pointer-events-auto w-full rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl p-1.5">
+          <button
+            ref={activeRef}
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onSelect(item);
+            }}
+            className="w-full px-3 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.09] text-left flex items-center justify-between gap-3 transition-colors"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Plug className="w-4 h-4 text-[var(--text-muted)] shrink-0 stroke-[1.75]" />
+              <span className="text-[13.5px] font-medium text-[var(--text-primary)] shrink-0">
+                MCP
+              </span>
+              <span className="text-[13px] text-[var(--text-secondary)] truncate">
+                {item.description}
+              </span>
+            </span>
+            <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Claude Fig 3: Full-width clean scrollable MCP server status list (`name 已配置 / 身份验证状态`)
+  if (mcpStage === "list" && mcpItems.length > 0) {
+    return (
+      <div
+        role="listbox"
+        aria-label="MCP 服务器状态列表"
+        className="pointer-events-none absolute bottom-full left-0 right-0 mb-2 z-50 animate-popover-in"
+      >
+        <div className="pointer-events-auto w-full rounded-2xl bg-[var(--bg-popover)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+          <div className="max-h-[280px] overflow-y-auto p-2 space-y-0.5">
+            {mcpItems.map((item, idx) => {
+              const isActive = idx === activeIndex;
+              const srvName = item.command.replace(/^\/mcp\s+/i, "");
+              return (
+                <button
+                  key={item.id}
+                  ref={isActive ? activeRef : undefined}
+                  type="button"
+                  onMouseEnter={() => onHoverIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onSelect(item);
+                  }}
+                  className={`w-full px-3 py-2 rounded-xl text-left transition-colors ${
+                    isActive
+                      ? "bg-white/[0.08] text-[var(--text-primary)]"
+                      : "hover:bg-white/[0.04] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`text-[13px] font-medium truncate ${isActive ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"}`}>
+                        {srvName}
+                      </span>
+                      <span
+                        className={`text-[12px] shrink-0 ${
+                          item.mounted
+                            ? "text-emerald-400"
+                            : item.connected
+                              ? "text-sky-400"
+                              : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {item.statusLabel || "已配置"}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                      {item.transport || "stdio"}
+                    </span>
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate">
+                    {item.authLabel || item.description}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const renderRow = (item: SlashPaletteItem, flatIdx: number) => {
     const isActive = flatIdx === activeIndex;

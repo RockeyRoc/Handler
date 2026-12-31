@@ -341,7 +341,25 @@ export class ForceSimulation {
       });
     }
 
-    this.alpha = preservePositions && prevMap.size > 0 ? 0.45 : 1.0;
+    const prevIds = new Set(prevMap.keys());
+    const hasNewNodes = nodeInputs.some((inp) => !prevIds.has(inp.id));
+    // ARTEX/Obsidian stabilization: preserve existing coordinates cleanly; zero reheat when topology unchanged
+    if (preservePositions && prevMap.size > 0) {
+      for (const n of this.nodes) {
+        const old = prevMap.get(n.id);
+        if (old && old.fx !== null && old.fy !== null) {
+          n.fx = old.fx;
+          n.fy = old.fy;
+          n.x = old.fx;
+          n.y = old.fy;
+          n.vx = 0;
+          n.vy = 0;
+        }
+      }
+      this.alpha = hasNewNodes ? 0.14 : 0.0;
+    } else {
+      this.alpha = 1.0;
+    }
   }
 
   reheat(alpha = 0.35): void {
@@ -376,13 +394,13 @@ export class ForceSimulation {
     return this.alpha >= this.alphaMin || this.alphaTarget > 0;
   }
 
-  warmup(ticks = 90, maxBudgetMs = 14): void {
+  warmup(ticks = 120, maxBudgetMs = 55): void {
     const start = typeof performance !== "undefined" ? performance.now() : 0;
-    const capped = this.nodes.length > 400 ? Math.min(ticks, 28) : ticks;
+    const capped = this.nodes.length > 400 ? Math.min(ticks, 36) : ticks;
     for (let i = 0; i < capped; i++) {
       this.tick();
       if (!this.isActive()) break;
-      if (maxBudgetMs > 0 && typeof performance !== "undefined" && i >= 6 && (i & 3) === 0) {
+      if (maxBudgetMs > 0 && typeof performance !== "undefined" && i >= 12 && (i & 3) === 0) {
         if (performance.now() - start >= maxBudgetMs) break;
       }
     }

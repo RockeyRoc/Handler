@@ -688,9 +688,19 @@ impl V080ControlPlane {
                 let range = params.get("range").and_then(|v| v.as_str());
                 let start_date = params.get("start_date").and_then(|v| v.as_str());
                 let end_date = params.get("end_date").and_then(|v| v.as_str());
+                let tz_offset_minutes = params
+                    .get("tz_offset_minutes")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0) as i32;
                 let store = self.usage.lock().map_err(|e| e.to_string());
                 Some(store.and_then(|s| {
-                    s.project_summary_with_bounds(pid, range, start_date, end_date)
+                    s.project_summary_with_bounds_tz(
+                        pid,
+                        range,
+                        start_date,
+                        end_date,
+                        tz_offset_minutes,
+                    )
                         .map_err(|e| e.to_string())
                         .map(|sum| serde_json::to_value(sum).unwrap_or(Value::Null))
                 }))
@@ -958,7 +968,7 @@ impl V080ControlPlane {
             }
             "scope/rules/list" => {
                 let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scope_rules.json");
-                let val: Value = fs::read_to_string(&path)
+                let mut val: Value = fs::read_to_string(&path)
                     .ok()
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_else(|| json!({
@@ -966,11 +976,58 @@ impl V080ControlPlane {
                         "deny_rules": [],
                         "allow_rules": []
                     }));
+                // Bidirectionally merge active `<workspace>/scope.md` rules when workspace_path is supplied
+                if let Some(ws_path) = params.get("workspace_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    let scope_md_path = Path::new(ws_path).join("scope.md");
+                    if let Ok(md) = fs::read_to_string(&scope_md_path) {
+                        let guard = handler_core::ScopeGuard::from_markdown(&md);
+                        let mut allow: Vec<String> = val.get("allow_rules").and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                            .unwrap_or_default();
+                        let mut deny: Vec<String> = val.get("deny_rules").and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                            .unwrap_or_default();
+                        for h in &guard.config.in_scope_hosts {
+                            if !allow.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+                                allow.push(h.clone());
+                            }
+                        }
+                        for h in &guard.config.out_of_scope_hosts {
+                            if !deny.iter().any(|x| x.eq_ignore_ascii_case(h)) {
+                                deny.push(h.clone());
+                            }
+                        }
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("allow_rules".into(), json!(allow));
+                            obj.insert("deny_rules".into(), json!(deny));
+                            obj.insert("scope_md_synced".into(), json!(true));
+                        }
+                    }
+                }
                 Some(Ok(val))
             }
             "scope/rules/upsert" => {
                 let path = self.config_file.parent().unwrap_or(Path::new(".")).join("scope_rules.json");
                 let encoded = serde_json::to_string_pretty(params).unwrap_or_else(|_| "{}".into());
+                // Also sync allow/deny updates back into `<workspace>/scope.md` when provided
+                if let Some(ws_path) = params.get("workspace_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    let scope_md_path = Path::new(ws_path).join("scope.md");
+                    let allow: Vec<String> = params.get("allow_rules").and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                        .unwrap_or_default();
+                    let deny: Vec<String> = params.get("deny_rules").and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                        .unwrap_or_default();
+                    let mut md = String::from("# Scope Authorization (Synced with Guard Policies)\n\n## In-Scope\n");
+                    for a in &allow {
+                        md.push_str(&format!("- {a}\n"));
+                    }
+                    md.push_str("\n## Out-of-Scope\n");
+                    for d in &deny {
+                        md.push_str(&format!("- {d}\n"));
+                    }
+                    let _ = atomic_write_file(&scope_md_path, md.as_bytes());
+                }
                 Some(atomic_write_file(&path, encoded.as_bytes()).map_err(|e| e.to_string()).map(|_| params.clone()))
             }
             "guard/rules/list" => {

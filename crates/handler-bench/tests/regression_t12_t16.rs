@@ -140,8 +140,8 @@ async fn t12_builtin_memory_mcp_three_stage_relaxed_search_and_kb_fallback() {
 #[tokio::test]
 async fn t13_target_502_backpressure_and_three_way_concurrency_cap() {
     assert_eq!(default_active_subagent_cap(AgentMode::Solo), 0);
-    assert_eq!(default_active_subagent_cap(AgentMode::MasterWorker), 3);
-    assert_eq!(default_active_subagent_cap(AgentMode::Cluster), 5);
+    assert_eq!(default_active_subagent_cap(AgentMode::MasterWorker), 100);
+    assert_eq!(default_active_subagent_cap(AgentMode::Cluster), 100);
 
     let bp = TargetBackpressureController::new();
     let origin = "http://10.10.10.5:8080/api/login";

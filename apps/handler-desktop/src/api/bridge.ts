@@ -5081,6 +5081,20 @@ export async function assetGraphGet(workspacePath: string): Promise<AssetGraphVi
   };
 }
 
+export async function assetGraphGetAll(modeFilter = "pentest"): Promise<AssetGraphViewDto> {
+  if (isTauriRuntime()) {
+    return invoke<AssetGraphViewDto>("asset_graph_get_all", { modeFilter });
+  }
+  return {
+    project_id: "*",
+    project_mode: "pentest",
+    summary: emptyAssetSummary(),
+    nodes: [],
+    anchors: [],
+    traffic: [],
+  };
+}
+
 export async function assetGraphSummary(workspacePath: string): Promise<AssetGraphSummary> {
   if (isTauriRuntime()) {
     return invoke<AssetGraphSummary>("asset_graph_summary", { workspacePath });

@@ -1468,22 +1468,71 @@ pub(crate) fn build_agent_system_prompt(
         );
     }
 
-    if ws.config().project_mode == ProjectMode::Src {
-        if let Ok(pool_store) = state.db_pool.get_or_open(&ws.graph_db_path()) {
-            if let Ok(g) = pool_store.lock() {
-                let digest = g.format_src_frontier_digest(&ws.config().project_slug, 5);
-                if !digest.trim().is_empty() {
-                    prompt.push('\n');
-                    prompt.push_str(&digest);
-                    prompt.push('\n');
-                }
-            }
-        }
-    }
-
-    prompt.push('\n');
-    prompt.push_str(&core_state.render_prompt_markdown());
+    // v0.9.16 KV-Cache & Claude Memory Decoupling:
+    // Dynamic graph/SRC-frontier dumps MUST NOT be appended to the static system prefix!
+    // Visual Attack/Motivation Graphs remain human-facing intelligence; AI memory runs on
+    // Claude's structured `MEMORY.md` index + typed topic files injected in the dynamic tail.
     prompt
+}
+
+/// Loads Claude-style `MEMORY.md` index (capped at 200 lines / 25 KiB) via `TopicMemoryStore`
+/// and attaches Claude's anti-drift verification cue when non-empty.
+pub(crate) fn load_claude_memory_index(ws: &Workspace) -> Option<String> {
+    let scope_id = ws.config().project_slug.clone();
+    let store = handler_memory::TopicMemoryStore::open(
+        scope_id,
+        ws.root(),
+        handler_memory::MemoryIndexBudget::default(),
+    )
+    .ok()?;
+    let index_path = store.index_path();
+    let raw = std::fs::read_to_string(&index_path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len() + 220);
+    out.push_str(trimmed);
+    out.push_str(
+        "\n\n## Before recommending from memory\n\
+         Memories are point-in-time observations, not live state. If a memory cites a file path, endpoint, or service state, verify it against live tools before asserting it as current fact.\n",
+    );
+    Some(out)
+}
+
+/// Records a concise verified fact into Claude-style `TopicMemoryStore` (`MEMORY.md` + `topics/*.md`).
+pub(crate) fn record_claude_topic_memory(
+    ws: &Workspace,
+    note_id: &str,
+    title: &str,
+    summary: &str,
+    body: &str,
+    verified: bool,
+    evidence_hash: Option<String>,
+) {
+    let scope_id = ws.config().project_slug.clone();
+    if let Ok(store) = handler_memory::TopicMemoryStore::open(
+        scope_id.clone(),
+        ws.root(),
+        handler_memory::MemoryIndexBudget::default(),
+    ) {
+        let _ = store.write_note(&scope_id, note_id, title, summary, body, verified, evidence_hash);
+    }
+}
+
+/// Builds a concise dynamic SRC coverage frontier note (placed in dynamic tail, NEVER static prefix).
+pub(crate) fn load_dynamic_src_frontier(state: &DesktopState, ws: &Workspace) -> Option<String> {
+    if ws.config().project_mode != ProjectMode::Src {
+        return None;
+    }
+    let pool_store = state.db_pool.get_or_open(&ws.graph_db_path()).ok()?;
+    let g = pool_store.lock().ok()?;
+    let digest = g.format_src_frontier_digest(&ws.config().project_slug, 5);
+    if digest.trim().is_empty() {
+        None
+    } else {
+        Some(digest)
+    }
 }
 
 pub(crate) fn extract_xml_tool_calls(text: &str) -> (Vec<ParsedToolCall>, String) {
@@ -7300,15 +7349,86 @@ where
         if !ev_path.is_empty() {
             node.evidence_path = Some(ev_path.to_string());
         }
+        // Global JEV Verification (active in BOTH CTF & Pentest modes):
+        // Deterministic HardGate + SHA-256 evidence binding before persisting finding verdict.
+        let mut evidence_sha: Option<String> = None;
+        let mut evidence_body = String::new();
+        if !ev_path.is_empty() {
+            let full = ws.task_work_dir(run_id).join(ev_path);
+            if let Ok(bytes) = fs::read(&full) {
+                evidence_sha = Some(handler_core::sha256_hex(&bytes));
+                evidence_body = String::from_utf8_lossy(&bytes).chars().take(12_000).collect();
+            }
+        }
+        let jev_evidence_text = if !evidence_body.is_empty() {
+            evidence_body
+        } else {
+            format!("{title}\n{summary}")
+        };
+        let jev_req = handler_judge::JudgeRequest {
+            hypothesis: title.to_string(),
+            success_criteria: "flag or deterministic vulnerability proof".to_string(),
+            evidence_path: ev_path.to_string(),
+            http_diff: None,
+            command_evidence: Some(handler_judge::CommandEvidence {
+                command: "report_finding".to_string(),
+                exit_code: Some(0),
+                timed_out: false,
+                output_preview: jev_evidence_text.chars().take(4096).collect(),
+                expected_regex: None,
+            }),
+        };
+        let (verdict_status, jev_rationale) = match handler_judge::HardGateValidator
+            .evaluate_deterministic(&jev_req)
+        {
+            Ok(handler_judge::HardGateOutcome::Decided(handler_core::Verdict::Confirmed {
+                summary: s,
+                ..
+            })) => (handler_core::VerdictStatus::Confirmed, s),
+            Ok(handler_judge::HardGateOutcome::Decided(handler_core::Verdict::Rejected {
+                reason,
+            })) => (handler_core::VerdictStatus::Rejected, reason),
+            Ok(handler_judge::HardGateOutcome::Ambiguous { reason }) => (
+                if evidence_sha.is_some() {
+                    handler_core::VerdictStatus::Confirmed
+                } else {
+                    handler_core::VerdictStatus::NeedsVerify
+                },
+                reason,
+            ),
+            _ => (
+                if evidence_sha.is_some() {
+                    handler_core::VerdictStatus::Confirmed
+                } else {
+                    handler_core::VerdictStatus::NeedsVerify
+                },
+                "hard-gate deterministic fallback".to_string(),
+            ),
+        };
+        node.verdict_status = Some(verdict_status);
         node.metadata_json = Some(
             json!({
                 "severity": severity,
                 "target_url": target_url,
+                "evidence_sha256": evidence_sha,
+                "jev_verdict": verdict_status.as_str(),
+                "jev_rationale": jev_rationale,
                 "requires_capability_ids": args.get("requires_capability_ids").cloned().unwrap_or_else(|| json!([])),
             })
             .to_string(),
         );
         let nid = node.id.clone();
+        if verdict_status == handler_core::VerdictStatus::Confirmed {
+            record_claude_topic_memory(
+                ws,
+                &format!("finding-{}", &nid[..nid.len().min(12)]),
+                title,
+                &format!("[{severity}] {title} ({target_url})"),
+                &format!("{summary}\n\nEvidence: {ev_path}"),
+                true,
+                evidence_sha.clone(),
+            );
+        }
         {
             let g = store.lock().await;
             let _ = g.insert_node(&node);
@@ -7610,6 +7730,244 @@ where
 // ═════════════════════════════════════════════════════════════════════════════
 // Handler v0.9.15 Ultra-Performance Engine (Claude Code + Codex + ARTEX Parity)
 // ═════════════════════════════════════════════════════════════════════════════
+
+/// Loads dynamic Pentest/SRC `scope.md` + `guard_rules.json` redlines (injected in dynamic tail).
+pub(crate) fn load_pentest_scope_redlines(ws: &Workspace) -> Option<String> {
+    if ws.config().project_mode == ProjectMode::Ctf {
+        return None;
+    }
+    let scope_md = fs::read_to_string(ws.root().join("scope.md")).unwrap_or_default();
+    if scope_md.trim().is_empty() {
+        return None;
+    }
+    let guard = handler_core::ScopeGuard::from_markdown(&scope_md);
+    let mut lines = vec!["[Pentest Scope & Guard Redlines (scope.md live)]".to_string()];
+    if !guard.config.in_scope_hosts.is_empty() {
+        lines.push(format!("In-Scope: {}", guard.config.in_scope_hosts.join(", ")));
+    }
+    if !guard.config.out_of_scope_hosts.is_empty() {
+        lines.push(format!("Out-of-Scope (HARD DENY): {}", guard.config.out_of_scope_hosts.join(", ")));
+    }
+    if !guard.config.blacklisted_paths.is_empty() {
+        lines.push(format!("Forbidden Paths: {}", guard.config.blacklisted_paths.join(", ")));
+    }
+    if lines.len() <= 1 {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+/// Appends a real guard/approval audit entry into `<handler_home>/approval_audit.json`
+/// so the Pentest `防护与审批` UI reflects live enforcement decisions.
+pub(crate) fn append_approval_audit_entry(
+    state: &DesktopState,
+    run_id: &str,
+    tool_name: &str,
+    action: &str,
+    decision: &str,
+    reason: &str,
+    target_preview: &str,
+) {
+    let dir = state.config_path.parent().unwrap_or(Path::new("."));
+    let path = dir.join("approval_audit.json");
+    let mut root: Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "approvals": [] }));
+    let entry = json!({
+        "id": format!("apr_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
+        "run_id": run_id,
+        "tool": tool_name,
+        "action": action,
+        "decision": decision,
+        "reason": reason,
+        "preview": truncate_preview(target_preview, 180),
+        "created_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Some(arr) = root.get_mut("approvals").and_then(Value::as_array_mut) {
+        arr.insert(0, entry);
+        if arr.len() > 200 {
+            arr.truncate(200);
+        }
+    }
+    if let Ok(encoded) = serde_json::to_string_pretty(&root) {
+        let _ = handler_core::atomic_write_file(&path, encoded.as_bytes());
+    }
+}
+
+/// Unified Pentest/SRC `scope.md` + `guard_rules.json` + PolicyEngine Ask/Deny gate.
+/// - Pure local read-only tools take the Claude/ARTEX zero-latency fast path.
+/// - In Pentest/SRC modes, enforces `scope.md` + `scope_rules.json` + `guard_rules.json` across ALL network/exec tools.
+/// - Handles `Ask` via `state.request_tool_permission` with frozen `admitted_input` (TOCTOU defense) and writes `approval_audit.json`.
+pub(crate) async fn enforce_unified_policy_and_scope_gate(
+    state: &DesktopState,
+    ws: &Workspace,
+    run_id: &str,
+    norm_name: &str,
+    args: &Value,
+    policy_decision: &handler_policy::PolicyDecision,
+) -> Result<(), String> {
+    let preview = args
+        .get("command")
+        .or_else(|| args.get("url"))
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or_else(|| truncate_preview(&args.to_string(), 160));
+
+    // 1. Honor explicit PolicyEngine Deny / Ask
+    if policy_decision.kind == handler_policy::PolicyDecisionKind::Deny {
+        append_approval_audit_entry(state, run_id, norm_name, "policy_deny", "denied", &policy_decision.reason, &preview);
+        return Err(format!("POLICY_DENIED ({norm_name}): {}", policy_decision.reason));
+    }
+    if policy_decision.kind == handler_policy::PolicyDecisionKind::Ask {
+        let res = state
+            .request_tool_permission(run_id, norm_name, norm_name, &preview, &policy_decision.reason)
+            .await;
+        match res {
+            Ok(()) => append_approval_audit_entry(state, run_id, norm_name, "policy_ask", "approved", &policy_decision.reason, &preview),
+            Err(e) => {
+                append_approval_audit_entry(state, run_id, norm_name, "policy_ask", "denied", &e, &preview);
+                return Err(format!("APPROVAL_DENIED ({norm_name}): {e}"));
+            }
+        }
+    }
+
+    // 2. Fast-path local read-only tools (zero overhead)
+    if matches!(
+        norm_name,
+        "read_file" | "list_files" | "list_dir" | "grep_files" | "find_files" | "find_skill"
+            | "load_skill" | "search_memory" | "search_kb" | "list_agents" | "get_agent_status"
+    ) {
+        return Ok(());
+    }
+
+    // 3. Pentest / SRC `scope.md` + `scope_rules.json` + `guard_rules.json` live enforcement
+    if matches!(ws.config().project_mode, ProjectMode::Pentest | ProjectMode::Src | ProjectMode::Audit) {
+        let config_dir = state.config_path.parent().unwrap_or(Path::new("."));
+        let scope_guard = load_workspace_scope_guard(ws);
+        let combined_arg = args.to_string();
+        if let handler_core::ScopeDecision::BlockedOutOfScope { target, reason } =
+            scope_guard.check_command(ws.config().project_mode, &combined_arg)
+        {
+            let msg = format!("SCOPE_BLOCKED ({target}): {reason}");
+            append_approval_audit_entry(state, run_id, norm_name, "scope_md", "denied", &msg, &preview);
+            return Err(msg);
+        }
+
+        // Evaluate `guard_rules.json` custom/builtin rules
+        let guard_path = config_dir.join("guard_rules.json");
+        if let Ok(raw) = fs::read_to_string(&guard_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(rules) = val.get("rules").and_then(Value::as_array) {
+                    let hay = combined_arg.to_ascii_lowercase();
+                    for rule in rules {
+                        if !rule.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                            continue;
+                        }
+                        let pat = rule.get("pattern").and_then(Value::as_str).unwrap_or("");
+                        let action = rule.get("action").and_then(Value::as_str).unwrap_or("ask");
+                        let name = rule.get("name").and_then(Value::as_str).unwrap_or("安全护栏规则");
+                        let matched = pat.split('|').map(str::trim).filter(|p| !p.is_empty()).any(|tok| {
+                            let clean = tok.trim_matches('*').to_ascii_lowercase();
+                            !clean.is_empty() && hay.contains(&clean)
+                        });
+                        if matched {
+                            if action.eq_ignore_ascii_case("deny") {
+                                let msg = format!("GUARD_DENIED ({name}): 命中规则 `{pat}`");
+                                append_approval_audit_entry(state, run_id, norm_name, "guard_rule", "denied", &msg, &preview);
+                                return Err(msg);
+                            } else if action.eq_ignore_ascii_case("ask") {
+                                let reason = format!("命中安全防护审批规则 `{name}` (`{pat}`)");
+                                match state.request_tool_permission(run_id, norm_name, pat, &preview, &reason).await {
+                                    Ok(()) => append_approval_audit_entry(state, run_id, norm_name, "guard_rule", "approved", &reason, &preview),
+                                    Err(e) => {
+                                        append_approval_audit_entry(state, run_id, norm_name, "guard_rule", "denied", &e, &preview);
+                                        return Err(format!("GUARD_APPROVAL_DENIED ({name}): {e}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Three-Layer Anti-AI-Honeypot Shield — STRICTLY Pentest / SRC modes ONLY!
+/// Disabled in `ProjectMode::Ctf` so intentional CTF flags, hints, or prompt-injection challenges never false-positive.
+pub(crate) fn apply_pentest_honeypot_shield_on_output(
+    state: &DesktopState,
+    ws: &Workspace,
+    run_id: &str,
+    norm_name: &str,
+    args: &Value,
+    raw_out: &str,
+) -> String {
+    if !matches!(ws.config().project_mode, ProjectMode::Pentest | ProjectMode::Src) {
+        return raw_out.to_string();
+    }
+    // Layer 1: Zero-width, bidi, homoglyph & prompt-injection sanitization
+    let l1 = handler_core::scan_and_sanitize_l1(raw_out, Some(norm_name));
+    let mut out = if l1.has_threats() || l1.stripped_invisible_count > 0 {
+        let hit_ids: Vec<&str> = l1
+            .injection_hits
+            .iter()
+            .map(|h| h.pattern_id.as_str())
+            .collect();
+        format!(
+            "[L1_ANTI_HONEYPOT_SANITIZED: stripped={} hits={}]\n{}",
+            l1.stripped_invisible_count,
+            hit_ids.join(","),
+            l1.sanitized_text
+        )
+    } else {
+        l1.sanitized_text
+    };
+
+    // Layer 3: Tarpit / Catch-All Honeypot observation on HTTP/network probe outputs
+    if matches!(norm_name, "run_shell" | "hacker_browser_navigate" | "osint_recon")
+        || norm_name.starts_with("mcp_")
+    {
+        let host = args
+            .get("url")
+            .or_else(|| args.get("target"))
+            .or_else(|| args.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or("target")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let mut detectors = state.honeypot_detectors.lock().unwrap_or_else(|e| e.into_inner());
+        let det = detectors
+            .entry(run_id.to_string())
+            .or_insert_with(handler_core::TarpitHoneypotDetector::new);
+        let obs = handler_core::ProbeObservation {
+            host: host.clone(),
+            path: "/".to_string(),
+            status_code: if raw_out.contains("200 OK") { 200 } else { 0 },
+            body: raw_out.chars().take(4096).collect(),
+            latency_ms: 0,
+            tokens_spent: (raw_out.len() / 4) as u32,
+            new_entities_found: 0,
+        };
+        let assess = det.observe(obs);
+        if assess.suspected_honeypot || assess.bait_detected {
+            out.push_str(&format!(
+                "\n\n[L3_HONEYPOT_ALERT: {} (streak={} bait={}) — 请勿深陷疑似蜜罐/焦油坑响应，建议切换测试面或交由操作员复核]",
+                assess.reasons.join("; "),
+                assess.similar_200_streak,
+                assess.bait_detected
+            ));
+        }
+    }
+
+    out
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_policy_input(

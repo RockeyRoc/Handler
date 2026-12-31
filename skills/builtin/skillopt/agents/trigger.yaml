@@ -1,0 +1,8 @@
+skill_id: skillopt
+version: "0.9.16"
+tech_stack: ["workflow", "skills", "distillation", "optimization"]
+keywords: ["skillopt", "distill", "skill", "optimize", "提炼技能", "技能优化"]
+file_magic: []
+stages: ["verification", "reporting"]
+recommended_mcp: ["memory_search", "kb_search"]
+permission_ceiling: jev_auto

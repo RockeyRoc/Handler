@@ -880,7 +880,12 @@ impl EgressPolicy {
     }
 
     /// Validates a shell command against L2 CFI egress policy + `ScopeGuard`.
+    /// Strictly active in Pentest/SRC/Audit modes; disabled in CTF mode so intentional
+    /// challenge shells/flags never false-positive.
     pub fn check_command(&self, command: &str) -> EgressDecision {
+        if self.mode == ProjectMode::Ctf {
+            return EgressDecision::Allowed;
+        }
         let (no_inv, _) = strip_zero_width_and_bidi(command);
         let (norm, _) = normalize_confusable_homoglyphs(&no_inv);
 

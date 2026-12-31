@@ -13,6 +13,7 @@ import {
   assetAnchorHumanVerify,
   assetAnchorOverrideSeverity,
   assetGraphGet,
+  assetGraphGetAll,
   assetImportBatch,
   assetNodeDelete,
   assetNodeUpdateManual,
@@ -60,6 +61,7 @@ import {
 export interface AssetGraphModalProps {
   open: boolean;
   embedded?: boolean;
+  allEnterprises?: boolean;
   initialFocusedNodeId?: string | null;
   companiesCount?: number;
   workspace: WorkspaceSummaryDto;
@@ -78,6 +80,7 @@ const RIGHT_MAX_W = 520;
 export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   open,
   embedded = false,
+  allEnterprises = false,
   initialFocusedNodeId = null,
   companiesCount = 0,
   workspace,
@@ -137,7 +140,9 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
   const loadGraph = useCallback(async () => {
     setLoading(true);
     try {
-      const view = await assetGraphGet(workspace.path);
+      const view = allEnterprises
+        ? await assetGraphGetAll("pentest")
+        : await assetGraphGet(workspace.path);
       setData(view);
       setSelectedNodeId((prev) => {
         if (prev && view.nodes.some((n) => n.id === prev)) return prev;
@@ -148,7 +153,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [workspace.path, onStatusToast]);
+  }, [allEnterprises, workspace.path, onStatusToast]);
 
   useEffect(() => {
     if (!open) return;
@@ -585,7 +590,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
       if (item) {
         const finding = item.vulns.find((v) => v.anchor.id === anchorId) ?? item.vulns[0] ?? null;
         const fallback = buildFallbackSrcReport(
-          workspace.display_name || workspace.slug,
+          allEnterprises ? "全部企业" : workspace.display_name || workspace.slug,
           item,
           finding,
         );
@@ -792,7 +797,7 @@ export const AssetGraphModal: React.FC<AssetGraphModalProps> = ({
             <Network className="w-4 h-4 text-emerald-400 shrink-0" />
             <div className="min-w-0 flex items-center gap-2">
               <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                {workspace.display_name || workspace.slug}
+                {allEnterprises ? "全部企业" : workspace.display_name || workspace.slug}
               </h2>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-mono uppercase shrink-0">
                 {data?.project_mode || workspace.project_mode || "src"}

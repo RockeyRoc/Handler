@@ -400,15 +400,23 @@ impl WarmShellSlot {
     }
 
     async fn kill_and_wait(&mut self) -> Result<()> {
-        let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
+        let _ = handler_runner::terminate_process_tree_confirmed(
+            &mut self.child,
+            1500,
+            "execd_shutdown",
+        )
+        .await;
         Ok(())
     }
 }
 
-/// Core execution daemon pool holding warm persistent shell, WSL pool, and HTTP Keep-Alive pool.
+const DEFAULT_EXECD_LOCAL_SLOTS: usize = 4;
+
+/// Core execution daemon pool holding a 4-slot concurrent warm persistent shell pool,
+/// WSL multi-slot pool, and HTTP Keep-Alive pool (synced with Desktop v0.9.15/16).
 pub struct ExecdDaemon {
-    local_slot: Mutex<Option<WarmShellSlot>>,
+    local_slots: Vec<Mutex<Option<WarmShellSlot>>>,
+    next_slot_rr: AtomicU64,
     wsl_pool: Arc<handler_runner::PersistentShellPool>,
     http_client: reqwest::Client,
     total_dispatches: AtomicU64,
@@ -425,8 +433,13 @@ impl ExecdDaemon {
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
+        let mut local_slots = Vec::with_capacity(DEFAULT_EXECD_LOCAL_SLOTS);
+        for _ in 0..DEFAULT_EXECD_LOCAL_SLOTS {
+            local_slots.push(Mutex::new(None));
+        }
         Arc::new(Self {
-            local_slot: Mutex::new(None),
+            local_slots,
+            next_slot_rr: AtomicU64::new(0),
             wsl_pool: Arc::new(handler_runner::PersistentShellPool::new()),
             http_client,
             total_dispatches: AtomicU64::new(0),
@@ -435,9 +448,9 @@ impl ExecdDaemon {
         })
     }
 
-    /// Pre-warms the local persistent worker so even the first probe pays zero process spawn latency.
+    /// Pre-warms the primary local persistent worker so even the first probe pays zero process spawn latency.
     pub async fn warmup(&self) -> Result<()> {
-        let mut guard = self.local_slot.lock().await;
+        let mut guard = self.local_slots[0].lock().await;
         if guard.is_none() {
             *guard = Some(WarmShellSlot::spawn_local().await?);
         }
@@ -501,7 +514,22 @@ impl ExecdDaemon {
             }
             ExecdKind::Shell => {
                 handler_runner::check_command_safety(&req.command)?;
-                let mut guard = self.local_slot.lock().await;
+                // Prefer an immediately idle warm slot; fall back to round-robin for 4x parallel shell throughput
+                let mut chosen_guard = None;
+                for slot_mtx in &self.local_slots {
+                    if let Ok(g) = slot_mtx.try_lock() {
+                        chosen_guard = Some(g);
+                        break;
+                    }
+                }
+                let mut guard = match chosen_guard {
+                    Some(g) => g,
+                    None => {
+                        let idx = (self.next_slot_rr.fetch_add(1, Ordering::Relaxed) as usize)
+                            % self.local_slots.len();
+                        self.local_slots[idx].lock().await
+                    }
+                };
                 let reused = guard.is_some();
                 if guard.is_none() {
                     *guard = Some(WarmShellSlot::spawn_local().await?);
@@ -555,11 +583,13 @@ impl ExecdDaemon {
     }
 
     pub async fn stats(&self) -> ExecdStats {
-        let guard = self.local_slot.lock().await;
         let mut pids = Vec::new();
-        if let Some(slot) = guard.as_ref() {
-            if let Some(pid) = slot.pid {
-                pids.push(pid);
+        for slot_mtx in &self.local_slots {
+            let guard = slot_mtx.lock().await;
+            if let Some(slot) = guard.as_ref() {
+                if let Some(pid) = slot.pid {
+                    pids.push(pid);
+                }
             }
         }
         ExecdStats {
@@ -573,9 +603,11 @@ impl ExecdDaemon {
     /// Deterministically shuts down all warm worker processes and verifies zero orphans remain.
     pub async fn shutdown(&self) {
         self.shutdown_flag.store(true, Ordering::SeqCst);
-        let mut guard = self.local_slot.lock().await;
-        if let Some(mut slot) = guard.take() {
-            let _ = slot.kill_and_wait().await;
+        for slot_mtx in &self.local_slots {
+            let mut guard = slot_mtx.lock().await;
+            if let Some(mut slot) = guard.take() {
+                let _ = slot.kill_and_wait().await;
+            }
         }
         self.wsl_pool.try_close_all();
     }

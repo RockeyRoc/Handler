@@ -1,5 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import {
   answerPermission,
@@ -538,6 +537,8 @@ export function App() {
   const [topAppMode, setTopAppMode] = useState<"contest" | "pentest">("contest");
   const [pentestExtraView, setPentestExtraView] = useState<"workspace" | "tools" | "traffic" | "guard" | null>(null);
   const [pentestAllEnterprises, setPentestAllEnterprises] = useState<boolean>(true);
+  const [allPentestRuns, setAllPentestRuns] = useState<RunRecord[]>([]);
+  const [pentestRunWsMap, setPentestRunWsMap] = useState<Record<string, string>>({});
   const [selectedEnterpriseLabel, setSelectedEnterpriseLabel] = useState<string | null>(null);
   const [pentestAssetTab, setPentestAssetTab] = useState<string>("company");
   const [pentestAssetTabNonce, setPentestAssetTabNonce] = useState<number>(0);
@@ -569,6 +570,49 @@ export function App() {
     },
     [workspaceAppModeMap],
   );
+
+  // Aggregate runs across ALL pentest workspaces whenever Pentest mode + All Enterprises is active
+  useEffect(() => {
+    if (topAppMode !== "pentest" || !pentestAllEnterprises || !bootstrap) return;
+    let cancelled = false;
+    const pentestWorkspaces = bootstrap.workspaces.filter(
+      (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+    );
+    if (pentestWorkspaces.length === 0) {
+      setAllPentestRuns(runs);
+      return;
+    }
+    void Promise.all(
+      pentestWorkspaces.map(async (w) => {
+        try {
+          const list = await listRuns(w.path);
+          return { wsPath: w.path, list };
+        } catch {
+          return { wsPath: w.path, list: [] as RunRecord[] };
+        }
+      }),
+    ).then((groups) => {
+      if (cancelled) return;
+      const merged: RunRecord[] = [];
+      const seen = new Set<string>();
+      const wsMap: Record<string, string> = {};
+      for (const g of groups) {
+        for (const r of g.list) {
+          wsMap[r.id] = g.wsPath;
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+      }
+      merged.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+      setPentestRunWsMap(wsMap);
+      setAllPentestRuns(merged);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [topAppMode, pentestAllEnterprises, bootstrap, classifyWorkspaceAppMode, runs.length]);
 
   const tagWorkspaceAppMode = useCallback((wsPath: string, mode: "contest" | "pentest") => {
     setWorkspaceAppModeMap((prev) => {
@@ -3031,52 +3075,56 @@ export function App() {
         activeTabId={activeTabId}
         topAppMode={topAppMode}
         onChangeTopAppMode={(nextMode) => {
+          if (nextMode === topAppMode) return;
+          // Instant top pill swap; defer heavy center-pane state transitions so TitleBar animation stays 60fps
           setTopAppMode(nextMode);
-          setPentestExtraView(null);
-          setSelectedEnterpriseLabel(null);
-          setDrilledProjectPath(null);
-          if (nextMode === "pentest") {
-            // v0.9.13: Switching from any Competition project or standalone chat into Pentest
-            // ALWAYS cleanly resets run/tab selection and opens Pentest -> 全部企业!
-            setSelectedRunId(null);
-            setActiveTabId(null);
-            setGraph(null);
-            setChatMessages([]);
-            setContextUsage(null);
-            setPentestAllEnterprises(true);
-            setPentestSubView("home");
-            setSurface("project");
-            const nextModeWorkspaces = bootstrap.workspaces.filter(
-              (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
-            );
-            const firstPentestWs = nextModeWorkspaces[0] || null;
-            if (firstPentestWs) {
-              setSelectedWorkspace(firstPentestWs.path);
-              void refreshWorkspaceData(firstPentestWs.path, null);
-            } else {
-              setSelectedWorkspace("");
-            }
-          } else {
-            const nextModeWorkspaces = bootstrap.workspaces.filter(
-              (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "contest",
-            );
-            const firstContestWs =
-              (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "contest" ? activeWsObj : null) ||
-              nextModeWorkspaces[0] ||
-              null;
-            if (surface === "project" || surface === "task") {
+          startTransition(() => {
+            setPentestExtraView(null);
+            setSelectedEnterpriseLabel(null);
+            setDrilledProjectPath(null);
+            if (nextMode === "pentest") {
               setSelectedRunId(null);
               setActiveTabId(null);
-              if (firstContestWs) {
-                setSelectedWorkspace(firstContestWs.path);
-                setSurface("project");
-                void refreshWorkspaceData(firstContestWs.path, null);
+              setGraph(null);
+              setChatMessages([]);
+              setContextUsage(null);
+              setPentestAllEnterprises(true);
+              setPentestSubView("home");
+              setSurface("project");
+              const nextModeWorkspaces = bootstrap.workspaces.filter(
+                (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "pentest",
+              );
+              const firstPentestWs = nextModeWorkspaces[0] || null;
+              if (firstPentestWs) {
+                if (selectedWorkspace !== firstPentestWs.path) {
+                  setSelectedWorkspace(firstPentestWs.path);
+                }
               } else {
                 setSelectedWorkspace("");
-                setSurface("welcome");
+              }
+            } else {
+              const nextModeWorkspaces = bootstrap.workspaces.filter(
+                (w) => !w.is_standalone && classifyWorkspaceAppMode(w) === "contest",
+              );
+              const firstContestWs =
+                (activeWsObj && classifyWorkspaceAppMode(activeWsObj) === "contest" ? activeWsObj : null) ||
+                nextModeWorkspaces[0] ||
+                null;
+              if (surface === "project" || surface === "task") {
+                setSelectedRunId(null);
+                setActiveTabId(null);
+                if (firstContestWs) {
+                  if (selectedWorkspace !== firstContestWs.path) {
+                    setSelectedWorkspace(firstContestWs.path);
+                  }
+                  setSurface("project");
+                } else {
+                  setSelectedWorkspace("");
+                  setSurface("welcome");
+                }
               }
             }
-          }
+          });
         }}
         sidebarWidth={sidebarWidth}
         breadcrumbText={(() => {
@@ -3719,13 +3767,9 @@ export function App() {
           </div>
         )}
 
-        {/* Center Column: Seamless Full-Bleed Surface + Smooth Mode Switch Animation */}
+        {/* Center Column: Stable Full-Bleed Surface (no key-based subtree teardown on mode switch!) */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden border-l border-[var(--border-subtle)]">
-        <motion.main
-          key={`main-surface-${topAppMode}`}
-          initial={{ opacity: 0.72, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        <main
           className={`flex-1 w-full min-w-0 min-h-0 overflow-hidden relative flex flex-col transition-colors duration-200 bg-[var(--bg-canvas)] ${
             resizingLeft ? "pointer-events-none select-none" : ""
           }`}
@@ -3927,7 +3971,10 @@ export function App() {
           )}
 
           {surface === "project" && pentestExtraView === "guard" && (
-            <SecurityGuardView onStatusToast={pushToast} />
+            <SecurityGuardView
+              workspacePath={!pentestAllEnterprises ? selectedWorkspace || undefined : undefined}
+              onStatusToast={pushToast}
+            />
           )}
 
           {(() => {
@@ -3981,16 +4028,21 @@ export function App() {
                           effectiveProjectWs.slug
                     }
                     workspace={effectiveProjectWs}
-                    runs={runs}
+                    runs={pentestAllEnterprises && allPentestRuns.length > 0 ? allPentestRuns : runs}
                     archivedRunIds={archivedRunIds}
                     activeView={pentestSubView}
                     initialAssetTab={pentestAssetTab}
                     initialAssetTabNonce={pentestAssetTabNonce}
                     onChangeView={setPentestSubView}
                     onSelectRun={(runId) => {
-                      const matched = runs.find((r) => r.id === runId);
+                      const pool = pentestAllEnterprises && allPentestRuns.length > 0 ? allPentestRuns : runs;
+                      const matched = pool.find((r) => r.id === runId);
+                      const targetWs =
+                        (pentestAllEnterprises ? pentestRunWsMap[runId] : undefined) ||
+                        selectedWorkspace ||
+                        effectiveProjectWs.path;
                       void openTaskSurface(
-                        selectedWorkspace || effectiveProjectWs.path,
+                        targetWs,
                         runId,
                         (matched?.title || matched?.goal || "").slice(0, 18),
                         matched,
@@ -4043,7 +4095,7 @@ export function App() {
                     <ProjectConsoleDashboard
                       projectId="*"
                       projectMode="pentest"
-                      runs={runs}
+                      runs={allPentestRuns.length > 0 ? allPentestRuns : runs}
                       llmConfigured={Boolean(
                         (bootstrap.providers ?? []).some(
                           (p) => (p.models?.length ?? 0) > 0,
@@ -4051,10 +4103,17 @@ export function App() {
                       )}
                       pendingApprovalsCount={globalPendingPermissions.length}
                       onSelectRun={(runId) => {
+                        const pool = allPentestRuns.length > 0 ? allPentestRuns : runs;
+                        const matched = pool.find((r) => r.id === runId);
+                        const targetWs =
+                          pentestRunWsMap[runId] ||
+                          selectedWorkspace ||
+                          effectiveProjectWs.path;
                         void openTaskSurface(
-                          selectedWorkspace || effectiveProjectWs.path,
+                          targetWs,
                           runId,
-                          runs.find((r) => r.id === runId)?.goal.slice(0, 18),
+                          (matched?.title || matched?.goal || "").slice(0, 18),
+                          matched,
                         );
                       }}
                       onNavigateWorkbench={(view) => {
@@ -4434,7 +4493,7 @@ export function App() {
               {toast}
             </div>
           )}
-        </motion.main>
+        </main>
 
         {/* Bottom Docked Terminal on non-task surfaces (AnimatePresence smoothly glides open & close) */}
         {surface !== "task" && !(surface === "hosts" && hostWorkspaceTab === "terminal") && (

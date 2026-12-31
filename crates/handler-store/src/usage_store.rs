@@ -262,32 +262,26 @@ impl TokenUsageStore {
         Self::calc_cache_hit_pct(uncached, cache_read, cache_write)
     }
 
-    fn cutoff_for_range(range: Option<&str>) -> (String, Option<String>) {
+    fn cutoff_for_range_tz(range: Option<&str>, tz_offset_minutes: i32) -> (String, Option<String>) {
+        let now_utc = Utc::now();
+        let tz_delta = Duration::minutes(tz_offset_minutes as i64);
+        let local_today_start_utc = |days_back: i64| -> String {
+            let local_now = now_utc + tz_delta;
+            let target_date = local_now.date_naive() - Duration::days(days_back);
+            let local_midnight = target_date
+                .and_hms_opt(0, 0, 0)
+                .unwrap_or_else(|| local_now.naive_utc());
+            let utc_dt = chrono::DateTime::<Utc>::from_naive_utc_and_offset(local_midnight, Utc)
+                - tz_delta;
+            utc_dt.to_rfc3339()
+        };
         match range.unwrap_or("all").trim().to_ascii_lowercase().as_str() {
-            "today" | "1d" => (
-                "today".into(),
-                Some((Utc::now() - Duration::hours(24)).to_rfc3339()),
-            ),
-            "7d" | "week" => (
-                "7d".into(),
-                Some((Utc::now() - Duration::days(7)).to_rfc3339()),
-            ),
-            "30d" | "month" => (
-                "30d".into(),
-                Some((Utc::now() - Duration::days(30)).to_rfc3339()),
-            ),
-            "90d" | "3m" => (
-                "90d".into(),
-                Some((Utc::now() - Duration::days(90)).to_rfc3339()),
-            ),
-            "180d" | "6m" => (
-                "180d".into(),
-                Some((Utc::now() - Duration::days(180)).to_rfc3339()),
-            ),
-            "365d" | "1y" | "year" => (
-                "365d".into(),
-                Some((Utc::now() - Duration::days(365)).to_rfc3339()),
-            ),
+            "today" | "1d" => ("today".into(), Some(local_today_start_utc(0))),
+            "7d" | "week" => ("7d".into(), Some(local_today_start_utc(6))),
+            "30d" | "month" => ("30d".into(), Some(local_today_start_utc(29))),
+            "90d" | "3m" => ("90d".into(), Some(local_today_start_utc(89))),
+            "180d" | "6m" => ("180d".into(), Some(local_today_start_utc(179))),
+            "365d" | "1y" | "year" => ("365d".into(), Some(local_today_start_utc(364))),
             _ => ("all".into(), None),
         }
     }
@@ -298,7 +292,7 @@ impl TokenUsageStore {
         project_id: &str,
         range: Option<&str>,
     ) -> StoreResult<ProjectUsageSummary> {
-        self.project_summary_with_bounds(project_id, range, None, None)
+        self.project_summary_with_bounds_tz(project_id, range, None, None, 0)
     }
 
     /// Aggregates project-wide token usage with optional explicit `start_date` / `end_date` ISO bounds.
@@ -309,7 +303,20 @@ impl TokenUsageStore {
         start_date: Option<&str>,
         end_date: Option<&str>,
     ) -> StoreResult<ProjectUsageSummary> {
-        let (range_label, preset_cutoff) = Self::cutoff_for_range(range);
+        self.project_summary_with_bounds_tz(project_id, range, start_date, end_date, 0)
+    }
+
+    /// Aggregates project-wide token usage with explicit UTC ISO bounds and local timezone offset (minutes).
+    pub fn project_summary_with_bounds_tz(
+        &self,
+        project_id: &str,
+        range: Option<&str>,
+        start_date: Option<&str>,
+        end_date: Option<&str>,
+        tz_offset_minutes: i32,
+    ) -> StoreResult<ProjectUsageSummary> {
+        let tz_clamped = tz_offset_minutes.clamp(-720, 840);
+        let (range_label, preset_cutoff) = Self::cutoff_for_range_tz(range, tz_clamped);
         let is_global = project_id.trim().is_empty() || project_id == "*";
         let start_val = start_date
             .map(str::trim)
@@ -328,6 +335,7 @@ impl TokenUsageStore {
                 }
             })
             .unwrap_or_default();
+        let tz_mod = format!("{tz_clamped:+} minutes");
 
         let (calls, raw_input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, estimated_cost_usd): (i64, i64, i64, i64, i64, i64, i64, f64) = self.conn.query_row(
             "SELECT
@@ -462,8 +470,8 @@ impl TokenUsageStore {
             )?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut stmt_day = self.conn.prepare(
-            "SELECT substr(created_at, 1, 10) AS day,
+        let bucket_sql = if range_label == "today" {
+            "SELECT strftime('%Y-%m-%d %H:00', datetime(substr(created_at, 1, 19), ?5)) AS day,
                     COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cache_read_tokens), 0),
@@ -474,11 +482,25 @@ impl TokenUsageStore {
                AND (?4 = '' OR created_at <= ?4)
              GROUP BY day
              ORDER BY day DESC
-             LIMIT 366",
-        )?;
+             LIMIT 48"
+        } else {
+            "SELECT strftime('%Y-%m-%d', datetime(substr(created_at, 1, 19), ?5)) AS day,
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(total_tokens), 0)
+             FROM token_usage_ledger
+             WHERE (?1 = 1 OR project_id = ?2)
+               AND (?3 = '' OR created_at >= ?3)
+               AND (?4 = '' OR created_at <= ?4)
+             GROUP BY day
+             ORDER BY day DESC
+             LIMIT 366"
+        };
+        let mut stmt_day = self.conn.prepare(bucket_sql)?;
         let mut daily_series = stmt_day
             .query_map(
-                params![if is_global { 1 } else { 0 }, project_id, start_val, end_val],
+                params![if is_global { 1 } else { 0 }, project_id, start_val, end_val, tz_mod],
                 |row| {
                     let raw_inp: i64 = row.get(1)?;
                     let out_tok: i64 = row.get(2)?;
@@ -486,7 +508,7 @@ impl TokenUsageStore {
                     let tot: i64 = row.get(4)?;
                     let uncached = Self::normalize_uncached_input(raw_inp, out_tok, cr, tot);
                     Ok(DailyUsagePoint {
-                        day: row.get(0)?,
+                        day: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                         input_tokens: uncached,
                         output_tokens: out_tok,
                         cache_read_tokens: cr,

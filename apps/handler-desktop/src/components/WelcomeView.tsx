@@ -50,10 +50,10 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
           transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           className="w-full max-w-[700px] mx-auto my-auto flex flex-col items-center"
         >
-          {/* Editorial Serif Greeting + Official Handler Logo */}
-          <div className="flex items-center justify-center gap-3.5 mb-7 select-none">
-            <HandlerLogo variant="mark" size={36} className="rounded-xl shadow-sm" />
-            <h1 className="font-editorial-serif text-[34px] sm:text-[38px] leading-tight text-[var(--text-primary)]">
+          {/* Editorial Serif Greeting + Transparent Vector Handler Emblem (Claude Fig 5 aesthetic) */}
+          <div className="flex items-center justify-center gap-3 mb-7 select-none">
+            <HandlerLogo variant="mark" size={40} className="transition-transform duration-300 hover:scale-105" />
+            <h1 className="font-editorial-serif text-[34px] sm:text-[39px] leading-tight text-[var(--text-primary)]">
               {greeting}
             </h1>
           </div>
@@ -91,7 +91,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
         </motion.div>
 
         <div className="text-center text-[11.5px] text-[var(--text-muted)] opacity-60 pt-4 select-none">
-          Handler v0.9.15 — 自主攻防编排与零幻觉安全工作台
+          Handler v0.9.16 — 自主攻防编排与零幻觉安全工作台
         </div>
       </div>
     );

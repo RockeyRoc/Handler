@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import handlerLogoImg from "../assets/handler-logo.png";
+import handlerLogoMarkImg from "../assets/handler-logo-mark.png";
 
 interface HandlerLogoProps {
   variant?: "mark" | "full";
@@ -8,8 +8,11 @@ interface HandlerLogoProps {
 }
 
 /**
- * Official Handler Logo from Image 8 (`src/assets/handler-logo.png`)
- * with automatic light-theme inversion support.
+ * Official Handler Emblem (v0.9.16 Monochrome):
+ * Transparent-background alpha mask extracted directly from the real Handler
+ * brain-shield-H logo (outer black rounded-square border stripped).
+ * Renders crisp pure white/off-white in dark mode and pure black/charcoal in light mode
+ * via `var(--brand-logo-primary)` with zero visual disconnect from the app icon.
  */
 export const HandlerLogo: React.FC<HandlerLogoProps> = ({
   variant = "mark",
@@ -17,16 +20,23 @@ export const HandlerLogo: React.FC<HandlerLogoProps> = ({
   size = 20,
 }) => {
   const mark = (
-    <img
-      src={handlerLogoImg}
-      alt="Handler Logo"
-      width={size}
-      height={size}
-      style={{ width: size, height: size }}
-      className={`handler-logo-img rounded-lg object-cover shrink-0 select-none ${
-        variant === "mark" ? className : ""
-      }`}
-      draggable={false}
+    <span
+      role="img"
+      aria-label="Handler"
+      style={{
+        width: size,
+        height: size,
+        backgroundColor: "var(--brand-logo-primary, #ecebe6)",
+        WebkitMaskImage: `url(${handlerLogoMarkImg})`,
+        maskImage: `url(${handlerLogoMarkImg})`,
+        WebkitMaskRepeat: "no-repeat",
+        maskRepeat: "no-repeat",
+        WebkitMaskPosition: "center",
+        maskPosition: "center",
+        WebkitMaskSize: "contain",
+        maskSize: "contain",
+      }}
+      className={`inline-block shrink-0 select-none ${variant === "mark" ? className : ""}`}
     />
   );
 
@@ -39,13 +49,13 @@ export const HandlerLogo: React.FC<HandlerLogoProps> = ({
       {mark}
       <div className="text-left leading-tight">
         <div
-          className="text-base font-bold tracking-[0.18em]"
-          style={{ color: "var(--brand-logo-primary, #e5e7eb)" }}
+          className="text-base font-semibold tracking-[0.16em]"
+          style={{ color: "var(--brand-logo-primary, #ecebe6)" }}
         >
           HANDLER
         </div>
-        <div className="text-[9px] font-medium tracking-[0.16em] text-[var(--text-muted)] uppercase">
-          THE BEST AI PENETRATION AGENT
+        <div className="text-[10px] font-medium tracking-[0.14em] text-[var(--text-muted)] uppercase">
+          AUTONOMOUS SECURITY AGENT
         </div>
       </div>
     </div>

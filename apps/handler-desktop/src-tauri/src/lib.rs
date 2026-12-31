@@ -583,6 +583,7 @@ pub fn run() {
             commands::inject_run_user_message,
             commands::list_pending_user_injections,
             commands::asset_graph_get,
+            commands::asset_graph_get_all,
             commands::asset_graph_summary,
             commands::asset_node_upsert,
             commands::asset_node_update_manual,

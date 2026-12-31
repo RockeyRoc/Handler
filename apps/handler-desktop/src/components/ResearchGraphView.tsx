@@ -424,6 +424,9 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
     }
   }, [focusedNodeId, graph, setNodes]);
 
+  const pinnedPositionsRef = React.useRef<Map<string, { x: number; y: number }>>(new Map());
+  const fitViewOpts = React.useMemo(() => ({ padding: 0.18 }), []);
+
   const rebuildLayout = useCallback(async () => {
     if (!graph) {
       setNodes([]);
@@ -438,7 +441,11 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
       groupExpandState,
       handleToggleGroup,
     );
-    setNodes(res.nodes);
+    const mergedNodes = res.nodes.map((n) => {
+      const pinned = pinnedPositionsRef.current.get(n.id);
+      return pinned ? { ...n, position: { ...pinned } } : n;
+    });
+    setNodes(mergedNodes);
     setEdges(res.edges);
     if (selectedNode) {
       const refreshed = graph.nodes.find((n) => n.id === selectedNode.id) ?? null;
@@ -725,6 +732,9 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
+              onNodeDragStop={(_, n) => {
+                pinnedPositionsRef.current.set(n.id, { x: n.position.x, y: n.position.y });
+              }}
               onNodeClick={(_, n) => {
                 if (n.data.hubKind) return;
                 setSelectedNode(n.data.graphNode);
@@ -739,7 +749,7 @@ export const ResearchGraphView: React.FC<ResearchGraphViewProps> = ({
                 });
               }}
               fitView
-              fitViewOptions={{ padding: 0.18 }}
+              fitViewOptions={fitViewOpts}
               proOptions={{ hideAttribution: true }}
             >
               <Background gap={22} size={1} color="rgba(161,161,161,0.12)" />

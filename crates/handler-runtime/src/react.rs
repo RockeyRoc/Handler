@@ -659,13 +659,19 @@ pub async fn run_streaming_react_turn(
         );
     };
 
-    // Assemble unified Claude 6-layer system prompt + historical conversation messages
+    // Assemble unified Claude 6-layer system prompt (clean cache-boundary split — zero sentinel leak!)
     let assembled_sys = assemble_system_prompt(runtime, req);
-    let sys_prompt = assembled_sys.render_with_boundary();
+    let (static_sys, dynamic_sys) = assembled_sys.split_for_cache_control();
+    let sys_prompt = if dynamic_sys.trim().is_empty() {
+        static_sys.to_string()
+    } else {
+        format!("{static_sys}\n\n{dynamic_sys}")
+    };
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": sys_prompt })];
     if let Ok(store) = runtime.open_store() {
         if let Ok(hist) = store.list_chat_messages(&req.thread_id) {
-            let keep_from = hist.len().saturating_sub(24);
+            // Epoch-80 history window (aligned with Desktop v0.9.15/16 — preserves KV-Cache prefix!)
+            let keep_from = hist.len().saturating_sub(80);
             for m in &hist[keep_from..] {
                 let role = match m.role.as_str() {
                     "assistant" => "assistant",
@@ -751,6 +757,20 @@ pub async fn run_streaming_react_turn(
             } else {
                 "main_turn"
             };
+            // Truthful OpenAI-compat cache accounting (matches Desktop v0.9.15/16 — never double-counts cache_read!)
+            let uncached_input = if usage.cache_read_tokens > 0
+                && usage.cache_write_tokens == 0
+                && usage.input_tokens >= usage.cache_read_tokens
+            {
+                usage.input_tokens - usage.cache_read_tokens
+            } else {
+                usage.input_tokens
+            };
+            let total_tokens = if usage.total_tokens > 0 {
+                usage.total_tokens
+            } else {
+                uncached_input + usage.output_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+            };
             runtime.record_token_usage(TokenUsageEntry {
                 id: String::new(),
                 project_id,
@@ -759,12 +779,12 @@ pub async fn run_streaming_react_turn(
                 call_kind: call_kind.to_string(),
                 provider: endpoint.provider_name.clone(),
                 model: endpoint.model.clone(),
-                input_tokens: usage.input_tokens,
+                input_tokens: uncached_input,
                 output_tokens: usage.output_tokens,
                 cache_read_tokens: usage.cache_read_tokens,
                 cache_write_tokens: usage.cache_write_tokens,
                 reasoning_tokens: usage.reasoning_tokens,
-                total_tokens: usage.total_tokens,
+                total_tokens,
                 estimated_cost_usd: None,
                 created_at: String::new(),
             });
@@ -970,7 +990,31 @@ pub async fn run_streaming_react_turn(
         }
 
         if step_idx + 1 == max_steps {
-            final_answer = "Reached maximum tool steps for this turn. Use follow-up prompt or `/goal` to continue.".to_string();
+            // Final LLM synthesis pass without tool calls so CLI always yields a crisp grounded conclusion
+            messages.push(json!({
+                "role": "user",
+                "content": "Maximum tool steps reached for this turn. Synthesize all verified findings, command evidence, and concrete next steps concisely without calling further tools.",
+            }));
+            let synth_item = format!("item_synth_{}", &Uuid::new_v4().simple().to_string()[..6]);
+            if let Ok((synth_text, _, _, _)) = stream_chat_completion(
+                runtime,
+                &endpoint,
+                &messages,
+                &json!([]),
+                &req.thread_id,
+                turn_id,
+                &synth_item,
+                &cancel,
+            )
+            .await
+            {
+                if !synth_text.trim().is_empty() {
+                    final_answer = synth_text;
+                }
+            }
+            if final_answer.trim().is_empty() {
+                final_answer = "Reached maximum tool steps for this turn. Use follow-up prompt or `/goal` to continue.".to_string();
+            }
         }
     }
 
@@ -999,18 +1043,23 @@ async fn stream_chat_completion(
     cancel: &CancellationToken,
 ) -> Result<(String, String, Vec<StreamedToolCall>, Option<CapturedLlmUsage>)> {
     let url = format!("{}/chat/completions", endpoint.base_url.trim_end_matches('/'));
-    let payload = json!({
+    let has_tools = tools_schema.as_array().map(|a| !a.is_empty()).unwrap_or(false);
+    let mut payload = json!({
         "model": endpoint.model,
         "messages": messages,
-        "tools": tools_schema,
-        "tool_choice": "auto",
         "stream": true,
         "stream_options": { "include_usage": true },
+        "prompt_cache_key": format!("handler:{thread_id}"),
     });
+    if has_tools {
+        payload["tools"] = tools_schema.clone();
+        payload["tool_choice"] = json!("auto");
+    }
 
     let mut req_builder = runtime
         .http
         .post(&url)
+        .header("x-session-id", thread_id)
         .timeout(Duration::from_secs(180))
         .json(&payload);
     if !endpoint.api_key.is_empty() {

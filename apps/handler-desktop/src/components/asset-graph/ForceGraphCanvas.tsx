@@ -579,15 +579,47 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
     return () => ro.disconnect();
   }, [requestDraw]);
 
-  // Sync simulation graph whenever filtered nodes/edges change (stable deps, no resize reheat!)
+  // Sync simulation graph whenever filtered nodes/edges change (ARTEX/Obsidian zero-jitter placement + persisted pins)
   const hasFittedInitialRef = useRef(false);
+  const pinnedCoordsRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const PIN_STORAGE_KEY = "handler.situationGraph.pins.v1";
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(PIN_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, { x: number; y: number }>;
+        for (const [k, v] of Object.entries(parsed)) {
+          if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) {
+            pinnedCoordsRef.current.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     const sim = simRef.current;
     const prevCount = sim.nodes.length;
+    const prevIds = new Set(sim.nodes.map((n) => n.id));
+    const topologyChanged =
+      prevCount === 0 ||
+      forceNodes.length !== prevCount ||
+      forceNodes.some((n) => !prevIds.has(n.id));
+
     sim.setGraph(forceNodes, forceEdges, prevCount > 0);
-    if (prevCount === 0 || forceNodes.length !== prevCount) {
-      // Time-budgeted (<14ms) initial warmup; remaining relaxation runs progressively in RAF
-      sim.warmup(prevCount === 0 ? 75 : 32, 14);
+    // Restore user-dragged coordinates so reopening or live polling never snaps nodes back
+    for (const [id, pt] of pinnedCoordsRef.current.entries()) {
+      sim.pinNode(id, pt.x, pt.y);
+    }
+    if (topologyChanged) {
+      // Converge layout smoothly BEFORE initial paint/fit so opening the graph has zero bounce
+      sim.warmup(prevCount === 0 ? 120 : 20, prevCount === 0 ? 55 : 16);
+      if (prevCount === 0) {
+        sim.alpha = 0;
+      }
     }
 
     if (layoutModeRef.current === "layered") {
@@ -785,8 +817,8 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
         const wy = (e.clientY - box.top - cam.ty) / cam.scale;
         positionsRef.current.set(drag.nodeId, { x: wx, y: wy });
         if (layoutModeRef.current === "force") {
+          // Obsidian-style damped direct drag: pin moved node directly WITHOUT violent whole-graph reheat!
           simRef.current.pinNode(drag.nodeId, wx, wy);
-          simRef.current.reheat(0.35);
         }
         requestDraw();
       }
@@ -804,10 +836,20 @@ export const ForceGraphCanvas: React.FC<ForceGraphCanvasProps> = ({
       if (!drag) return;
 
       if (drag.kind === "node" && drag.nodeId) {
-        if (layoutModeRef.current === "force") {
-          simRef.current.unpinNode(drag.nodeId);
-        }
-        if (!drag.moved) {
+        if (drag.moved) {
+          // Keep dragged node smoothly settled at drop point & persist coordinates (zero snap-back!)
+          const settled = positionsRef.current.get(drag.nodeId);
+          if (settled) {
+            pinnedCoordsRef.current.set(drag.nodeId, settled);
+            try {
+              const obj: Record<string, { x: number; y: number }> = {};
+              for (const [k, v] of pinnedCoordsRef.current.entries()) obj[k] = v;
+              localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(obj));
+            } catch {
+              // ignore storage quota errors
+            }
+          }
+        } else {
           onSelectNode(drag.nodeId);
           setDimUnrelated(true);
           centerOnNode(drag.nodeId);

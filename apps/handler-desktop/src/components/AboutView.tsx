@@ -234,7 +234,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
                   Handler
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-emerald-300">
-                  v{info?.version ?? "0.9.15"}
+                  v{info?.version ?? "0.9.16"}
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[10px] text-[var(--text-secondary)]">
                   {info?.license ?? "Apache-2.0"}

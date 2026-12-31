@@ -135,6 +135,71 @@ impl DesktopState {
         })
     }
 
+    /// Aggregates asset graph nodes, anchors, traffic evidence, and summary across ALL
+    /// registered workspaces (used by Pentest `全部企业` global view).
+    pub fn asset_graph_get_all(&self, mode_filter: Option<&str>) -> anyhow::Result<AssetGraphViewDto> {
+        let workspaces = self.list_workspaces().unwrap_or_default();
+        let want_pentest = matches!(
+            mode_filter.unwrap_or("pentest").to_ascii_lowercase().as_str(),
+            "pentest" | "src" | "audit"
+        );
+        let mut all_nodes = Vec::new();
+        let mut seen_node_ids = std::collections::HashSet::new();
+        let mut all_anchors = Vec::new();
+        let mut seen_anchor_ids = std::collections::HashSet::new();
+        let mut all_traffic = Vec::new();
+
+        for ws_dto in workspaces {
+            let mode_low = ws_dto.project_mode.to_ascii_lowercase();
+            if want_pentest && mode_low == "ctf" {
+                continue;
+            }
+            let ws_path = PathBuf::from(&ws_dto.path);
+            let Ok(ws) = Workspace::open(&ws_path) else {
+                continue;
+            };
+            let db_path = ws.graph_db_path();
+            if !db_path.is_file() {
+                continue;
+            }
+            let Ok(store) = GraphStore::open_readonly(&db_path) else {
+                continue;
+            };
+            let pid = ws.config().project_slug.clone();
+            if let Ok(nodes) = store.list_asset_nodes(&pid) {
+                for n in nodes {
+                    if seen_node_ids.insert(n.id.clone()) {
+                        all_nodes.push(n);
+                    }
+                }
+            }
+            if let Ok(anchors) = store.list_asset_anchors(&pid, None) {
+                for a in anchors {
+                    if seen_anchor_ids.insert(a.id.clone()) {
+                        all_anchors.push(a);
+                    }
+                }
+            }
+            if let Ok(tr) = store.list_traffic_evidence(None, 80) {
+                all_traffic.extend(tr);
+            }
+        }
+
+        all_traffic.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        all_traffic.truncate(250);
+        let summary = GraphStore::summarize_asset_graph_from_slice(&all_nodes, &all_anchors);
+        let cross_asset_edges = derive_cross_asset_edges(&all_nodes, &all_anchors);
+        Ok(AssetGraphViewDto {
+            project_id: "*".to_string(),
+            project_mode: "pentest".to_string(),
+            summary,
+            nodes: all_nodes,
+            anchors: all_anchors,
+            traffic: all_traffic,
+            cross_asset_edges,
+        })
+    }
+
     pub fn asset_graph_summary(&self, workspace_path: &Path) -> anyhow::Result<AssetGraphSummary> {
         let ws = Workspace::open(workspace_path)?;
         let store = GraphStore::open_readonly(&ws.graph_db_path())?;
