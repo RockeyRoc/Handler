@@ -737,48 +737,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 });
                         }
 
-                        const localMax = Math.max(
-                          1,
+                        const fmtAxisTok = (val: number) => {
+                          if (val <= 0) return "0";
+                          if (val >= 1_000_000) {
+                            const m = val / 1_000_000;
+                            return Number.isInteger(m) ? `${m}M` : `${m.toFixed(1).replace(/\.0$/, "")}M`;
+                          }
+                          if (val >= 1_000) {
+                            const k = val / 1_000;
+                            return Number.isInteger(k) ? `${k}K` : `${k.toFixed(1).replace(/\.0$/, "")}K`;
+                          }
+                          return String(Math.round(val));
+                        };
+                        const fmtSlashLbl = (raw: string) => {
+                          const dm = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                          if (dm) return `${Number(dm[2])}/${Number(dm[3])}`;
+                          const hm = raw.match(/^\d{4}-\d{2}-\d{2}\s+(\d{2}):\d{2}$/);
+                          if (hm) return `${Number(hm[1])}:00`;
+                          return raw;
+                        };
+                        const rawMax = Math.max(
+                          0,
                           ...bars.map((b) => b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens),
                         );
-                        const hasAny = bars.some(
-                          (b) => (b.total_tokens || b.input_tokens + b.output_tokens + b.cache_read_tokens) > 0,
-                        );
+                        let yMax = 4;
+                        let yTicks = [4, 3, 2, 1, 0];
+                        if (rawMax > 0) {
+                          const tStep = rawMax / 4;
+                          const pow = Math.pow(10, Math.floor(Math.log10(tStep)));
+                          const frac = tStep / pow;
+                          const niceF = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 2.5 ? 2.5 : frac <= 5 ? 5 : 10;
+                          const step = niceF * pow;
+                          yMax = step * 4;
+                          yTicks = [yMax, step * 3, step * 2, step, 0];
+                        }
+                        const hasAny = rawMax > 0;
+                        const labelStep = bars.length <= 8 ? 1 : Math.ceil(bars.length / 7);
+                        const showTick = (idx: number) =>
+                          idx === 0 || (idx % labelStep === 0 && bars.length - 1 - idx >= Math.ceil(labelStep * 0.55));
                         return (
-                          <div className="space-y-2 relative">
+                          <div className="space-y-1.5 relative w-full min-w-0 overflow-hidden">
                             {!hasAny && (
-                              <div className="pointer-events-none absolute inset-x-0 top-12 text-center text-[12px] text-[var(--text-muted)]">
+                              <div className="pointer-events-none absolute inset-x-0 top-14 text-center text-[12px] text-[var(--text-muted)] z-10">
                                 暂无此时间段内的真实模型调用记录
                               </div>
                             )}
-                            <div className="h-40 flex items-end gap-1.5 px-1 border-b border-[var(--border-subtle)] pb-1">
-                              {bars.map((pt) => {
-                                const io = pt.total_tokens || pt.input_tokens + pt.output_tokens + pt.cache_read_tokens;
-                                const pct = io > 0 ? Math.max(6, Math.round((io / localMax) * 100)) : 2;
-                                return (
-                                  <div
-                                    key={pt.day}
-                                    className="flex-1 min-w-[4px] h-full flex items-end justify-center group relative"
-                                    title={`${pt.day}\n总计: ${fmtInt(io)}\nInput(未命中): ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
-                                  >
+                            <div className="h-44 flex gap-2 min-w-0">
+                              <div className="flex flex-col justify-between items-end pr-1 text-[10.5px] tabular-nums text-[var(--text-muted)] shrink-0 w-10 select-none pb-0.5">
+                                {yTicks.map((t) => (
+                                  <span key={`sy_${t}`} className="leading-none">
+                                    {hasAny ? fmtAxisTok(t) : t === 0 ? "0" : ""}
+                                  </span>
+                                ))}
+                              </div>
+                              <div className="flex-1 relative min-w-0 flex flex-col">
+                                <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+                                  {yTicks.map((t, ti) => (
                                     <div
-                                      style={{ height: `${pct}%` }}
-                                      className={`w-full max-w-[28px] rounded-t-md transition-all duration-200 ${
-                                        io > 0
-                                          ? "bg-[#d96b27] group-hover:bg-[#ea7a33]"
-                                          : "bg-[var(--border-subtle)]/70"
+                                      key={`sg_${t}`}
+                                      className={`w-full ${
+                                        ti === yTicks.length - 1
+                                          ? "border-b border-[var(--border-subtle)]"
+                                          : "border-b border-dashed border-white/[0.06]"
                                       }`}
                                     />
-                                  </div>
-                                );
-                              })}
+                                  ))}
+                                </div>
+                                <div className="relative z-[1] flex-1 flex items-end gap-[3px] min-w-0 px-0.5">
+                                  {bars.map((pt) => {
+                                    const io = pt.total_tokens || pt.input_tokens + pt.output_tokens + pt.cache_read_tokens;
+                                    const pct = io > 0 ? Math.max(2.5, (io / yMax) * 100) : 0;
+                                    return (
+                                      <div
+                                        key={pt.day}
+                                        className="flex-1 min-w-0 h-full flex items-end justify-center group relative"
+                                        title={`${pt.day}\n总计: ${fmtInt(io)}\nInput(未命中): ${fmtInt(pt.input_tokens)}\nOutput: ${fmtInt(pt.output_tokens)}\nCache read: ${fmtInt(pt.cache_read_tokens)}`}
+                                      >
+                                        {io > 0 ? (
+                                          <div
+                                            style={{ height: `${pct}%` }}
+                                            className="w-full max-w-[24px] rounded-t-[3px] bg-[#d96b27] group-hover:bg-[#ea7a33] transition-all duration-200"
+                                          />
+                                        ) : (
+                                          <div className="w-full max-w-[24px] h-[1px] bg-transparent" />
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             </div>
-                            <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--text-muted)] px-1">
-                              <span>{bars[0]?.label}</span>
-                              {bars.length > 2 && (
-                                <span>{bars[Math.floor(bars.length / 2)]?.label}</span>
-                              )}
-                              <span>{bars[bars.length - 1]?.label}</span>
+                            <div className="flex items-center gap-[3px] pl-12 pr-0.5 min-w-0 h-4 select-none">
+                              {bars.map((pt, idx) => (
+                                <div key={`sl_${pt.day}`} className="flex-1 min-w-0 flex justify-center overflow-visible">
+                                  {showTick(idx) ? (
+                                    <span className="text-[10.5px] tabular-nums text-[var(--text-muted)] whitespace-nowrap leading-none">
+                                      {fmtSlashLbl(pt.day)}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ))}
                             </div>
                           </div>
                         );
